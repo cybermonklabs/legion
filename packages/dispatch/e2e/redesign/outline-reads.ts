@@ -1,5 +1,6 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { DWELL_MS } from "../../web/src/features/shell/useDwell";
+import { settledValue } from "../settled";
 import {
   canonicalFixture,
   drawnIds,
@@ -33,6 +34,12 @@ import type {
 } from "./scenario-types";
 
 const FILTERS = ["spec", "verification", "decisions", "plan"] as const;
+const FILTER_KINDS: Readonly<Record<(typeof FILTERS)[number], readonly string[]>> = {
+  spec: ["requirement", "criterion"],
+  verification: ["check"],
+  decisions: ["ask", "decision"],
+  plan: ["plan_task"],
+};
 const NO_ROW: Readonly<Record<string, true>> = {
   artifact: true,
   interaction: true,
@@ -211,16 +218,121 @@ export const or04: Scenario = async (page, source) => {
 export const or05: Scenario = async (page, source) => {
   await requireCapability(page, source, 1);
   const fixture = await source.load("native");
-  const earlier = new Set<string>();
+  const expected = new Map<string, Set<View>>();
+  const remember = (id: string, view: View) => {
+    const views = expected.get(id) ?? new Set<View>();
+    views.add(view);
+    expected.set(id, views);
+  };
+  const pattern = outlinePattern(fixture.key, true);
+  const loadPages = async (view: View, walk: readonly OutlineRead[]) => {
+    const scope =
+      view === "conversation"
+        ? root(page).locator("[data-issue-body]")
+        : root(page).locator(`[data-${view}-body]`).locator("..");
+    const canonicalMore =
+      view === "graph"
+        ? root(page).locator("[data-graph-next-page]")
+        : scope.getByRole("button", { name: /^Show more(?: · [\d,]+ left)?$/ });
+    const cursors: string[] = [];
+    for (let index = 1; index < walk.length; index += 1) {
+      await expect(canonicalMore, `${view} offers canonical page ${index + 1}`).toBeVisible();
+      await expect(canonicalMore).toBeEnabled();
+      const answered = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          response.request().method() === "GET" &&
+          pattern.test(url.href) &&
+          url.searchParams.get("view") === view
+        );
+      });
+      await press(source, canonicalMore);
+      const response = await answered;
+      expect(response.ok(), `${view} canonical page ${index + 1} succeeds`).toBe(true);
+      expect(await response.finished()).toBeNull();
+      const cursor = new URL(response.url()).searchParams.get("cursor");
+      if (cursor === null) throw new Error(`${view} later page has no cursor`);
+      expect(cursors, `${view} canonical pages advance their cursors`).not.toContain(cursor);
+      cursors.push(cursor);
+      await settledValue(`${view} canonical page ${index + 1} rows`, () => drawnIds(page));
+    }
+    await expect(canonicalMore, `${view} has loaded its complete canonical walk`).toHaveCount(0);
+    const localMore = root(page)
+      .locator("[data-graph-more], [data-verification-more-checks], [data-verification-earlier]")
+      .or(
+        root(page)
+          .locator("[data-decisions-part]")
+          .getByRole("button", { name: /^Show the next 20 · [\d,]+ left$/ })
+      );
+    let localPagesLoaded = 0;
+    while ((await settledValue(`${view} local page controls`, () => localMore.count())) > 0) {
+      const before = await settledValue(`${view} rows before local paging`, () =>
+        rows(page).count()
+      );
+      await press(source, localMore.first());
+      await expect
+        .poll(() => rows(page).count(), { message: `${view} local paging adds rows` })
+        .toBeGreaterThan(before);
+      localPagesLoaded += 1;
+    }
+    return { canonicalPagesLoaded: cursors.length + 1, cursors, localPagesLoaded };
+  };
   for (const view of ["conversation", "spec", "verification", "decisions"] as const) {
+    const walk = await readOutlineWalk(source, fixture.key, view);
+    const independent = new Set(
+      walk
+        .flatMap((answer) =>
+          view === "conversation"
+            ? members(answer)
+            : answer.nodes.filter(
+                (node) =>
+                  node.role === "query" && FILTER_KINDS[view].includes(node.supertag) && !node.memo
+              )
+        )
+        .map((node) => node.id)
+    );
+    for (const id of independent) remember(id, view);
     await openView(page, fixture, view);
-    await expect(rows(page).first()).toBeVisible();
-    // The view's rows are visible; snapshot their identities before navigating to another view.
-    for (const id of await drawnIds(page)) if (id !== null) earlier.add(id);
+    const paging = await loadPages(view, walk);
+    for (const id of independent) {
+      await expect(row(page, id).first(), `${view} draws independent member ${id}`).toBeAttached();
+    }
+    const dom = await settledValue(`${view} fully loaded row identities`, () => drawnIds(page));
+    const domIdsAdded = [...new Set(dom)].filter(
+      (id): id is string => id !== null && !independent.has(id)
+    );
+    for (const id of domIdsAdded) remember(id, view);
+    await source.record(`graph-earlier-${view}`, {
+      independentIds: [...independent],
+      domIdsAdded,
+      serverPagesWalked: walk.length,
+      serverPages: walk.map(({ cursor, remaining }) => ({ cursor, remaining })),
+      ...paging,
+    });
   }
-  expect(earlier.size).toBeGreaterThan(0);
+  expect(expected.size).toBeGreaterThan(0);
+  const graphWalk = await readOutlineWalk(source, fixture.key, "graph");
+  const graphIds = new Set(graphWalk.flatMap((answer) => answer.nodes.map((node) => node.id)));
+  await source.record("graph-retained-server", {
+    ids: [...graphIds],
+    serverPagesWalked: graphWalk.length,
+    serverPages: graphWalk.map(({ cursor, remaining }) => ({ cursor, remaining })),
+  });
+  for (const [id, views] of expected) {
+    expect(
+      graphIds.has(id),
+      `Graph's server walk retains ${id} drawn by ${[...views].join(", ")}`
+    ).toBe(true);
+  }
   await openView(page, fixture, "graph");
-  for (const id of earlier) await expect(row(page, id).first()).toHaveCount(1);
+  const paging = await loadPages("graph", graphWalk);
+  await source.record("graph-retained-pages", paging);
+  for (const [id, views] of expected) {
+    await expect(
+      row(page, id).first(),
+      `Graph draws ${id} previously drawn by ${[...views].join(", ")}`
+    ).toBeAttached();
+  }
 };
 
 export const or06: Scenario = async (page, source) => {
@@ -287,14 +399,7 @@ export async function coldFilterFrames(
       const first =
         view === "spec" ? spec : await readOutline(source, fixture.key, view, { frame: "1" });
       const walk = await readOutlineWalk(source, fixture.key, view);
-      const kinds =
-        view === "spec"
-          ? ["requirement", "criterion"]
-          : view === "verification"
-            ? ["check"]
-            : view === "decisions"
-              ? ["ask", "decision"]
-              : ["plan_task"];
+      const kinds = FILTER_KINDS[view];
       const independent = new Set(
         walk
           .flatMap((answer) => answer.nodes)

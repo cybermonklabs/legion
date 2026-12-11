@@ -2,8 +2,10 @@ import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Route } from "@playwright/test";
 import { LENS_CHAIN_LENGTH } from "../fixtures/redesign/lens-chain";
 import {
+  assertUniqueRendererIds,
   canonicalFixture,
   holdRequest,
+  nodeRow,
   onScreen,
   openActualDocument,
   openView,
@@ -225,6 +227,9 @@ export const li07: Scenario = async (page, source) => {
 
 export const li08: Scenario = async (page, source) => {
   const fixture = await source.load("lenses");
+  const statement = fixture.statements[0];
+  if (statement === undefined) throw new Error("lens fixture has no Spec statement");
+  assertUniqueRendererIds(fixture.statements);
   for (const view of FILTER_VIEWS) {
     await openView(page, fixture, view);
     await expect(
@@ -233,10 +238,7 @@ export const li08: Scenario = async (page, source) => {
     ).toHaveCount(0);
   }
   await openView(page, fixture, "spec");
-  await expect(
-    row(page, fixture.statements[0]?.id ?? ""),
-    "Spec draws its own statements"
-  ).toHaveCount(1);
+  await expect(nodeRow(page, statement), "Spec draws its own statements").toHaveCount(1);
 };
 
 export const li09: Scenario = async (page, source) => {

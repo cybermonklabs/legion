@@ -1,7 +1,18 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { encodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { expect } from "@playwright/test";
-import { openView, parentOf, press, root, row, wholeText, words } from "./page";
+import {
+  assertUniqueRendererIds,
+  nodeRow,
+  openView,
+  parentOf,
+  press,
+  rendererNodeId,
+  root,
+  row,
+  wholeText,
+  words,
+} from "./page";
 import type { Scenario, ScenarioCase } from "./scenario-types";
 
 export const vt01: Scenario = async (page, source) => {
@@ -92,6 +103,11 @@ export const vt04: Scenario = async (page, source) => {
 
 export const vt05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
+  expect(
+    fixture.checks.some((check) => new Set(check.serves).size >= 2),
+    "VT-05 fixture must hold a check serving at least two distinct requirements"
+  ).toBe(true);
+  assertUniqueRendererIds([...fixture.statements, ...fixture.checks]);
   const coverage = await source.request<components["schemas"]["IssueCoverage"]>(
     "GET",
     `/api/v1/issues/${fixture.key}/coverage`
@@ -101,7 +117,7 @@ export const vt05: Scenario = async (page, source) => {
   }
   await openView(page, fixture, "verification");
   for (const check of fixture.checks)
-    await expect(row(page, check.id)).toHaveCount(check.serves.length);
+    await expect(nodeRow(page, check)).toHaveCount(check.serves.length);
   for (const statement of fixture.statements) {
     if (!statement.block) throw new Error(`statement ${statement.id} has no stored block id`);
     const expected = coverage.requirements.find((item) => item.block_id === statement.block);
@@ -109,19 +125,33 @@ export const vt05: Scenario = async (page, source) => {
     if (expected === undefined) {
       throw new Error(`coverage has no requirement for stored block ${statement.block}`);
     }
-    await expect(
-      row(page, statement.id).getByText(new RegExp(`${expected.checks} check`))
-    ).toHaveCount(1);
+    const card = root(page).locator(
+      "[data-verification-card][data-node-row]" +
+        `[data-node-id=${JSON.stringify(rendererNodeId(statement))}]`
+    );
+    await expect(card).toHaveCount(1);
+    const checks = card.locator("[data-verification-check]");
+    await expect(checks).toHaveCount(expected.checks);
+    const expectedCheckIds = fixture.checks
+      .filter((check) => check.serves.includes(statement.id))
+      .map((check) => rendererNodeId(check))
+      .sort();
+    await expect
+      .poll(() =>
+        checks.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-node-id")).sort())
+      )
+      .toEqual(expectedCheckIds);
   }
 };
 
 export const vt06: Scenario = async (page, source) => {
   const fixture = await source.load("missing");
+  assertUniqueRendererIds([...fixture.statements, ...fixture.checks]);
   await openView(page, fixture, "verification");
   for (const check of fixture.checks) {
-    await expect(row(page, check.id).first()).toHaveCount(1);
+    await expect(nodeRow(page, check).first()).toHaveCount(1);
     await expect(
-      row(page, check.id)
+      nodeRow(page, check)
         .first()
         .locator("[data-node-state]")
         .filter({ hasText: /^Passed$/ }),

@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
 import {
   type CanonicalFixture,
+  type ExpectedNode,
   type OutlineRead,
   PendingCapability,
   type Readback,
@@ -9,10 +10,63 @@ import {
   type View,
 } from "./scenario-types";
 
+/** The run manifest selects this frozen frontend; canonical runs never try legacy locators. */
+const legacyBaseFrontend = process.env.DISPATCH_E2E_LEGACY_BASE_FRONTEND;
+const legacyBaseRenderer = legacyBaseFrontend === "33c09deb8c61b701d1a26b5cb90338e34dd2e05b";
+if (legacyBaseFrontend !== undefined && legacyBaseFrontend !== "" && !legacyBaseRenderer) {
+  throw new Error(
+    `unsupported DISPATCH_E2E_LEGACY_BASE_FRONTEND ${JSON.stringify(legacyBaseFrontend)}`
+  );
+}
+
 export const root = (page: Page) => page.locator("[data-issue-page]");
 export const rows = (page: Page) => root(page).locator("[data-node-row]");
 export function row(page: Page, id: string): Locator {
   return rows(page).and(page.locator(`[data-node-id=${JSON.stringify(id)}]`));
+}
+
+export function rendererNodeId(node: Pick<ExpectedNode, "id" | "slug" | "block">): string {
+  if (!legacyBaseRenderer) return node.id;
+  if (node.slug !== undefined || node.block !== undefined) {
+    if (!node.slug || !node.block) {
+      throw new Error(
+        `legacy base renderer setup: node ${node.id} requires non-empty slug and block metadata`
+      );
+    }
+    return `${node.slug}#b-${node.block}`;
+  }
+  return node.id;
+}
+
+export function assertUniqueRendererIds(
+  nodes: readonly Pick<ExpectedNode, "id" | "slug" | "block">[]
+): void {
+  const canonicalIds = new Map<string, string>();
+  for (const node of nodes) {
+    const rendererId = rendererNodeId(node);
+    const canonicalId = canonicalIds.get(rendererId);
+    if (canonicalId !== undefined && canonicalId !== node.id) {
+      throw new Error(
+        `renderer setup: canonical nodes ${canonicalId} and ${node.id} ` +
+          `map to the same renderer ID ${rendererId}`
+      );
+    }
+    canonicalIds.set(rendererId, node.id);
+  }
+}
+
+export function nodeRow(page: Page, node: Pick<ExpectedNode, "id" | "slug" | "block">): Locator {
+  return row(page, rendererNodeId(node));
+}
+
+export function specDecisionRow(
+  page: Page,
+  decision: Pick<ExpectedNode, "id" | "slug" | "block">
+): Locator {
+  if (!legacyBaseRenderer) return row(page, decision.id);
+  return root(page).locator(
+    `[data-spec-cell][role="treeitem"][data-node-id=${JSON.stringify(rendererNodeId(decision))}]`
+  );
 }
 export const words = (node: Locator) => node.locator("[data-node-words]").first();
 export const viewPath = (key: string, view: View) => `/issues/${key}/${view}?issue_page=new`;

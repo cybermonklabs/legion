@@ -511,6 +511,14 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 `e2e/issue-page-redesign.e2e.ts` uses `e2e/redesign/public-source.ts` to seed synthetic records through supported product routes.
 Each fixture name gets its own project within a scenario, and repeated loads of that name reuse its fixture.
 
+`BF-01` uses the plan fixture so every node-based view has a specific words surface to compare.
+It waits for that fixture node's words before each frame measurement and requires both rectangles.
+Documents records the words comparison as inapplicable because it draws resource entries, while retaining the other frame assertions.
+
+`OR-05` derives expected membership from complete canonical API walks before inspecting the page.
+It loads canonical and local pages, requires the independent members, and then includes settled DOM identities.
+Graph must retain every expected identity in both its server answers and its loaded rows.
+
 `DISPATCH_E2E_CAPABILITY_EVIDENCE` names a JSON file of capability evidence for the serving provider.
 When unset, the source supplies no capability evidence, so guarded cases remain pending.
 An unreadable file, malformed JSON or an invalid shape fails setup instead of treating the capability as absent.

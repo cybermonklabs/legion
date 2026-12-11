@@ -9,6 +9,7 @@ import {
   createComment,
   createIssueArtifact,
   createMessage,
+  dashboardOrigin,
   declineAsk,
   editArtifact,
   editComment,
@@ -91,6 +92,7 @@ type DocumentBlockNodes = (blockId: string) => {
   reference: string;
   block: string;
   artifactId: string;
+  slug: string;
 };
 
 /** Document metadata supplies the owner-qualified ref_key; the block read supplies stored ids.
@@ -116,6 +118,7 @@ async function documentBlockNodes(artifactId: string): Promise<DocumentBlockNode
       id: `${artifact.ref_key}#${block.id}`,
       block: block.id,
       artifactId: artifact.id,
+      slug: artifact.slug,
       reference: formatBlockReference({
         issue,
         document: artifact.slug,
@@ -1300,7 +1303,7 @@ export function publicSource(page: Page, info: TestInfo): ScenarioSource {
       const response = await page.request.fetch(path, {
         method,
         data: body,
-        headers: { Origin: new URL(page.url()).origin },
+        headers: { Origin: dashboardOrigin },
       });
       if (!response.ok())
         throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);

@@ -1,5 +1,6 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { putStep } from "../api";
 import {
   holdRequest,
   openView,
@@ -265,11 +266,7 @@ export const pl08: Scenario = async (page, source) => {
   });
   const start = new Date(Date.now() - 3_600_000).toISOString();
   const end = new Date(Date.now() - 1_800_000).toISOString();
-  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
-    actor: {
-      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
-      kind: "session",
-    },
+  await putStep(fixture.key, crypto.randomUUID(), {
     agent: "synthetic-worker",
     ended_at: end,
     generation: 1,
@@ -581,11 +578,7 @@ export const pl16: Scenario = async (page, source) => {
   });
   const startMs = Date.now() - 7_200_000;
   const endMs = startMs + 7_200_000;
-  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
-    actor: {
-      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
-      kind: "session",
-    },
+  await putStep(fixture.key, crypto.randomUUID(), {
     agent: "synthetic-worker",
     ended_at: new Date(endMs).toISOString(),
     generation: 1,
@@ -631,11 +624,7 @@ export const pl17: Scenario = async (page, source) => {
     ],
   });
   const startMs = Date.now() - 3_600_000;
-  await source.request("PUT", `/api/v1/issues/${fixture.key}/steps/${crypto.randomUUID()}`, {
-    actor: {
-      id: `legion-daemon:${fixture.key.slice(0, fixture.key.indexOf("-"))}`,
-      kind: "session",
-    },
+  await putStep(fixture.key, crypto.randomUUID(), {
     agent: "synthetic-worker",
     ended_at: new Date(startMs + 3_600_000).toISOString(),
     generation: 1,

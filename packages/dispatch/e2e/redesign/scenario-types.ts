@@ -244,6 +244,8 @@ export interface ExpectedNode {
   block?: string;
   /** Actual document UUID from a product receipt or artifact metadata read. */
   artifactId?: string;
+  /** Stored artifact slug for an explicitly pinned legacy renderer. */
+  slug?: string;
   /** Authored Dispatch URL; never reconstructed from the store identity. */
   reference?: string;
   author?: string;

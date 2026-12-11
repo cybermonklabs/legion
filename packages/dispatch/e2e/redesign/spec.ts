@@ -1,5 +1,17 @@
 import { expect } from "@playwright/test";
-import { chooseAnswer, expectInboxAsk, openView, press, root, row, wholeText, words } from "./page";
+import {
+  assertUniqueRendererIds,
+  chooseAnswer,
+  expectInboxAsk,
+  nodeRow,
+  openView,
+  press,
+  root,
+  row,
+  specDecisionRow,
+  wholeText,
+  words,
+} from "./page";
 import type { Scenario, ScenarioCase } from "./scenario-types";
 
 export const sp01: Scenario = async (page, source) => {
@@ -8,10 +20,11 @@ export const sp01: Scenario = async (page, source) => {
   const decision = fixture.decisions[0];
   if (statement === undefined || decision === undefined)
     throw new Error("Spec fixture must hold a recorded shaping tie");
+  assertUniqueRendererIds([...fixture.statements, ...fixture.decisions]);
   await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
   await openView(page, fixture, "spec");
-  await wholeText(words(row(page, statement.id)), statement.words);
-  const provenance = row(page, statement.id).locator("[data-spec-because]");
+  await wholeText(words(nodeRow(page, statement)), statement.words);
+  const provenance = nodeRow(page, statement).locator("[data-spec-because]");
   await expect(
     provenance,
     "the statement keeps its recorded shaping decision within the item"
@@ -19,15 +32,16 @@ export const sp01: Scenario = async (page, source) => {
   const sourceLink = provenance.getByRole("link").first();
   await expect(sourceLink).toHaveAttribute("href", /.+/);
   await press(source, sourceLink);
-  await expect(row(page, decision.id)).toBeVisible();
+  await expect(specDecisionRow(page, decision)).toBeVisible();
   await page.goBack();
-  await expect(row(page, statement.id)).toBeVisible();
+  await expect(nodeRow(page, statement)).toBeVisible();
 };
 
 export const sp02: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
   const statement = fixture.statements[0];
   if (statement === undefined) throw new Error("shared requirement fixture has no statement");
+  assertUniqueRendererIds(fixture.statements);
   const changed = "Zinnia changed requirement words.";
   await openView(page, fixture, "spec");
   await source.request("POST", `/api/v1/artifacts/${fixture.spec.id}/edits`, {
@@ -38,13 +52,13 @@ export const sp02: Scenario = async (page, source) => {
       JSON.stringify(await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`))
     )
     .toContain(changed);
-  await expect(row(page, statement.id)).toContainText(changed);
+  await expect(nodeRow(page, statement)).toContainText(changed);
   for (const view of ["verification", "spec"] as const) {
     await openView(page, fixture, view);
-    await expect(row(page, statement.id)).toHaveCount(1);
-    await expect(row(page, statement.id)).toContainText(changed);
+    await expect(nodeRow(page, statement)).toHaveCount(1);
+    await expect(nodeRow(page, statement)).toContainText(changed);
     await page.reload();
-    await expect(row(page, statement.id)).toContainText(changed);
+    await expect(nodeRow(page, statement)).toContainText(changed);
   }
 };
 
