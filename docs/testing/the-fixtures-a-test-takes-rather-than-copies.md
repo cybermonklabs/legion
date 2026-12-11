@@ -24,6 +24,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   it reads again at each change rather than at `Poll`, so `clocktest.Fake`'s `AwaitArmed`, `AwaitArmedAt` and `AwaitArmedCountAt`, which wait through it, return at the arm itself.
   Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing.
   Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
+  `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
 - The daemon module's `Eventually` and `Until` have no cap, and that has a cost:
   a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
