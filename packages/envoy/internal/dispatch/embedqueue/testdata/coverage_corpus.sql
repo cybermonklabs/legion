@@ -226,7 +226,7 @@ join coverage_corpus_pool pool on pool.p = (g * 13) % 20000;
 -- Each document's count of versions, which the triggers of artifact_versions store where they are
 -- on (artifact_version_counts, migration 20261203071000).
 insert into artifact_version_counts (artifact_id, version_count)
-select a.id, (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
 from artifacts a;
 
 -- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text.

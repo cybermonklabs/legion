@@ -68,7 +68,7 @@ type querier interface {
 // loader closes with.
 const syncVersionCountsSQL = `
 	insert into artifact_version_counts as kept (artifact_id, version_count)
-	select a.id, (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+	select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
 	  from artifacts a
 	    on conflict (artifact_id) do update set version_count = excluded.version_count
 	 where kept.version_count is distinct from excluded.version_count`

@@ -257,7 +257,7 @@ select x.artifact_id,
 -- Each document's count of versions, which the triggers of artifact_versions store where they are
 -- on (artifact_version_counts, 20261203071000).
 insert into public.artifact_version_counts (artifact_id, version_count)
-select a.id, (select count(*)::integer from public.artifact_versions v where v.artifact_id = a.id)
+select a.id, (select count(*) from public.artifact_versions v where v.artifact_id = a.id)
   from public.artifacts a;
 
 insert into public.document_search (artifact_id, number, created_at, search)

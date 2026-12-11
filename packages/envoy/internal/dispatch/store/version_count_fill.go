@@ -114,7 +114,7 @@ func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int
 const versionCountFillStatement = `
 		insert into artifact_version_counts (artifact_id, version_count)
 		select a.id, (
-		         select count(*)::integer
+		         select count(*)
 		           from artifact_versions v
 		          where v.artifact_id = a.id
 		       )

@@ -2393,7 +2393,7 @@ const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 // artifact, so a kept count reads no version. At a cut the table answers no row (asof's
 // noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
 // newest version's number: an import that keeps the numbers its events name can skip one.
-const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*)::integer from artifact_versions counted where counted.artifact_id = artifacts.id))`
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
 
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {

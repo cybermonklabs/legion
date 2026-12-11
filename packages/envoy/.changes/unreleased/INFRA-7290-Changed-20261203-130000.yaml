@@ -10,6 +10,7 @@ body: |-
   A new table,
   `artifact_version_counts`, holds the count: triggers in the database keep it for every build's
   writes, and a fill at boot counts the documents stored before it, before the server listens.
+  Stored version counts and trigger arithmetic use 64-bit integers.
   The daemon's boot read, `GET /api/v2/issues/{key}?exclude=artifacts`, and every `/api/v2` issue
   read without `include=progress` no longer count the issue's children. Each read that has more
   than one form names it on its access line in a new `read_shape` field after the line's fixed

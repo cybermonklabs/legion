@@ -50,7 +50,7 @@ set local lock_timeout = '500ms';
 
 create table artifact_version_counts (
     artifact_id uuid primary key references artifacts (id) on delete cascade,
-    version_count integer not null check (version_count >= 0)
+    version_count bigint not null check (version_count >= 0)
 );
 
 create or replace function public.artifact_versions_version_count() returns trigger
@@ -58,7 +58,7 @@ language plpgsql as $$
 declare
   changes refcursor;
   changed_artifact uuid;
-  delta integer;
+  delta bigint;
 begin
   -- Each artifact of the statement's rows, in artifact_id order, with its delta: the number of
   -- its rows an insert added, or less the number a delete took away. An insert's rows name only
@@ -66,13 +66,13 @@ begin
   -- join to artifacts leaves out an artifact already deleted.
   if tg_op = 'INSERT' then
     open changes for
-      select n.artifact_id, pg_catalog.count(*)::integer
+      select n.artifact_id, pg_catalog.count(*)
         from new_rows n
        group by n.artifact_id
        order by n.artifact_id;
   else
     open changes for
-      select o.artifact_id, -pg_catalog.count(*)::integer
+      select o.artifact_id, -pg_catalog.count(*)
         from old_rows o
         join public.artifacts a on a.id = o.artifact_id
        group by o.artifact_id
@@ -90,7 +90,7 @@ begin
       (select stored.version_count + delta
          from public.artifact_version_counts stored
         where stored.artifact_id = changed_artifact),
-      (select pg_catalog.count(*)::integer
+      (select pg_catalog.count(*)
          from public.artifact_versions v
         where v.artifact_id = changed_artifact)))
     on conflict (artifact_id) do update
