@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -405,41 +406,32 @@ var withinOperations = []withinOperation{
 // rawWithinCalls is a jetstream handle that reports each get and write it is handed as the call
 // begins, before the handle calls nats.go (began), and once it has returned (ended): a row knows the
 // call was handed to the jetstream handle, and joins a call its caller abandoned. CreateWithin's
-// writes are Updates. began does not say that the call waits for nats.go's connection lock, which a
-// row that needs it waits for after began, reading the call by its method (rawWithinFrames).
+// writes are Updates. began carries the id of the goroutine that makes the call (goroutinetest.ID),
+// read on that goroutine as the call begins: Bounded's at the fix, and the caller's own under a raw
+// call. began does not say that the call waits for nats.go's connection lock, which a row that
+// needs it waits for after began, reading that goroutine (testnats.AwaitCallParkedOnLock).
 type rawWithinCalls struct {
 	jetstream.KeyValue
-	began chan struct{}
+	began chan uint64
 	ended chan struct{}
 }
 
 func (r rawWithinCalls) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
-	r.began <- struct{}{}
+	r.began <- goroutinetest.ID()
 	defer func() { r.ended <- struct{}{} }()
 	return r.KeyValue.Get(ctx, key)
 }
 
 func (r rawWithinCalls) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	r.began <- struct{}{}
+	r.began <- goroutinetest.ID()
 	defer func() { r.ended <- struct{}{} }()
 	return r.KeyValue.Update(ctx, key, value, revision)
 }
 
 func (r rawWithinCalls) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	r.began <- struct{}{}
+	r.began <- goroutinetest.ID()
 	defer func() { r.ended <- struct{}{} }()
 	return r.KeyValue.Put(ctx, key, value)
-}
-
-// rawWithinFrames names, for each operation of withinOperations, the method of rawWithinCalls its
-// jetstream call runs, as a goroutine's trace spells a method with a value receiver
-// (testnats.AwaitCallParkedOnLock): GetWithin's call is a Get, CreateWithin's and UpdateWithin's are
-// Updates, and PutWithin's is a Put.
-var rawWithinFrames = map[string]string{
-	"get":    "github.com/sjawhar/envoy/internal/bus.rawWithinCalls.Get",
-	"create": "github.com/sjawhar/envoy/internal/bus.rawWithinCalls.Update",
-	"update": "github.com/sjawhar/envoy/internal/bus.rawWithinCalls.Update",
-	"put":    "github.com/sjawhar/envoy/internal/bus.rawWithinCalls.Put",
 }
 
 // Each call a caller bounds by its context answers at that bound while nats.go holds its
@@ -492,7 +484,7 @@ func TestKeyValueWithinReturnsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 							t.Fatalf("seed %s: %v", key, err)
 						}
 					}
-					raw := rawWithinCalls{KeyValue: kv.WatchHandle(), began: make(chan struct{}, 1), ended: make(chan struct{}, 1)}
+					raw := rawWithinCalls{KeyValue: kv.WatchHandle(), began: make(chan uint64, 1), ended: make(chan struct{}, 1)}
 					kv = NewKeyValue(kv.Legacy(), raw, kv.Streams())
 					// The leader's get is no jetstream call: it is made through the legacy context.
 					jetstreamCall := !(streamMessages && operation.name == "get")
@@ -519,8 +511,8 @@ func TestKeyValueWithinReturnsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 						testwait.Receive(t, operation.name+"'s request to leave the client", withheld.Held())
 						hold.HoldReconnectUntilEnded(t, conn)
 					case jetstreamCall:
-						testwait.Receive(t, operation.name+"'s jetstream call to begin during the held handshake", raw.began)
-						testnats.AwaitCallParkedOnLock(t, rawWithinFrames[operation.name])
+						goroutine := testwait.Receive(t, operation.name+"'s jetstream call to begin during the held handshake", raw.began)
+						testnats.AwaitCallParkedOnLock(t, goroutine)
 					}
 					fake.Advance(bound - time.Millisecond)
 					select {
