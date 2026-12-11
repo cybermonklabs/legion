@@ -85,6 +85,7 @@ Do its five steps in order: preserve work, finish or stop own jobs, preserve evi
 The request supplies the exact branch and the full preservation procedure.
 A reviewer has no general no-commit exemption from preserving permitted cleanup.
 A merger preserves its base merge. A fix or beside-step uses only its explicitly assigned branch.
+Fix mode remains off until separately enabled.
 Do not start new work. A named service does not delay the round and goes with the pod.
 If an own job finishes after the answer, preserve its work and answer the same round again.
 A normal round keeps the pod for unpushed work or a failed workspace read.

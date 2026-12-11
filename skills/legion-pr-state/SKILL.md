@@ -33,6 +33,7 @@ Use a checkout to run code, not merely read a file.
 Read `skill://legion-pr-state/references/red-at-the-head.md` before classifying or rerunning a failed head check.
 For an assigned fix, beside step or fix/CI hold, read `skill://legion-pr-state/references/fix-work.md`.
 Its approval exceptions apply only to that assigned running fix. Required merge gates remain unchanged.
+Fix mode remains off until separately enabled.
 
 Before judging required checks or reviews, read `skill://legion-pr-state/references/required-checks.md`.
 It holds both protection reads, strictness, every-page head reads, the `merge-window` run selection, missing-run causes and applicable approvals.

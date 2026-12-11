@@ -26,10 +26,12 @@ Another role tells the actual implementation agent. Assign no duplicate repair b
 For an outside failure, make no commit. Record it before the allowed rerun.
 One head gets at most one spent outside-failure rerun across all roles and runs.
 A fix assignment changes the owner, not this allowance.
+Fix mode remains off until separately enabled.
 
 ## Record before rerunning
 
 Every rerunning role first comments on the pull request with the failed job's link and first failure line.
+Fix mode remains off until separately enabled.
 Only an assigned implementation or fix also writes an `implement` handoff version before `gh run rerun`.
 That preservation version includes `redAtTheHead`, with each failure's:
 - repository and pull-request number
@@ -62,6 +64,7 @@ Use only `gh run rerun <run-id> --failed` on this head's own `pull_request` run.
 Rerun no `workflow_dispatch` or unrelated run. It counts for no PR-head proof.
 Once the allowance is spent, rerun nothing. Record the red and tell the architect.
 End the assigned fix or step with the check and spent allowance, subject to its other required work.
+Fix mode remains off until separately enabled.
 
 ## Wait for the allowed rerun
 
@@ -82,3 +85,4 @@ An assigned fix or implementation ends only when its other required work is comp
 After red again, record it and tell the architect. Do not spend another rerun.
 On a fix-taking task, Dispatch's ordinary result read decides the check, not the notification itself.
 Read `skill://legion-pr-state/references/fix-work.md` for fix ownership and end integration.
+Fix mode remains off until separately enabled.

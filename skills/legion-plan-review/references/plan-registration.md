@@ -26,6 +26,7 @@ Legion supplies retro and merger. Do not list either as a plan step.
 The last step starts them together. An older run can retain retro before merge.
 With no reviewer or acceptance step, a `ci_check` holds merging only if the base requires it.
 That exception excludes fix-taking tasks, whose pre-retro CI hold remains.
+Fix mode remains off until separately enabled.
 Missing Verification or no before-merge checks creates no acceptance step.
 Add `acceptance:owner` when the owner must supply that reading.
 For a root whose code comes only through children, an empty-commit PR requires an actual implementation step.

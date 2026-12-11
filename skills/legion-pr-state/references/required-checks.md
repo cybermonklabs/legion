@@ -48,3 +48,4 @@ The same tree clears another PR's suite hold. It does not restart a completed ph
    `require_last_push_approval` needs an approval after the last push.
    A code-owner rule requires that owner's review.
    A running-fix approval exception never bypasses these repository merge requirements.
+   Fix mode remains off until separately enabled.

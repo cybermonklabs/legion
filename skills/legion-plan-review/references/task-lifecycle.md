@@ -114,3 +114,4 @@ Do not infer that close from the notice alone.
 
 For an enabled no-pull-request task, read `skill://legion-pr-state/references/no-pull-request.md`.
 For a fix or CI hold, read `skill://legion-pr-state/references/fix-work.md`.
+Fix mode remains off until separately enabled.

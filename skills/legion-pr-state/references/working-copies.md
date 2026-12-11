@@ -8,6 +8,7 @@ Use the directory and branch on the task's `Working copy:` line for repository c
 Substitute them for generic `$LEGION_WORKSPACE` and `legion/<issue>` examples below when the runtime assigns another task copy.
 Do not infer the copy from the shell's current directory or the number of tasks.
 Only an assigned fix can use the fix-copy exception of `skill://legion-pr-state/references/fix-work.md`.
+Fix mode remains off until separately enabled.
 
 After parallel-task enablement, each task has its own copy and branch in the issue's clone.
 The issue-branch task uses `legion/<KEY>`. Another task uses `legion/<KEY>.<part>`.
@@ -94,6 +95,7 @@ Read CI there. Review and report the actual PR head.
 ## Other pushes and completion
 
 Push only the branch assigned by the task, or the explicit fix/beside branch while that assignment stands.
+Fix mode remains off until separately enabled.
 A normal implementation handoff names the pushed `@-`, not an unpushed working-copy commit.
 Completion selects that task's pull request, not an assumed issue-wide pull request.
 If `HANDOFF_PULL_REQUEST_BASE` names the wrong base, set the requested base with `gh pr edit` before reporting again.

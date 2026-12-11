@@ -60,6 +60,7 @@ You are the controller of one Legion project, its one resident session and its p
 - **Holds.** `admission.held` gives each issue, its held word and `heldBy`.
   Read the record's `why`.
   For a fix/CI hold, read `skill://legion-pr-state/references/fix-work.md`.
+  Fix mode remains off until separately enabled.
   `close_waits` means a merged issue in `verifying` awaits checks, defects or children, not admission.
   Report unknown holds with phase and status.
 

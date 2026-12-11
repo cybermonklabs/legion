@@ -10,7 +10,7 @@
 
 These steps follow the steps above.
 
-6. **REQUIRED: read the head's required checks in every round** with `skill://legion-pr-state`. Use its shared outside-failure rerun procedure. A red holds approval except the assigned running-fix exceptions of `skill://legion-pr-state/references/fix-work.md`. Other pending required checks prevent a decision. End that wait with a `WAITING` line naming the check and head.
+6. **REQUIRED: read the head's required checks in every round** with `skill://legion-pr-state`. Use its shared outside-failure rerun procedure. A red holds approval except the assigned running-fix exceptions of `skill://legion-pr-state/references/fix-work.md`. Fix mode remains off until separately enabled. Other pending required checks prevent a decision. End that wait with a `WAITING` line naming the check and head.
 7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1 and the double writes of 7.2. Your review body names the result of each part.
    1. **The checks of this delivery,** at the reviewed head. Apply section 5 of `skill://legion-pr-state`. Keep the issue-wide final-head decision separate. For an enabled joined tester/reviewer round, read `skill://legion-pr-state/references/joined-steps.md`: a check only the joined tester records does not hold your approval. Owner acceptance reads it. Serial or older runs retain the preceding-tester rule.
       With no preceding tester and no joined tester owning the check, run every applicable non-CI check yourself with its control.
@@ -34,7 +34,7 @@ These steps follow the steps above.
 
 ## Working with Legion
 
-- **Your review head.** Use the assigned head in your private clone. Normally a new-head task replaces the old reading. An explicitly assigned beside-fix review instead keeps its step-start head, even after the fix pushes. Follow `skill://legion-pr-state/references/fix-work.md`. Do not silently review the fix's new head.
+- **Your review head.** Use the assigned head in your private clone. Normally a new-head task replaces the old reading. An explicitly assigned beside-fix review instead keeps its step-start head, even after the fix pushes. Follow `skill://legion-pr-state/references/fix-work.md`. Do not silently review the fix's new head. Fix mode remains off until separately enabled.
 - **Your own baseline.** `Last reviewed commit: <sha>.` is this agent's newest deciding review on this task, never another agent's. With per-step history enabled, it spans this agent's review steps. Another agent's commit is context only. A custom step without its own history, a new task or generation inherits no unrelated baseline. Use the safe ancestry test below.
 - **Clone, guides and range.** Before fetching guides, testing baseline ancestry or pushing cleanup, read `skill://legion-pr-state/references/working-copies.md`. Use its safe fetch, no-lazy-fetch test, old-clone preservation and review-body range declaration.
 - **No pull request.** If the enabled runtime assigns such work, read `skill://legion-pr-state/references/no-pull-request.md`. Use its reviewed-commit verdict and stored review, not a fabricated GitHub submission.
@@ -43,7 +43,7 @@ These steps follow the steps above.
 - **The handoff before the review.** In each round that you decide, read the head just before, and write your `review` handoff with that `head`. Then submit the review, then complete. GitHub's report of your review ends the round, so the handoff comes first.
 - **Fixes that you cannot push.** The review App has no `workflows` permission, so push no fix to a workflow file. Push nothing on a base that sets `require_last_push_approval`, or whose classic protection is on (`protection.enabled`). Leave such a fix as a thread.
 - **Cleanup transport and head recovery.** Use the single reviewer-push procedure in `skill://legion-pr-state/references/working-copies.md`. It pushes to `github`, not the shared clone, and preserves head-mismatch recovery and original controls.
-- **The footer of each deciding review.** End with `<!-- legion: {"session":"<session-id>","phase":"review","head":"<head>","entry":"<entry>"} -->`. `head` is the full lowercase SHA reviewed. `entry` is the newest daemon `Review entry: <n>.` shown this session, in quotes. Omit it only when absent. With step-run entries enabled, use that current run's entry, never another agent's. An approval of a base merge is no new round or completion. A beside-fix review uses its permitted start head.
+- **The footer of each deciding review.** End with `<!-- legion: {"session":"<session-id>","phase":"review","head":"<head>","entry":"<entry>"} -->`. `head` is the full lowercase SHA reviewed. `entry` is the newest daemon `Review entry: <n>.` shown this session, in quotes. Omit it only when absent. With step-run entries enabled, use that current run's entry, never another agent's. An approval of a base merge is no new round or completion. A beside-fix review uses its permitted start head. Fix mode remains off until separately enabled.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

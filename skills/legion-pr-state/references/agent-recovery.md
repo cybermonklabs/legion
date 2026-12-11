@@ -2,6 +2,7 @@
 
 Read this for `pod-wait-held`, a fix/CI hold, or a persistent owner-step failure.
 Read the actual claim and task before acting. A role name alone can identify the wrong numbered agent.
+Fix mode remains off until separately enabled.
 
 ## A role waiting for its pod
 
