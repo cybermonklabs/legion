@@ -62,6 +62,14 @@ function holdsMark(slice: Slice, type: MarkType): boolean {
   return found;
 }
 
+/** Maps positions through a batch that changes the document and contains only edits typed here. */
+function typedMapping(transactions: readonly Transaction[]): Mapping | null {
+  if (!transactions.some((tr) => tr.docChanged) || transactions.some(notTypedHere)) return null;
+  const mapping = new Mapping();
+  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  return mapping;
+}
+
 /**
  * The range of `newState.doc` that holds `input` as it was typed, after `transactions`, which take
  * the document it was typed into to `newState`; null where they are not the reader's own edit, or
@@ -72,9 +80,8 @@ function typedRange(
   transactions: readonly Transaction[],
   newState: EditorState
 ): Marked | null {
-  if (!transactions.some((tr) => tr.docChanged) || transactions.some(notTypedHere)) return null;
-  const mapping = new Mapping();
-  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  const mapping = typedMapping(transactions);
+  if (mapping === null) return null;
   const from = mapping.map(input.from, -1);
   const to = mapping.map(input.to, 1);
   const $from = newState.doc.resolve(from);
@@ -97,10 +104,8 @@ function selectedInputRange(
   transactions: readonly Transaction[],
   newState: EditorState
 ): Marked | null {
-  if (!transactions.some((tr) => tr.docChanged) || transactions.some(notTypedHere)) return null;
-  const mapping = new Mapping();
-  for (const tr of transactions) mapping.appendMapping(tr.mapping);
-  const from = mapping.map(input.from, -1);
+  const from = typedMapping(transactions)?.map(input.from, -1);
+  if (from === undefined) return null;
   const to = from + input.text.length;
   const $from = newState.doc.resolve(from);
   if (

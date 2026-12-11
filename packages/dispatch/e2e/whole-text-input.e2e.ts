@@ -5,11 +5,11 @@
  * its delimiters go and its words stay under the mark, as the same keys typed one by one leave
  * them; where none does, the text stays as it came. A line break in one inserted text is a hard
  * break in a paragraph, a line feed in a code block's text, the end of a heading with the words
- * after it in a new paragraph, and a space in a table cell, in every engine, and no input rule
- * runs on a text that holds one. Where a line break does what Enter does, in a heading and at the
- * end of a paragraph, it makes the blocks Enter makes there, and each character the words leave
- * carries the typist's authorship mark, as each key typed leaves it. Keys typed one by one run the
- * input rules at each key, and a paste of the words as plain text is read as Markdown. The editor's
+ * after it in a new paragraph, and a space in a table cell. No input rule runs on a text that
+ * holds one. Where a line break does what Enter does, in a heading and at the end of a paragraph,
+ * it makes the blocks Enter makes there, and each character the words leave carries the typist's
+ * authorship mark, as each key typed leaves it. Keys typed one by one run the input rules at each
+ * key, and a paste of the words as plain text is read as Markdown. The editor's
  * input rules read a text that arrives in one piece whole through the patch of `@milkdown/prose`
  * (packages/proof-editor/docs/upstream.md), and packages/proof-editor/src/whole-text-input.ts puts
  * in an inserted text that holds a line break.
@@ -27,6 +27,10 @@
  * key, then delete `Bra` in the other editor and undo once in the typing editor. They attach
  * what each step leaves rather than assert it. Both read the document's blocks, as the server
  * saves them and as each editor draws them.
+ *
+ * Firefox sends text with a line break through `keyboard.insertText` as one composition. These
+ * rows cover compositions with no line break, so line-break inserts run only in Chromium and
+ * WebKit. Firefox's inserted-text shape rows use the seven shapes with no line break.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -592,23 +596,24 @@ async function expectSavedOver(
 
 for (const place of SHAPE_PLACES) {
   const { name } = PLACES[place];
-  // Composition repair is not exercised here: only the seven shapes with no line break.
-  const composedShapes = SHAPES.filter((shape) => !shape.includes("\n"));
-  const composedExpected = WHOLE[place].filter((_, index) => !SHAPES[index].includes("\n"));
+  // The seven shapes that hold no line break, and what the server saves for each put in whole.
+  const oneLineShapes = SHAPES.filter((shape) => !shape.includes("\n"));
+  const oneLineExpected = WHOLE[place].filter((_, index) => !SHAPES[index].includes("\n"));
 
-  // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
-  // @webkit @firefox: the edit the engine makes for a text inserted in one piece, which ProseMirror
-  // reads back as one text input the editor's input rules see whole, and which turns a line break
-  // into a space in Firefox and drops a leading one in WebKit unless the editor puts the text in.
+  // SLOW(>=2s): Opens a real spec, puts each shape in, and reads the Markdown the server saves.
+  // @webkit @firefox: the edit the engine makes for one inserted text, which ProseMirror's input
+  // rules read whole. WebKit drops a leading line break unless the editor puts the text in.
   test(`words put in as one inserted text ${name} keep every character @firefox @webkit`, async ({
+    browserName,
     page,
   }) => {
+    const firefox = browserName === "firefox";
     await expectSaved(
       page,
       place,
-      SHAPES,
+      firefox ? oneLineShapes : SHAPES,
       (words) => page.keyboard.insertText(words),
-      WHOLE[place]
+      firefox ? oneLineExpected : WHOLE[place]
     );
   });
 
@@ -617,7 +622,7 @@ for (const place of SHAPE_PLACES) {
     page,
   }) => {
     const cdp = await page.context().newCDPSession(page);
-    await expectSaved(page, place, composedShapes, composed(cdp), composedExpected);
+    await expectSaved(page, place, oneLineShapes, composed(cdp), oneLineExpected);
   });
 
   // An input method updates its composition at each key, and the result is that of the
@@ -627,7 +632,7 @@ for (const place of SHAPE_PLACES) {
     page,
   }) => {
     const cdp = await page.context().newCDPSession(page);
-    await expectSaved(page, place, composedShapes, composedInSteps(cdp), composedExpected);
+    await expectSaved(page, place, oneLineShapes, composedInSteps(cdp), oneLineExpected);
   });
 
   // This row and the next hold what keys typed one by one and a paste of plain text save, which
@@ -659,9 +664,9 @@ for (const place of BLOCK_PLACES) {
   const authored = BLOCK_AUTHORSHIP[place];
 
   // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
-  // @webkit @firefox: the edit the engine makes for a text inserted in one piece that holds a line
+  // @webkit: the edit the engine makes for a text inserted in one piece that holds a line
   // break, as the rows above, in a block where Markdown gives a line break another form.
-  test(`words with a line break put in as one inserted text ${name} keep every word @firefox @webkit`, async ({
+  test(`words with a line break put in as one inserted text ${name} keep every word @webkit`, async ({
     page,
   }) => {
     await expectSaved(page, place, ["Zed\nMore"], (words) => page.keyboard.insertText(words), [
@@ -674,8 +679,8 @@ for (const place of BLOCK_PLACES) {
 // A text that holds a line break goes in with no input rule run, even where a rule's pattern could
 // cover the whole of it: a build that ran the rules on each line would make `Zed` bold here.
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
-test("**Zed** and a line break put in as one inserted text keep the delimiters as typed text @firefox @webkit", async ({
+// @webkit: the edit the engine makes for a text inserted in one piece, as the rows above.
+test("**Zed** and a line break put in as one inserted text keep the delimiters as typed text @webkit", async ({
   page,
 }) => {
   await expectSaved(
@@ -742,12 +747,11 @@ test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webk
 // A selection that runs from one paragraph into the next, or over the whole document, ends in
 // another text block than it starts in. The text put in over it keeps its line break as a hard
 // break in the one paragraph the text lands in, as at a caret: left to the browser, Chromium and
-// WebKit split the paragraph at the line break, and Firefox makes it a space over the whole
-// document.
+// WebKit split the paragraph at the line break.
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece over a selection
+// @webkit: the edit the engine makes for a text inserted in one piece over a selection
 // that runs across text blocks.
-test("words with a line break put in as one inserted text over a selection across two paragraphs keep the line break @firefox @webkit", async ({
+test("words with a line break put in as one inserted text over a selection across two paragraphs keep the line break @webkit", async ({
   page,
 }) => {
   await expectSavedOver(
@@ -760,9 +764,9 @@ test("words with a line break put in as one inserted text over a selection acros
 });
 
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece over a selection
+// @webkit: the edit the engine makes for a text inserted in one piece over a selection
 // that runs across text blocks.
-test("words with a line break put in as one inserted text over the whole document keep the line break @firefox @webkit", async ({
+test("words with a line break put in as one inserted text over the whole document keep the line break @webkit", async ({
   page,
 }) => {
   await expectSavedOver(
@@ -1031,9 +1035,9 @@ async function expectWhatEnterGives(page: Page): Promise<void> {
 // saves `AlphaZed\` and fails this row.
 // SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the server
 // saves for each.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// @webkit: the edit the engine makes for a text inserted in one piece that ends in a line
 // break, which Chromium splits the paragraph for unless the editor puts the text in.
-test("words that end in a line break put in as one inserted text at the end of a paragraph give what Zed and Enter give @firefox @webkit", async ({
+test("words that end in a line break put in as one inserted text at the end of a paragraph give what Zed and Enter give @webkit", async ({
   page,
 }) => {
   await expectWhatEnterGives(page);
@@ -1087,9 +1091,9 @@ async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
 // words without the typist's authorship mark fails this row too.
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads what the page draws and the server
 // saves.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// @webkit: the edit the engine makes for a text inserted in one piece that ends in a line
 // break, which Chromium splits the paragraph for unless the editor puts the text in.
-test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @firefox @webkit", async ({
+test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @webkit", async ({
   page,
 }) => {
   await expectDelimitersBeforeEnter(page);
@@ -1174,9 +1178,9 @@ const BLOCK_ENDS = [
 for (const { name, spec } of BLOCK_ENDS) {
   // SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the
   // server saves for each.
-  // @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in line
+  // @webkit: the edit the engine makes for a text inserted in one piece that ends in line
   // breaks, which Chromium splits the block for unless the editor puts the text in.
-  test(`words that end in two line breaks put in as one inserted text ${name} give what Zed, Enter and Enter give @firefox @webkit`, async ({
+  test(`words that end in two line breaks put in as one inserted text ${name} give what Zed, Enter and Enter give @webkit`, async ({
     page,
   }) => {
     await expectWhatTheKeysGive(page, spec, "Zed\n\n", ["Zed", "Enter", "Enter"]);
@@ -1189,9 +1193,9 @@ for (const { name, spec } of BLOCK_ENDS) {
 // without the typist's authorship mark, fails this row.
 // SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the server
 // saves for each.
-// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// @webkit: the edit the engine makes for a text inserted in one piece that ends in a line
 // break, which Chromium splits the block for unless the editor puts the text in.
-test(`words that end in a line break put in as one inserted text ${PLACES.outer.name} give what Zed and Enter give @firefox @webkit`, async ({
+test(`words that end in a line break put in as one inserted text ${PLACES.outer.name} give what Zed and Enter give @webkit`, async ({
   page,
 }) => {
   await expectWhatTheKeysGive(page, "- - Bravo\n\nOther\n", "Zed\n", ["Zed", "Enter"], () =>

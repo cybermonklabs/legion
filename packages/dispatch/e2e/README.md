@@ -1212,14 +1212,11 @@ Native editing over what follows a block's last line break, which this engine mi
 `code-line-replace`'s two rows.
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
-see whole, and which this engine makes of a line break in it unless the editor puts the text in:
-`whole-text-input`'s eighteen rows of words put in as one inserted text - the three rows at its
-three places, the rows of `**Zed**` and a line break inside a paragraph and at the end of one, the
-rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`, the rows of a line break at the end of a
-heading, in the middle of one, in a table cell and in a code block, the rows of words that end in a
-line break at the end of a paragraph and in the outer item of `- - Bravo`, the rows of words that end
-in two line breaks at the end of a list item and of a quote, and the rows of a line break over a
-selection across two paragraphs and over the whole document.
+see whole: `whole-text-input`'s three shape rows, using only the seven shapes with no line break,
+and the rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`.
+Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
+The file covers only compositions with no line break, so its line-break inserted-text rows run
+in Chromium and WebKit alone.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
