@@ -29,10 +29,10 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-# patch_header FILE: the lines of FILE before its first line that starts with `--- `, `diff ` or
-# `Index: `.
+# patch_header FILE [INDENT]: the lines of FILE before its first line that starts with `--- `,
+# `diff ` or `Index: `, each prefixed with INDENT (empty by default).
 patch_header() {
-  awk '/^(--- |diff |Index: )/ { exit } { print }' "$1"
+  INDENT="${2-}" awk '/^(--- |diff |Index: )/ { exit } { print ENVIRON["INDENT"] $0 }' "$1"
 }
 
 # check_header FILE: returns 0 when the header of FILE is valid. Otherwise it prints, on stderr,
@@ -68,9 +68,9 @@ check_header() {
   esac
 }
 
-# print_header FILE: the header of FILE, each line indented.
+# print_header FILE: the header of FILE, each line indented by four spaces.
 print_header() {
-  patch_header "$1" | sed 's/^/    /'
+  patch_header "$1" '    ' || :
 }
 
 # apply_patch FILE LEVEL: FILE applied to the source tree with -pLEVEL and no fuzz, or exit 1.
