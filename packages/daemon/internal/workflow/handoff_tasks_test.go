@@ -75,6 +75,9 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+		})
 		seedTaskPRs(t, pool, root.Key, "a", "b")
 		apply := applyFacts(t, pool, engine)
 

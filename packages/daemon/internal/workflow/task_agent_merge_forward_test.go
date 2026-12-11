@@ -124,7 +124,7 @@ func TestAReadyAsksTheMergeOwedToItsTasksAskedStepOfTheAgentOfThatStep(t *testin
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "k"), Launch: 2})
 
 	want := []record.MergeForwardMessage{sentAgain(ownTaskMessage(t, claim.RoleImplementer, "k", record.MergeForwardAsk), 2)}
-	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("after k's ready as b's tester the asks are %+v, want %+v: the ask of b's implementer step, whose agent k is", got, want)
 	}
 }
@@ -145,7 +145,7 @@ func TestTheAskAtTheReopenOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	})
 
 	want := []record.MergeForwardMessage{sentAgain(ownTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk), 1)}
-	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("after the reopen of b's #45 the asks are %+v, want %+v: the ask of b's implementer impl-b", got, want)
 	}
 }
@@ -166,7 +166,7 @@ func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	})
 
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk)}
-	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("the merge forward of b's head asked %+v, want %+v: b's implementer impl-b", got, want)
 	}
 }
@@ -187,7 +187,7 @@ func TestTheWithdrawalOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardWithdrawn)}
-	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("b's entry into testing told the withdrawals %+v, want %+v: b's implementer impl-b", got, want)
 	}
 }
@@ -265,7 +265,7 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 		Step: record.MergeForwardWithdrawn, Head: ownTaskHeadB, Base: "main",
 		Phase: phase.Merging, PullRequest: 48, Why: record.ConflictCheckNotGreen,
 	}}
-	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("the merger's merge forward told the withdrawals %+v, want %+v: task c's implementer impl-c", got, want)
 	}
 }
@@ -360,7 +360,7 @@ func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 
 	told := ownTaskMessage(t, claim.RoleTester, "test-b", record.MergeForwardLanded)
 	told.Landed = landed
-	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardLanded), []record.MergeForwardMessage{told}; !reflect.DeepEqual(got, want) {
+	if got, want, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardLanded), []record.MergeForwardMessage{told}, storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Errorf("the landing on b's #45 told %+v, want %+v: b's tester test-b", got, want)
 	}
 	if asked := ownTaskPullRequest(t, pool, "b").MergeForward; asked == nil || asked.Landed != landed {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -749,12 +748,11 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, s TaskScope, pr *recor
 }
 
 // mergeForwardMessageOf is the merge-forward message of step to role about the record's ask of pr's
-// head (record.PullRequest.MergeForward), naming the task's phase, the pull request by number, the
-// ask's why, and token, the claim of the worker on role's step it is for, where that claim is not
-// role's own token (record.SuperviseClaimNamed under issue's project token): what mergeForward,
-// tellRole and queueAsk queue. A pull request outside the issue's repository names its repository
-// too; the issue's own repository is implicit (MergeForwardMessage.RepoOf). The ask and the hold,
-// which state the reason (record.MergeForwardMessage.Message), name the checks the record's ask names
+// head (record.PullRequest.MergeForward), naming the task's phase, the pull request by its
+// repository and number, the ask's why, and token, the claim of the worker on role's step it is
+// for, where that claim is not role's own token (record.SuperviseClaimNamed under issue's project
+// token): what mergeForward, tellRole and queueAsk queue. The ask and the hold, which state the
+// reason (record.MergeForwardMessage.Message), name the checks the record's ask names
 // (record.MergeForward.Checks: the required checks with no pass on the head, for
 // required-check-not-green), so an ask sent again and a hold at a later start name what the first
 // ask named, and an ask a release before the checks made names none. A withdrawal states no
@@ -770,10 +768,7 @@ func mergeForwardMessageOf(issue record.Issue, at phase.Phase, pr record.PullReq
 	}
 	asked := pr.MergeForward
 	message := record.MergeForwardMessage{Role: role, Claim: named, Step: step, Head: asked.Head, Base: asked.Base,
-		Phase: at, PullRequest: pr.Number, Why: asked.Why}
-	if !strings.EqualFold(pr.Repo, issue.GitHubRepo) {
-		message.Repo = pr.Repo
-	}
+		Phase: at, Repo: pr.Repo, PullRequest: pr.Number, Why: asked.Why}
 	if step == record.MergeForwardAsk || step == record.MergeForwardHold {
 		message.Checks = asked.Checks
 	}

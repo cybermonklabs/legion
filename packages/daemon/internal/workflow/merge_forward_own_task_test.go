@@ -195,7 +195,7 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "test-c"), Launch: 1})
 
 		want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 			t.Fatalf("after test-c's ready the merge-forward messages are %+v, want %+v", got, want)
 		}
 		assertMergingTaskAsSeeded(t, pool, ask)
@@ -211,7 +211,7 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 			Claim: agentClaim(t, "LEGION-208", "implementer-2"), Launch: 2})
 
 		want := []record.MergeForwardMessage{sentAgain(ownTaskMessage(t, claim.RoleImplementer, "implementer-2", record.MergeForwardAsk), 2)}
-		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 			t.Fatalf("after implementer-2's ready of launch 2 the merge-forward messages are %+v, want %+v", got, want)
 		}
 		assertMergingTaskAsSeeded(t, pool, ask)
@@ -278,7 +278,7 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
 
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("after the retry of b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
 	}
 }
@@ -342,7 +342,7 @@ func TestTheAskAgainAtALaunchReadsThePullRequestItsEndedRunNames(t *testing.T) {
 		Claim: agentClaim(t, "LEGION-208", "implementer-2"), Launch: 2})
 
 	want := []record.MergeForwardMessage{sentAgain(ownTaskMessage(t, claim.RoleImplementer, "implementer-2", record.MergeForwardAsk), 2)}
-	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+	if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 		t.Fatalf("after implementer-2's ready of launch 2 the merge-forward messages are %+v, want %+v: the ask of #45, which its ended run names", got, want)
 	}
 	assertMergingTaskAsSeeded(t, pool, ask)

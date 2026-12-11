@@ -611,7 +611,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 
 			want := []record.MergeForwardMessage{sentAgain(record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: record.MergeForwardAsk,
 				Head: pull.head, Base: "main", Phase: phase.Implementing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}, 2)}
-			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: the merge owed to it on task %s's #%d asked again at launch 2, and no hold",
 					tc.agent, got, want, tc.task, pull.number)
 			}
@@ -670,7 +670,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 
 			want := []record.MergeForwardMessage{{Role: claim.RoleTester, Claim: named, Step: record.MergeForwardHold, Head: pull.head, Base: "main",
 				Phase: phase.Testing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}}
-			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
 				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: its hold for the implementer's ask on task %s's #%d, and no ask",
 					agent, got, want, tc.task, pull.number)
 			}

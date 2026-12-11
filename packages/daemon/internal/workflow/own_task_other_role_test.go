@@ -110,10 +110,9 @@ func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.Merg
 		Why: record.ConflictCheckNotGreen}
 }
 
-// effectiveRepos is messages with the one optional field a row may leave out, its repository, read
-// as the repository the row names (record.MergeForwardMessage.RepoOf) under issueRepo, the
-// repository of the issue the rows are of: a row of that repository names none, and every other
-// field, a nonempty repository among them, stands as the row holds it.
+// effectiveRepos clones messages and reads their effective repositories with
+// record.MergeForwardMessage.RepoOf under issueRepo. Older stored rows can omit Repo to name
+// the issue's repository; every other field and each nonempty repository stays as stored.
 func effectiveRepos(messages []record.MergeForwardMessage, issueRepo string) []record.MergeForwardMessage {
 	read := slices.Clone(messages)
 	for i := range read {
