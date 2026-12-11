@@ -48,7 +48,7 @@ func databaseURLSecret(credentials string) []core.Object {
 // databaseClientScript installs the endpoint's RDS roots for the plain postgres images.
 func (b *dispatchBuild) databaseClientScript(host, script string) (string, error) {
 	region := rdsHostRegion(host)
-	if b.args.DatabaseTls == "require" || region == "" {
+	if region == "" {
 		return script, nil
 	}
 	bundle, err := regionCABundle(dispatchType, region)

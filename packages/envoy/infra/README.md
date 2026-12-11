@@ -3492,7 +3492,7 @@ What each component does with an input you leave out:
 | Input, both components unless noted | When unset |
 | --- | --- |
 | `vpcId` + `subnetIds` | The component makes `<N>-vpc`: one VPC (`10.0.0.0/16`), two private subnets (`/19`) and two public subnets (`/20`) in the first two Availability Zones its `aws` provider lists as available (opt-in status `opt-in-not-required`, so never a Local or Wavelength Zone, which takes no Fargate task or EFS mount target), an internet gateway and one NAT gateway; its task runs in the private subnets with no public address, and its service waits for the NAT gateway and both route tables with their associations, so the first tasks can pull their images and have their secrets injected. `aws:NatsService` takes both or neither. `aws:WebhookListener` takes `subnetIds` alone too, and then reads the VPC of the first subnet through its provider ([Reads through your provider](#reads-through-your-provider)); `vpcId` without `subnetIds` is refused. |
-| `securityGroupId` | `<N>-sg` in the task's VPC, with egress to any IPv4 address. A group made in a named network needs `clients`, `ingressCidrBlocks` or `ingressFromVpcCidr`. A named group needs named subnets. |
+| `securityGroupId` | `<N>-sg` in the task's VPC, with egress to any IPv4 address for image pulls, logs and the tailnet. A named group needs named subnets; configure its egress and caller ingress yourself. The ingress source inputs are refused with it. |
 | `clusterArn` | `<N>-cluster`, an ECS cluster. |
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, with AWS's `AmazonECSTaskExecutionRolePolicy` and read of the injected secrets; `<N>-task-role`, with the service's permissions. With `ecsExec`, the made task role also opens ECS Exec channels. `permissionsBoundaryArn`, `iamPath` (`/` unset) and `namePrefix` apply to every role the component makes, and are refused when it makes none. The listener's `executionRoleName` comes with `executionRoleArn` and names the role the read policies attach to; with neither, they attach to the role the component makes. |
 | `clients`, `ingressCidrBlocks`, `ingressFromVpcCidr` | No additional clients. A made group admits its service port from named `{key, securityGroupId}` clients and CIDR blocks; the VPC CIDR is admitted automatically in a made network or when `ingressFromVpcCidr` is true. A made group in a given network needs at least one source. |
@@ -3521,32 +3521,51 @@ network. To retain the previous settings, set `databaseTls: "require"`,
 service. For a made task group in a named network, set `ingressFromVpcCidr: true` to retain the
 VPC CIDR rule. Do not pass `databaseMasterSecretProtection` with `existingDatabaseServer`.
 
-Choose the master-secret protection mode when the cluster is created. AWS does not permit changing
-the key of an existing RDS-managed master secret in place. Use `databaseMasterSecretProtection:
-"policy"` to keep its current key and add the resource policy. With `deletionProtection` on, a
-switch away from `key-and-policy` would remove the protected key and decrypt policy, so preview
-refuses it. The key is retained on removal unless `disposable` is true.
+Choose the master-secret protection mode before the first apply of this version. AWS does not permit
+changing the key of an existing RDS-managed master secret in place. For a cluster whose managed
+secret already exists, set `databaseMasterSecretProtection: "policy"` before applying to keep its
+key and add the resource policy. With `deletionProtection` on, switching away from `key-and-policy`
+would remove the protected key and decrypt policy, so preview refuses it. The key is retained on
+removal unless `disposable` is true.
 
-On a disposable stack with protection off, switching away from `key-and-policy` leaves the secret
-under a key the component no longer keeps, and the bootstrap fails visibly when it reads the secret.
-To recover or use a new key, turn password management off with a new `MasterUserPassword`, then
-turn it on with the new key. That operation deletes the old managed secret and changes the
-password and its readers; the component does not perform it. Review the AWS
+If a cluster already managed its secret before this version and a default-mode apply created the
+protected key, first inspect the cluster's managed secret and confirm it still uses its existing
+AWS-managed key. Then find `<N>-database-master-key` and `<N>-bootstrap-master-key-decrypt` with
+`pulumi stack --show-urns` and run `pulumi state unprotect <URN>` for each. Switch to `"policy"`
+and apply. Once the secret is confirmed not to use the retained component key, delete that key by
+hand. Do not delete a key while the secret still uses it. This recovery leaves the master password
+unchanged.
+
+On any stack with `deletionProtection: false`, switching away from `key-and-policy` removes the
+bootstrap's decrypt grant while the secret stays under its original key, so the bootstrap fails
+when it reads the secret. If `disposable` is false the key is retained; otherwise its deletion can
+be scheduled. To recover or use a new key, turn password management off with a new
+`MasterUserPassword`, then turn it on with the new key. This deletes the old managed secret and
+changes the password and its readers; the component does not perform it. Review the AWS
 [ModifyDBCluster documentation](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html)
 before changing a running database.
 
 ECS Exec session logging requires task-role log permissions and the `script` and `cat` commands in
 the container; the NATS image may not contain them. Disabling Exec triggers a rollout of existing
-tasks. Enabling it later applies to tasks started after that apply; the component does not configure
-session logging.
+tasks. With Exec off, every later non-tag update of the service starts a new deployment; for NATS, which
+stops its old task before starting the new one, this causes a short outage. Enabling Exec later
+applies to tasks started after that apply; the component does not configure session logging.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
-To admit the listener to NATS without a dependency cycle, create the listener's security group
-separately and pass its ID both as the listener's `securityGroupId` and as a NATS `clients` entry.
-Alternatively name the listener's CIDR in NATS's `ingressCidrBlocks`.
-Two clients may not resolve to the same group, and a CIDR may not duplicate the VPC CIDR rule.
-The component checks resolved values before AWS creates the affected rules.
+To admit the listener to NATS without a dependency cycle, either name the listener's CIDR in
+NATS's `ingressCidrBlocks`, or create the listener's security group separately and pass its ID as
+the listener's `securityGroupId` and as a NATS `clients` entry. A group you name must allow egress
+to any IPv4 address for image pulls, logs and the tailnet, and admit the listener's port 9020 from
+its callers. A named NATS group likewise needs that egress and must admit its port 4222 from its
+callers. Configure those rules yourself: `clients`, `ingressCidrBlocks` and `ingressFromVpcCidr`
+are refused beside `securityGroupId`.
+
+Dispatch can reach NATS through a Dispatch `peers` entry naming NATS's group, which adds ingress
+from Dispatch's task group, or through a CIDR in NATS's `ingressCidrBlocks`. Do not also name the
+same Dispatch group in NATS's `clients` when `peers` adds that rule: AWS refuses duplicate rules.
+The component refuses duplicate literal client groups and the made VPC's CIDR when supplied twice;
+AWS refuses duplicate sources that resolve only during an apply.
 
 Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
 (pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
@@ -3789,6 +3808,8 @@ the input:
   also refuses any nkey that is not a user public key without quoting it.
 - Either, with a named network and no named task group: none of `clients`, `ingressCidrBlocks`
   or `ingressFromVpcCidr` given.
+- Either, with a named `securityGroupId`: any of `clients`, `ingressCidrBlocks` or
+  `ingressFromVpcCidr`, since the operator configures the named group.
 - `aws:NatsService`: a `configHeader` or `configPath` missing while `authorization` is given (an
   empty `configPath` counts as missing) or given while it is not, each checked before the
   authorization; then, as `StartScript` checks them (see
@@ -3892,6 +3913,9 @@ for the role a component makes, whose ARN is the `executionRoleArn` output; an i
 the key needs a role you name (`aws:NatsService`, `aws:WebhookListener`) or a policy of your own on
 the role the component makes (`aws:Dispatch`, `aws:SecretsBroker`, whose execution roles have fixed
 names).
+
+For the Aurora master key `aws:Dispatch` makes, a boundary must also allow the bootstrap execution
+role's `kms:Decrypt` on that key.
 
 ### Names
 
@@ -4024,7 +4048,7 @@ listener = envoy_infra.aws.WebhookListener(
     webhooks=[],
     vpc_id=nats.vpc_id,
     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]],
-    ingress_cidr_blocks=["10.0.0.0/16"],
+    ingress_from_vpc_cidr=True,
     cluster_arn=nats.cluster_arn,
     cloud_map_namespace_id=nats.cloud_map_namespace_id,
     cloud_map_namespace_name=nats.cloud_map_namespace_name,
@@ -4209,6 +4233,8 @@ The service, census and files backfill read `DATABASE_URL` and use the RDS bundl
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
 region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
 without certificate verification.
+An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
+`/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
 On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum

@@ -29,8 +29,7 @@ const (
 	brokerDatabaseMasterDefault = "agent_secrets"
 )
 
-// brokerIDs are the account and region the broker runs in and the administrators' patterns, which
-// every policy the component writes reads.
+// brokerIDs holds the account, region and administrator patterns used by broker and Dispatch policies.
 type brokerIDs struct {
 	account, region string
 	admins          []string

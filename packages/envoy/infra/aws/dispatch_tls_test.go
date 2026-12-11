@@ -61,6 +61,16 @@ func TestDispatchDatabaseTlsRequireKeepsTodaysURL(t *testing.T) {
 	require.Contains(t, url, "?sslmode=require")
 }
 
+func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
+	children := dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require")
+	for task, command := range map[string]string{"dispatch-restore-task": "psql", "dispatch-backup-task": "pg_dump"} {
+		containers := containerDefinitions(t, children, task)
+		script := containers[0]["command"].([]any)[0].(string)
+		require.Contains(t, script, command)
+		require.NotContains(t, script, "-----BEGIN CERTIFICATE-----")
+	}
+}
+
 func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *testing.T) {
 	args := minimalDispatchArgs()
 	args.DatabaseTls = "require"

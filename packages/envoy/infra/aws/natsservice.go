@@ -58,7 +58,7 @@ type NatsServiceArgs struct {
 	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
 	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
 	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the NATS task's group; unset: <N>-sg
-	// Clients and CIDRs admitted to a made task group; the component's own VPC is also admitted.
+	// Sources for a made task group; its VPC CIDR is admitted for a made network or when requested.
 	Clients            []TaskClientArgs   `pulumi:"clients,optional"`
 	IngressCidrBlocks  []string           `pulumi:"ingressCidrBlocks,optional"`
 	IngressFromVpcCidr bool               `pulumi:"ingressFromVpcCidr,optional"`
