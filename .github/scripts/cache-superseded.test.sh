@@ -26,6 +26,24 @@ case "${1:-}:${2:-}" in
   cache:delete)
     printf '%s\n' "$3" >> "$STUB_DELETED"
     ;;
+  api:"repos/$GH_REPO/git/ref/heads/main")
+    if [ "$STUB_MAIN_HEAD" = failed ]; then
+      echo "gh: main head unavailable (HTTP 502)" >&2
+      exit 1
+    fi
+    printf '%s\n' "$STUB_MAIN_HEAD"
+    ;;
+  api:"$STUB_COMPARE_ROUTE"*)
+    if [ "$STUB_COMPARE_STATUS" = failed ]; then
+      echo "gh: comparison unavailable (HTTP 502)" >&2
+      exit 1
+    fi
+    printf '%s\n' "$STUB_COMPARE_STATUS"
+    ;;
+  api:rate_limit)
+    # gh_wait_reset probes the budget's reset after a failed read without response headers.
+    printf '0\n'
+    ;;
   *)
     echo "stub gh: unexpected $*" >&2
     exit 2
@@ -43,6 +61,9 @@ run_superseded() {
   : > "$STUB_DELETED"
   status=0
   out=$(PATH="$bin:$PATH" STUB_CACHES_JSON="$STUB_CACHES_JSON" STUB_DELETED="$STUB_DELETED" \
+    SHA="$SHA" STUB_MAIN_HEAD="${STUB_MAIN_HEAD-$SHA}" \
+    STUB_COMPARE_STATUS="${STUB_COMPARE_STATUS-behind}" \
+    STUB_COMPARE_ROUTE="repos/owner/repo/compare/$NEW...$OLD" \
     GH_TOKEN=stub GH_REPO=owner/repo JOB_TIMEOUT_MINUTES=5 \
     "$script_dir/cache-superseded.sh" "$@" <<<"$stdin_bases" 2>&1) || status=$?
   deleted=$(tr '\n' ' ' < "$STUB_DELETED" | sed 's/ $//')
@@ -152,6 +173,29 @@ check "deletes main's older base entries (402, 403) and the other refs' (404, 40
   "$(is "$deleted" "402 403 404 406")"
 check "keeps main's newer base entry (400), the kept one (401) and ARM64's (405)" \
   "$(is "$(contains " $deleted " ' 400 \| 401 \| 405 ')" false)"
+
+echo "case: build mode: a stale fill keeps main's older entries and deletes other refs' entries"
+STUB_MAIN_HEAD=$NEW KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+check "exits 0" "$(is "$status" 0)"
+check "keeps main's older base entries (402, 403)" \
+  "$(is "$(contains " $deleted " ' 402 \| 403 ')" false)"
+check "deletes only the other refs' base entries (404, 406)" "$(is "$deleted" "404 406")"
+
+for main_head in failed unreadable null ""; do
+  echo "case: build mode: main head ${main_head:-empty} keeps every entry"
+  STUB_MAIN_HEAD="$main_head" KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+  check "exits 0" "$(is "$status" 0)"
+  check "deletes nothing" "$(is "$deleted" "")"
+done
+
+for comparison in ahead diverged failed unknown identical null ""; do
+  echo "case: build mode: comparison ${comparison:-empty} keeps entry 403"
+  STUB_COMPARE_STATUS="$comparison" KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
+  check "exits 0" "$(is "$status" 0)"
+  check "keeps main's protected base entry (403)" "$(is "$(contains " $deleted " ' 403 ')" false)"
+  check "deletes only main's same-commit base entry and the other refs' (402, 404, 406)" \
+    "$(is "$deleted" "402 404 406")"
+done
 
 echo "case: build mode: previous and first-rollout entries survive a base cleanup, and base entries survive theirs"
 KEEP=$BASE_KEEP REF=refs/heads/main run_superseded "$caches_builds" "" build
