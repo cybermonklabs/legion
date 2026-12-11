@@ -1,11 +1,12 @@
 # legacy-only-restore: a stale derived PR record can hide another App's failure after a bare read answer.
 --- a/tests/models/ci-fold/ci_fold.qnt
 +++ b/tests/models/ci-fold/ci_fold.qnt
-@@ -912,6 +912,6 @@ module ci_fold_core {
- 
-   pure def requiresRestore(r: Record, o: Projection, shared: bool): bool = {
+@@ -914,7 +914,7 @@ module ci_fold_core {
      val derived = projectionOf(r, shared)
+     val differs =
 -    r.present and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
 +    r.present and o.legacy and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
+     (r.present and o.legacy) or differs
    }
  
+   // Apply bridgeRead once, retaining whether it wrote even on a restore-only conversion.
