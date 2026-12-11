@@ -1,0 +1,304 @@
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// Reviewers launch in a kept pod as other roles do, below or at the contract floor and on either
+// image. Floor drift still schedules replacement; it does not add a reviewer-only launch wait.
+func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
+	for _, recorded := range []string{"225", "230"} {
+		for _, oldImage := range []bool{false, true} {
+			t.Run(fmt.Sprintf("contract %s, old image %t", recorded, oldImage), func(t *testing.T) {
+				t.Parallel()
+				g, r2, loc := recordedAt(t, recorded, contracts)
+				if oldImage {
+					r2.image = nextImage
+				}
+				g.launcher(otherToken)
+				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+
+				started, err := r2.Spawn(g.ctx, reviewer)
+
+				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("the reviewer's launch into a pod recorded at %s = %+v, %v; want it started in pod %s", recorded, started, err, loc.Sandbox.PodUID)
+				}
+			})
+		}
+	}
+}
+
+func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+		spec.Env[name] = "x"
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
+			t.Errorf("prepare of a reviewer's spec that sets %s = %v, want a refusal naming it", name, err)
+		}
+	}
+}
+
+// The published Git environment names remain unavailable to operator configuration, provider
+// keys and launch specs even though ordinary reviewer launches no longer emit them.
+func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	} {
+		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+		spec.Env[name] = "x"
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
+			t.Errorf("prepare with %s = %v, want the reserved-name refusal", name, err)
+		}
+		if err := CheckPod(Pod{Env: map[string]string{name: "x"}}, claim.Roles, nil, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("CheckPod with %s = %v, want the reserved-name refusal", name, err)
+		}
+		if err := CheckPod(Pod{}, claim.Roles, map[string]string{name: "git-setting"}, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("CheckPod with provider key %s = %v, want the reserved-name refusal", name, err)
+		}
+	}
+}
+
+// A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
+// base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
+// ReviewHead and ReviewBase), and the same shared Git configuration as every other role.
+// Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it
+// LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A tester given a head
+// and a base is told none of the reviewer's variables.
+func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	environment := func(spec runtime.SpawnSpec) map[string]string {
+		t.Helper()
+		env := map[string]string{}
+		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
+			env[entry.Name] = entry.Value
+		}
+		return env
+	}
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.ReviewHead, reviewer.ReviewBase = head, base
+	located, err := workspace.Location(TreeRoot, reviewer.Repository, reviewer.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
+		"GIT_CONFIG_COUNT": strconv.Itoa(len(gitConfigPairs)),
+	}
+	for i, pair := range gitConfigPairs {
+		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
+	}
+	env := environment(reviewer)
+	for name, value := range want {
+		if env[name] != value {
+			t.Errorf("the reviewer's %s = %q, want %q", name, env[name], value)
+		}
+	}
+	for _, name := range []string{workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+		if value, told := env[name]; told {
+			t.Errorf("the reviewer's launch tells it %s=%q, which no runtime sets", name, value)
+		}
+	}
+	for name := range env {
+		if strings.HasPrefix(name, "GIT_CONFIG_") {
+			if _, shared := want[name]; !shared {
+				t.Errorf("the reviewer is told extra Git configuration %s=%q", name, env[name])
+			}
+		}
+	}
+	reviewer.ReviewHead, reviewer.ReviewBase = "", ""
+	for name, value := range environment(reviewer) {
+		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv {
+			t.Errorf("a reviewer given no head is told %s=%q", name, value)
+		}
+	}
+
+	tester := workerSpec(t)
+	tester.ReviewHead, tester.ReviewBase = head, base
+	env = environment(tester)
+	if env["LEGION_WORKSPACE"] != located.Dir {
+		t.Errorf("the tester's LEGION_WORKSPACE = %q, want the issue's workspace %s", env["LEGION_WORKSPACE"], located.Dir)
+	}
+	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(gitConfigPairs)) {
+		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(gitConfigPairs))
+	}
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+		if value, told := env[name]; told {
+			t.Errorf("the tester is told unexpected %s=%q", name, value)
+		}
+	}
+}
+
+// TestAReviewersRelaunchInItsPodIsToldTheNewHead keeps the issue pod but sends the
+// new generation the new head. The first generation's head is not carried on.
+func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.ReviewHead = "1111111111111111111111111111111111111111"
+	loc := g.spawn(reviewer)
+	if got := startEnv(lastStart(t, g, otherToken))[workspace.ReviewHeadEnv]; got != reviewer.ReviewHead {
+		t.Fatalf("the reviewer's first generation was told %s=%q, want %s", workspace.ReviewHeadEnv, got, reviewer.ReviewHead)
+	}
+
+	const moved = "2222222222222222222222222222222222222222"
+	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile, reviewer.ReviewHead = 2, "boot-reviewer-g2", resumeSession, moved
+	relaunched, err := g.r.Resume(g.ctx, &loc, reviewer)
+	if err != nil {
+		t.Fatalf("Resume the reviewer at the moved head: %v", err)
+	}
+	if relaunched.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the reviewer's relaunch moved it from pod %s to %s, want its pod kept", loc.Sandbox.PodUID, relaunched.Sandbox.PodUID)
+	}
+	start := lastStart(t, g, otherToken)
+	if got := startEnv(start)[workspace.ReviewHeadEnv]; start.Generation != 2 || got != moved {
+		t.Fatalf("the reviewer's generation %d was told %s=%q, want generation 2 told %s", start.Generation, workspace.ReviewHeadEnv, got, moved)
+	}
+}
+
+// Each review role the deployment defines is told what a pod's reviewer is told: the issue's
+// workspace, as every role is, and the recorded head and base of its launch, by which its role-init
+// prepares them (Options.ReviewRole, launch.reviewRole). Every other role is told the workspace and
+// none of the review variables, though its spec carries a head and a base.
+func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
+	}
+	options := goldenOptions()
+	options.ReviewRole = deployment.ReviewsRecordedHead
+	options.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
+	r, err := configure(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
+		token, err := claim.NewToken(testProject, testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := testSpec(t, token, role, testTree)
+		spec.ReviewHead, spec.ReviewBase = head, base
+		env := map[string]string{}
+		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
+			env[entry.Name] = entry.Value
+		}
+		shared, err := WorkspaceDir(spec.Repository, spec.Issue)
+		if err != nil || env["LEGION_WORKSPACE"] != shared {
+			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
+		}
+		if deployment.ReviewsRecordedHead(role) {
+			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
+					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
+			}
+			continue
+		}
+		for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+			if value, told := env[name]; told {
+				t.Errorf("%s is told %s=%q, which a review role alone is told", role, name, value)
+			}
+		}
+	}
+}
+
+// A review role the deployment defines starts only in a pod whose role-init prepares its recorded
+// review commits (Contracts.ReviewRoles): a launch that keeps a pod recorded below that capability
+// is refused with the rule's one reason, naming the pod's contract, which the targeted read
+// (PodLacksReviewCommits) and the pod's drift give too, so the pod's update round replaces it. The
+// built-in reviewer and every other role start in that same pod, which stands above the general
+// floor, and the review role starts in the kept pod once the capability covers it.
+func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
+			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
+			options := func(o *Options) {
+				o.Contracts, o.ReviewRole = contracts, deployment.ReviewsRecordedHead
+				o.DeploymentApps = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
+				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
+			}
+			g := newRig(t, nil, withOptions(options))
+			loc := g.spawn(workerSpec(t))
+			r := restartedOver(t, g, loc, options)
+			holdContract(t, g, r, loc.Sandbox.Name, "240")
+			token, err := claim.NewToken(testProject, testTree, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.launcher(token)
+			spec := testSpec(t, token, role, testTree)
+			l := launchOf(t, r, spec)
+			s, err := r.storedSandbox(loc.Sandbox.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s == nil {
+				t.Fatal("the fixture has no stored Sandbox")
+			}
+			_, err = r.Spawn(g.ctx, spec)
+			var wait *runtime.AwaitingPodRound
+			if !errors.As(err, &wait) || !strings.Contains(err.Error(), "prepares its recorded review commits (contract 245), and its pod was made at contract 240") {
+				t.Fatalf("%s start at contract 240 = %v, want a targeted capability wait naming the pod's contract", role, err)
+			}
+			pod, gap, lacks := r.PodLacksReviewCommits(testTree, role)
+			if !lacks || pod != loc.Sandbox.PodUID || gap.Kind != runtime.DriftRoles || !strings.Contains(err.Error(), gap.Text) {
+				t.Fatalf("targeted read = %s, %+v, %t, want the old pod %s and the launch's reason", pod, gap, lacks, loc.Sandbox.PodUID)
+			}
+			drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{role})
+			if err != nil || !drift.OpensRound() || !slices.Contains(drift, gap) {
+				t.Fatalf("the waiting review start's drift = %+v, %v, want a round-opening role capability reason %+v", drift, err, gap)
+			}
+			for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
+				control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
+				if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+					t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
+				}
+			}
+			r.contracts.ReviewRoles = 240
+			if err := r.reviewRoleAwaitsCommits(l, s, g.pod(loc.Sandbox.Name)); err != nil {
+				t.Fatalf("%s at the capability waited: %v", role, err)
+			}
+			started, err := r.Spawn(g.ctx, spec)
+			if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("%s at the capability did not start in the kept pod: %+v, %v", role, started, err)
+			}
+		})
+	}
+}

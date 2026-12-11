@@ -348,64 +348,21 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
-// ReviewRoot holds every review role's clone (ReviewLocation): under tmux the daemon's state
-// directory, and in a pod the issue's volume. Every pod role covers it in its mount namespace;
-// a review role binds back only its own clone (internal/launcher's role-init).
+// ReviewRoot locates retired review clones for cleanup. Pod roles cannot see this directory.
 func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
 
-// ReviewLocation is one review role's clone beside the shared clone and issue workspace.
-// The built-in reviewer keeps its unsuffixed path; other roles use a validated _<role> component.
-func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string, role claim.Role) (string, error) {
-	if !claim.IsRole(role) {
-		return "", fmt.Errorf("review clone role %q is not a workflow role", role)
-	}
+// ReviewLocation locates a retired review clone for cleanup. New reviews use
+// the existing issue workspace.
+func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	located, err := Location(stateDir, repository, issue)
 	if err != nil {
 		return "", err
 	}
-	name := filepath.Base(located.Dir)
-	if strings.Contains(name, "_") {
-		return "", fmt.Errorf("review clone issue %q contains the role separator", issue)
-	}
-	if role != claim.RoleReviewer {
-		name += "_" + string(role)
-	}
-	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), name), nil
-}
-
-// IssueWorkspace is the issue's own workspace (Location) when dir is a reviewer's clone
-// (ReviewLocation) of that issue, read out of dir's path alone as locationOf reads a workspace's,
-// and dir itself otherwise: the reviewer's LEGION_WORKSPACE is its clone, and what works the
-// issue's workspace whichever role's variable it reads — a pod launcher's git lock sweep, and its
-// read of whether the workspace was made again since a session was written — works the workspace
-// this answers.
-func IssueWorkspace(dir string) string {
-	stateDir := stateDirOf(dir)
-	issue, named, custom := strings.Cut(filepath.Base(dir), "_")
-	role := claim.RoleReviewer
-	if custom {
-		role = claim.Role(named)
-		if role == claim.RoleReviewer || !claim.IsRole(role) {
-			return dir
-		}
-	}
-	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
-	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
-	if err != nil {
-		return dir
-	}
-	if review, err := ReviewLocation(stateDir, repository, issue, role); err != nil || review != dir {
-		return dir
-	}
-	located, err := Location(stateDir, repository, issue)
-	if err != nil {
-		return dir
-	}
-	return located.Dir
+	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
 }
 
 // stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone
-// or a reviewer's clone.
+// or a retired review clone an earlier build kept.
 func stateDirOf(dir string) string {
 	for range layoutDepth {
 		dir = filepath.Dir(dir)

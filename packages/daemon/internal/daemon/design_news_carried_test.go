@@ -273,13 +273,55 @@ func TestAConfirmationOfAnOpeningACloseAndReopeningReplacedLeavesTheReopeningOwe
 	r.wantTold("after the confirmation of the task that told the reopening", pathRoot, record.AudienceHolder, 4, false)
 }
 
+// The reviewer's news task meets a transport error before its prompt reaches the agent. The daemon
+// restarts, and the agent of the booted daemon is in a turn of its own, an Envoy message's, when
+// its first turn start is read: that turn is not the task's, so it confirms nothing and raises
+// nothing. The turn's end sends the task, and the turn its prompt starts confirms it.
+func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing.T) {
+	t.Parallel()
+	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
+	r.told(pathRoot, record.AudienceHolder, 3)
+	r.told(pathRoot, record.AudienceArchitect, 4)
+	reviewer, conn, token := r.reviewerBetweenTurns(pathRoot)
+	conn.FailPrompt(errors.New("the worker stream closed before receiving the prompt"))
+	r.queueNewsTask(pathRoot)
+	reviewer.Wait()
+	if held := reviewer.Claim().Pending; held == nil || !held.Prompted || !held.ConfirmedAt.IsZero() || !held.DeliveredAt.IsZero() {
+		t.Fatalf("the reviewer holds %+v after the failed send, want an attempted task that is unconfirmed and undelivered", held)
+	}
+
+	conn.FailPrompt(nil)
+	r.restartDaemon()
+	restored, booted := r.reconnect(pathRoot, claim.RoleReviewer, true)
+	if err := restored.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("a turn of the agent's own starts: %v", err)
+	}
+	if held := restored.Claim().Pending; held == nil || !held.ConfirmedAt.IsZero() {
+		t.Fatalf("the booted daemon's reviewer holds %+v after a turn of the agent's own, want the news task unconfirmed: no prompt of it reached the agent", held)
+	}
+	r.wantTold("after a turn of the agent's own", pathRoot, record.AudienceHolder, 3, false)
+
+	booted.SetStreaming(false)
+	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+		t.Fatalf("the agent's own turn ends: %v", err)
+	}
+	restored.Wait()
+	sent := r.delivered(restored)
+	if prompted := booted.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID ||
+		!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
+		t.Fatalf("the booted daemon's prompts = %+v, want the news task, once", prompted)
+	}
+	r.startTurn(restored)
+	r.wantTold("after the turn the news task's prompt started", pathRoot, record.AudienceHolder, 4, false)
+}
+
 // The tester's news task is sent while the working copy's adoption is refused, or while the
 // tester's GitHub App identity cannot be minted, so its prompt never reaches the agent, though
 // the send marked the task prompted. The daemon is restarted, and the agent of the booted daemon
 // is in a turn of its own, an Envoy message's, when its first turn start is read: that turn is not
 // the task's, so it confirms nothing and raises nothing. The turn's end sends the task, and the
 // turn its prompt starts confirms it.
-func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing.T) {
+func TestARestartNeverConfirmsANewsTaskWhoseAdoptionOrIdentityFailedBeforeItsPrompt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string

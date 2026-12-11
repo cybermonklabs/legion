@@ -103,7 +103,7 @@ type Runtime struct {
 	// of one process keep their own.
 	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
-	ownsReviewClone func(claim.Role) bool
+	reviewRoleOf    func(claim.Role) bool
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -560,7 +560,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
-		ownsReviewClone: opts.ReviewClone,
+		reviewRoleOf:    opts.ReviewRole,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -1341,11 +1341,14 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	return started, nil
 }
 
-func (r *Runtime) reviewClone(role claim.Role) bool {
-	if r.ownsReviewClone != nil {
-		return r.ownsReviewClone(role)
+// reviewRole is whether role is a review role: the reviewer, or a review role the deployment
+// defines (Options.ReviewRole, which reads the deployment's role types), and only the reviewer
+// where no such rule was given.
+func (r *Runtime) reviewRole(role claim.Role) bool {
+	if r.reviewRoleOf != nil {
+		return r.reviewRoleOf(role)
 	}
-	return (plan.Deployment{}).ReviewsInOwnClone(role)
+	return (plan.Deployment{}).ReviewsRecordedHead(role)
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
@@ -1362,21 +1365,24 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // record.IssueWorkspaceCheck.Claim). The answer names the pod the claim records
 // (runtime.WorkspaceWork.PodUID).
 //
-// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace). A review role
-// (the reviewer, and each review role the deployment defines, r.reviewClone) works in its own
-// clone (workspace.ReviewLocation), which holds none of the issue workspace's working copy or
-// local commits. For a read through any such role, or one whose shim cannot make it, the read
-// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. Every
-// other error of the claim's shim is the answer, and the caller asks again later.
+// A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
+// goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. A review
+// role's shim (the reviewer's, and that of each review role the deployment defines, r.reviewRole)
+// works in the ordinary issue workspace as every other role's does, so a known-current review role
+// (PluginContract equal to this daemon's contract) answers by its own read. An already-running
+// review role generation from an earlier own-clone deployment can still hold LEGION_WORKSPACE
+// pointed at its retired private clone, where a clean reply would hide uncommitted work in the
+// ordinary issue workspace: for a legacy or unrecorded-contract review role whose shim reports no
+// work, the read goes to another reader of the same pod (podWorkspaceWork), with the same
+// mergedHeads, before clean is answered. A shim read that finds work is the answer, without counts
+// read across stores, and every other error of the claim's shim is the answer, and the caller asks
+// again later.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := held.Locator.Sandbox.PodUID
-	if r.reviewClone(held.Role) {
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
-	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
@@ -1385,7 +1391,10 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	work.PodUID = pod
-	return work, nil
+	if !r.reviewRole(held.Role) || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
+		return work, nil
+	}
+	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
@@ -1397,8 +1406,8 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //
 //   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
 //     (launcherRead);
-//   - where no shim refused yet, as in a read through a review role, the shim of each other claim
-//     of the issue whose process is recorded in pod and whose role works in the shared workspace
+//   - where no shim refused yet, as after a legacy review role's clean answer, the shim of each other claim
+//     of the issue whose process is recorded in pod and whose role is not a review role
 //     (podRoleConns), among the issue's claims as the store holds them then (Store.IssueClaims),
 //     in the order of the claims' tokens. A shim that reads, or whose read fails
 //     in any other way, is the answer. A shim that cannot read (runtime.ErrShimCannotReadWorkspace)
@@ -1408,7 +1417,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 //   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
 //     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
 //     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
-//     where the runtime cannot tell yet. So a read through the reviewer, where no shim refused, is
+//     where the runtime cannot tell yet. So a read after a legacy review role's clean answer, where no shim refused, is
 //     no proof of a pod with no reader while another claim's process in pod has a shim the runtime
 //     cannot ask, for example one that has not connected again yet.
 //
@@ -1456,14 +1465,15 @@ type podRoleConn struct {
 }
 
 // podRoleConns is the connection of the shim of each claim of issue among claims, but except and
-// each claim whose role works in its own review clone (r.reviewClone), whose locator records a
-// process in pod that runs there by the one rule (runningProcessConn), in the order of the claims'
-// tokens. A claim whose locator records a process in pod and which the rule refuses,
+// each claim that holds a review role (r.reviewRole), whose locator records a process in pod that runs
+// there by the one rule (runningProcessConn), in the order of the claims' tokens. Every claim of
+// the issue shares the one workspace, so a numbered agent's claim (`<role>-<n>`) is asked as the
+// role's own claim is. A claim whose locator records a process in pod and which the rule refuses,
 // a shim with no connection or a process not in the running pod, is left out of conns: its shim
 // cannot be asked, and its token is in unasked, in token order.
 func (r *Runtime) podRoleConns(claims []supervise.Claim, issue, pod string, except claim.Token) (conns []podRoleConn, unasked []claim.Token) {
 	for _, c := range claims {
-		if c.Project != r.project || c.Issue != issue || c.Token == except || r.reviewClone(c.Role) ||
+		if c.Project != r.project || c.Issue != issue || c.Token == except || r.reviewRole(c.Role) ||
 			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod {
 			continue
 		}

@@ -231,10 +231,10 @@ func (d Deployment) Defines(role string) bool {
 
 // CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
 // phase. A step whose role is of type review — the reviewer, and any review role the deployment
-// defines — commits nothing in its phase, so its phase task adopts no working copy. Its current
-// private-clone launch holds no other claim's adoption. A legacy process without that launch
-// evidence still protects the shared checkout. Every other shared-checkout role commits in its
-// phase. The project controller works no checkout and commits nothing.
+// defines — commits nothing in its phase, so its phase task adopts no working copy, though it
+// works in that checkout as every other role does and its turn still holds another claim's
+// adoption. Every other role that works the checkout commits in its phase. The project controller
+// works no checkout and commits nothing.
 func (d Deployment) CommitsInPhase(role claim.Role) bool {
 	if role == claim.RoleController {
 		return false
@@ -245,8 +245,11 @@ func (d Deployment) CommitsInPhase(role claim.Role) bool {
 	return role != claim.RoleReviewer
 }
 
-// ReviewsInOwnClone selects review workers, never the owning architect or project controller.
-func (d Deployment) ReviewsInOwnClone(role claim.Role) bool {
+// ReviewsRecordedHead selects the review workers, the roles CommitsInPhase reads as committing
+// nothing, never the owning architect or project controller: each is told the recorded head and
+// base it reviews at launch, its role-init prepares them, and its process is replaced when the
+// recorded head moves, as the built-in reviewer's is.
+func (d Deployment) ReviewsRecordedHead(role claim.Role) bool {
 	return role != claim.RoleArchitect && role != claim.RoleController && !d.CommitsInPhase(role)
 }
 

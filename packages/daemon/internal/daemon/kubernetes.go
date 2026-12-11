@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -299,10 +300,17 @@ var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memor
 
 // imageProbe is the probe of the daemon's worker image: this daemon's contract, the role prompts
 // every pod is handed — this daemon's, inlined at each launch, so the probe resolves what they name
-// rather than the image's copy — and the probe's own reservation (probeReservation), translated as
-// every pod's is (requirements), its requests equal to its limits so the probe pod is Guaranteed
-// whatever an issue pod requests: a deployment's Burstable issue pods never reach the probe. The error is
-// the translation's, which only an edit to probeReservation can cause. Budget is ProbeBudget's.
+// rather than the image's copy — whether the image's Oh My Pi must take --resume-in-cwd, and the
+// probe's own reservation (probeReservation), translated as every pod's is (requirements), its
+// requests equal to its limits so the probe pod is Guaranteed whatever an issue pod requests: a
+// deployment's Burstable issue pods never reach the probe. The error is the translation's, which
+// only an edit to probeReservation can cause. Budget is ProbeBudget's.
+//
+// The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
+// roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
+// (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -311,8 +319,9 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
-		RoleReferences: references,
-		Resources:      resources,
+		RoleReferences:     references,
+		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		Resources:          resources,
 	}, nil
 }
 
@@ -431,7 +440,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		Tools:                   workerImageTools,
 		Pod:                     sandbox.Pod(k.Pod),
-		ReviewClone:             cfg.Deployment().ReviewsInOwnClone,
+		ReviewRole:              cfg.Deployment().ReviewsRecordedHead,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
@@ -475,11 +484,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // version.go, the number of the entry from which a pod's shim adopts a
 // task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
 // shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
-// and the capability a deployment review role's own clone needs (api.DaemonAPIReviewRoles).
+// the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract,
+// and the capability whose role-init prepares the recorded review commits of a review role a
+// deployment defines (api.DaemonAPIReviewRoles).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ReviewRoles: api.DaemonAPIReviewRoles()}
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

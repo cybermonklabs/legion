@@ -114,8 +114,9 @@ var ProtectedPaths = []string{
 	VolumeRoot + "/workspaces",
 	// The shared clones every workspace is cut from, `/legion/repos/github.com/<owner>/<repo>`.
 	VolumeRoot + "/repos",
-	// Each review role's own clone of the issue, made beside the workspace and visible only to
-	// that role (workspace.ReviewLocation): a partial clone it reads the change from.
+	// The reviewer's own clones of the issue that an earlier build made beside the workspace
+	// (workspace.ReviewLocation). No role's namespace shows the directory, and a kept volume holds
+	// it until the issue's removal of retired clones.
 	VolumeRoot + "/reviews",
 	// XDG_STATE_HOME's parent: one state home per slot (roleStateHome), holding the agent's
 	// Oh My Pi profile, its logs and the browser broker's lock, none of it a cache.

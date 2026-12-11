@@ -10,9 +10,11 @@ body: |-
   Stored plans preserve old runs' order, and Dispatch plan records still name one word per step.
   The review-round cap also prompts each implementation, testing and review agent to agree on
   the findings still open. No request or response field changes.
-  The same entry records LEGION_REVIEW_CLONE=1 and a targeted pod capability for deployment
-  review roles' isolated checkouts. It keeps the built-in reviewer path and the general API floor.
-  Task branches keep their identity but use the review role's private clone at that task PR's head.
+  Every review role a deployment defines reviews as the built-in reviewer does, in the issue's
+  shared workspace, told the recorded head and base of the pull request of its own step's task.
+  The same entry marks pods whose role-init prepares those recorded commits for every such role;
+  a custom review role's start waits for such a pod. The general API floor is unchanged. Task
+  branches keep their identity, and a review role on one reviews that task PR's head.
 time: 2026-12-06T09:05:24Z
 custom:
   Issue: INFRA-6539

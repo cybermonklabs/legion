@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
@@ -52,7 +52,7 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(env.LEGION_WORKSPACE);
     calls.push([...args]);
-    const revision = args[2];
+    const revision = args[args.indexOf("-r") + 1];
     if (revision === "@-") return STANDING;
     if (revision === `${REMOTE} & ${STANDING}::`) return pushed ? TIP : "";
     if (revision === REMOTE && branch !== undefined) return branch;
@@ -62,10 +62,10 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
 }
 
 /** The pane's jj reads: what the workspace stands on, whether `legion/LEGION-208@origin` carries
- * that commit, and the branch at origin alone. */
+ * that commit, and the branch at origin alone, which takes no snapshot of the working copy. */
 const READ_STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"];
 const READ_CARRIED = ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"];
-const READ_BRANCH = ["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
+const READ_BRANCH = ["log", "--ignore-working-copy", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
 
 /** The refusal of an implementer's round whose `@-`, `STANDING`, the branch at origin does not
  * carry, beside a record naming `named`. */
@@ -1202,6 +1202,7 @@ test.skipIf(withoutJj)(
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe("");
 
     // Pushed: the head the record names, the commit the workspace stands on, is reported with the
     // record.
@@ -1212,6 +1213,26 @@ test.skipIf(withoutJj)(
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
     });
+
+    // Reading the remote head must not snapshot another role's unsaved work.
+    const workspaceHead = () =>
+      jj(
+        workspace,
+        childEnv,
+        "log",
+        "--ignore-working-copy",
+        "-r",
+        "@",
+        "--no-graph",
+        "-T",
+        "commit_id"
+      );
+    const before = await workspaceHead();
+    const pendingEdit = path.join(workspace, "pending-edit.txt");
+    await writeFile(pendingEdit, "an unsnapshotted change\n");
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe(change);
+    expect(await workspaceHead()).toBe(before);
+    await rm(pendingEdit);
 
     // A head this repository has never seen is the rewrite's refusal, not a jj error about a
     // revision: jj is asked about the commit the workspace stands on, never about the record's

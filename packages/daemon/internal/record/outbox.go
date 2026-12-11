@@ -3481,8 +3481,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the implementer, or in merging the merger) to merge
-// the base forward in the issue workspace, the one workspace every role of the issue but the
-// reviewer shares, as the worker skill's conflicts reference says, and to push the issue branch,
+// the base forward in the issue workspace every role of the issue shares, as the worker skill's
+// conflicts reference says, and to push the issue branch,
 // with no handoff and no completion for the merge. In implementing it also says that the
 // implementer's own assignment and its completion stand: the act starts no phase entry there. To
 // the merger it also says that the merge is its own to resolve, that it restarts no phase, how it
@@ -3494,17 +3494,18 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // writing the workspace now (the merger also: not to merge the pull request or put it in the merge
 // queue), not to complete its phase at the old head but at the new head the daemon names, to keep
 // its session and its turn's jobs, that it is told the new head when it lands, and that a result
-// it recorded at the old head stays a result of the old head. The reviewer shares no workspace: its
-// $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and the daemon
-// starts it again in a clone at the new head before it tells it that head (supervise's
-// ReviewHeadHolds), so its hold says so, and tells it to stop its review rather than its writes.
-// That relaunch keeps its session and ends its process and the jobs of its turn, so its hold says
-// that instead of telling it to keep those jobs.
+// it recorded at the old head stays a result of the old head. The reviewer also stops its review
+// and preserves local edits before a relaunch. The daemon starts that process again at the
+// record's head, on its session, before it tells the reviewer that head
+// (supervise's ReviewHeadHolds). The relaunch keeps the session but ends the process and its jobs.
 //
 // The landed names both heads and how to read what changed (readMerge): for a merge of the base,
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
 // the merge's first parent for the files the base brought in, and for any other new head `git
-// diff` from the old head to the new. Then the worker goes on at the new head. To the merger in
+// diff` from the old head to the new. The reviewer also checks the full pull request at the
+// recorded head and distinguishes recorded reads from locally edited runs. The daemon publishes
+// a reviewer's landed only to a process launched at the record's head
+// (internal/daemon's deliverHeld). Then the worker goes on at the new head. To the merger in
 // merging it also says how to merge the new head (MergedHeadApproval), as the merger's task does
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
@@ -3520,7 +3521,19 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // for that head, or the issue moved where the ask no longer stands (workflow's withdrawUnowed) - and
 // to merge and push nothing for that ask, with no handoff and no completion for the message: the
 // daemon asks the role whose merge it is where the next step needs it.
+//
+// Message reads the built-in reviewer alone as a review role. MessageOf takes which roles review
+// from its caller, which reads the deployment.
 func (p MergeForwardMessage) Message(issue, repo string) string {
+	return p.MessageOf(issue, repo, p.Role == claim.RoleReviewer)
+}
+
+// MessageOf is Message where reviews says whether p.Role is a review role: the reviewer, or a
+// review role the deployment defines (supervise.RoleReviewsRecordedHead, which the daemon's
+// delivery reads, since this package holds no deployment). A review role's hold says that the
+// daemon starts its process again at the new head, and its landed and review read the recorded
+// head (readMerge), as the reviewer's do.
+func (p MergeForwardMessage) MessageOf(issue, repo string, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", repo, p.PullRequest)
 	switch p.Step {
 	case MergeForwardAsk:
@@ -3535,22 +3548,27 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace."+
+			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
+			" Coordinate workspace writes with the active phase worker through its role topic before changing the working copy."+
+			" Preserve that worker's tracked and untracked local edits and evidence before the merge or a relaunch."+
+			" Do not remove or restore another role's files."+
 			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
 	case MergeForwardHold:
 		where := fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
 		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
-		switch p.Role {
-		case claim.RoleMerger:
+		switch {
+		case p.Role == claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
-		case claim.RoleReviewer:
-			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace."+
-				" Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it."+
-				" Before the daemon tells you the new head, it starts your process again in a clone at that head.", p.Base)
-			stop = " Stop your review now."
-			keep = " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn."
+		case reviews:
+			where = fmt.Sprintf(" The implementer is asked to merge %s forward in the shared issue workspace."+
+				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
+			stop = " Stop your review and workspace writes now, including your jobs' writes."
+			keep = " Preserve your tracked and untracked local edits and evidence before the merge or relaunch." +
+				" Tell the implementer which paths you changed and where you saved them through its role topic." +
+				" Your session is kept, but it does not preserve uncommitted files." +
+				" The relaunch at the new head ends this process and the jobs of your turn."
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s. %s%s"+
 			" The issue stays in %s.%s%s"+
@@ -3565,7 +3583,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s. The old head is %s, and the new head is %s."+
 			" The issue stays in %s. Read what changed since the old head: %s Then go on with your work at the new head.%s",
-			issue, p.Base, pull, p.Head, p.Landed, p.Phase, p.readMerge(), merge)
+			issue, p.Base, pull, p.Head, p.Landed, p.Phase, p.readMerge(reviews), merge)
 	case MergeForwardWithdrawn:
 		return fmt.Sprintf("%s: the merge of %s forward onto head %s of %s is no longer your work."+
 			" The issue stands in %s. Merge nothing for the merge-forward message about head %s, and push no merge of %s for it."+
@@ -3581,7 +3599,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 			" Read what the merge changed since the old head: %s"+
 			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
 			" Write no handoff and make no completion for this review. Then tell %s.",
-			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
 	}
 }
 
@@ -3603,8 +3621,18 @@ func (p MergeForwardMessage) tells() claim.Role {
 // changed (Message): for a merge of the base, `git show --remerge-diff` for how the merge resolved
 // the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
 // for the files the base brought in; for any other new head, `git diff` from the old head to the
-// new, whose diff holds the base's own changes too.
-func (p MergeForwardMessage) readMerge() string {
+// new, whose diff holds the base's own changes too. A review role (reviews, MessageOf) also checks
+// the full pull request at the recorded launch head and identifies the source commit and edits of
+// local runs.
+func (p MergeForwardMessage) readMerge(reviews bool) string {
+	if reviews {
+		return fmt.Sprintf("use ordinary Git after the relaunch at recorded head %s."+
+			" Read `git diff %s %s` and, for a base merge, `git show --remerge-diff %s`."+
+			" Read the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`."+
+			" Name the recorded base, head and range in your evidence."+
+			" Distinguish recorded-commit reads from local edits and name the source commit and edits for builds, tests and debugging.",
+			p.Landed, p.Head, p.Landed, p.Landed)
+	}
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
@@ -4820,12 +4848,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // (intake's GroupClause), and offers no register_plan, which that issue's owner is answered
 // PLAN_NOT_TAKEN for.
 //
-// `session-forgotten` is the worker whose claim forgot its recorded session because the pod's
-// launcher, older than the release that added the kind, could not look the session up by its id,
-// and Oh My Pi did not resume it by that id (workflow's sessionLost). It is a kind of its own and
-// not `session-lost` because the kind is published as the notice's one-line message, and that
-// session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
-// of migration 20261120042902 deletes its unsent rows.
+// `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
+// hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
+// release that added the kind, could not look the session up by its id, and Oh My Pi did not
+// resume it by that id; or the runtime did not resume it because the claim's kept pod, which an
+// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd. It is a
+// kind of its own and not `session-lost` because the kind is published as the notice's one-line
+// message, and that session was not lost: nothing of it was deleted. No earlier release decodes
+// it, so the way back of migration 20261120042902 deletes its unsent rows.
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look
 // at before the change's work can go on: a branch tip that is neither the merged head nor holds the

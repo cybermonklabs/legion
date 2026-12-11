@@ -5,25 +5,24 @@ body: |-
   testing without a joined reviewer still defer the conflict.
   A join checks both reports against the current pull request head before returning or advancing.
   It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
-  Every deployment review role uses its own validated clone. The built-in reviewer keeps its
-  path. Custom roles use _<role> siblings. A Kubernetes review role sees only its own
-  persistent clone. Mount covers hide peer clones and their Git configuration from direct
-  access by provisioning commands and the role's shim. Clones persist on the issue volume
-  across starts. Every role in the pod shares TMPDIR and the caches.
-  A failed setup removes temporary covers before staging cleanup.
-  Provisioning and cleanup share the decimal staging-sibling rule and preserve custom-role clones.
-  Review-role waits share one capability reason that names the pod's recorded contract.
-  Role-init recognizes review clones by their LEGION_WORKSPACE paths.
-  It validates them against the step's role, LEGION_ROLE.
-  The runtime-owned LEGION_REVIEW_CLONE=1 signal selects safe Git in pods.
-  Contract entry 20261206090929 (joined-step-reports) gates custom review-role starts, tasks
-  and held messages on old pods through their normal update round. It does not raise the
-  general API floor.
+  Every review role the deployment defines reviews as the built-in reviewer does, in the issue's
+  shared workspace. Its launch is told the recorded head and base of the pull request of the
+  task its own step reviews (LEGION_REVIEW_HEAD, LEGION_REVIEW_BASE), on tmux and in issue pods.
+  The daemon on tmux, or the role's role-init in a pod, prepares those commits and tells the
+  role LEGION_REVIEW_GIT. Role-init prepares them for any role told LEGION_REVIEW_HEAD, which the
+  runtime tells review roles alone, whatever the pod slot's name.
+  Contract entry 20261206090929 (joined-step-reports) marks pods whose role-init does so. A
+  custom review role's start, tasks and held messages in an older pod wait for that pod's
+  normal update round, with one reason that names the pod's recorded contract. The built-in
+  reviewer waits on nothing here, and the general API floor is unchanged.
+  A review role's process is started again when that recorded head moves, before its next task
+  or held message, and each prompt names the head it was launched at.
   Held messages also wait for the role's current task PR head.
-  Live legacy review processes still protect the shared checkout from writer adoption until
-  current-generation launch evidence proves isolation, including while background jobs run.
-  Workspace reads use the shared-workspace launcher path. Clone cleanup waits for every claim
-  of the issue to retire and finishes validated .removing siblings after interrupted cleanup.
+  A review role's phase task adopts no working copy, and its turn and background jobs hold a
+  writer's adoption of the shared checkout as every role's do.
+  A workspace read through a review role on an older or unrecorded contract whose shim answers
+  clean is checked by another reader of the same pod. Workspace removal waits for every claim
+  of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned
   steps. Public joins remain refused and the default steps remain serial.
 time: 2026-12-06T09:05:24Z

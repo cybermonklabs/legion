@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	_ runtime.IssuePodTaskBranches = (*Runtime)(nil)
-	_ runtime.IssuePodMergedHeads  = (*Runtime)(nil)
-	_ runtime.IssuePodReviewClones = (*Runtime)(nil)
+	_ runtime.IssuePodTaskBranches  = (*Runtime)(nil)
+	_ runtime.IssuePodMergedHeads   = (*Runtime)(nil)
+	_ runtime.IssuePodReviewCommits = (*Runtime)(nil)
 )
 
 // contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
@@ -28,12 +28,15 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), and MergedHeads the first whose pods' shim and launcher leave a workspace
-// read's merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads,
-// BelowMergedHeads); zero holds no pod below either. ReviewRoles is the capability for deployment
-// review roles' isolated clones (ReviewRolesGap); it gates only those roles, not the project's
-// general floor.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ReviewRoles int }
+// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
+// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
+// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
+// ReviewRoles is the first contract whose pods' role-init prepares the recorded review commits,
+// and tells LEGION_REVIEW_GIT, for every role the runtime tells LEGION_REVIEW_HEAD, not for the
+// built-in reviewer alone (api.DaemonAPIReviewRoles, ReviewRolesGap); it gates only the review
+// roles a deployment defines, not the project's general floor.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD, ReviewRoles int }
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
 // the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
@@ -51,11 +54,11 @@ func templateContract(annotations map[string]string) PodContract {
 	return PodContract{Recorded: raw, Present: present}
 }
 
-// reviewCloneDrift adds to drifted the reason of each of roles that this runtime gives its own
-// clone (reviewClone) and that waits in a pod whose template records pod (Contracts.ReviewRolesGap).
-func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract, roles []claim.Role) runtime.DriftReasons {
+// reviewRolesDrift adds to drifted the reason of each of roles that is a review role (reviewRole)
+// and that waits in a pod whose template records pod (Contracts.ReviewRolesGap).
+func (r *Runtime) reviewRolesDrift(drifted runtime.DriftReasons, pod PodContract, roles []claim.Role) runtime.DriftReasons {
 	for _, role := range roles {
-		if !r.reviewClone(role) {
+		if !r.reviewRole(role) {
 			continue
 		}
 		if reason, gap := r.contracts.ReviewRolesGap(pod, role); gap {
@@ -66,9 +69,8 @@ func (r *Runtime) reviewCloneDrift(drifted runtime.DriftReasons, pod PodContract
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (Runtime.drift), a
-// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
-// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the pod was made below c's floor, as the drift read (Runtime.drift) checks for every role.
+// A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the
 // first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
 // back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
@@ -110,17 +112,30 @@ func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 	return c.belowCapability(pod, c.MergedHeads)
 }
 
-// ReviewRolesGap is the one rule for a review role's own clone in a pod made below c's ReviewRoles:
-// the reason a start of role waits by in pod, whose template records its maker's contract, and
-// whether it waits. The built-in reviewer never waits here: the floor alone governs it (Below),
-// since every pod at or above the floor makes its clone. Any other role waits where pod was made
-// below ReviewRoles by belowCapability's rule, the one every capability is read by, so its
-// role-init and launcher cannot be shown to give that role its own clone. The reason names the
-// role, the capability and the contract the pod records: no record, a record that cannot be read,
-// or the number. A launch (reviewerAwaitsFloor), the drift read (reviewCloneDrift), the targeted
-// read (Runtime.PodLacksReviewClone) and the daemon's waits (internal/daemon's reviewerPods) each
-// read it. Each of them first checks that role works in its own clone. A zero ReviewRoles holds no
-// pod below it.
+// BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
+// ResumeInCWD, the task-branch adoption entry. It reads the record as every capability is read
+// (belowCapability). That entry's image already pins an Oh My Pi that takes --resume-in-cwd, and
+// the image probe requires the image's plugin to declare the daemon's own contract
+// (ImageProbe.Contract). Later image pins also take the flag, so a pod alive at rollout recorded at
+// or above that entry resumes with it, even on another image. A pod below it, or recording none,
+// may run an Oh My Pi without the flag, so an Oh My Pi resume into it is refused unless it runs the
+// configured image this daemon's own probe passed (resumeDirectoryUnknown), and the claim starts a
+// fresh agent there instead. A zero ResumeInCWD holds no pod below it.
+func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
+	return c.belowCapability(pod, c.ResumeInCWD)
+}
+
+// ReviewRolesGap is the one rule for a review role the deployment defines in a pod made below c's
+// ReviewRoles: the reason a start of role waits by in pod, whose template records its maker's
+// contract, and whether it waits. The built-in reviewer never waits here: every pod's role-init
+// prepares its recorded review commits. Any other role waits where pod was made below ReviewRoles
+// by belowCapability's rule, the one every capability is read by, since that pod's role-init cannot
+// be shown to prepare the recorded review commits for it. The reason names the role, the
+// capability and the contract the pod records: no record, a record that cannot be read, or the
+// number. A launch (reviewRoleAwaitsCommits), the drift read (reviewRolesDrift), the targeted read
+// (Runtime.PodLacksReviewCommits) and the daemon's waits (internal/daemon's reviewRolePods) each
+// read it, each having first checked that role is a review role. A zero ReviewRoles holds no pod
+// below it.
 func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || !c.belowCapability(pod, c.ReviewRoles) {
 		return runtime.DriftReason{}, false
@@ -133,7 +148,7 @@ func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.Dri
 	} else {
 		made = strconv.Itoa(number)
 	}
-	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %s",
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs a pod whose role-init prepares its recorded review commits (contract %d), and its pod was made at contract %s",
 		role, c.ReviewRoles, made)}, true
 }
 
@@ -155,7 +170,7 @@ func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 }
 
 // PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
-// (IssuePodContract, the reading the reviewer's floor rule takes) whose record of its maker is below
+// (IssuePodContract) whose record of its maker is below
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
 // pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
 // pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
@@ -187,15 +202,15 @@ func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) 
 	return pod.Pod, true
 }
 
-// PodLacksReviewClone satisfies runtime.IssuePodReviewClones: for role, which this runtime gives
-// its own clone (reviewClone), the uid of the issue's live pod (IssuePodContract) in which role
-// waits for that clone, the one reason it waits by, and true (Contracts.ReviewRolesGap). It answers
-// "", no reason and false for a role with no clone of its own, for a role the rule holds no wait
-// for, the built-in reviewer among them, and where the issue has no Sandbox, no live pod, or a pod
-// recorded at or above the ReviewRoles capability. It reads the informers' stores and the
-// runtime's clock alone, as PodLacksTaskBranch does.
-func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
-	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 || !r.reviewClone(role) {
+// PodLacksReviewCommits satisfies runtime.IssuePodReviewCommits: for role, a review role
+// (reviewRole), the uid of the issue's live pod (IssuePodContract) in which role waits for a
+// role-init that prepares its recorded review commits, the one reason it waits by, and true
+// (Contracts.ReviewRolesGap). It answers "", no reason and false for a role that is no review
+// role, for a role the rule holds no wait for, the built-in reviewer among them, and where the
+// issue has no Sandbox, no live pod, or a pod recorded at or above the ReviewRoles capability. It
+// reads the informers' stores and the runtime's clock alone, as PodLacksTaskBranch does.
+func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
+	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 || !r.reviewRole(role) {
 		return "", runtime.DriftReason{}, false
 	}
 	pod, live := r.IssuePodContract(issue)
@@ -210,16 +225,15 @@ func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, ru
 }
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
-// (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and
-// whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and
-// at each sweep, against its own floor (Contracts.Below), since a reviewer works only in a pod at
-// or above the floor (internal/daemon's reviewerPods), PodLacksTaskBranch reads it against the
-// first contract whose shim adopts a task's own branch (Contracts.BelowTaskBranch),
-// PodLacksMergedHeads against the first whose shim and launcher leave a workspace read's merged
-// heads out (Contracts.BelowMergedHeads), and PodLacksReviewClone against the capability a review
-// role's own clone needs (Contracts.ReviewRolesGap). live is
-// false where the Sandbox holds no pod a launch would keep, by the one reading relaunch keeps a pod
-// by (podLiveness): no Sandbox, a suspended one, no pod of its own, a pod that ended, whose init
+// (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid and
+// whether a live pod is there to read. PodLacksTaskBranch reads it against the first contract whose
+// shim adopts a task's own branch (Contracts.BelowTaskBranch), PodLacksMergedHeads against the
+// first whose shim and launcher leave a workspace read's merged heads out (Contracts.BelowMergedHeads),
+// and PodLacksReviewCommits against the capability whose role-init prepares a review role's recorded
+// review commits (Contracts.ReviewRolesGap).
+// live is false where the Sandbox holds no pod a launch
+// would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
+// one, no pod of its own, a pod that ended, whose init
 // container failed, or that its node has not started past its start bound, the longer one of a
 // Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.

@@ -888,6 +888,21 @@ type doneByChecksEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// factID is the event_id of the processed_events row (source dispatch) that the daemon writes in
+// the transaction that applies the event's fact: the dedupe key of the envelope Dispatch publishes
+// the event in.
+func (e doneByChecksEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
+
+// resultRecorded holds for Dispatch's result.recorded of result.
+func resultRecorded(result string) func(doneByChecksEvent) bool {
+	return func(event doneByChecksEvent) bool {
+		var payload struct {
+			ResultID string `json:"result_id"`
+		}
+		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
+	}
+}
+
 // eventOf is the first event of issue's log that match holds for, and whether one does.
 func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bool) (doneByChecksEvent, bool, error) {
 	const page = 200
@@ -929,17 +944,17 @@ func (r *doneByChecksRig) awaitApplied(what, issue string, match func(doneByChec
 			event = found
 		}
 		err := r.st.Pool().QueryRow(context.Background(),
-			"select processed_at from processed_events where source = 'dispatch' and event_id = $1", fmt.Sprintf("dispatch-%d", event.ID)).Scan(&processedAt)
+			"select processed_at from processed_events where source = 'dispatch' and event_id = $1", event.factID()).Scan(&processedAt)
 		if err != nil {
-			why = fmt.Errorf("no processed_events row of dispatch-%d (%s, seq %d): %v", event.ID, event.Type, event.Seq, err)
+			why = fmt.Errorf("no processed_events row of %s (%s, seq %d): %v", event.factID(), event.Type, event.Seq, err)
 			return false
 		}
 		return true
 	}) {
 		t.Fatalf("the daemon applied no event of %s for %s within %s: %v", issue, what, stepRecordsWait, why)
 	}
-	t.Logf("%s applied: processed_events row (source dispatch, event_id dispatch-%d, processed_at %s) of %s event %d of %s, payload %s",
-		what, event.ID, processedAt.UTC().Format(time.RFC3339Nano), event.Type, event.Seq, issue, event.Payload)
+	t.Logf("%s applied: processed_events row (source dispatch, event_id %s, processed_at %s) of %s event %d of %s, payload %s",
+		what, event.factID(), processedAt.UTC().Format(time.RFC3339Nano), event.Type, event.Seq, issue, event.Payload)
 	return processedAt
 }
 
@@ -947,12 +962,7 @@ func (r *doneByChecksRig) awaitApplied(what, issue string, match func(doneByChec
 // issue (awaitApplied): the DispatchResultChanged fact. It answers the row's time.
 func (r *doneByChecksRig) awaitResultFact(result string) time.Time {
 	r.t.Helper()
-	return r.awaitApplied("the DispatchResultChanged fact of result "+result, r.key, func(event doneByChecksEvent) bool {
-		var payload struct {
-			ResultID string `json:"result_id"`
-		}
-		return event.Type == "result.recorded" && json.Unmarshal(event.Payload, &payload) == nil && payload.ResultID == result
-	})
+	return r.awaitApplied("the DispatchResultChanged fact of result "+result, r.key, resultRecorded(result))
 }
 
 // doneByChecksRead is one read of an issue's checks as the daemon's store keeps it (close_reads,
@@ -1626,8 +1636,12 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 	return g.pullRequest(number)
 }
 
+// pullAnswer includes the current base commit for recorded-head review (readReviewBase).
+// The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
-	return pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
+	return answer
 }
 
 // pullsRoute is GET /repos/{repo}/pulls: the pull requests of the state the query names (open
@@ -1663,7 +1677,10 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, g.pullAnswer(&pull))
+	g.mu.Lock()
+	answer := g.pullAnswer(&pull)
+	g.mu.Unlock()
+	g.write(w, http.StatusOK, answer)
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.

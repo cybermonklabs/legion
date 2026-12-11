@@ -106,17 +106,13 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 }
 
 // claimInTurn names a claim of issue other than except whose turn or send holds a phase task's
-// adoption of the working copy the issue's roles share (supervise's Deps.IssueInTurn), by the one
-// rule supervise.ClaimHoldsAdoption gives. A claim that no longer works in that checkout holds
-// nothing: a review role whose current launch is in a private clone of its own. Of the claims that
-// use it, an architect's live turn does not hold adoption: it can supervise the phase while its
-// worker runs. Every other role's StateWorking does hold it. Every such claim's send in flight
-// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
-// goes behind may be rewriting the shared working copy now. Without that guard two phase tasks to
-// two roles of one issue each read the other as idle and adopt together, and a turn's end wakes a
-// held claim whose own next send has already started. A live legacy review process without
-// current private-clone launch evidence still protects the shared checkout until a
-// current-generation launch replaces it.
+// adoption of the working copy the issue's roles share (supervise's Deps.IssueInTurn). An
+// architect's live turn does not hold adoption: it can supervise the phase while its worker runs.
+// Every other role's StateWorking does hold it. Every role's send in flight still holds it
+// (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it goes behind may
+// be rewriting the shared working copy now. Without that guard two phase tasks to two roles of one
+// issue each read the other as idle and adopt together, and a turn's end
+// wakes a held claim whose own next send has already started.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -133,7 +129,7 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
-		if supervise.ClaimHoldsAdoption(s.deps.RoleCommits, &view) {
+		if view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == supervise.StateWorking) {
 			return view.Token, true
 		}
 	}
@@ -144,9 +140,9 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 // included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where the
 // activity route writes it. A report of running work holds from when it was read until a later
 // report of the same launch says nothing runs, whatever turns came between: a pane sends nothing
-// while its jobs are unchanged. Claims with current private-clone launch evidence are excluded
-// (supervise.ClaimUsesSharedWorkspace). A legacy review process still protects the shared checkout.
-// A process that cannot run (RunsNothing, ProcessGone, or DeathCharged) is passed over.
+// while its jobs are unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or
+// DeathCharged, which a restart keeps) is passed over, though the store keeps its report until
+// its relaunch is written.
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
@@ -160,7 +156,7 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (sup
 	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
 		c := machine.Published()
-		if c.Issue != issue || !supervise.ClaimUsesSharedWorkspace(s.deps.RoleCommits, &c) || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
 			continue
 		}
 		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)

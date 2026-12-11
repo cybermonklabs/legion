@@ -408,13 +408,14 @@ func podImageDrift(s *sandbox, want string) bool {
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (Contracts.Below) and, for a deployment review role read here, against the
-// capability that role's own clone needs (reviewCloneDrift). The daemon opens an update round over
-// the pod for a kind that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the
-// pod was built without, which a start waits on (runtime.DriftKind.StartWaits,
-// runtime.DriftReasons.OpensRound); a pod whose drift only drains otherwise keeps working until a
-// release of it. The two facets whose worker cannot be reached at all stay a launch's business and
-// are never a round's (movedInPod).
+// against the floor (Contracts.Below) and, for a review role a deployment defines read here,
+// against the capability whose role-init prepares that role's recorded review commits
+// (reviewRolesDrift). The daemon opens an update round over the pod for a kind
+// that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
+// without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
+// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
+// whose worker cannot be reached at all stay a launch's business and are never a round's
+// (movedInPod).
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -549,9 +550,9 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 		}
 	}
 	contract := templateContract(annotations)
-	drifted = r.reviewCloneDrift(drifted, contract, roles)
-	if reason, below := r.contracts.Below(contract); below {
-		drifted = append(drifted, reason)
+	drifted = r.reviewRolesDrift(drifted, contract, roles)
+	if floor, below := r.contracts.Below(contract); below {
+		drifted = append(drifted, floor)
 	}
 	return drifted, nil
 }

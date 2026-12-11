@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -125,7 +124,7 @@ func buildState(work string) (record stateRecord) {
 		record.Error = err.Error()
 		return record
 	}
-	review, err := workspace.ReviewLocation(state, repo, issue, claim.RoleReviewer)
+	review, err := workspace.ReviewLocation(state, repo, issue)
 	if err != nil {
 		record.Error = err.Error()
 		return record
