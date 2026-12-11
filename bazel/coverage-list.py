@@ -14,6 +14,7 @@ held, and a detail. A test is, by kind:
     go       a Go package with its tag set and race flag: `<dir> tags=<a,b or -> race=<on|off>`,
              <dir> the package's directory from the root of the checkout
     bun      a Bun test file, its path from the root
+    browser  a Playwright spec file and project: `<path> project=<project>`
     harness  a shell harness, or another file a job's harness pool ran, by its path
     python   a Python unittest test, `<module>.<Class>.<test>`
     lake     a Lake build target, by its name in the lakefile
@@ -119,7 +120,8 @@ of each bazel-test step that runs it). A target holds, by its rule:
   checkout.sh          each Go package its args name (`-C <module> ./<dir>/`, forced-order.sh's
                        form), which the harness tests with flags of its own; a step_test
                        (checkout.sh --in <dir> -- <command>) each *.sh, *.ts or *.py file its
-                       command's words name from <dir>;
+                       command's words name from <dir>, and each browser test its Playwright
+                       script lists;
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
@@ -130,8 +132,8 @@ Native Go-leg commands run their real go_legs.py lister for every full-inventory
 command's build flags; a projected matrix uses the command's explicit full manifest count.
 This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
-A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
-projects from Playwright itself, listed as `browser` tests.
+A native or graph-backed Playwright script runs `bun run <script> --list --reporter=json` to read
+its files and projects from Playwright itself, listed as `browser` tests.
 Pull-request-only fallbacks are labelled as such, not described as merge-group execution.
 --units reads the units from a file of `bazel/bazel-select.sh units` instead.
 
@@ -968,6 +970,9 @@ def holds(label, rule, modes, checkout):
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
         directory, command = checkout_command(rule) or (".", ())
+        command = list(command)
+        if script_words(checkout, directory, command)[:2] == ["playwright", "test"]:
+            held |= playwright_tests(checkout, directory, command)
         for word in command:
             try:
                 tokens = shlex.split(word)
@@ -1088,6 +1093,27 @@ def suites(entries):
         yield from suites(suite.get("suites", []))
 
 
+def playwright_tests(checkout, directory, command):
+    """The files and projects of a Playwright command, from its native JSON listing."""
+    text = native_command(checkout, command + ["--list", "--reporter=json"], directory)
+    try:
+        report = json.loads(text)
+    except ValueError as error:
+        raise Failed(f"native Playwright listing is not JSON in {directory}: {error}") from error
+    if report.get("errors"):
+        raise Failed(f"native Playwright listing reports errors: {report['errors']}")
+    test_dir = (report.get("config") or {}).get("rootDir", directory)
+    tests = set()
+    for suite in suites(report.get("suites", [])):
+        for spec in suite.get("specs", []):
+            path = os.path.relpath(Path(test_dir, spec["file"]), checkout.root)
+            for test in spec.get("tests", []):
+                tests.add(("browser", f"{path} project={test['projectName']}"))
+    if not tests:
+        raise Failed(f"native Playwright listing names no test in {directory}")
+    return tests
+
+
 def native_step_tests(checkout, step, *, list_live=True):
     """A native step's tests; with list_live=False, dynamic commands are declarations only."""
     run = step.get("run")
@@ -1155,23 +1181,7 @@ def native_step_tests(checkout, step, *, list_live=True):
                 if not list_live:
                     held.add(("native-command", (base, tuple(words))))
                     continue
-                text = native_command(checkout, words + ["--list", "--reporter=json"], base)
-                try:
-                    report = json.loads(text)
-                except ValueError as error:
-                    raise Failed(f"native Playwright listing is not JSON in {base}: {error}") from error
-                if report.get("errors"):
-                    raise Failed(f"native Playwright listing reports errors: {report['errors']}")
-                test_dir = (report.get("config") or {}).get("rootDir", base)
-                tests = set()
-                for suite in suites(report.get("suites", [])):
-                    for spec in suite.get("specs", []):
-                        path = os.path.relpath(Path(test_dir, spec["file"]), checkout.root)
-                        for test in spec.get("tests", []):
-                            tests.add(("browser", f"{path} project={test['projectName']}"))
-                if not tests:
-                    raise Failed(f"native Playwright listing names no test in {base}")
-                held |= tests
+                held |= playwright_tests(checkout, base, words)
             else:
                 tests = bun_words(checkout, base, words)
                 if tests is not None:
