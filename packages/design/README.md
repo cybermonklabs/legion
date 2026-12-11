@@ -285,6 +285,7 @@ packages/design/consumer/dispatch-faults.sh
 3. The module graph of each build, read from its source maps: one root each for `react`, `react-dom` and `react/jsx-runtime`, and no product module in the consumer's build.
 
 4. The package's import closure, read from the file list TypeScript gives for the package's program and the consumer's, and from every import of the package's source, tests and consumer: no product module.
+   The consumer's build graph and the package's import closure also reject `packages/cipher-client` and `packages/envoy-client`, including relative imports.
 
 5. Each portable check over the consumer, and the font hash of its build.
 

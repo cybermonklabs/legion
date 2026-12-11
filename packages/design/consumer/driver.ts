@@ -35,7 +35,7 @@ const checkout = resolve(import.meta.dir, "../../..");
 const consumer = import.meta.dir;
 const dispatch = join(checkout, "packages/dispatch");
 const productPath =
-  /(?:^|\/)(?:packages\/(?:dispatch|envoy|contracts|proof-editor)|cipher)(?:\/|$)/;
+  /(?:^|\/)(?:packages\/(?:dispatch|envoy|contracts|proof-editor|cipher-client|envoy-client)|cipher)(?:\/|$)/;
 
 function requireThat(ok: unknown, diagnostic: string): asserts ok {
   if (!ok) throw new Error(diagnostic);
