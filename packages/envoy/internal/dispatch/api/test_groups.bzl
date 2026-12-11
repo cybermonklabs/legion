@@ -625,6 +625,7 @@ GROUPS = [
         "TestKnownSessionsCountsEachKindOfRecordOnItsOwn",
         "TestLegionAndALookAlikeLabelAreTwoLabels",
         "TestLegionDaemonBearerRoundTripsThroughDatabase",
+        "TestLegionDaemonDeleteChunkedBodyWarningMatchesContent",
         "TestLegionDaemonDeleteDoesNotReadPersonBody",
         "TestLegionDaemonDeletePreservesSessionBoundLegacyBodies",
         "TestLegionDaemonDeleteReadsBearerActor",

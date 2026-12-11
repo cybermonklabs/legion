@@ -240,6 +240,38 @@ func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 	}
 }
 
+func TestLegionDaemonDeleteChunkedBodyWarningMatchesContent(t *testing.T) {
+	// Not parallel: captureLog replaces the process-wide logger.
+	handler := newTestHandler(t)
+	seedLegionProjects(t, handler, "CORE")
+	logged := captureLog(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, body := range []string{"", "legacy"} {
+			t.Run(version+"/"+body, func(t *testing.T) {
+				path := "/api/" + version + "/projects/CORE/legion/daemon"
+				written := dispatchRequest(t, handler, http.MethodPut, path, map[string]string{"state_url": "https://daemon.internal.example"}, "alice")
+				if written.Code != http.StatusOK {
+					t.Fatalf("set daemon: %d %s", written.Code, written.Body.String())
+				}
+				before := len(logged.String())
+				request := httptest.NewRequest(http.MethodDelete, path, nil)
+				request.Body = io.NopCloser(strings.NewReader(body))
+				request.ContentLength = -1
+				request.Header.Set("X-Dispatch-User", "alice")
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, request)
+				if answer.Code != http.StatusNoContent {
+					t.Fatalf("delete: %d %s", answer.Code, answer.Body.String())
+				}
+				log := logged.String()[before:]
+				if warned := strings.Contains(log, "ignored legacy daemon DELETE body"); warned != (body != "") {
+					t.Fatalf("body %q warning=%t: %q", body, warned, log)
+				}
+			})
+		}
+	}
+}
+
 func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
 	// Not parallel: captureLog replaces the process-wide logger.
 	logged := captureLog(t)

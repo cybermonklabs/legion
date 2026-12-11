@@ -122,6 +122,11 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	sessionBound := !human && credentialProvesSession(caller)
 	bodyPresent := r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
 	legacyBody := bodyPresent
+	if human && bodyPresent && r.ContentLength < 0 {
+		var first [1]byte
+		n, readErr := io.ReadFull(r.Body, first[:])
+		legacyBody = n > 0 || (readErr != nil && !errors.Is(readErr, io.EOF))
+	}
 	if sessionBound && r.Body != nil && r.Body != http.NoBody {
 		body, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
 		legacyBody = len(body) > 0 || readErr != nil
