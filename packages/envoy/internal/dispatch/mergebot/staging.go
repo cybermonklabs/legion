@@ -329,6 +329,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return true, nil
 		}
+		if completionErr == nil && dbNow.Sub(push.SentAt) > StagingRunGrace &&
+			!slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref }) {
+			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+		}
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {

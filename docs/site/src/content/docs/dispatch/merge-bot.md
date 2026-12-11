@@ -220,8 +220,10 @@ once for that push; counts survive new runs, attempts and process restarts. The 
 observation for any work ends `cancelled_three_times` and records the affected work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
 If no matching run appears more than **10 database-time minutes** after a sent push, the same
-counter is advanced for the work `start`. Production staging claims are paced at **2 minutes**;
-the same-SHA recovery is designed to occur within the 15-minute recovery bound.
+counter is advanced for the work `start`. A selected run that disappears from a successfully
+read listing on its ref after that grace takes the same path, retaining its selected run id.
+An unreadable listing is not evidence that the run disappeared. Production staging claims
+are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
