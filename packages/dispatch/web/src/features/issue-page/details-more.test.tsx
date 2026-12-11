@@ -4001,13 +4001,11 @@ test("a reader who moves to another field before t v's frames keeps the focus an
   }
 });
 
-// A load of `/issues/<key>/collaborators` waits a frame, and then for Details to draw its
-// history, before it asks the opener for the collaborators' row (`useOpenDetailsAt`), whose own
-// two frames then focus its control. The opener's watch of the reader's acts starts only with
-// that request, so the address's own watch starts before the frames that wait for Details: a
-// reader who acts in them - a press in another field, and words typed there - has put the focus
-// where they want it, and the opener's frames after them would leave the rest of their words in
-// the row. Here every frame is held until the reader has typed, as a loaded machine holds them.
+// A load of `/issues/<key>/collaborators` starts its shared address grant before the frames that
+// wait for Details to draw its history. `useOpenDetailsAt` uses that same grant for its two-frame
+// focus on the collaborators' row. A press in another field and words typed there end the grant,
+// so neither wait takes the focus back and sends the rest of the reader's words into the row.
+// Here every frame is held until the reader has typed, as a loaded machine holds them.
 test("a reader who moves to another field before the collaborators address's frames keeps the focus and the words typed there", async () => {
   const user = userEvent.setup();
   const frames = framesByHand();

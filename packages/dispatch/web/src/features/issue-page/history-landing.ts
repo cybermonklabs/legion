@@ -3,7 +3,6 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { abortOnReaderAct } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -232,9 +231,10 @@ export function useHistoryLandings({
  * on. Each of these ends with the focus where it is, as the outline ends a landing under a node it
  * draws no row of, but for one whose reply takes that node out of this history
  * (`HeldLanding.leavesHistory`), and so does one whose new turn no read has drawn once the read's
- * wait is out (`LANDING_WAIT_MS`), one still waiting as the history goes, and one the reader has
- * acted since (`READER_ACTS`) - a key, or a press in another field and words typed there - which
- * put the focus where they want it, as the outline's does (`IssueTree.tsx`).
+ * wait is out (`LANDING_WAIT_MS`), and one still waiting as the history goes. The landing's
+ * `mayFocus` grant is the send's leaving watch: `IssueHistory` reads it around `bringIntoBox` and
+ * `handTo`. A reader who moves the focus outside the composer or presses outside it keeps that
+ * place, and the landing ends without scrolling or focusing its turn.
  */
 export function useHistoryLanding({
   bringIntoBox,
@@ -246,10 +246,12 @@ export function useHistoryLanding({
   open,
   readsOnForThread,
 }: {
+  /** `IssueHistory` gates this scroll with the landing's `mayFocus` grant. */
   readonly bringIntoBox: (element: HTMLElement) => void;
   readonly days: readonly HistoryDay[];
   /** Ends the writer's landing (`OutlineWriter.landed`); undefined where no writer is drawn. */
   readonly endLanding: (() => void) | undefined;
+  /** `IssueHistory` gates this focus with the same `mayFocus` grant as `bringIntoBox`. */
   readonly handTo: (element: HTMLElement) => void;
   /** The writer's landing where it is the history's (`HeldLanding.in`). */
   readonly landing: HeldLanding | undefined;
@@ -269,15 +271,6 @@ export function useHistoryLanding({
   // a landing waits, and answered by the shell's own read of them.
   const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
   const reader = signedIn.data?.login;
-  // The watch of the reader's acts that starts as the landing is set, in the commit that sets it,
-  // before the landing below first looks for the reader's turn, and ends with it.
-  const landingActs = useRef<AbortController | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (landing === undefined) return;
-    const acted = abortOnReaderAct();
-    landingActs.current = acted;
-    return () => acted.abort();
-  }, [landing]);
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;
     if (endsAtMount || !open) {
@@ -305,7 +298,6 @@ export function useHistoryLanding({
     const landedOn = to === undefined ? undefined : drawnTurn(list.current, to.id);
     if (landedOn === undefined) return;
     endLanding();
-    if (landingActs.current?.signal.aborted === true) return;
     bringIntoBox(landedOn);
     const control = landedOn.querySelector<HTMLElement>(ENTRY_CONTROLS);
     if (control !== null) handTo(control);

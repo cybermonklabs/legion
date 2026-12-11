@@ -1927,7 +1927,8 @@ test("a reader who moves to another field before the address's reads answer keep
   const elsewhere = document.createElement("input");
   elsewhere.setAttribute("aria-label", "Elsewhere");
   document.body.append(elsewhere);
-  // The stage's watch of the reader's acts, started as the address is followed, before its reads.
+  // Models `FollowingReaderActsWatch`: the address's watch starts when following starts,
+  // before the reads that draw its destination.
   const addressActs = { current: abortOnReaderAct() };
   const view = renderBody({ ...wholeIssue(), asks: null }, { addressActs, reveal: READING.id });
   try {
