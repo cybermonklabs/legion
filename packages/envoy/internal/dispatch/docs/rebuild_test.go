@@ -587,10 +587,10 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	t.Parallel()
 	database := storetest.Open(t)
 	same := createDocument(t, database, looseList)
-	approved := respellLatestVersion(t, database, same, respelledLooseList)
+	approved := respellLatestVersion(t, database, same, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, database, same, approved, "alice")
 	changed := createDocument(t, database, looseList)
-	stored := respellLatestVersion(t, database, changed, respelledLooseList)
+	stored := respellLatestVersion(t, database, changed, respelledLooseList, pmdoc.RendererVersion-1)
 	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
 	service := New(Deps{Store: database, Persistence: persist, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
