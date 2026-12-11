@@ -5,6 +5,7 @@ import {
   cpSync,
   existsSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -155,7 +156,224 @@ function bunAlone(): Record<string, string> {
   return { ...suite.environment, PATH: bin };
 }
 
+/** The real fixture emitter at Dispatch's registered path, built before any generated input
+ * changes. Its trace distinguishes that binary from a later `go run` of the same source. */
+function prebuiltDispatchFixture() {
+  const root = suite.copy();
+  cpSync(join(root, "gomod"), join(root, "packages/envoy"), { recursive: true });
+  renameSync(join(root, "packages/envoy/cmd/emit"), join(root, "packages/envoy/cmd/dispatch"));
+  for (const path of [
+    "contracts/register/fixture-consts.yaml",
+    "contracts/register/fixture-doc.yaml",
+    "packages/contracts/scripts/gen-go.ts",
+  ]) {
+    write(
+      root,
+      path,
+      readFileSync(join(root, path), "utf8")
+        .replaceAll("gomod", "packages/envoy")
+        .replaceAll("packages/envoy/pages/pages.json", "packages/envoy/pages/data/pages.json")
+        .replaceAll("cmd/emit", "cmd/dispatch")
+    );
+  }
+  // A nested embed output is not a direct child of any compiled Go package.
+  write(
+    root,
+    "packages/envoy/pages/data/pages.json",
+    readFileSync(join(root, "packages/envoy/pages/pages.json"), "utf8")
+  );
+  rmSync(join(root, "packages/envoy/pages/pages.json"));
+  edit(
+    root,
+    "packages/envoy/pages/pages.go",
+    "//go:embed pages.json",
+    "//go:embed data/pages.json"
+  );
+  const main = "packages/envoy/cmd/dispatch/main.go";
+  write(
+    root,
+    main,
+    readFileSync(join(root, main), "utf8")
+      .replace('\t"flag"\n', '\t"encoding/json"\n\t"flag"\n')
+      .replace(
+        "func main() {",
+        `var built = "go run"
+
+func main() {
+\tif path := os.Getenv("CONTRACTS_FIXTURE_TRACE"); path != "" {
+\t\ttrace, err := json.Marshal(append([]string{built}, os.Args[1:]...))
+\t\tif err != nil {
+\t\t\tpanic(err)
+\t\t}
+\t\tif err := os.WriteFile(path, trace, 0o644); err != nil {
+\t\t\tpanic(err)
+\t\t}
+\t}`
+      )
+  );
+  const bin = suite.scratch();
+  const binary = join(bin, "dispatch");
+  const trace = join(bin, "invocation.json");
+  const go = hostTool("go");
+  if (go === null) throw new Error("go is not on PATH");
+  const built = Bun.spawnSync({
+    cmd: [go, "build", "-ldflags=-X=main.built=prebuilt", "-o", binary, "./cmd/dispatch"],
+    cwd: join(root, "packages/envoy"),
+    env: suite.environment,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(built.stderr.toString()).toBe("");
+  expect(built.exitCode).toBe(0);
+  return {
+    root,
+    binary,
+    trace,
+    environment: {
+      ...suite.environment,
+      CONTRACTS_DISPATCH_BIN: binary,
+      CONTRACTS_FIXTURE_TRACE: trace,
+    },
+  };
+}
+
 describe("bun run contracts", () => {
+  test("reuses the prebuilt Dispatch with unchanged Go outputs and a stamp reusable without it", () => {
+    const { root, trace, environment } = prebuiltDispatchFixture();
+    const done = suite.run(root, [], environment);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(trace, "utf8"))).toEqual([
+      "prebuilt",
+      "--out",
+      join(root, "doc/emitted.json"),
+    ]);
+    expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("A");
+    expect(() => assertContractsFresh(root)).not.toThrow();
+    const settled = outputBytes(root);
+    rmSync(trace);
+    const again = suite.run(root, [], {
+      ...suite.environment,
+      CONTRACTS_FIXTURE_TRACE: trace,
+    });
+    expect(again.stderr).toBe("");
+    expect(again.exitCode).toBe(0);
+    expect(outputBytes(root)).toEqual(settled);
+    expect(existsSync(trace)).toBe(false);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+  }, 120_000);
+
+  for (const row of [
+    { name: "changed Go", from: '"A"', to: '"B"', sign: "B", pages: '["/a"]\n' },
+    {
+      name: "changed embed",
+      from: '["/a"]',
+      to: '["/a", "/b"]',
+      sign: "A",
+      pages: '["/a","/b"]\n',
+    },
+    {
+      name: "new Go output",
+      missing: "packages/envoy/consts/generated.go",
+      sign: "A",
+      pages: '["/a"]\n',
+    },
+    {
+      name: "new embed output",
+      missing: "packages/envoy/pages/data/pages.json",
+      sign: "A",
+      pages: '["/a"]\n',
+    },
+  ] as const) {
+    test(`falls back from prebuilt Dispatch after an earlier step writes ${row.name}`, () => {
+      const { root, trace, environment } = prebuiltDispatchFixture();
+      if (row.missing !== undefined) rmSync(join(root, row.missing));
+      else edit(root, "packages/contracts/src/consts.ts", row.from, row.to);
+      const done = suite.run(root, [], environment);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(trace, "utf8"))).toEqual([
+        "go run",
+        "--out",
+        join(root, "doc/emitted.json"),
+      ]);
+      const document = JSON.parse(readFileSync(join(root, "doc/emitted.json"), "utf8"));
+      expect(document).toEqual({ sign: row.sign, pages: row.pages });
+      expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe(row.sign);
+      expect(() => assertContractsFresh(root)).not.toThrow();
+    }, 120_000);
+  }
+
+  for (const binary of ["unset", "missing", "directory"] as const) {
+    test(`runs the registered go run when the supplied Dispatch binary is ${binary}`, () => {
+      const fixture = prebuiltDispatchFixture();
+      const { root, trace } = fixture;
+      const environment: Record<string, string> = {
+        ...suite.environment,
+        CONTRACTS_FIXTURE_TRACE: trace,
+      };
+      if (binary === "missing") environment.CONTRACTS_DISPATCH_BIN = `${fixture.binary}.missing`;
+      if (binary === "directory") environment.CONTRACTS_DISPATCH_BIN = root;
+      const done = suite.run(root, [], environment);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(trace, "utf8"))).toEqual([
+        "go run",
+        "--out",
+        join(root, "doc/emitted.json"),
+      ]);
+      expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("A");
+      expect(() => assertContractsFresh(root)).not.toThrow();
+    }, 120_000);
+  }
+
+  test("a non-executable prebuilt Dispatch fails without publishing a stamp", () => {
+    const { root, binary, trace, environment } = prebuiltDispatchFixture();
+    const before = readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8");
+    chmodSync(binary, 0o644);
+    const done = suite.run(root, [], environment);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain(binary);
+    expect(existsSync(trace)).toBe(false);
+    expect(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8")).toBe(
+      before
+    );
+  }, 120_000);
+
+  test("checks ignore the prebuilt Dispatch and compile regenerated Go through the scratch overlay", () => {
+    const { root, binary, trace, environment } = prebuiltDispatchFixture();
+    suite.git(root, "add", "packages/envoy");
+    // Even an unusable supplied binary cannot affect a check.
+    chmodSync(binary, 0o644);
+    edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"');
+    const bin = suite.scratch();
+    const calls = join(bin, "go-calls");
+    const go = hostTool("go");
+    if (go === null) throw new Error("go is not on PATH");
+    write(
+      bin,
+      "go",
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexec ${JSON.stringify(go)} "$@"\n`
+    );
+    chmodSync(join(bin, "go"), 0o755);
+    const before = outputBytes(root);
+    const done = suite.run(root, ["--check"], {
+      ...environment,
+      PATH: `${bin}${delimiter}${suite.environment.PATH}`,
+    });
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("drift: packages/envoy/consts/generated.go");
+    expect(done.stderr).toContain("drift: doc/emitted.json");
+    expect(done.stderr).not.toContain("step emit-fixture");
+    expect(readFileSync(calls, "utf8")).toMatch(/run -overlay=\S+ \.\/cmd\/dispatch --out /);
+    const [invoked, flag, output] = JSON.parse(readFileSync(trace, "utf8"));
+    expect(invoked).toBe("go run");
+    expect(flag).toBe("--out");
+    expect(output).not.toBe(join(root, "doc/emitted.json"));
+    expect(output).toEndWith("/doc/emitted.json");
+    expect(outputBytes(root)).toEqual(before);
+  }, 120_000);
+
   for (const row of [
     { name: "a fresh tree", change: (_root: string) => {}, runs: 1, sign: "A" },
     {

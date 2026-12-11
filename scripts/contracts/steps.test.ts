@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { DERIVED, edit, fixtureSuite, write } from "./fixture";
+import { loadRegister } from "../../packages/contracts/scripts/contracts-register";
+import { bun, DERIVED, edit, fixtureSuite, write } from "./fixture";
 import { checkContracts } from "./run";
+import { type PlannedStep, runSteps } from "./steps";
 
 // The step graph and its isolation: the order the steps run in, and in check mode what each Go
 // compile reads. Each row plants one fault in a copy of the generated, committed fixture tree
@@ -121,6 +123,57 @@ describe("graph and isolation", () => {
     expect(done.exitCode).not.toBe(0);
     expect(done.stderr).toContain(`step derive-fixture wrote no ${missing}`);
   }, 120_000);
+});
+
+describe("prebuilt Dispatch eligibility", () => {
+  for (const row of [
+    { name: "overlay checks", overlay: true },
+    { name: "another working directory spelling", cwd: "./packages/envoy" },
+    { name: "another Go closure", closure: "./cmd/emit" },
+    {
+      name: "other go run flags",
+      run: "go run -trimpath ./cmd/dispatch --out {out}/doc/emitted.json",
+    },
+    {
+      name: "another Go command prefix",
+      run: "go -C . run ./cmd/dispatch --out {out}/doc/emitted.json",
+    },
+    { name: "changed compile inputs", untouched: false },
+  ]) {
+    test(`keeps the registered command for ${row.name}`, () => {
+      const root = suite.copy();
+      cpSync(join(root, "gomod"), join(root, "packages/envoy"), { recursive: true });
+      renameSync(join(root, "packages/envoy/cmd/emit"), join(root, "packages/envoy/cmd/dispatch"));
+      const entry = loadRegister(root).find((entry) => entry.id === "fixture-doc");
+      if (entry === undefined) throw new Error("fixture-doc is not registered");
+      const emitter = entry.steps[0];
+      if (emitter === undefined) throw new Error("fixture-doc has no emitter step");
+      const step: PlannedStep = {
+        ...emitter,
+        entries: [entry.file],
+        env: suite.environment,
+        cwd: row.cwd ?? "packages/envoy",
+        inputs: { go_closure: row.closure ?? "./cmd/dispatch" },
+        run: row.run ?? "go run {overlay} ./cmd/dispatch --out {out}/doc/emitted.json",
+      };
+      const out = suite.scratch();
+      let calls = 0;
+      const written = runSteps([step], root, out, {
+        overlay: row.overlay ?? false,
+        prebuiltDispatch: {
+          // Bun cannot accept the emitter's --out flag: an incorrect substitution fails.
+          binary: bun,
+          untouched() {
+            calls++;
+            return row.untouched ?? true;
+          },
+        },
+      });
+      expect(written).toEqual(["doc/emitted.json"]);
+      expect(JSON.parse(readFileSync(join(out, "doc/emitted.json"), "utf8")).sign).toBe("A");
+      expect(calls).toBe(row.untouched === false ? 1 : 0);
+    }, 120_000);
+  }
 });
 
 // An output path and a step's directory are read inside the tree, and in check mode the outputs

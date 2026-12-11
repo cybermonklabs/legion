@@ -11,12 +11,20 @@ import {
   isGlob,
   type Step,
 } from "../../packages/contracts/scripts/contracts-register";
-import { type GoDirectories, namedTypeScript, type Resolved } from "./inputs";
+import { type GoDirectories, goReadsPath, namedTypeScript, type Resolved } from "./inputs";
 import type { Problem } from "./problems";
 import { command, spawn, words } from "./spawn";
 
 /** A step, with the register files that name it. */
 export type PlannedStep = Step & { entries: string[] };
+
+/** A same-checkout Dispatch binary for writes; checks never substitute it. The guard is
+ * consulted only for `go run ./cmd/dispatch` in `packages/envoy` with that exact Go closure,
+ * after every other substitution condition holds. */
+export interface PrebuiltDispatch {
+  binary: string;
+  untouched: (step: PlannedStep, written: string[]) => boolean;
+}
 
 function invocation(step: Step) {
   const { run, list, cwd, env, inputs, outputs, generator, kind } = step;
@@ -192,9 +200,7 @@ export function orderSteps(
     const dirs = go.get(step.id);
     if (dirs === undefined) continue;
     for (const [path, from] of producer) {
-      const read =
-        dirs.packages.has(dirname(path)) ||
-        dirs.embedded.some((root) => path === root || path.startsWith(`${root}/`));
+      const read = goReadsPath(dirs, path);
       if (from !== step.id && read) before.get(step.id)?.add(from);
     }
   }
@@ -233,7 +239,10 @@ export function runSteps(
   steps: PlannedStep[],
   root: string,
   out: string,
-  options: { overlay: boolean }
+  options: {
+    overlay: boolean;
+    prebuiltDispatch?: PrebuiltDispatch;
+  }
 ): string[] {
   const written: string[] = [];
   for (const step of steps) {
@@ -249,7 +258,19 @@ export function runSteps(
       writeFileSync(file, JSON.stringify({ Replace: replace }));
       overlay = `-overlay=${file}`;
     }
-    const cmd = command(step.run, out, overlay);
+    let cmd = command(step.run, out, overlay);
+    if (
+      options.overlay === false &&
+      options.prebuiltDispatch !== undefined &&
+      step.cwd === "packages/envoy" &&
+      step.inputs.go_closure === "./cmd/dispatch" &&
+      cmd[0] === "go" &&
+      cmd[1] === "run" &&
+      cmd[2] === "./cmd/dispatch" &&
+      options.prebuiltDispatch.untouched(step, written)
+    ) {
+      cmd = [options.prebuiltDispatch.binary, ...cmd.slice(3)];
+    }
     const done = spawn(cmd, join(root, step.cwd ?? "."), step.env);
     if (done.exitCode !== 0) {
       throw new Error(

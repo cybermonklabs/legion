@@ -34,6 +34,15 @@ export interface GoDirectories {
   moduleFiles: string[];
 }
 
+/** Whether a Go compile reads `path`: direct children of its packages, and embed roots or their
+ * descendants. */
+export function goReadsPath(dirs: GoDirectories, path: string): boolean {
+  return (
+    dirs.packages.has(dirname(path)) ||
+    dirs.embedded.some((root) => path === root || path.startsWith(`${root}/`))
+  );
+}
+
 /** Each TypeScript file `text` names, with the forms a runner may read it by: as written, and
  * from the step's `cwd`. */
 export function namedTypeScript(

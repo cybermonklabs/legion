@@ -185,7 +185,8 @@ def _contracts_generation_impl(ctx):
         "".join(["%s\t%s\n" % (file.path, file.short_path) for file in ctx.files.srcs]),
     )
     ctx.actions.run_shell(
-        inputs = depset(ctx.files.srcs + [sources, ctx.file._bun, ctx.file._install, ctx.file._runner]),
+        inputs = depset(ctx.files.srcs + [sources, ctx.file._install, ctx.file._runner]),
+        tools = [ctx.file._bun, ctx.file._dispatch],
         outputs = [tree],
         arguments = [
             ctx.file._runner.path,
@@ -193,13 +194,14 @@ def _contracts_generation_impl(ctx):
             ctx.file._install.path,
             sources.path,
             tree.path,
+            ctx.file._dispatch.path,
         ],
         command = """
 export TEST_SRCDIR="$PWD"
 TEST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/bun-contracts.XXXXXX")
 export TEST_TMPDIR
 trap 'rm -rf -- "$TEST_TMPDIR"' EXIT
-bash "$1" "$2" "$3" . --sources "$4" --contracts-output "$5" -- bun run contracts
+bash "$1" "$2" "$3" . --sources "$4" --contracts-output "$5" --dispatch-bin "$6" -- bun run contracts
 """,
         use_default_shell_env = True,
         execution_requirements = {
@@ -216,6 +218,8 @@ contracts_generation = rule(
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        # Target configuration shares Dispatch's compile cache with the services build.
+        "_dispatch": attr.label(default = "//packages/envoy/cmd/dispatch:dispatch", allow_single_file = True),
         "_install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
         "_runner": attr.label(default = "//bazel/bun:runner.sh", allow_single_file = True),
     },

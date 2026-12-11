@@ -36,6 +36,7 @@ import {
   type GeneratorInputs,
   generatorInputs,
   goDirectoriesOf,
+  goReadsPath,
   type Resolved,
   resolveInputs,
   tsClosure,
@@ -51,6 +52,7 @@ import {
   missingTools,
   orderSteps,
   type PlannedStep,
+  type PrebuiltDispatch,
   runSteps,
   stepProblems,
 } from "./steps";
@@ -231,7 +233,36 @@ export function writeContracts(rootArg: string): string {
     watched,
     outputs
   );
-  runSteps(orderSteps(entries, steps, before, goDirectories), root, root, { overlay: false });
+  const dispatch = process.env.CONTRACTS_DISPATCH_BIN;
+  let prebuiltDispatch: PrebuiltDispatch | undefined;
+  if (dispatch && statSync(dispatch, { throwIfNoEntry: false })?.isFile()) {
+    const directories = [...goDirectories.values()];
+    const beforeOutputs = new Map(
+      [...outputs]
+        .filter((path) => directories.some((dirs) => goReadsPath(dirs, path)))
+        .map((path) => [path, isFile(root, path) ? sha256Of(join(root, path)) : undefined])
+    );
+    prebuiltDispatch = {
+      binary: dispatch,
+      untouched(step, written) {
+        const dirs = goDirectories.get(step.id);
+        return (
+          dirs !== undefined &&
+          written.every((path) => {
+            if (!goReadsPath(dirs, path)) return true;
+            const earlier = beforeOutputs.get(path);
+            return (
+              earlier !== undefined && isFile(root, path) && sha256Of(join(root, path)) === earlier
+            );
+          })
+        );
+      },
+    };
+  }
+  runSteps(orderSteps(entries, steps, before, goDirectories), root, root, {
+    overlay: false,
+    prebuiltDispatch,
+  });
   const resolved = resolveInputs(root, steps, { go: true, ignored: true });
   const files = new Set<string>([
     ...entries.map((entry) => entry.file),

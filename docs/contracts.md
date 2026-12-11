@@ -317,6 +317,14 @@ They fail, naming the file, where the committed file differs from the step's out
 
 - Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs `bun run contracts` first, and no install script generates anything.
   Bazel's `//packages/contracts:generated` action runs the command once in a copy of `//:contracts_generation_inputs`, including the effective root Go workspace and the emitter's source-only Go/embed closure.
+  `CONTRACTS_DISPATCH_BIN` is the internal Bazel-supplied path to a Dispatch binary built from the same checkout.
+  The action supplies the target-configuration `//packages/envoy/cmd/dispatch:dispatch` binary.
+  The write reuses it only when earlier steps leave every output in its Go package or embed directories byte-for-byte unchanged.
+  A changed or newly created Go or embedded output there falls back to the registered `go run`; checks always compile through the scratch overlay and never substitute the binary.
+  An unset value or a path that is not a file uses the registered command.
+  An attempted non-executable binary fails rather than publishing a new stamp.
+  These binary checks and errors apply only when generation runs; an already-fresh stamp returns before the binary is inspected.
+  The binary is not part of the stamp's generator identity, so consumers need no `CONTRACTS_DISPATCH_BIN` to reuse the stamp.
   Copied Bun consumers that declare those inputs, or the fixture inputs, receive the generated tree and stamp before their scripts run.
   Their own `bun run contracts` then takes the fast path.
   The shared listing inputs include the watched Go directories' complete source populations and their child-directory entries, so a consumer's additional tests and BUILD files do not change those listings.

@@ -19,7 +19,9 @@ The contract rules are in `docs/contracts.md`.
 `//:contracts_generation_inputs` declares the root command, register, generators, preloads, pins, effective root Go workspace and source-only emitter closure.
 `//packages/contracts:generated` runs that command once as a Bazel action and publishes every registered output with its stamp as one tree artifact.
 The action uses `bazel/bun/runner.sh` with a declared source manifest, an isolated copy and the normal pinned Bun install.
-It has `no-sandbox` and `requires-network`, since the emitters compile Go with the host module and build caches.
+The action passes the target-configuration `//packages/envoy/cmd/dispatch:dispatch` binary to the write command, sharing its Bazel compile cache with the service build and Go tests.
+The binary's reuse and failure rules are in `docs/contracts.md`, "The commands".
+The action has `no-sandbox` and `requires-network`, since source discovery and generators still need host Go and module inputs, and fallback compilation uses the host build cache.
 The CI action environment forwards only the host PATH and the same named Go paths and proxy as the copied tests.
 Those environment values participate in the action key.
 CI installs the pinned host Go version; the action assumes that installation does not change in place during a run.

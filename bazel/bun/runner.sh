@@ -31,6 +31,7 @@
 #   --sources PATH        populate an action's copy from this tab-separated exec-path/relative-path
 #                         manifest instead of a runfiles tree
 #   --contracts-output PATH publish the registered outputs and stamp as this action's tree
+#   --dispatch-bin PATH   reuse Bazel's Dispatch binary when generation leaves its Go inputs unchanged
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 set -euo pipefail
@@ -48,6 +49,7 @@ sources_manifest=
 contracts_tree_rloc=
 contracts_tree=
 contracts_output=
+dispatch_bin=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
@@ -58,6 +60,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     --sources) shift; sources_manifest="$TEST_SRCDIR/$1" ;;
     --contracts-tree) shift; contracts_tree_rloc="$1"; contracts_tree="$TEST_SRCDIR/$1" ;;
     --contracts-output) shift; contracts_output="$TEST_SRCDIR/$1" ;;
+    --dispatch-bin) shift; dispatch_bin="$TEST_SRCDIR/$1" ;;
     *) echo "runner.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -186,6 +189,9 @@ if [ "$junit" = true ]; then
 fi
 
 cd "$ws/$directory"
+if [ -n "$dispatch_bin" ]; then
+  export CONTRACTS_DISPATCH_BIN="$dispatch_bin"
+fi
 status=0
 "${command[@]}" || status=$?
 
