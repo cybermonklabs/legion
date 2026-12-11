@@ -25,6 +25,8 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
 
 - `maxBlockNesting` in `src/block-nesting.ts` equals `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
 
+- `maxMarkAttrNesting` in `src/editor/schema/refused-marks.ts` equals `maxMarkAttrNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
+
 ## Tools run by hand
 
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).

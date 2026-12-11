@@ -1,7 +1,8 @@
 /** @stack real with the page-update check on, what pages ordinarily send works as on main: edits
  *  of every typed kind from pages on two processes, concurrent body-row deletions whose merge
  *  breaks a count rule, the retype of a paragraph inside an ask, a stored document already outside
- *  the schema, and three reconnects with an edit still pending, over one Postgres */
+ *  the schema, three reconnects with an edit still pending, and a page's setMarkdown of proof
+ *  metadata holding a mark nested past the reader's bound, over one Postgres */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
@@ -1416,5 +1417,171 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
     await author.context.close();
     await receiver.context.close();
     await restoreProcesses();
+  }
+});
+
+/** pmdoc's `maxMarkAttrNesting` (packages/envoy/internal/dispatch/pmdoc/nesting.go): how many
+ *  arrays and objects one attribute value of a mark may nest inside one another. */
+const MARK_ATTR_BOUND = 99;
+
+/** How many arrays and objects `value` nests inside one another: a scalar none, `[]` or `{}` one,
+ *  as pmdoc counts them. */
+function nesting(value: unknown): number {
+  if (typeof value !== "object" || value === null) return 0;
+  let deepest = 0;
+  for (const item of Array.isArray(value) ? value : Object.values(value)) {
+    deepest = Math.max(deepest, nesting(item));
+  }
+  return deepest + 1;
+}
+
+/** A value nesting `depth` arrays and objects inside one another, arrays and objects in turn,
+ *  around one string. */
+function nestedValue(depth: number): unknown {
+  let value: unknown = "innermost";
+  for (let level = 0; level < depth; level += 1) {
+    value = level % 2 === 0 ? [value] : { in: value };
+  }
+  return value;
+}
+
+/** The attributes of each mark the updates `transport`'s page sent write: y-prosemirror writes a
+ *  mark of a text as a format whose value is the mark's attributes (Yjs's ContentFormat). */
+function markAttributesSent(transport: DocumentTransport): Record<string, unknown>[] {
+  const sent: Record<string, unknown>[] = [];
+  for (const frame of transport.clientFrames()) {
+    if (frame.update === undefined) continue;
+    for (const struct of Y.decodeUpdate(frame.update).structs) {
+      if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentFormat)) continue;
+      const { value } = struct.content;
+      if (typeof value === "object" && value !== null) sent.push(value as Record<string, unknown>);
+    }
+  }
+  return sent;
+}
+
+/** Each run of the first code block's text in the tree `state` holds, with the attributes of the
+ *  flag over it, or null. */
+function codeRuns(state: Uint8Array): (readonly [string, unknown])[] | undefined {
+  const find = (nodes: readonly TreeNode[]): Extract<TreeNode, { name: string }> | undefined => {
+    for (const node of nodes) {
+      if (!("name" in node)) continue;
+      if (node.name === "code_block") return node;
+      const inside = find(node.children);
+      if (inside !== undefined) return inside;
+    }
+    return undefined;
+  };
+  return find(readTree(state).tree)?.children.flatMap((child) =>
+    "text" in child
+      ? child.text.map(
+          ({ attributes, insert }) => [String(insert), attributes?.proofFlagged ?? null] as const
+        )
+      : []
+  );
+}
+
+// SLOW(>=2s): a page taken offline, its setMarkdown and deletion there, and the reconnect that
+// sends and stores both.
+// The editor drops each mark it imports that Go's reader refuses (proof-editor's
+// `withoutRefusedMarks`), a mark one of whose attributes nests past the bound among them, since
+// y-prosemirror writes a mark's attributes to Yjs as they are and the server refuses an update
+// that inserts such a mark. A fenced code block's proof metadata carries its marks' attributes as
+// JSON; through the page's own editor, `setMarkdown` reads it with no DOM round trip, where a
+// paste writes each attribute into the DOM as a string. Both flags' values stand in `id`, an
+// attribute the flag declares, since `MarkType.create` keeps no other: the flag at the bound,
+// sent and stored, shows the 100-deep value would reach Yjs by the same path with no bound.
+test("proof metadata through setMarkdown: a flag whose id nests 100 deep never reaches Yjs, one whose id nests 99 deep is stored, and the page's setMarkdown and deletion, sent on its reconnect, are stored with no refusal and no close", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const issue = await createIssue({
+    project: "ORDINARY",
+    spec: fixture("editor-frames-plain").markdown,
+    title: "Proof metadata through setMarkdown",
+  });
+  const id = issue.primary_artifact_id;
+  const kept = "within the bound";
+  const dropped = "past the bound";
+  const by = "human:alice";
+  const flags = [
+    {
+      attrs: { by, id: nestedValue(MARK_ATTR_BOUND) },
+      from: 0,
+      to: kept.length,
+      type: "proofFlagged",
+    },
+    {
+      attrs: { by, id: nestedValue(MARK_ATTR_BOUND + 1) },
+      from: kept.length + 1,
+      to: kept.length + 1 + dropped.length,
+      type: "proofFlagged",
+    },
+  ];
+  // As proof-sdk's code-block schema writes the metadata (`encodeMarksForMeta`): `proof:` and the
+  // base64 of the JSON array of its marks. This markdown is built here and is not a file of pmdoc's
+  // corpus: the corpus holds documents that both readers keep whole, and this one carries a mark
+  // the editor drops on import by design.
+  const meta = `proof:${Buffer.from(JSON.stringify(flags)).toString("base64")}`;
+  const markdown = `${fixture("editor-frames-plain").markdown}\n\`\`\`js ${meta}\n${kept} ${dropped} and plain\n\`\`\`\n`;
+  const page = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  try {
+    // Offline, so the reconnect is what brings the server the code block and its deletion.
+    const before = lastSocket(page.transport);
+    page.transport.hold();
+    await page.transport.sever();
+    const handle = await mountedEditorHandle(page.page);
+    await handle.evaluate((mounted, markdown) => mounted.setMarkdown(markdown), markdown);
+    await handle.dispose();
+    const code = documentEditor(page.page).locator("pre");
+    await expect(code).toContainText(`${kept} ${dropped} and plain`);
+    // Part of the text the dropped flag covered goes; the rest of it stays in the code block.
+    await selectTextIn(page.page, code, "past ");
+    await page.page.keyboard.press("Backspace");
+    await expect(code).toContainText(`${kept} the bound and plain`);
+    expect(await textOn("a", id, "live"), "the room lacks the code block").not.toContain(kept);
+    await expect
+      .poll(async () => (await pendingEditRows(page.page, id)).length, {
+        message: "the edits wait in the browser's store",
+      })
+      .toBeGreaterThan(0);
+
+    await page.transport.release();
+    await admittedSocket(page.transport, before);
+    await expect
+      .poll(
+        async () => {
+          const { stored } = await yjsStateOn("b", id);
+          return stored === null ? undefined : codeRuns(stored);
+        },
+        {
+          message: "a fresh load holds the code block, the flag at the bound alone",
+          timeout: 30_000,
+        }
+      )
+      .toEqual([
+        [kept, { by, id: nestedValue(MARK_ATTR_BOUND) }],
+        [" the bound and plain", null],
+      ]);
+    await expect
+      .poll(async () => (await pendingEditRows(page.page, id)).length, {
+        message: "every edit retired by its answer",
+        timeout: 30_000,
+      })
+      .toBe(0);
+    const sent = markAttributesSent(page.transport);
+    expect(
+      sent.some((attrs) => nesting(attrs.id) === MARK_ATTR_BOUND),
+      `the page sent the flag whose id nests ${MARK_ATTR_BOUND} deep`
+    ).toBe(true);
+    expect(
+      Math.max(0, ...sent.flatMap((attrs) => Object.values(attrs).map(nesting))),
+      `no mark the page sent nests an attribute past ${MARK_ATTR_BOUND}`
+    ).toBeLessThanOrEqual(MARK_ATTR_BOUND);
+    await expectNothingRefused([page], "the reconnect");
+    expectNoServerClose(page, "the reconnect");
+    await attachFrames(testInfo, "proof-metadata-set-markdown", page.transport);
+  } finally {
+    await page.context.close();
   }
 });
