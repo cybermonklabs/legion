@@ -419,7 +419,7 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 				return mergeRequest{}, record.Merge{}, true
 			}
 			if candidate.Answer != nil || progress.State == mergeStateStopped {
-				return mergeRequest{}, mergeWithMetadata(known, progress), true
+				return mergeRequest{}, mergeWithMetadata(known, candidate), true
 			}
 			return mergeRequest{stage: mergeStageMetadata, candidate: i}, record.Merge{}, false
 		}
@@ -465,29 +465,27 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 }
 
 // mergeWithMetadata is known, the merge an ANSWERED issue's record holds, with the fields its one
-// metadata read answered where the record lacks them, taken only from an answer that names the
-// issue (record.MergeReadAnswer.Names); it is known as it is where no such read answered.
-func mergeWithMetadata(known record.Merge, progress *record.MergeReadProgress) record.Merge {
-	for _, candidate := range progress.Candidates {
-		answer := candidate.Answer
-		if answer == nil || candidate.Number != known.Number || !answer.Merged || !answer.Names {
-			continue
-		}
-		if known.Head == "" {
-			known.Head = answer.Head
-		}
-		if known.Base == "" {
-			known.Base = answer.Base
-		}
-		if known.SHA == "" {
-			known.SHA = answer.SHA
-		}
-		if known.MergedAt.IsZero() {
-			known.MergedAt = answer.MergedAt
-		}
-		if known.Repo == "" {
-			known.Repo = candidate.Repo
-		}
+// metadata read answered where the record lacks them. candidate is the pull request nextMergeRequest
+// selected by repository and number; only a merged answer that names the issue supplies metadata.
+func mergeWithMetadata(known record.Merge, candidate record.MergeReadCandidate) record.Merge {
+	answer := candidate.Answer
+	if answer == nil || !answer.Merged || !answer.Names {
+		return known
+	}
+	if known.Head == "" {
+		known.Head = answer.Head
+	}
+	if known.Base == "" {
+		known.Base = answer.Base
+	}
+	if known.SHA == "" {
+		known.SHA = answer.SHA
+	}
+	if known.MergedAt.IsZero() {
+		known.MergedAt = answer.MergedAt
+	}
+	if known.Repo == "" {
+		known.Repo = candidate.Repo
 	}
 	return known
 }

@@ -668,6 +668,62 @@ func TestAKnownMergeReadsMissingBranchMetadataOnce(t *testing.T) {
 	}
 }
 
+// A known merge takes missing metadata only from its own repository and pull request number.
+// Earlier answered candidates with the same number in another repository supply nothing.
+func TestAKnownMergeMetadataStaysWithItsRepository(t *testing.T) {
+	t.Parallel()
+	const repoA, repoB = "acme/repo-a", "acme/repo-b"
+	const headA, shaA = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	const headB, shaB = "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"
+	mergedA, mergedB := mergeReadStart.Add(-2*time.Hour), mergeReadStart.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, knownRepo, recordedRepo, wantRepo string
+	}{
+		{"the known repository differs from the recorded repository", repoB, repoA, repoB},
+		{"a legacy merge falls back to the recorded repository", "", repoB, repoB},
+		{"the known repository matches without case", "ACME/Repo-B", repoA, "ACME/Repo-B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.exec(fmt.Sprintf(`update issues set repo = '%s', github_repo = '%s' where key = '%s'`,
+				tc.recordedRepo, tc.recordedRepo, mergeReadIssue))
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.PutMergeSnapshot(ctx, tx, mergeReadIssue, record.Merge{Number: 7, Repo: tc.knownRepo})
+				return err
+			}); err != nil {
+				t.Fatalf("store the merge snapshot: %v", err)
+			}
+			progress := record.MergeReadProgress{Stage: record.MergeReadStageMetadata, Candidates: []record.MergeReadCandidate{
+				{Repo: repoA, Number: 7, Source: record.MergeReadSourceLink,
+					Answer: &record.MergeReadAnswer{Merged: true, Names: true, Head: headA, Base: "base-a", SHA: shaA, MergedAt: mergedA}},
+				{Repo: repoB, Number: 7, Source: record.MergeReadSourceRetained,
+					Answer: &record.MergeReadAnswer{Merged: true, Names: true, Head: headB, Base: "base-b", SHA: shaB, MergedAt: mergedB}},
+			}}
+			encoded, err := json.Marshal(progress)
+			if err != nil {
+				t.Fatalf("encode the saved merge read: %v", err)
+			}
+			r.queue()
+			r.exec(fmt.Sprintf(`update outbox set payload = jsonb_set(payload, '{progress}', '%s'::jsonb)
+				where issue = '%s' and kind = 'merge_read'`, encoded, mergeReadIssue))
+
+			r.drain(3)
+			want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 7, Head: headB, Base: "base-b",
+				SHA: shaB, MergedAt: mergedB, Repo: tc.wantRepo}}}
+			if got := r.facts(); !slices.Equal(got, want) {
+				t.Fatalf("the read posted %+v, want only repo-b#7's metadata: %+v", got, want)
+			}
+			if got := r.gets(); got != 0 {
+				t.Fatalf("the read sent %d GETs, want none: both candidates were already answered", got)
+			}
+			if _, _, standing := r.pending(); standing {
+				t.Fatal("the merge_read row stands after the read posted its fact, want it finished")
+			}
+		})
+	}
+}
+
 // A door's links refresh asked while a turn reads the links for an earlier refresh is a refresh of
 // its own: the turn's save keeps it asked, and a later turn reads the links again.
 func TestARefreshAskedWhileTheLinksAreReadIsKept(t *testing.T) {
