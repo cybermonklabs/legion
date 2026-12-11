@@ -24,7 +24,7 @@
 # quint-tlc-compile, which runs the package's command line on Node with a heap of 8 GiB:
 # the patched compile of plan-workflow's model held about 4.3 GiB at its peak in a build Job.
 # .github/scripts/quint-check.sh runs it for `quint compile --target=tlaplus` alone, and every other Quint command
-# keeps the standalone Quint. It needs node, npm and patch on PATH.
+# keeps the standalone Quint. It needs node, npm and git on PATH.
 #
 # Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
 # QUINT_EVALUATOR_VERSION, with --java JAVA_HOME and APALACHE_VERSION, and with --patched-compile
@@ -55,7 +55,7 @@ fi
 
 missing=()
 prerequisites=(curl sha256sum tar python3)
-if [[ $with_patched_compile == true ]]; then prerequisites+=(node npm patch); fi
+if [[ $with_patched_compile == true ]]; then prerequisites+=(node npm git); fi
 for command_name in "${prerequisites[@]}"; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     missing+=("$command_name")
@@ -203,7 +203,13 @@ install_patched_compile() (
     log_install 'the package tarball holds no package/package.json'
     return 1
   fi
-  patch --batch --fuzz=0 --directory="$package" -p1 --input="$patch_file" >&2
+  # Keep patch paths relative to the extracted package, independent of any enclosing checkout
+  # or inherited Git context.
+  (
+    cd -- "$package" &&
+      unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX &&
+      GIT_CEILING_DIRECTORIES="$stage/payload" git apply -p1 -- "$patch_file" >&2
+  )
   cp -- "$lockfile" "$package/package-lock.json"
   (cd -- "$package" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >&2)
   if ! (cd -- "$package" && sha256sum --check -- "$checksums" >&2); then

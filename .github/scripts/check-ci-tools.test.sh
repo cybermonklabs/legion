@@ -783,7 +783,7 @@ check "exits 1" "$(is "$status" 1)"
 check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
 check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
-echo "case: the model tools installer needs node, npm and patch for the patched compile alone"
+echo "case: the model tools installer needs node, npm and git for the patched compile alone"
 root=$(installer_fixture patched-compile-prerequisites Linux)
 for command_name in curl python3 sha256sum tar; do
   ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
@@ -791,14 +791,22 @@ done
 status=0
 out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" --patched-compile "$root/not-installed" 2>&1) || status=$?
 check "with --patched-compile it exits 1" "$(is "$status" 1)"
-check "and prints only the missing node, npm and patch diagnostic" \
-  "$(is "$out" 'install-model-tools: missing prerequisites: node npm patch')"
+check "and prints only the missing node, npm and git diagnostic" \
+  "$(is "$out" 'install-model-tools: missing prerequisites: node npm git')"
 check "and does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 status=0
 out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" --java "$root/not-installed" 2>&1) || status=$?
 # The fixture's uname answers -s alone, so a run past the prerequisites stops at `uname -m` with its exit 99.
 check "without it, the same tree passes the prerequisites" "$(is "$status" 99)"
 check "and names no missing prerequisite" "$(is "$(contains "$out" 'missing prerequisites')" false)"
+for command_name in node npm git; do
+  printf '%s\n' '#!/bin/sh' 'echo "unexpected compiler tool" >&2' 'exit 99' > "$root/bin/$command_name"
+  chmod +x "$root/bin/$command_name"
+done
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" --patched-compile "$root/not-installed" 2>&1) || status=$?
+check "with node, npm and git but no patch, --patched-compile passes the prerequisites" "$(is "$status" 99)"
+check "and prints no diagnostic" "$(is "$out" '')"
 
 # Use the real pairing helper, but fail without reaching the network if the
 # installer attempts a fetch.
@@ -821,7 +829,7 @@ echo "case: newline-only compiler patch drift is refused before a fetch or exist
 root=$(quint_installer_fixture installer-patch-digest)
 cp "$script_dir/../../$model_tools/quint-0.35.0-compact-export.patch" "$root/$model_tools/"
 printf '\n' >> "$root/$model_tools/quint-0.35.0-compact-export.patch"
-for command_name in node npm patch; do
+for command_name in node npm git; do
   printf '%s\n' '#!/bin/sh' 'echo "unexpected compiler tool" >&2' 'exit 99' > "$root/bin/$command_name"
   chmod +x "$root/bin/$command_name"
 done
