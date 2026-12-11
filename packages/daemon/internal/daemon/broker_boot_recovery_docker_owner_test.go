@@ -48,8 +48,9 @@ const (
 //	inspect-says          an inspect answers with this file on its standard error, byte for
 //	                      byte but for each <ref> in it, which becomes the reference the inspect
 //	                      was given, with the file inspect-prints byte for byte on its standard
-//	                      output ("[]" and a newline without it), and with the status the file
-//	                      inspect-exits holds (1 without it)
+//	                      output ("[]" and a newline when the file is absent), and with the
+//	                      status the file inspect-exits holds (1 without it); an empty
+//	                      inspect-says or inspect-prints file gives an empty stream
 const bootDockerFake = `printf '%s\n' "$*" >>"$state/log"
 objects=$state/objects
 find_object() {
@@ -306,13 +307,19 @@ func (c *bootDockerCase) at(lines []string, want string) int {
 	return -1
 }
 
-// requireRemoved fails the test unless journal ends with done, names no leak and nothing
-// unverified, and no object of the fake exists.
-func (c *bootDockerCase) requireRemoved(journal []string) {
+// requireDone fails the test unless the journal's last line is done.
+func (c *bootDockerCase) requireDone(journal []string) {
 	c.t.Helper()
 	if len(journal) == 0 || journal[len(journal)-1] != "done" {
 		c.t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
 	}
+}
+
+// requireRemoved fails the test unless journal ends with done, names no leak and nothing
+// unverified, and no object of the fake exists.
+func (c *bootDockerCase) requireRemoved(journal []string) {
+	c.t.Helper()
+	c.requireDone(journal)
 	for _, line := range journal {
 		if strings.HasPrefix(line, "leak ") || strings.HasPrefix(line, "unverified ") {
 			c.t.Fatalf("the journal holds %q:\n%s", line, strings.Join(journal, "\n"))
@@ -459,9 +466,7 @@ func TestBootDockerOwnerRemovesAnObjectWhoseCreatePrintedNoIDByItsName(t *testin
 	c.at(journal, "verify 1 unverified "+gone)
 	c.at(journal, "unverified 1 network "+name+" "+name+" "+gone)
 	c.at(c.logLines(), "network rm "+name)
-	if journal[len(journal)-1] != "done" {
-		t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
-	}
+	c.requireDone(journal)
 	if objects := c.objects(); len(objects) > 0 {
 		t.Fatalf("objects remain after the reaper exited: %v; journal:\n%s", objects, strings.Join(journal, "\n"))
 	}
@@ -560,9 +565,7 @@ func TestBootDockerOwnerNamesAnObjectItCouldNotRemoveAsALeak(t *testing.T) {
 			c.at(journal, "remove 1 "+tc.kind+" "+id+" 1 Error response from daemon: the fake refuses to remove "+id)
 			c.at(journal, "verify 1 present 0 [{\"Id\":\""+id+"\"}]")
 			c.at(journal, "leak 1 "+tc.kind+" "+name+" "+id)
-			if journal[len(journal)-1] != "done" {
-				t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
-			}
+			c.requireDone(journal)
 			if objects := c.objects(); len(objects) != 1 || objects[0] != id+": "+tc.kind+" "+name {
 				t.Fatalf("want the one %s the fake would not remove, found %v", tc.kind, objects)
 			}
@@ -584,9 +587,7 @@ func TestBootDockerOwnerMarksEachEntryUnverifiedWhenDockerDoesNotAnswer(t *testi
 	c.at(journal, "version "+refused)
 	c.at(journal, "verify 1 unverified "+refused)
 	c.at(journal, "unverified 1 network "+name+" "+id+" "+refused)
-	if journal[len(journal)-1] != "done" {
-		t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
-	}
+	c.requireDone(journal)
 	for _, line := range journal {
 		if strings.HasPrefix(line, "leak ") {
 			t.Fatalf("the journal names a leak it could not verify: %q", line)
@@ -604,32 +605,41 @@ func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *t
 	t.Parallel()
 	const missing = "Error response from daemon: network <ref> not found"
 	const other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	for _, tc := range []struct{ name, says, prints, exits, verdict string }{
+	for _, tc := range []struct {
+		name, says, exits, verdict string
+		prints                     []byte // nil leaves inspect-prints absent; an empty slice writes an empty file
+	}{
 		{name: "the missing answer", says: missing + "\n", verdict: "absent"},
-		{name: "no newline after either stream", says: missing, prints: "[]", verdict: "absent"},
+		{name: "no newline after either stream", says: missing, prints: []byte("[]"), verdict: "absent"},
 		{name: "another error", says: "Error response from daemon: page not found\n", verdict: "unverified"},
 		{name: "another ID", says: "Error response from daemon: network " + other + " not found\n", verdict: "unverified"},
 		{name: "an empty ID", says: "Error response from daemon: network  not found\n", verdict: "unverified"},
 		{name: "no ID", says: "Error response from daemon: network not found\n", verdict: "unverified"},
 		{name: "No such for a network", says: "Error: No such network: <ref>\n", verdict: "unverified"},
+		{name: "empty standard output", says: missing + "\n", prints: []byte{}, verdict: "unverified"},
+		{name: "empty standard error", verdict: "unverified"},
 		{name: "a second line on standard error", says: missing + "\nError response from daemon: the fake says more\n", verdict: "unverified"},
 		{name: "two newlines after standard error", says: missing + "\n\n", verdict: "unverified"},
-		{name: "null on standard output", says: missing + "\n", prints: "null\n", verdict: "unverified"},
-		{name: "a second line on standard output", says: missing + "\n", prints: "[]\nnull\n", verdict: "unverified"},
-		{name: "two newlines after standard output", says: missing + "\n", prints: "[]\n\n", verdict: "unverified"},
+		{name: "null on standard output", says: missing + "\n", prints: []byte("null\n"), verdict: "unverified"},
+		{name: "a second line on standard output", says: missing + "\n", prints: []byte("[]\nnull\n"), verdict: "unverified"},
+		{name: "two newlines after standard output", says: missing + "\n", prints: []byte("[]\n\n"), verdict: "unverified"},
 		{name: "a NUL byte on standard error", says: missing + "\x00\n", verdict: "unverified"},
-		{name: "a NUL byte on standard output", says: missing + "\n", prints: "[]\x00\n", verdict: "unverified"},
+		{name: "a NUL byte on standard output", says: missing + "\n", prints: []byte("[]\x00\n"), verdict: "unverified"},
 		{name: "status 2", says: missing + "\n", exits: "2", verdict: "unverified"},
 		{name: "status 0", says: missing + "\n", exits: "0", verdict: "present"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := newBootDockerCase(t)
-			for file, body := range map[string]string{"inspect-says": tc.says, "inspect-prints": tc.prints, "inspect-exits": tc.exits} {
-				if body == "" {
+			files := map[string][]byte{"inspect-says": []byte(tc.says), "inspect-prints": tc.prints}
+			if tc.exits != "" {
+				files["inspect-exits"] = []byte(tc.exits)
+			}
+			for file, body := range files {
+				if body == nil {
 					continue
 				}
-				if err := os.WriteFile(filepath.Join(c.state, file), []byte(body), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(c.state, file), body, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -641,8 +651,15 @@ func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *t
 			if status == "" {
 				status = "1"
 			}
-			// The journal's <said> is the answer's first line with its control characters taken out.
-			first, _, _ := strings.Cut(strings.ReplaceAll(tc.says, "<ref>", id), "\n")
+			// The journal uses the first stderr line, or stdout when stderr is empty.
+			answer := tc.says
+			if answer == "" {
+				answer = "[]"
+				if tc.prints != nil {
+					answer = string(tc.prints)
+				}
+			}
+			first, _, _ := strings.Cut(strings.ReplaceAll(answer, "<ref>", id), "\n")
 			first = strings.ReplaceAll(first, "\x00", "")
 			c.at(journal, "remove 1 network "+id+" 0 "+id)
 			c.at(journal, "version 0 27.0.0-fake")
@@ -655,11 +672,28 @@ func TestBootDockerOwnerCountsANetworkAbsentOnlyOnDockersWholeMissingAnswer(t *t
 			case "present":
 				c.at(journal, "leak 1 network "+name+" "+id)
 			}
-			if journal[len(journal)-1] != "done" {
-				t.Fatalf("the journal does not end with done:\n%s", strings.Join(journal, "\n"))
-			}
+			c.requireDone(journal)
 		})
 	}
+}
+
+// A container's failed inspect cannot prove absence with a network's missing-object answer.
+func TestBootDockerOwnerKeepsAContainerUnverifiedOnANetworkMissingAnswer(t *testing.T) {
+	t.Parallel()
+	c := newBootDockerCase(t)
+	if err := os.WriteFile(filepath.Join(c.state, "inspect-says"),
+		[]byte("Error response from daemon: network <ref> not found\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.run("leak")
+	journal := c.journalLines()
+	name := c.rest(journal, "request 1 container ")
+	id := c.rest(journal, "result 1 id ")
+	answer := "1 Error response from daemon: network " + id + " not found"
+	c.at(journal, "remove 1 container "+id+" 0 "+id)
+	c.at(journal, "verify 1 unverified "+answer)
+	c.at(journal, "unverified 1 container "+name+" "+id+" "+answer)
+	c.requireDone(journal)
 }
 
 // TestBootDockerOwnerChild is the driver child of the tests above, and runs only when a parent
