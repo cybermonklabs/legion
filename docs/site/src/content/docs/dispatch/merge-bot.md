@@ -290,8 +290,9 @@ when the merge group's root tree equals the recorded staging tree.
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
 workflow dispatch. Missing group membership can wait **10 minutes** before taking that CI path.
-The canonical dispatched run must complete before the checker forwards its completed
-`ci-ok (dispatch)` job conclusion. If that job supplies no conclusion, the result is failure.
+The canonical dispatched run must complete before its `ci-ok (dispatch)` job can decide the check.
+Only that job's completed `success` conclusion passes `merge-bot`; a missing, unfinished,
+`skipped`, `neutral` or other conclusion fails it.
 
 `treeIntentRun` binds one canonical run to the durable intent; later visible duplicates do not
 become new subjects, and extra unfinished runs can be cancelled. A dispatch with no visible run
