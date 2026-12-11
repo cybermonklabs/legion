@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -460,4 +461,136 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 			})
 		}
 	}
+}
+
+// A restart of a stopped task names one pull request at its start: the one its new run records.
+// Task a of the plan `implementer tester` works the issue's own branch, where #42 stands open onto
+// release/a at head-x before the gate opens, so the implementer's run of step 1 names #42 from its
+// start to its end; the owner then stops a at step 2. After the stop, #46 opens on the same branch
+// onto main, the issue's default branch, at head-y: the ranking of the task's own pull request
+// prefers it (record.Store.PullRequestOfTask), while the ended runs keep #42, the pull request
+// they worked on. A person's todo restarts a at step 1 (startAtFirstStep), and the run that start
+// opens records #46 (record.Store.PullRequestOfRun). So the run's entry task and the implementer's
+// queued start each name sjawhar/legion#46 and no other pull request, the run and its step's start
+// record each start at head-y, and the ended implementer run still names #42. Each outcome is read
+// where it is kept, in a subtest of its own, so one that fails hides none of the others.
+//
+// The fault it catches is a restart that composes its task and its start commit on the pull
+// request an ended run names while its new run records the one its branch ranks first (its
+// control: startAtFirstStep handing its start the pull request the guard of open children read
+// from the latest run of the stopped place, childrenHoldingTaskStart, under which the task names
+// #42 and both start commits are head-x, while the run records #46).
+func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
+	t.Parallel()
+	const (
+		repo         = "sjawhar/legion"
+		x, y         = 42, 46
+		headX, headY = "head-x", "head-y"
+	)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	branch := claim.IssueBranch(root.Key)
+	// stepRoot's #42 stands on the issue's own branch, which task a works: before the gate opens it
+	// stands onto a base of its own at head-x, so each run of a names it from its start.
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x, Branch: branch,
+		Base: "release/a", HeadSHA: headX, Failing: []string{}})
+	root = stopsAtTesting(t, pool, engine, root)
+
+	stepOne := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}
+	// latestOfStepOne is the latest run of task a's step 1 as the store holds it.
+	latestOfStepOne := func(t *testing.T) record.Run {
+		t.Helper()
+		var run record.Run
+		var found bool
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			run, found, err = record.NewStore().LatestRun(t.Context(), tx, root.Key, stepOne)
+			return err
+		})
+		if !found {
+			t.Fatalf("%s holds no run of task a's step 1", root.Key)
+		}
+		return run
+	}
+	// numberOf is the number of the pull request the run ref records, as the store reads it
+	// (record.Store.PullRequestOfRun): 0 for none, or for one of another repository than repo.
+	numberOf := func(t *testing.T, ref record.StepRef) int {
+		t.Helper()
+		var pr *record.PullRequest
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			pr, err = record.NewStore().PullRequestOfRun(t.Context(), tx, ref)
+			return err
+		})
+		if pr == nil || pr.Repo != repo {
+			return 0
+		}
+		return pr.Number
+	}
+
+	ended := latestOfStepOne(t)
+	if ended.Mark != record.RunEnded || ended.Ref.Starts() != 1 || ended.Branch != branch {
+		t.Fatalf("task a's step 1 after the stop holds run %d on %q, %s; want its first run, on %s, ended", ended.Ref.Starts(), ended.Branch, ended.Mark, branch)
+	}
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y, Branch: branch,
+		Base: "main", HeadSHA: headY, Failing: []string{}})
+	if got := numberOf(t, ended.Ref); got != x {
+		t.Fatalf("once #%d opened, the ended run of task a's step 1 records #%d of %s (0: none), want #%d: the premise of the case", y, got, repo, x)
+	}
+	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
+		t.Fatalf("the ranked pull request of task a is %s#%d, want %s#%d onto main: the premise of the case", own.Repo, own.Number, repo, y)
+	}
+	writes := len(stepWrites(t, pool, root.Key))
+
+	restartsAtStepOne(t, pool, engine, root.Key)
+
+	run := latestOfStepOne(t)
+	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
+		t.Fatalf("task a's step 1 after the todo holds run %d, %s; want run %d, the restart's, open", run.Ref.Starts(), run.Mark, ended.Ref.Starts()+1)
+	}
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry {
+		t.Fatalf("the implementer's starts after the todo = %+v, want the last at entry %d, the restart's run's", starts, run.Entry.Entry)
+	}
+	start := starts[len(starts)-1]
+	added := stepWrites(t, pool, root.Key)[writes:]
+	var began *record.StepRecord
+	for i := range added {
+		if isStart(added[i]) && added[i].ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
+			began = &added[i]
+		}
+	}
+
+	t.Run("the run's entry names the pull request the run records", func(t *testing.T) {
+		namesOnce(t, "restarted run's entry", run.Entry.Task, y)
+	})
+	t.Run("the queued start names the pull request the run records", func(t *testing.T) {
+		namesOnce(t, "queued restart", start.Task, y)
+	})
+	t.Run("the run starts at the head of the pull request it records", func(t *testing.T) {
+		if run.StartCommit != headY {
+			t.Fatalf("the restart's run of task a's step 1 starts at %q, want %s, the head of #%d", run.StartCommit, headY, y)
+		}
+	})
+	t.Run("the step's start record starts at that head", func(t *testing.T) {
+		if began == nil {
+			t.Fatalf("the todo wrote the step records %+v, want the start of run %d of task a's step 1", added, run.Ref.Starts())
+		}
+		var commit string
+		if began.StartCommit != nil {
+			commit = *began.StartCommit
+		}
+		if commit != headY {
+			t.Fatalf("the start record of the restart's run names the start commit %q, want %s, the head of #%d", commit, headY, y)
+		}
+	})
+	t.Run("the run records the pull request its branch ranks first", func(t *testing.T) {
+		if got := numberOf(t, run.Ref); got != y {
+			t.Fatalf("the restart's run records #%d of %s (0: none), want #%d", got, repo, y)
+		}
+	})
+	t.Run("the ended run keeps the pull request it worked on", func(t *testing.T) {
+		if got := numberOf(t, ended.Ref); got != x {
+			t.Fatalf("after the restart the ended run of task a's step 1 records #%d of %s (0: none), want #%d", got, repo, x)
+		}
+	})
 }
