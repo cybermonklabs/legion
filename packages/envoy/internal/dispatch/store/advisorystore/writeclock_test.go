@@ -271,7 +271,7 @@ func dialTLSPeer(t *testing.T, version uint16, suites []uint16) *tlsPeer {
 		if err != nil {
 			return
 		}
-		defer raw.Close()
+		defer func() { _ = raw.Close() }()
 		server := tls.Server(raw, &tls.Config{
 			Certificates: []tls.Certificate{certificate}, MinVersion: version, MaxVersion: version,
 			CipherSuites: suites, SessionTicketsDisabled: true, KeyLogWriter: &keys,
