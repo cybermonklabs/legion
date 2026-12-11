@@ -2865,12 +2865,6 @@ func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	}
 }
 
-// readThroughGitHub is resultsGitHub's twin for the read-time read-through: a Dispatch holding
-// an App key, the server its handler mounts — whose commitPulls cache a test moves — and the
-// GitHub it reads. The App is installed on repos and on nothing else, every repository it can
-// read answers `main` as its default branch (so a commit heading no pull request is
-// `other_commit` rather than `unknown`), each pull request's commit messages are an empty
-// page, and one commit's pull requests are the fake's, which counts the asks.
 func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *server, *commitPullsFake) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
