@@ -4,6 +4,8 @@ body: |-
   longer cleans details itself, and the daemon, which cleans every report it takes, is the one
   cleaning. The `analyze:patterns` script and the `recheck` dev dependency are gone with the
   plugin's cleaner.
+  Skill-scenario document capture imports its block-schema type from the generated contract
+  module.
 time: 2026-12-07T15:00:00Z
 custom:
   Issue: contracts-command
