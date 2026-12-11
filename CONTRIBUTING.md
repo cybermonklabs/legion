@@ -15,9 +15,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The daily run on `main` runs every job a merge group can run.
   No label decides what CI runs.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
-  The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
-  `.github/ci-notes/ci.md` says how both work.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
+  In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
+  A pull request skips this job and has no `quality-report` check.
+  `.github/ci-notes/ci.md` describes the lint checks.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.
