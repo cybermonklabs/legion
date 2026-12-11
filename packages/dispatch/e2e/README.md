@@ -1458,7 +1458,12 @@ with it places the rows on the legs by measured row time in place of Playwright'
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
 that number holds; the shard job names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
-reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+reporter's own output (e2e/measure-reporter.ts); without it the run is untouched. Under
+Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`
+reporter, which writes playwright-report.json into the target's undeclared outputs, where
+tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
+`--reporter` of its own writes no such report, and a target that runs Playwright more than
+once in one action keeps the last run's report.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

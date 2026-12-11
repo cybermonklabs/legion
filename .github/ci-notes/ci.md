@@ -1687,6 +1687,10 @@ Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
 
+`.github/ci/stable-proofs.json` declares each named test proof with its check `name`, selector `unit`, and explicit Bazel `targets`, each mapped to the testcases it must report passed.
+The optional `refuse_name_filters` and `refuse_test_env` fields declare its command-line policy.
+`plan --proof <id>` and `evaluate --proof <id>` take the proof's check name and unit from that declaration.
+
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
@@ -1696,7 +1700,7 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
-| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1719,7 +1723,7 @@ A selector that failed cannot prove a unit either.
 A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
-`absent`: the unit was not selected, or the selection omitted a required component target.
+`absent`: the unit was not selected, or the selection omitted a required target of the proof.
 The component job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
@@ -1727,14 +1731,22 @@ A plan step reports `planned` or `absent` without judging execution, and succeed
 A failed selector, unreadable plan or repeated leg returns `refused` and fails the producer job.
 
 The planned legs come from the selector's answer (`bazel_units` and the files of `bazel-reached`), never from whichever legs finished.
-Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, the BEP file and each target's `test.xml`.
+Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, `provenance.json`, the BEP file and each target's native report.
 The evaluator reads each from a directory of that artifact's name, and refuses a planned leg that has none, so one artifact never proves two planned legs.
 How the action downloads them, and why one planned leg downloads by name, is the comment above `.github/actions/ci-unit-result/action.yml#download-leg`.
+`provenance.json` records the producing job, unit and leg, the GitHub head, run id and run attempt, and the workflow path.
+The evaluator compares that identity with the expected job, unit, leg, head, run and attempt, and refuses evidence from another head, run or attempt.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
-The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
+For each required target, the evaluator reads that target's own native report: rules_go's `test.xml` or Playwright's `test.outputs/playwright-report.json`.
+A target with neither report or with both reports is refused.
+A Playwright case's name is the report's suite titles and the spec's title joined with ` > `, the same spelling `tools/bazelci/cmd/bazel-cache/playwright.go` uses.
+A row counts as passed when it holds at least one test and every test of it has status `expected` or `flaky`.
+Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
+
+The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
@@ -1744,13 +1756,15 @@ Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>
 The composite action exposes it through `unit: <caller>/<unit>`.
 Provide the selector answer with `--changes` and `--reached`, and execution artifacts with `--evidence`.
 Provide the result of the unit's producing job, `needs.<job>.result`, with `--result`, the action's `result` input.
+Provide the expected GitHub head with `--head`; `--run-id` and `--run-attempt` name the run and attempt, defaulting to `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`.
 This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
+The generic `--unit` aggregate reads no declarations, so a missing or invalid declarations file does not affect it.
 It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
+A new test of the component's packages is outside the proof until its name is added to the appropriate target of `component-inputs` in `.github/ci/stable-proofs.json`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
