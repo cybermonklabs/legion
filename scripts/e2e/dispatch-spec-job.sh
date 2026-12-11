@@ -1,0 +1,876 @@
+#!/usr/bin/env bash
+# One Playwright spec file of packages/dispatch, run alone in Chromium with --workers=1 against a
+# Dispatch that the repository's e2e harness (packages/dispatch/e2e/playwright.config.ts and its
+# global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image.
+# A check that runs a spec this way before a merge runs it again after the merge with this script
+# at the merged commit, so both results come from the same bytes of it.
+#
+# The Job checks out one commit of this repository from GitHub, in one of three ways:
+#
+#   --commit <c>                the commit as it is;
+#   --commit <c> --merge-main   the commit with the tip of main merged into it in the Job's own
+#                               clone (git merge --no-edit), which pushes nothing;
+#   --commit <c> --base <b>     the commit b, with every file under packages/dispatch/e2e/ that c
+#                               adds or changes against b copied from c over it, so the spec runs
+#                               against b's code: a negative control. A c that deletes a file there
+#                               is refused, since the copy would leave it in place.
+#
+# It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
+# tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
+# build of the server, `build:contracts` and `build:web`, and then, from packages/dispatch, with
+# the image's PostgreSQL 18:
+#
+#   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+#     --config e2e/playwright.config.ts --project=chromium --workers=1 \
+#     --reporter=list,json,html,./e2e/failure-reporter.ts e2e/<the spec>
+#
+# The pod's environment sets no CI, so the configuration gives each row no retry. The Job prints
+# each row with its errors and attachments, read from the JSON report, and writes its report
+# directory as one tarball, <prefix>/<run>/report.tgz under --out, with the pod's own credential:
+# the JSON report, the HTML report, the list reporter's output, the test results, each row's errors
+# and attachments (rows.txt), the Job's whole log (job.log) and run.txt, which names the tree it
+# ran at, the command and Playwright's exit status. This script reads that object back with its
+# own credential and prints it: the worker deletes the Job's pods seconds after the Job ends, and
+# the cluster that takes the Job may let this pod read neither its pods nor their logs. A Job holds
+# no checkout, so the shell its container runs is written into the manifest here.
+#
+# The toolchain is the checked-out tree's own, so a run after the merge builds with what the merged
+# commit pins and no value of the caller's can drift from it. Go is `ARG GO_VERSION` of
+# packages/daemon/docker/worker.Dockerfile, its go.dev tarball held to `ARG GO_SHA256` beside it;
+# Bun is .bun-version, its release binary held to the digest of the bun-linux-x64 row of
+# .github/ci-tools.yaml, whose version must be .bun-version's. Each file pins a version and its
+# digest together.
+#
+# Inputs. Every value private to a deployment is an input and never a literal here: this
+# repository is public, and its deployment's namespace, compute class, storage class, bucket and
+# the labels and annotations its admission requires are in that deployment's own declaration.
+#
+#   --image <ref>@sha256:<64 hex>   required: the browser CI image, by digest, never by tag
+#                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the one
+#                                   .github/workflows/dispatch-browser.yaml's `alone` job runs, built
+#                                   from .github/docker/browser.Dockerfile, with Playwright's
+#                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3.
+#   --spec <path>                   required: the spec file, packages/dispatch/e2e/<file>.e2e.ts,
+#                                   from the repository's root; the tree the Job builds must hold it.
+#   --commit <commit>               required: the full commit the Job checks out, or with --base
+#                                   the commit whose e2e files it copies.
+#   --merge-main                    merge the tip of main into --commit in the Job's clone.
+#   --base <commit>                 check out this full commit and copy --commit's e2e files over it.
+#   --namespace <namespace>         required: the namespace the Job is created in.
+#   --kubeconfig <path>             the kubeconfig of the cluster the Job is created on, set as
+#                                   KUBECONFIG for every kubectl; the default is kubectl's own.
+#   --node-selector <key=value>[,…] required: the compute class the Job's pod selects, a class that
+#                                   admits `runtimeClassName: gvisor`, which this Job always sets.
+#   --storage-class <name>          required: the storage class of the Job's disk, an ephemeral
+#                                   volume claim at /scratch, where the tree, the caches and the
+#                                   report go.
+#   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
+#                                   template's, as the namespace's admission requires.
+#   --annotation <key=value>        repeatable: an annotation on both, the same way.
+#   --out gs://<bucket>/<prefix>    required: where the Job writes <prefix>/<run>/report.tgz, <run>
+#                                   being this run's own id.
+#   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
+#                                   dispatch-spec-).
+#   --dry-run                       render the manifest, validate it with kubectl (a server dry run
+#                                   where this pod may create a Job in the namespace, which prints
+#                                   the Job's spec.managedBy, else kubectl's own schema, and no
+#                                   validation where kubectl reaches no cluster), print it, create
+#                                   nothing, and exit.
+#
+# Needs: a pod whose Kubernetes credential may create a Job on the cluster that takes it (`kubectl
+# -n <namespace> auth can-i create jobs` answers yes, with --kubeconfig where that cluster is not
+# the pod's own), kubectl, curl, jq and tar, and a Cloud Storage prefix that pod and the Job's pod
+# may both write and read with their own credentials. It starts one Job and nothing of its own; on
+# 2026-12-11 a spec of ten rows ran in seven minutes from the Job's start to its end, five of them
+# before Playwright started.
+#
+# Fixed here: gVisor; uid and gid 1001, the browser image's pwuser, since initdb refuses root and a
+# uid with no passwd entry, with fsGroup 1001 so that user may write the disk, runAsNonRoot, no
+# privilege escalation, every capability dropped and the RuntimeDefault seccomp profile;
+# activeDeadlineSeconds 5400 on the Job and its pod; ttlSecondsAfterFinished; backoffLimit 2 with
+# podReplacementPolicy Failed, so a pod lost with its machine is followed by a whole new attempt;
+# no service account token; 4 CPU requested and 12 allowed, 12Gi of memory, a 19Gi disk and a 1Gi
+# /dev/shm in memory.
+#
+# Exit statuses:
+#
+#   0      Playwright exited 0 and every row of its report passed.
+#   1      a row did not pass: Playwright exited 1, or it exited 0 with no row in its report or with
+#          a row that did not pass (a skipped one).
+#   2      the harness could not run: a usage error, a missing input, no Kubernetes credential or
+#          a namespace that refuses the Job, a report that could not be read, or a Job that stopped
+#          before Playwright ran, whose report then holds its log. Nothing is proved.
+#   3      the Job reached no report inside its deadline. Nothing is proved.
+#   other  Playwright's own exit status, passed on.
+#
+# The line `PLAYWRIGHT EXIT STATUS: <n>` tells Playwright's own status apart from this script's.
+#
+# This script is synchronous and runs for as long as the Job does, and its clean-up is a trap, so
+# a role that runs it from its own bash tool runs it detached (docs/kubernetes.md, "Running a
+# workload in the cluster from a role"). Run it with `--dry-run` first:
+#
+#   log=$(mktemp "${TMPDIR:-/tmp}/dispatch-spec-job.XXXXXX")
+#   flock "$log" setsid -f bash scripts/e2e/dispatch-spec-job.sh \
+#     --image <ref>@sha256:<digest> --commit <head> --merge-main \
+#     --spec packages/dispatch/e2e/<file>.e2e.ts \
+#     --namespace <namespace> --kubeconfig <path> --node-selector <key=value> \
+#     --storage-class <class> --label <key=value> … --annotation <key=value> … \
+#     --out gs://<bucket>/<prefix> > "$log" 2>&1 < /dev/null
+#   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
+set -euo pipefail
+
+repo_url=https://github.com/cybermonklabs/legion
+deadline=5400            # activeDeadlineSeconds of the Job and its pod
+job_ttl=3600             # after it finishes
+wait_grace=900           # past the deadline from the Job's start, for its end to be recorded
+poll=15                  # how often the wait reads the Job
+cpu_request=4            # the least a workload's largest container may request
+cpu_limit=12             # what the cold Go, Bun and Vite builds may burst to
+memory=12Gi
+ephemeral_storage=2Gi    # the container's log and writable layer: everything else is on the disk
+disk=19Gi                # the tree, the caches and the report; a run used 5.2G of it on 2026-12-11
+shm=1Gi                  # Chromium's shared memory, more than the runtime's 64Mi /dev/shm
+
+image=""
+spec=""
+commit=""
+merge_main=0
+base=""
+namespace=""
+kubeconfig=""
+node_selector=""
+storage_class=""
+labels=()
+annotations=()
+out=""
+prefix=dispatch-spec-
+dry_run=0
+
+usage() {
+  cat << 'USAGE'
+usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
+                                        --spec packages/dispatch/e2e/<file>.e2e.ts
+                                        --commit <commit> [--merge-main | --base <commit>]
+                                        --namespace <namespace> [--kubeconfig <path>]
+                                        --node-selector <key=value>[,<key=value>…]
+                                        --storage-class <name>
+                                        [--label <key=value>]… [--annotation <key=value>]…
+                                        --out gs://<bucket>/<prefix>
+                                        [--prefix <name->] [--dry-run]
+
+  --image          the browser CI image, by digest.
+  --spec           the spec file, from the repository's root.
+  --commit         the full commit the Job checks out, or with --base the one whose e2e files it
+                   copies.
+  --merge-main     merge the tip of main into --commit in the Job's clone.
+  --base           check out this full commit and copy --commit's files under
+                   packages/dispatch/e2e/ over it: a negative control.
+  --namespace      the namespace the Job is created in.
+  --kubeconfig     the kubeconfig of the cluster the Job is created on.
+  --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
+  --storage-class  the storage class of the disk volume at /scratch.
+  --label          a label on the Job and on its pod template; repeatable.
+  --annotation     an annotation on the Job and on its pod template; repeatable.
+  --out            the Cloud Storage prefix the report is written under.
+  --prefix         the Job's metadata.generateName, ending in a hyphen.
+  --dry-run        render and validate the manifest, print it, create nothing, and exit.
+
+The values of --namespace, --node-selector, --storage-class, --out and of the labels and
+annotations are the deployment's own; this public repository carries none of them.
+
+exit statuses: 0 Playwright exited 0 and every row passed; otherwise Playwright's own status, or 1
+where it exited 0 with no row or a row that did not pass; 2 the harness could not run and nothing
+is proved; 3 the Job reached no report inside its deadline.
+USAGE
+}
+
+refuse() {
+  echo "dispatch-spec-job: $*" >&2
+  echo >&2
+  usage >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry_run=1; shift; continue ;;
+    --merge-main) merge_main=1; shift; continue ;;
+    -h | --help) usage; exit 0 ;;
+    --*=*) option=${1%%=*}; value=${1#*=}; shift ;;
+    --*) [ $# -ge 2 ] || refuse "$1 takes a value"; option=$1; value=$2; shift 2 ;;
+    *) refuse "unknown argument $1" ;;
+  esac
+  case "$option" in
+    --image) image=$value ;;
+    --spec) spec=$value ;;
+    --commit) commit=$value ;;
+    --base) base=$value ;;
+    --namespace) namespace=$value ;;
+    --kubeconfig) kubeconfig=$value ;;
+    --node-selector) node_selector=$value ;;
+    --storage-class) storage_class=$value ;;
+    --label) labels+=("$value") ;;
+    --annotation) annotations+=("$value") ;;
+    --out) out=$value ;;
+    --prefix) prefix=$value ;;
+    *) refuse "unknown option $option" ;;
+  esac
+done
+
+# yaml_quote <text>: the text as one YAML double-quoted scalar. A control character could change
+# what the manifest says, so it is refused rather than escaped.
+yaml_quote() {
+  local text=$1
+  [[ ! $text =~ [[:cntrl:]] ]] || return 1
+  text=${text//\\/\\\\}
+  text=${text//\"/\\\"}
+  printf '"%s"' "$text"
+}
+
+# A digest and nothing else. A tag is mutable, and a run on an image nobody can name again proves
+# nothing (docs/kubernetes.md, "Pin by digest").
+digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
+commit_shape='^[0-9a-f]{40}$'
+[ -n "$image" ] || refuse "no --image: name the browser CI image, by digest"
+[[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
+[ -n "$spec" ] || refuse "no --spec: name the spec file, packages/dispatch/e2e/<file>.e2e.ts"
+[[ $spec =~ ^packages/dispatch/e2e/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.e2e\.ts$ ]] ||
+  refuse "--spec [$spec] is no packages/dispatch/e2e/<file>.e2e.ts of letters, digits, ., _, - and /"
+case "/$spec/" in
+  */../* | */./*) refuse "--spec [$spec] holds a . or .. segment" ;;
+esac
+[[ $commit =~ $commit_shape ]] || refuse "--commit [$commit] is no full commit id of 40 lower-case hex digits"
+mode=commit
+if [ -n "$base" ]; then
+  [[ $base =~ $commit_shape ]] || refuse "--base [$base] is no full commit id of 40 lower-case hex digits"
+  [ "$base" != "$commit" ] || refuse "--base is --commit: the negative control needs a commit whose e2e files differ"
+  [ "$merge_main" -eq 0 ] || refuse "--merge-main and --base name two different trees: pass one of them"
+  mode=base
+elif [ "$merge_main" -eq 1 ]; then
+  mode=merge-main
+fi
+[[ $prefix =~ ^[a-z0-9][-a-z0-9]*-$ ]] ||
+  refuse "the prefix $prefix is no lower-case name ending in a hyphen; the API server appends five characters to it"
+[ -n "$namespace" ] || refuse "no --namespace: name the namespace the Job is created in"
+[[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "the namespace $namespace is no Kubernetes name"
+if [ -n "$kubeconfig" ]; then
+  [ -r "$kubeconfig" ] || refuse "the kubeconfig $kubeconfig cannot be read"
+  export KUBECONFIG=$kubeconfig
+fi
+[ -n "$storage_class" ] || refuse "no --storage-class: the tree goes on a disk volume of the deployment's storage class"
+[[ $storage_class =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || refuse "the storage class $storage_class is no Kubernetes name"
+[[ $out =~ ^gs://([a-z0-9][-a-z0-9_.]*[a-z0-9])/([A-Za-z0-9._/-]+)$ ]] ||
+  refuse "--out [$out] is no gs://<bucket>/<prefix>, the prefix of letters, digits, ., _, - and /"
+out_bucket=${out#gs://}
+out_bucket=${out_bucket%%/*}
+out_prefix=${out#gs://"$out_bucket"/}
+out_prefix=${out_prefix%/}
+case "/$out_prefix/" in
+  *//* | */../* | */./*) refuse "--out's prefix $out_prefix holds an empty, . or .. segment" ;;
+esac
+
+# The compute class, as the YAML lines a nodeSelector takes. Each pair is checked rather than
+# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places.
+qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
+label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
+[ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
+selector_yaml=""
+IFS=, read -r -a selector_pairs <<< "$node_selector"
+for pair in "${selector_pairs[@]}"; do
+  [[ $pair == *=* ]] || refuse "the node selector entry $pair is no key=value pair"
+  [[ ${pair%%=*} =~ $qualified ]] || refuse "the node selector key ${pair%%=*} is no label key"
+  [[ ${pair#*=} =~ $label_value ]] || refuse "the node selector value ${pair#*=} is no label value"
+  selector_yaml+="        ${pair%%=*}: $(yaml_quote "${pair#*=}")"$'\n'
+done
+[ -n "$selector_yaml" ] || refuse "the node selector named no pair"
+
+# The labels and annotations, each on the Job and on its pod template. A key given twice is
+# refused: which of the two the manifest kept would be a guess.
+map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML, `{}` when it is empty
+  local indent=$1 field=$2 pair
+  shift 2
+  if [ $# -eq 0 ]; then
+    printf '%s%s: {}\n' "$indent" "$field"
+    return
+  fi
+  printf '%s%s:\n' "$indent" "$field"
+  for pair; do
+    printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
+  done
+}
+declare -A seen=()
+for pair in "${labels[@]}"; do
+  [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
+  key=${pair%%=*}
+  [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
+  [ "$key" != dispatch-spec-run ] || refuse "the label dispatch-spec-run is this harness's own"
+  if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
+    refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
+  fi
+  [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
+  seen["label:$key"]=1
+done
+for pair in "${annotations[@]}"; do
+  [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
+  key=${pair%%=*}
+  [[ $key =~ $qualified ]] || refuse "the annotation key $key is no annotation key"
+  yaml_quote "${pair#*=}" > /dev/null || refuse "the annotation value of $key holds a control character"
+  [ -z "${seen["annotation:$key"]:-}" ] || refuse "the annotation $key is given twice"
+  seen["annotation:$key"]=1
+done
+
+# ---------------------------------------------------------------------------------------------
+# What the Job's container runs. Every value comes from its environment (DSJ_*), which the
+# manifest sets. `work` runs the steps up to and with Playwright, stopping at the first that fails
+# (its own errexit), and records the stage it reached; whatever happened, the container then
+# uploads the report directory with the Job's whole log and exits 0, so a failed row or a failed
+# step does not make the Job run again. Only a failed upload exits non-zero: then nothing came
+# back, and the Job's next attempt starts from the beginning.
+# ---------------------------------------------------------------------------------------------
+read -r -d '' job_body << 'SH' || true
+set -uo pipefail
+S=/scratch
+OUT=$S/out
+mkdir -p "$OUT"
+printf '%s\n' "run=$DSJ_RUN" "pod=${HOSTNAME:-}" "mode=$DSJ_MODE" "commit=$DSJ_COMMIT" \
+  "base=$DSJ_BASE" "spec=$DSJ_SPEC" > "$OUT/run.txt"
+
+work() {
+  set -euo pipefail
+  export HOME=$S/home TMPDIR=$S/tmp
+  export GOPATH=$S/gopath GOCACHE=$S/gocache GOTOOLCHAIN=local
+  export BUN_INSTALL_CACHE_DIR=$S/bun-cache
+  mkdir -p "$HOME" "$TMPDIR" "$S/tools/bin"
+  export PATH="$S/tools/bin:$S/tools/go/bin:$PATH"
+  # phase <stage> <text>: a heading in the log, and the stage the run has reached.
+  phase() { echo "$1" > "$OUT/stage"; printf '\n=== %s %s\n' "$(date -u +%FT%TZ)" "$2"; }
+  disk() { df -h "$S" | sed 's/^/disk: /'; }
+
+  phase start "run $DSJ_RUN, pod ${HOSTNAME:-}: mode $DSJ_MODE, commit $DSJ_COMMIT${DSJ_BASE:+, base $DSJ_BASE}, spec $DSJ_SPEC"
+  id
+  nproc
+  free -g || true
+  disk
+
+  # 1. The tree, from GitHub.
+  phase checkout "checkout ($DSJ_MODE)"
+  git init -q "$S/src"
+  cd "$S/src"
+  git remote add origin "$DSJ_REPO_URL"
+  git config advice.detachedHead false
+  case "$DSJ_MODE" in
+    commit)
+      git fetch -q --depth 1 origin "$DSJ_COMMIT"
+      git checkout -q --detach "$DSJ_COMMIT"
+      ;;
+    merge-main)
+      # main's whole history, without its blobs, so the merge finds its base.
+      git fetch -q --filter=blob:none origin "$DSJ_COMMIT" +refs/heads/main:refs/remotes/origin/main
+      git checkout -q --detach "$DSJ_COMMIT"
+      echo "tip of main: $(git rev-parse origin/main)"
+      echo "main=$(git rev-parse origin/main)" >> "$OUT/run.txt"
+      git -c user.name=dispatch-spec-job -c user.email=dispatch-spec-job@invalid merge --no-edit origin/main
+      for parent in $(git log -1 --format=%P HEAD); do
+        echo "--- git log -1 $parent (a parent of the merge)"
+        git log -1 --format=fuller "$parent"
+      done
+      ;;
+    base)
+      git fetch -q --depth 1 origin "$DSJ_BASE" "$DSJ_COMMIT"
+      git checkout -q --detach "$DSJ_BASE"
+      deleted=$(git diff --name-only --diff-filter=D "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
+      if [ -n "$deleted" ]; then
+        echo "$DSJ_COMMIT deletes files under packages/dispatch/e2e/ that the copy would leave in place: $deleted"
+        return 1
+      fi
+      mapfile -t copied < <(git diff --name-only --diff-filter=AMRT "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
+      if [ "${#copied[@]}" -eq 0 ]; then
+        echo "$DSJ_COMMIT adds and changes no file under packages/dispatch/e2e/ against $DSJ_BASE"
+        return 1
+      fi
+      git checkout "$DSJ_COMMIT" -- "${copied[@]}"
+      echo "copied from $DSJ_COMMIT: ${copied[*]}"
+      echo "copied=${copied[*]}" >> "$OUT/run.txt"
+      echo "--- git log -1 $DSJ_COMMIT (the commit the e2e files are copied from)"
+      git log -1 --format=fuller "$DSJ_COMMIT"
+      ;;
+    *)
+      echo "DSJ_MODE is $DSJ_MODE, which is none of commit, merge-main and base"
+      return 1
+      ;;
+  esac
+  ran_at=$(git rev-parse HEAD)
+  echo "--- git log -1 HEAD (the tree the spec runs at)"
+  git log -1 --format=fuller HEAD
+  echo "--- git status --short"
+  git status --short
+  echo "ran_at=$ran_at" >> "$OUT/run.txt"
+  if [ ! -f "$DSJ_SPEC" ]; then
+    echo "the tree at $ran_at holds no $DSJ_SPEC"
+    return 1
+  fi
+  sha256sum "$DSJ_SPEC" | tee -a "$OUT/run.txt"
+
+  # 2. Go and Bun, at the versions the tree pins, each held to the digest it pins beside it.
+  phase tools "Go and Bun, as the tree pins them"
+  dockerfile=packages/daemon/docker/worker.Dockerfile
+  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile")
+  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile")
+  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 this run reads: [$go_version] [$go_sha256]"
+    return 1
+  fi
+  bun_version=$(tr -d '[:space:]' < .bun-version)
+  read -r row_version bun_sha256 < <(awk '$1 == "-" && $2 == "name:" { row = ($3 == "bun-linux-x64") }
+    row && $1 == "version:" { version = $2 } row && $1 == "digest:" { digest = $2 }
+    END { print version, digest }' .github/ci-tools.yaml)
+  if [ "${row_version:-}" != "$bun_version" ] || ! [[ ${bun_sha256:-} =~ ^[0-9a-f]{64}$ ]]; then
+    echo ".github/ci-tools.yaml's bun-linux-x64 row ([${row_version:-}] [${bun_sha256:-}]) pins no digest of .bun-version's Bun $bun_version"
+    return 1
+  fi
+  echo "go=$go_version sha256 $go_sha256 (the tarball)" | tee -a "$OUT/run.txt"
+  echo "bun=$bun_version sha256 $bun_sha256 (the binary)" | tee -a "$OUT/run.txt"
+  curl -fsSL --retry 3 -o "$S/tools/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz"
+  echo "$go_sha256  $S/tools/go.tgz" | sha256sum -c -
+  tar -C "$S/tools" -xzf "$S/tools/go.tgz"
+  rm -f "$S/tools/go.tgz"
+  go version
+  curl -fsSL --retry 3 -o "$S/tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip"
+  unzip -q -o "$S/tools/bun.zip" -d "$S/tools"
+  echo "$bun_sha256  $S/tools/bun-linux-x64/bun" | sha256sum -c -
+  mv "$S/tools/bun-linux-x64/bun" "$S/tools/bin/bun"
+  ln -sf bun "$S/tools/bin/bunx"
+  rm -rf "$S/tools/bun.zip" "$S/tools/bun-linux-x64"
+  bun --version
+  node --version
+  ls /ms-playwright
+
+  # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
+  #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
+  #    command with `go run`; building both here first leaves their packages in the cache.
+  phase install "bun install"
+  bun install --frozen-lockfile --ignore-scripts
+  phase server "go build (packages/envoy)"
+  (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
+  cd packages/dispatch
+  phase contracts "build:contracts"
+  bun run build:contracts
+  phase web "build:web"
+  bun run build:web
+  disk
+
+  # 4. The spec, alone.
+  phase playwright "playwright"
+  export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+  export PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/report.json"
+  export PLAYWRIGHT_HTML_OUTPUT_DIR="$OUT/playwright-report" PLAYWRIGHT_HTML_REPORT="$OUT/playwright-report"
+  export PLAYWRIGHT_HTML_OPEN=never
+  # shellcheck disable=SC2054 # the commas separate the reporters of one --reporter option
+  cmd=(bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1
+    --reporter=list,json,html,./e2e/failure-reporter.ts "${DSJ_SPEC#packages/dispatch/}")
+  echo "cwd: $PWD"
+  echo "command=DISPATCH_E2E_PG_BIN=$DISPATCH_E2E_PG_BIN ${cmd[*]}" | tee -a "$OUT/run.txt"
+  set +e
+  "${cmd[@]}" 2>&1 | tee "$OUT/playwright-output.txt"
+  status=${PIPESTATUS[0]}
+  set -e
+  echo "playwright_status=$status" >> "$OUT/run.txt"
+  echo "PLAYWRIGHT EXIT STATUS: $status"
+  cp -a e2e/test-results "$OUT/test-results" 2> /dev/null || true
+  disk
+
+  # 5. Each row, with its errors and every attachment, read from the JSON report.
+  phase rows "rows"
+  if [ ! -s "$OUT/report.json" ]; then
+    echo "Playwright wrote no JSON report"
+    return 0
+  fi
+  python3 - "$OUT/report.json" << 'PY' | tee "$OUT/rows.txt" || echo "the rows could not be read from report.json"
+import base64, json, re, sys
+report = json.load(open(sys.argv[1]))
+ansi = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+def walk(suite):
+    for child in suite.get("suites", []) or []:
+        yield from walk(child)
+    for spec in suite.get("specs", []) or []:
+        for test in spec.get("tests", []):
+            yield spec, test
+print("STATS", json.dumps(report.get("stats", {})))
+for top in report.get("suites", []):
+    for spec, test in walk(top):
+        for result in test.get("results", []):
+            print(f"\n##### ROW [{test.get('projectName')}] {spec['title']}")
+            print(f"##### status={result.get('status')} outcome={test.get('status')} retry={result.get('retry')} duration_ms={result.get('duration')}")
+            for error in result.get("errors", []) or []:
+                print("##### ERROR:\n" + ansi.sub("", error.get("message") or error.get("value") or json.dumps(error)))
+            for att in result.get("attachments", []) or []:
+                body = att.get("body")
+                text = base64.b64decode(body).decode("utf-8", "replace") if body is not None else f"(file {att.get('path')})"
+                print(f"----- attachment: {att.get('name')} ({att.get('contentType')})")
+                print(text)
+for error in report.get("errors", []) or []:
+    print("REPORT ERROR:\n" + ansi.sub("", error.get("message") or json.dumps(error)))
+PY
+}
+
+work 2>&1 | tee "$OUT/job.log"
+worked=${PIPESTATUS[0]}
+if [ "$worked" -ne 0 ]; then
+  stage=$(cat "$OUT/stage" 2> /dev/null || echo start)
+  echo "stopped=$stage, exit $worked" >> "$OUT/run.txt"
+  echo "THE RUN STOPPED IN STAGE $stage, EXIT $worked"
+fi
+
+# 6. The report directory, as one tarball, with the pod's own credential, which no process's
+#    arguments carry.
+token() {
+  curl -sS -H 'Metadata-Flavor: Google' \
+    "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
+    jq -r .access_token
+}
+object="$DSJ_OUT_PREFIX/$DSJ_RUN/report.tgz"
+if tar -C "$OUT" -czf "$S/report.tgz" . &&
+  name=$(jq -rn --arg n "$object" '$n|@uri') &&
+  stored=$(curl -sS -f --retry 3 -X POST --data-binary @"$S/report.tgz" -H 'Content-Type: application/gzip' \
+    -H @/dev/fd/3 "https://storage.googleapis.com/upload/storage/v1/b/$DSJ_OUT_BUCKET/o?uploadType=media&name=$name" \
+    3< <(printf 'Authorization: Bearer %s\n' "$(token)")); then
+  echo "UPLOADED: gs://$DSJ_OUT_BUCKET/$object#$(jq -r .generation <<< "$stored")"
+  exit 0
+fi
+echo "the upload of gs://$DSJ_OUT_BUCKET/$object failed"
+exit 1
+SH
+
+# ---------------------------------------------------------------------------------------------
+# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# in the cluster from a role", or one the namespace's admission requires; the comments say which.
+# ---------------------------------------------------------------------------------------------
+render_manifest() { # render_manifest <file>: the Job of the run $run
+  local pair
+  {
+    cat << YAML
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # The API server names the Job: five characters it appends at the create. The label
+  # dispatch-spec-run is this run's own, on the Job alone: what the clean-up finds a Job by whose
+  # name it never read.
+  generateName: ${prefix}
+$(map_yaml "  " labels "dispatch-spec-run=$run" "${labels[@]}")
+$(map_yaml "  " annotations "${annotations[@]}")
+spec:
+  activeDeadlineSeconds: ${deadline}
+  ttlSecondsAfterFinished: ${job_ttl}
+  backoffLimit: 2                          # a pod lost with its machine starts the run again elsewhere
+  podReplacementPolicy: Failed             # and only once the lost pod has ended
+  template:
+    metadata:
+$(map_yaml "      " labels "${labels[@]}")
+$(map_yaml "      " annotations "${annotations[@]}")
+    spec:
+      restartPolicy: Never
+      activeDeadlineSeconds: ${deadline}   # on the pod template too; a manifest with one alone is refused
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false  # it reaches no Kubernetes API; the upload uses the pod's own identity
+      runtimeClassName: gvisor
+      nodeSelector:
+${selector_yaml}      securityContext:
+        # pwuser in the browser image: initdb refuses root and a uid with no passwd entry. fsGroup
+        # lets that user write the disk volume.
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: e2e
+          image: ${image}
+          imagePullPolicy: IfNotPresent    # a digest names one image; a re-pull would fetch the same bytes
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "${cpu_request}"
+              memory: "${memory}"
+              ephemeral-storage: "${ephemeral_storage}"
+            limits:
+              cpu: "${cpu_limit}"
+              memory: "${memory}"
+              ephemeral-storage: "${ephemeral_storage}"
+          env:
+YAML
+    for pair in "DSJ_RUN=$run" "DSJ_REPO_URL=$repo_url" "DSJ_MODE=$mode" "DSJ_COMMIT=$commit" \
+      "DSJ_BASE=$base" "DSJ_SPEC=$spec" "DSJ_OUT_BUCKET=$out_bucket" "DSJ_OUT_PREFIX=$out_prefix"; do
+      printf '            - name: %s\n              value: %s\n' "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
+    done
+    cat << 'YAML'
+          volumeMounts:
+            - name: scratch
+              mountPath: /scratch
+            - name: shm                    # CI runs this image with --ipc=host
+              mountPath: /dev/shm
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+YAML
+    printf '%s\n' "$job_body" | awk '{ if (length($0) > 0) printf "              %s\n", $0; else print "" }'
+    cat << YAML
+      volumes:
+        - name: scratch
+          ephemeral:                       # the disk is made with the pod and deleted with it
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                storageClassName: $(yaml_quote "$storage_class")
+                resources:
+                  requests:
+                    storage: "${disk}"
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: "${shm}"
+YAML
+  } > "$1"
+}
+
+run_id() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
+
+echo "== dispatch-spec-job"
+echo "namespace:     $namespace${kubeconfig:+ (KUBECONFIG=$kubeconfig)}"
+echo "image:         $image"
+echo "spec:          $spec"
+case "$mode" in
+  commit) echo "tree:          $commit, from $repo_url" ;;
+  merge-main) echo "tree:          $commit with the tip of main merged in, from $repo_url" ;;
+  base) echo "tree:          $base with $commit's files under packages/dispatch/e2e/ copied over it, from $repo_url" ;;
+esac
+echo "out:           gs://$out_bucket/$out_prefix/<run>/report.tgz"
+echo "storage class: $storage_class"
+echo "selector:"
+printf '%s' "$selector_yaml"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-spec-job.XXXXXX")
+# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
+# a manifest written there would be snapshotted into the role's own commit.
+
+if [ "$dry_run" -eq 1 ]; then
+  manifest=$work/job-dry-run.yaml
+  run=$(run_id)
+  render_manifest "$manifest"
+  echo
+  echo "== the manifest, rendered and not created"
+  cat "$manifest"
+  echo
+  # A server dry run runs the namespace's own admission and creates nothing, which is what says
+  # whether this manifest would be admitted; on a MultiKueue manager the Job it answers carries
+  # spec.managedBy kueue.x-k8s.io/multikueue. Where this pod may not create a Job, the client dry
+  # run is what is left: it validates the manifest against kubectl's own schema. Where kubectl
+  # reaches no cluster at all, nothing validates it.
+  if ! command -v kubectl > /dev/null 2>&1; then
+    echo "== no kubectl on this pod's PATH, so the manifest is not validated"
+    rm -rf "$work"
+    exit 0
+  fi
+  answer=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
+  case "$answer" in
+    yes)
+      echo "== kubectl -n $namespace create --dry-run=server -f <the manifest above>"
+      kubectl -n "$namespace" create --dry-run=server -f "$manifest" \
+        -o jsonpath='{"admitted: job.batch/"}{.metadata.name}{"\nspec.managedBy: "}{.spec.managedBy}{"\n"}' || {
+        echo "dispatch-spec-job: the namespace's admission refused the manifest" >&2
+        rm -rf "$work"
+        exit 2
+      }
+      ;;
+    no*)
+      echo "== this pod may not create a Job in $namespace, so the manifest is validated client-side only"
+      echo "== kubectl create --dry-run=client -f <the manifest above>"
+      kubectl create --dry-run=client -f "$manifest" || {
+        echo "dispatch-spec-job: kubectl refused the manifest" >&2
+        rm -rf "$work"
+        exit 2
+      }
+      ;;
+    *)
+      echo "== kubectl reaches no cluster ($(head -n 1 <<< "$answer")), so the manifest is not validated"
+      ;;
+  esac
+  rm -rf "$work"
+  exit 0
+fi
+
+for tool in kubectl curl jq tar; do
+  command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
+done
+
+workload=""
+run=""
+
+# shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM HUP
+  trap '' INT TERM HUP                        # this shell ignores any further stop
+  set +e
+  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
+  # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
+  if [ -n "$workload" ]; then
+    echo "== cleanup: deleting Job $workload"
+    setsid -w kubectl -n "$namespace" delete job "$workload" --ignore-not-found ||
+      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+  elif [ -n "$run" ]; then
+    echo "== cleanup: no Job name was read; deleting by label dispatch-spec-run=$run"
+    setsid -w kubectl -n "$namespace" delete job -l "dispatch-spec-run=$run" --ignore-not-found ||
+      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+    # An empty listing is no proof that none is left: a create the API server stored after this
+    # listing leaves a Job this never saw. List it again once this script has ended, and delete it
+    # with `kubectl -n <namespace> delete job -l dispatch-spec-run=<the printed value>`.
+    setsid -w kubectl -n "$namespace" get jobs -l "dispatch-spec-run=$run"
+  fi
+  rm -rf "$work"
+  echo "dispatch-spec-job: exit $status"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# The gate: this run creates a Job, and reads nothing else of the cluster but that Job.
+echo
+echo "== what this pod may do in $namespace"
+can_create=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
+echo "create jobs:   $can_create"
+echo "delete jobs:   $(kubectl -n "$namespace" auth can-i delete jobs 2>&1 || true)"
+if [ "$can_create" != yes ]; then
+  echo "dispatch-spec-job: this pod may not create a Job in $namespace, so nothing runs" >&2
+  exit 2
+fi
+
+run=$(run_id)
+report_object=$out_prefix/$run/report.tgz
+manifest=$work/job.yaml
+render_manifest "$manifest"
+echo
+echo "== creating the Job (dispatch-spec-run=$run)"
+created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$manifest") || {
+  echo "dispatch-spec-job: the create was refused; nothing of this run is left" >&2
+  exit 2
+}
+workload=${created% *}
+echo "workload: $workload (uid ${created#* })"
+echo "its report: gs://$out_bucket/$report_object"
+
+echo
+echo "== waiting for the Job to end (its deadline, $deadline s, counts from its start)"
+# A Job that waits in a queue for a worker is suspended, and no clock runs on it: it is not a
+# failure. Once it has started, it ends within its deadline, and this wait gives its end
+# $wait_grace s more to be recorded.
+last_state=""
+conditions=""
+unread=0
+while :; do
+  if ! state=$(kubectl -n "$namespace" get job "$workload" \
+    -o jsonpath='{.spec.suspend}|{.status.startTime}|{range .status.conditions[?(@.status=="True")]}{.type}:{.reason} {end}' 2>&1); then
+    unread=$((unread + 1))
+    echo "  [$(date -u +%FT%TZ)] the Job could not be read: $state"
+    [ "$unread" -lt 20 ] || { echo "the Job could not be read twenty times in a row"; exit 2; }
+    sleep "$poll"
+    continue
+  fi
+  unread=0
+  IFS='|' read -r suspended started conditions <<< "$state"
+  if [ "$state" != "$last_state" ]; then
+    echo "  [$(date -u +%FT%TZ)] suspended: [${suspended:-false}] started: [${started:-not yet}] conditions: [${conditions:-none}]"
+    last_state=$state
+  fi
+  case " $conditions " in
+    *" Complete:"* | *" Failed:"*) break ;;
+  esac
+  if [ -n "$started" ] && [ "$(date -u +%s)" -gt $(($(date -u -d "$started" +%s) + deadline + wait_grace)) ]; then
+    echo "the Job started at $started and reached no end inside $((deadline + wait_grace)) s"
+    exit 3
+  fi
+  sleep "$poll"
+done
+
+token() {
+  curl -sS -H 'Metadata-Flavor: Google' \
+    "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
+    jq -r .access_token
+}
+# gcs_get <object name> <file> [media]: the object's metadata, or with media its bytes, into file.
+gcs_get() {
+  local name query=""
+  name=$(jq -rn --arg n "$1" '$n|@uri')
+  [ "${3:-}" != media ] || query="?alt=media"
+  curl -sS -f -o "$2" -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
+    3< <(printf 'Authorization: Bearer %s\n' "$(token)")
+}
+
+echo
+echo "== the Job's report"
+report=$work/report
+mkdir "$report"
+if ! gcs_get "$report_object" "$work/report.tgz" media || ! tar -xzf "$work/report.tgz" -C "$report" ||
+  [ ! -s "$report/run.txt" ]; then
+  echo "the report gs://$out_bucket/$report_object could not be read"
+  case " $conditions " in
+    *" Failed:DeadlineExceeded "*) exit 3 ;;
+  esac
+  exit 2
+fi
+if gcs_get "$report_object" "$work/meta.json"; then
+  echo "gs://$out_bucket/$report_object#$(jq -r .generation "$work/meta.json")"
+fi
+cat "$report/run.txt"
+playwright_status=$(sed -n 's/^playwright_status=//p' "$report/run.txt")
+if ! [[ $playwright_status =~ ^[0-9]+$ ]]; then
+  echo
+  echo "== the Job stopped before Playwright ran; the last 100 lines of its log"
+  tail -n 100 "$report/job.log" 2> /dev/null || echo "(the report holds no job.log)"
+  exit 2
+fi
+
+echo
+echo "======== each row, with its errors and attachments"
+cat "$report/rows.txt" 2> /dev/null || echo "(the report holds no rows.txt)"
+
+# One line for each row of the JSON report: a row passed where Playwright's outcome for it is
+# `expected`; a skipped row did not pass.
+read -r -d '' rows_program << 'JQ' || true
+def rows($path):
+  ((.specs // [])[] as $s | ($s.tests // [])[] as $t
+    | {title: ($path + [$s.title] | join(" › ")), at: "\($s.file):\($s.line)",
+       project: ($t.projectName // ""), outcome: ($t.status // "none"),
+       status: ((($t.results // []) | last | .status?) // "none")}),
+  ((.suites // [])[] as $c | $c | rows($path + [$c.title]));
+[(.suites // [])[] | rows([])]
+JQ
+echo
+echo "======== the rows"
+if ! rows=$(jq -c "$rows_program" "$report/report.json" 2> /dev/null); then
+  rows=""
+  echo "the report holds no JSON report that could be read"
+fi
+total=0
+passed=0
+if [ -n "$rows" ]; then
+  jq -r '.[] | "\(if .outcome == "expected" then "PASS" else "FAIL" end) [\(.project)] \(.at) \(.title) (outcome \(.outcome), last result \(.status))"' <<< "$rows"
+  total=$(jq length <<< "$rows")
+  passed=$(jq '[.[] | select(.outcome == "expected")] | length' <<< "$rows")
+fi
+echo "rows: $total, passed: $passed"
+echo "PLAYWRIGHT EXIT STATUS: $playwright_status"
+if [ "$playwright_status" -eq 0 ] && [ "$total" -eq 0 ]; then
+  echo "Playwright exited 0 with no row in its report, so this run exits 1"
+  exit 1
+fi
+if [ "$playwright_status" -eq 0 ] && [ "$passed" -ne "$total" ]; then
+  echo "Playwright exited 0, and $((total - passed)) of $total rows did not pass, so this run exits 1"
+  exit 1
+fi
+exit "$playwright_status"
