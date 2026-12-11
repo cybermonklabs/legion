@@ -39,7 +39,7 @@ export const WRITES_TABLE: WritesTable = {
   "PUT /api/v1/me/documents/{id}/read": {
     changes: [
       // Upserts `user_document_reads` and appends no event:
-      // packages/envoy/internal/dispatch/api/decisions.go:859-883,890-939
+      // packages/envoy/internal/dispatch/api/decisions.go: putDocumentRead / writeDocumentRead
       {
         route: "/api/v1/me/documents/{id}/read",
         bind: { id: { kind: "writePath", param: "id" } },
