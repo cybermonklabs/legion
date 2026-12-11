@@ -229,12 +229,9 @@ var comeBacks = map[string]func(*readyWorkerRig){
 	},
 }
 
-// A phase holder that comes back ready with nothing pending is given its phase's task, whichever
-// way it came back, and within taskWithinOfReady of that ready: the resume relaunches the session,
-// the ready fires the workflow fact, and the row it queues reaches the agent in the outbox pass
-// that follows. Before, nothing was sent at all — the start row that moved the issue into testing
-// had run long before the restart — and the issue waited for as long as the worker did.
-func TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes(t *testing.T) {
+// A worker that completed its task keeps working on the same session after a come-back without
+// receiving the already completed phase task again.
+func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
 		t.Run(name, func(t *testing.T) {
@@ -243,21 +240,19 @@ func TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes(t *testing
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
+			prompts := len(rig.conn.Prompts())
 
 			comeBack(rig)
 
-			if rows, relaunched := outboxRows(t, rig.pool), rig.relaunched(); rows != 1 || relaunched != 1 {
-				t.Fatalf("the come-back relaunched the session %d times and left %d outbox rows, want one relaunch and the one start that carries the phase's task",
-					relaunched, rows)
+			if relaunched := rig.relaunched(); relaunched != 1 {
+				t.Fatalf("the come-back relaunched the session %d times, want one", relaunched)
 			}
 			rig.run()
-			held, last := rig.claim().Pending, rig.claim().LastReady
-			if held == nil || held.Task != resumeTaskOf(t, rig.pool, rig.engine, rig.issue.Key) || held.Phase != phase.Testing {
-				t.Fatalf("after the come-back the tester holds %+v, want the testing phase's resume task", held)
+			if held := rig.claim().Pending; held != nil {
+				t.Fatalf("after the come-back the tester holds %+v, want no repeated task", held)
 			}
-			if held.DeliveredAt.IsZero() || held.DeliveredAt.Before(last) || held.DeliveredAt.Sub(last) > taskWithinOfReady {
-				t.Fatalf("the task was acknowledged at %s, %s after the claim became ready at %s; want it within %s of that ready",
-					held.DeliveredAt, held.DeliveredAt.Sub(last), last, taskWithinOfReady)
+			if got := len(rig.conn.Prompts()); got != prompts {
+				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
 			}
 		})
 	}
