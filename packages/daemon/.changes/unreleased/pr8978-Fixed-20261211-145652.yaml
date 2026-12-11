@@ -12,4 +12,4 @@ body: |-
     the architect that a closed issue still waited.
 time: 2026-12-11T14:56:52Z
 custom:
-    Issue: close-wait-left-verifying
+    Issue: pr8978

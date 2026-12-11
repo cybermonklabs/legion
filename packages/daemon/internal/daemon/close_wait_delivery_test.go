@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -37,7 +37,7 @@ type namedNotice struct {
 
 // standingNotice is the close-wait-standing notice the workflow queues on LEGION-2 while it waits
 // in verifying, worded as the workflow words it (workflow's tellEachStanding).
-var standingNotice = record.Notice{Kind: "close-wait-standing", Role: claim.RoleArchitect,
+var standingNotice = record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
 	Reason: "LEGION-2 still waits in verifying for its close. Each term that holds it:\n- check c-done has no pass\nRead the whole wait in close-wait.md."}
 
 // noResultForms is each form of the close-wait-no-result notice the workflow queues on LEGION-2,
@@ -45,9 +45,9 @@ var standingNotice = record.Notice{Kind: "close-wait-standing", Role: claim.Role
 // (workflow's closeNoResultAtRead, through closeWaitNoResult), and at the first read that counts
 // where the project's `production_check` is off (workflow's tellAtOnce).
 var noResultForms = []namedNotice{
-	{name: "close-wait-no-result after its production check closed", notice: record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect,
+	{name: "close-wait-no-result after its production check closed", notice: record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
 		Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}},
-	{name: "close-wait-no-result with no role to run its checks", notice: record.Notice{Kind: "close-wait-no-result", Role: claim.RoleArchitect,
+	{name: "close-wait-no-result with no role to run its checks", notice: record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
 		Reason: "No role of this project runs a check after the merge of LEGION-2. These checks have no pass:\n- c-done (no, no_result)\nHave an eligible agent run each check and record its result."}},
 }
 
@@ -118,8 +118,9 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 // (record.OwningArchitect). The listener has no session on the root architect's topic yet. The
 // runner holds a workflow engine (outbox.engine) whose project names checkRole as the role of its
 // production check, none for `production_check: off`, and a person's close of the child is
-// applied through that engine. Each attempt runs the one row it is given (attempt) at the clock
-// the test moves, and the runner writes JSON lines into logged.
+// applied through that engine. Each attempt runs the one row it is given (attempt) at the time of a
+// held clock the test moves, whose timers, the lease renewal's ticks among them, run only when the
+// test fires them, and the runner writes JSON lines into logged.
 type closeWaitRig struct {
 	t         *testing.T
 	pool      *store.Pool
@@ -128,15 +129,15 @@ type closeWaitRig struct {
 	architect *supervise.Machine
 	publisher *holderPublisher
 	runner    *outbox
-	logged    bytes.Buffer
-	clock     time.Time
+	logged    testlog.Buffer
+	clock     *heldClock
 }
 
 func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	t.Helper()
 	ctx := context.Background()
 	root := "LEGION-1"
-	r := &closeWaitRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &holderPublisher{}, clock: time.Now()}
+	r := &closeWaitRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &holderPublisher{}, clock: microClock()}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	putOutboxIssue(t, r.pool, r.records, closeWaitChild(phase.Verifying, "testing"))
@@ -156,14 +157,14 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger())
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(&r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
-		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: func() time.Time { return r.clock }}
+		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock}
 	return r
 }
 
 // enqueue queues notice on issue, due before the rig's clock, and returns its row with its id.
 func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.OutboxRow {
 	r.t.Helper()
-	row := mustOutboxRow(r.t, issue, notice, r.clock.Add(-time.Minute))
+	row := mustOutboxRow(r.t, issue, notice, r.clock.Now().Add(-time.Minute))
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		row.ID, err = r.records.EnqueueID(ctx, tx, row)
 		return err
@@ -179,11 +180,11 @@ func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.Outbox
 // released architect, publishes nothing and wakes nobody in its place.
 func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	r.t.Helper()
-	at := r.clock
+	at := r.clock.Now()
 	if err := r.runner.runRow(context.Background(), row); err != nil {
 		r.t.Fatalf("run outbox row %d at %s: %v", row.ID, at, err)
 	}
-	r.clock = r.clock.Add(2 * time.Minute)
+	r.clock.advance(2 * time.Minute)
 	return at
 }
 
