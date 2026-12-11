@@ -368,16 +368,16 @@ check "  native suites retain their label hold, not a graph hold" \
   "$(is "$(lines_with 'the merge queue runs this complete native suite')" "${#native_outputs[@]}")"
 
 echo "case: a job the answer runs whole says why, on the run that runs it"
-# The answer's `whole` as bazel-select.sh writes it on a merge group that changed a workflow file,
-# one reason for every job.
+# The answer's `whole` as bazel-select.sh writes it on a merge group that changed
+# .github/workflows/ci.yaml, one reason for every job.
 jq -n --argjson map "$selected_by" \
-  '{mode: "workflow", whole: ($map | keys | map({key: ., value: "this merge group changes .github/workflows/release.yaml under .github/workflows/"}) | from_entries)}' \
+  '{mode: "workflow", whole: ($map | keys | map({key: ., value: "this merge group changes .github/workflows/ci.yaml under .github/workflows/"}) | from_entries)}' \
   > "$work/answer-whole.json"
 statement_of "$ci_yaml" merge_group --answer-file "$work/answer-whole.json"
 check "the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
 check "  every modelled suite says it runs whole, and why" \
-  "$(is "$(lines_with ': runs on this merge_group run: it runs whole: this merge group changes .github/workflows/release.yaml')" "$modelled_held")"
+  "$(is "$(lines_with ': runs on this merge_group run: it runs whole: this merge group changes .github/workflows/ci.yaml')" "$modelled_held")"
 statement_of "$ci_yaml" pull_request --answer-file "$work/answer-whole.json"
 check "on a pull request every modelled suite says it runs whole and is held back" \
   "$(is "$(lines_with ': does not run on this head: it runs whole: ')" "$modelled_held")"
