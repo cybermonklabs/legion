@@ -440,10 +440,12 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		if obs.Terminal == "fail" && obs.FailedTests == 0 {
 			return nil, nil, fmt.Errorf("report %s: package failed without test-level fail events", r.Name)
 		}
+		if obs.Terminal != "fail" && obs.FailedTests > 0 {
+			return nil, nil, fmt.Errorf("report %s: test-level fail events disagree with package terminal %s", r.Name, obs.Terminal)
+		}
 		if result != nil {
-			eventsFailed := obs.Terminal == "fail" || obs.FailedTests > 0
-			if (result.Status == "FAILED") != eventsFailed {
-				return nil, nil, fmt.Errorf("report %s: BEP status %s disagrees with report events (terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
+			if (result.Status == "FAILED") != (obs.Terminal == "fail") {
+				return nil, nil, fmt.Errorf("report %s: BEP status %s disagrees with package terminal %s", r.Name, result.Status, obs.Terminal)
 			}
 		}
 		if m.Profile == "race-api-976" && (obs.Terminal != "pass" || obs.FailedTests != 0 || result.Status == "FAILED") {

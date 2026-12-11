@@ -140,7 +140,7 @@ Each report binds its own distinct physical source and member path; a repeated i
 
 `native_command` records the actual producer's argument array, beginning `go`, `test`, and containing `-json` and `-count=1`.
 It is never executed by this reader.
-The provider rejects cached output, missing package terminals, mixed packages and package-level failures that carry no test-level `fail` event.
+The provider rejects cached output, missing package terminals, mixed packages, package-level failures that carry no test-level `fail` event and test-level `fail` events whose package terminal is not `fail`.
 It preserves the source configuration and command declarations; it does not infer service settings, flags, execution closure or approval from them.
 
 `binding` requires `consumer` and `population`, a description of the complete reviewed population.
@@ -216,7 +216,8 @@ Use the actual result id and output URI; the example target is not a target sele
 The shared `bep.ReadFile` parser must find a complete invocation, configured Go test, completed target and the full result id.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
-Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED` or BEP statuses that disagree with the report's failure events.
+Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED`.
+A BEP result has status `FAILED` exactly when its report's package terminal is `fail`; either direction of disagreement is refused.
 The log's archive path must match the producer's `testlogs/<suffix after /testlogs/ in original URI>` layout, relative to the BEP member's directory.
 When Bazel supplies an output digest or length, each supplied value must match.
 No-digest uncached results remain supported through the explicit result/URI/member association.
