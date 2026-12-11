@@ -1,33 +1,38 @@
 kind: Changed
 body: |-
-    The worker image pins the shared public leak check at `leak-check-v44` (`ARG LEAK_CHECK_TAG`),
-    in place of `leak-check-v40`, and `legion gh`'s list of reads is proven against `leak-check-v44`
+    The worker image pins the shared public leak check at `leak-check-v45` (`ARG LEAK_CHECK_TAG`),
+    in place of `leak-check-v40`, and `legion gh`'s list of reads is proven against `leak-check-v45`
     (`ghroute.ReadsProvenCheckTag`, `ghroute.ReadsProvenCheckSHA256`), so calls that write nothing
     still skip the visibility read and the private-name pass in a pod on the new pin.
 
-    A pod on `leak-check-v44` refuses a push to `cybermonklabs/legion`, or to its old name
-    `sjawhar/legion`, whose new text names a private repository of the check's owner or the owner's
-    Dispatch tailnet domain (any host under it), whatever visibility the check has cached for the
-    destination. A push to any other destination, and every other mode of the check, keeps the scope
-    it had. The tags between add three changes. `leak-check-v41` reads the blobs of a push's commits
-    in batches, each blob once within one scan, and prefilters them in a pool of workers where they
-    fill more than one batch and more than one CPU is usable. `leak-check-v42` reads at most 64
-    bytes of a URL credential's scheme, so a long dotted line no longer takes time that grows with
-    the square of its length, and its read of the objects of a held tip stops with exit 2 on a
-    relative or quoted `GIT_ALTERNATE_OBJECT_DIRECTORIES` entry. `leak-check-v43` looks up no remote
-    object of an update line that git reports as missing, and stops with exit 2 on any line of that
-    read's standard error that is not a warning, except git's one line that it could not fetch the
-    object from a promisor remote, which counts the object as missing. Legion drops the check's
-    output on exit 0 and carries every line on exit 3. The launcher (`public-leak-check.sh`), its
-    `--help` output, `must-pass-lines.txt`, the check's visibility read and its fork-parent lookup
-    are `leak-check-v40`'s, so the call forms, exit statuses and install Legion depends on are
-    unchanged. The check's read of which `gh` calls are reads changes only for a GraphQL query: a
-    `:owner`, `:repo` or `:branch` in it now keeps it from being a read only as a whole word.
-    `legion gh` counts no GraphQL call as a read, so its list of reads is the one it had.
+    A pod on this pin refuses a push to `cybermonklabs/legion`, or to its old name `sjawhar/legion`,
+    whose new text names a private repository of the check's owner or the owner's Dispatch tailnet
+    domain (any host under it), whatever visibility the check has cached for the destination
+    (`leak-check-v44`). A push to any other destination, and every other mode of the check, keeps
+    the scope it had. `leak-check-v45` reads the destination's default-branch tip even where the
+    destination advertises no `HEAD` symref (it falls back to an advertised `main`, then `master`),
+    retries a failed read of the destination once, names in a refusal a tip it still cannot read
+    with the `git fetch` that fixes it, and never fetches the old tip of a branch the push updates
+    or deletes. The tags before it add three more changes. `leak-check-v41` reads the blobs of a
+    push's commits in batches, each blob once within one scan, and prefilters them in a pool of
+    workers where they fill more than one batch and more than one CPU is usable. `leak-check-v42`
+    reads at most 64 bytes of a URL credential's scheme, so a long dotted line no longer takes time
+    that grows with the square of its length, and its read of the objects of a held tip stops with
+    exit 2 on a relative or quoted `GIT_ALTERNATE_OBJECT_DIRECTORIES` entry. `leak-check-v43` looks
+    up no remote object of an update line that git reports as missing, and stops with exit 2 on any
+    line of that read's standard error that is not a warning, except git's one line that it could
+    not fetch the object from a promisor remote, which counts the object as missing. Legion drops
+    the check's output on exit 0 and carries every line on exit 3. The launcher
+    (`public-leak-check.sh`), its `--help` output, `must-pass-lines.txt`, the check's visibility
+    read and its fork-parent lookup are `leak-check-v40`'s, so the call forms, exit statuses and
+    install Legion depends on are unchanged. The check's read of which `gh` calls are reads changes
+    only for a GraphQL query: a `:owner`, `:repo` or `:branch` in it now keeps it from being a read
+    only as a whole word. `legion gh` counts no GraphQL call as a read, so its list of reads is the
+    one it had.
 
     A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
-    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v44`'s
-    manifest digest, `4f40ba3d11cca0bdadc34d5d43a57d36793cc4795cefd18492830aba324baa5e`, in the
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v45`'s
+    manifest digest, `11a4deaab8af0aa37cc27bb8df200c7cc69d3ee583b8ae0d2bba00046aa356e9`, in the
     same change as the image. Under the old digest, a pod on this image starts no role agent.
 time: 2026-12-11T13:17:19Z
 custom:
