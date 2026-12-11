@@ -13,7 +13,7 @@
  */
 import { cutText } from "@legion/contracts/text-cut";
 
-import { BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   parseIssuePath,
   parseProjectPath,
