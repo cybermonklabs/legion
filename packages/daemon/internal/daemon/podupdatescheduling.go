@@ -9,24 +9,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// schedulePodUpdates keeps the full walk's one-minute opening pace, independently of the orphan
-// sweep. The half-interval pass only asks existing, live, round-bearing claims. Recording a
-// round is asynchronous: without that settle pass, a registration just after a full walk could
-// need one minute to record the round and another full minute to enqueue its ask.
+// schedulePodUpdates runs the pod-update passes on a goroutine of their own, so neither the
+// orphan sweep's steps nor any replacement holds them. It ticks every half sweep interval and
+// alternates two passes: the tick between two walks only asks existing, live, round-bearing
+// claims (settlePodUpdateAsks), and every second tick runs the full walk (walkPodUpdates). So the
+// walk keeps its one-minute opening pace, the first walk comes one sweep interval after the
+// start, and no walk shares a tick with an ask-only pass. A tick that a long pass overlaps is
+// dropped, and the alternation goes on from the next tick taken, so every second pass is a walk.
+// Recording a round is asynchronous: without the ask-only pass, a registration just after a full
+// walk could need one minute to record the round and another full minute to enqueue its ask.
 // Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
-	walk := time.NewTicker(s.plan.orphanSweep)
-	defer walk.Stop()
-	settle := time.NewTicker(s.plan.orphanSweep / 2)
-	defer settle.Stop()
-	for {
-		full := false
+	tick := time.NewTicker(s.plan.orphanSweep / 2)
+	defer tick.Stop()
+	for full := false; ; full = !full {
 		select {
 		case <-ctx.Done():
 			return
-		case <-walk.C:
-			full = true
-		case <-settle.C:
+		case <-tick.C:
 		}
 		started := time.Now().UTC()
 		claims, err := s.sweepClaims(ctx)
@@ -104,7 +104,7 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		}
 		return
 	}
-	group, _ := s.roundGroup(claims)
+	group := s.noticeGroup(claims)
 	round := openPodRound(group)
 	if round == "" || s.roundOver(issue, group, round) {
 		return

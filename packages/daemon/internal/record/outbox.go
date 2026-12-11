@@ -1230,7 +1230,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // bound only where a suspension that holds (an operator's or the controller's) holds a role of
 // it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
-// that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// that pod by issue at the bound. It is told once per round (the daemon's walkPodUpdates).
 // A provider-errors notice names an issue whose role has ended six turns in a row in a provider
 // error: its Role is that role, and its Reason the model and the HTTP status the provider
 // answered, where it answered one, in words built from structured fields alone (supervise's

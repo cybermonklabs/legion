@@ -2,7 +2,7 @@
 
 This proof boots the whole daemon over real Postgres and runs issue pods through the configured Agent Sandbox factory under gVisor.
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
-The scheduler keeps the full walk's one-minute opening cadence and adds a half-minute ask-only settle pass.
+The scheduler ticks every half minute and alternates its two passes: the full walk at every second tick keeps its one-minute opening cadence, and the tick between two walks runs an ask-only settle pass.
 Workspace reads and runtime replacements run independently per issue, outside that scheduling loop.
 
 ```sh
@@ -179,7 +179,7 @@ The line is emitted only after the fresh replacement gates pass, before workspac
 
 `supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
 Each completed pass names every step's duration, including zero work.
-Pod updates no longer run in that pass, so it has no `podUpdatesSeconds` field.
+Pod-update scheduling is not part of this pass, so it has no pod-update step field.
 The twenty-minute barrier must be attributed to `orphansSeconds`.
 
 ### Completed scheduling pass
@@ -192,7 +192,9 @@ The active count is read after dispatch from the same bookkeeping that keeps rec
 ### Completed replacement operation
 
 `supervise: pod update replacement operation completed` records `issue`, `round`, `pod`, operation identity `operation`, `startedAt`, `completedAt`, numeric `seconds` and `outcome`.
-`outcome` is `completed`, `refused` or `error`, with `error` when applicable.
+`outcome` is `completed`, `refused` or `error`, and an `error` field carries the error where there is one.
+The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
+A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, separately from sweep timing.
 
 A launch into a round's pod after its bound retains the existing launch behavior.
@@ -212,6 +214,8 @@ bun scripts/e2e/pod-update-scheduling-report.ts controls <evidence-directory>/co
 
 The syntax, ShellCheck and compile commands should exit zero with no diagnostic.
 A successful runtime proof ends with `pod update scheduling kind e2e: PASS in <seconds>s (evidence: <directory>)` and exits zero.
+It prints that line through `lib/run-verdict.sh`, only for a run that reached its last check, so a run a signal ends reads FAIL.
+A head case holds only when its driver exits zero and prints its test's own `--- PASS` line, which `lib/go-tests-passed.sh` reads: a driver that skipped, or whose `-test.run` matched no test, exits zero too.
 A failed control must still print its named missing-ask, decision or hold-crossing failures, not a setup or timeout failure.
 `OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
 The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals and cohort report input.

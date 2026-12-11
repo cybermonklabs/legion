@@ -42,14 +42,7 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 		rig.s.reconcilePodUpdates(rig.worker(), claims)
 	}()
 	t.Cleanup(func() { letGo(); <-finished })
-	testwait.Eventually(t, "the replacement call before its runtime turn", func() bool {
-		select {
-		case <-entered:
-			return true
-		default:
-			return false
-		}
-	})
+	testwait.Receive(t, "the replacement call before its runtime turn", entered)
 	standing, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
 	if err != nil || len(standing) != 1 {
 		t.Fatalf("active records = %+v, error %v, want one before the runtime turn", standing, err)
@@ -269,19 +262,8 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx)) }()
 	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(store.ForConcurrentWorker(ctx)) }()
 	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
-	testwait.Eventually(t, "orphan work and the first replacement to block independently", func() bool {
-		select {
-		case <-blocked.orphanEntered:
-		default:
-			return false
-		}
-		select {
-		case <-blocked.callEntered:
-			return true
-		default:
-			return false
-		}
-	})
+	testwait.Receive(t, "orphan work to block", blocked.orphanEntered)
+	testwait.Receive(t, "the first replacement to block independently of orphan work", blocked.callEntered)
 	// Require a later walk to decide the second round, rather than dispatching both together.
 	rig.clock.advance(podUpdateGrace + time.Minute)
 	testwait.Eventually(t, "the other issue to replace while both calls stay blocked", func() bool {

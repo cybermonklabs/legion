@@ -3783,7 +3783,7 @@ It is the oldest daemon contract whose pods this daemon can still run roles in, 
 The first floor, `DaemonAPIFirstFloor` beside them, is the contract of the release that brought the floor.
 Each issue pod the daemon makes records the making daemon's contract on its Sandbox's pod template, as the annotation `legion.dev/daemon-api-version`.
 A pod with no such record, which a daemon before that release made, counts as made at the first floor, so the first floor stands for every daemon before it, and moving onto that release replaces no pod.
-The drift read gives a pod recorded below the floor the floor kind, which breaks, so the orphan sweep opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` unless a reviewer waits on the pod (below), with a reason that names the floor ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+The drift read gives a pod recorded below the floor the floor kind, which breaks, so the pod-update walk opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` unless a reviewer waits on the pod (below), with a reason that names the floor ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 A pod recorded at the floor or above it gets no floor kind, and neither does a pod recorded above the daemon's own contract, which a pin moved back leaves.
 A release raises the floor when a pod made by an older daemon can no longer run a role under it: for example a break in that pod's launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi loading the daemon's plugin pair.
 A release that breaks a pod with no record raises the floor above the first floor.
@@ -8529,10 +8529,11 @@ For a decline of a pod no path can read, see [A pod no reader can read](#a-pod-n
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
 A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the sweep after that try opens the round again.
 
-The independent pod-update scheduler walks once a minute and opens one round per issue, since every role of an issue shares its one pod (`schedulePodUpdates`, `walkPodUpdates`, `packages/daemon/internal/daemon/podupdatescheduling.go`).
-It starts one minute after supervision starts, preserving the existing opening pace and limits.
+The independent pod-update scheduler ticks every half minute and alternates two passes (`schedulePodUpdates`, `packages/daemon/internal/daemon/podupdatescheduling.go`).
+Every second tick runs the full walk, once a minute, which opens one round per issue, since every role of an issue shares its one pod (`walkPodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
+The first walk comes one minute after supervision starts, preserving the existing opening pace and limits.
 Orphan reconciliation, stale-plugin refreshes and another issue's replacement cannot hold this scheduling loop.
-An additional half-minute pass only enqueues asks for fresh, round-bearing live claims; it opens no round, posts no `PodUpdateOpen` and cannot reopen an ended round.
+The tick between two walks runs a pass that only enqueues asks for fresh, round-bearing live claims; it opens no round, posts no `PodUpdateOpen` and cannot reopen an ended round.
 This gives an asynchronous round post time to settle without making a late-ready claim wait for two full minute ticks.
 The round is recorded on every claim of the issue that has a session and has not retired, since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
 One rule says which of those claims the round asks and which it waits for (`roundAsks`), so the round waits for each claim it asks and for no other (dispatch://INFRA-4109 R2).
@@ -8616,7 +8617,7 @@ Nor is a side head that no working copy and no bookmark reaches, although such a
 The read is sent the same merged heads as the idle release's read and leaves each and its ancestors out ([Idle release](#idle-release)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, which an adoption of a working copy also has, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
-The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
+Each replacement makes its read on the goroutine of its own that the scheduler starts for it after its walk, so a slow read holds no other issue's round and no pass of the scheduler or of the orphan sweep, and a launch into the round's pod makes its read under the pod's launch turn.
 A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
 For a shim built before the read, see [A pod no reader can read](#a-pod-no-reader-can-read).
 The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names each claim with a session that the round did not wait for, that had not answered and whose work may be on the pod's disk (below), a failed claim or a claim the round passed over (`notWaitedFor`), under `waitingOnThePodNotWaitedFor` each claim whose launch waits on the round's pod, that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`, [The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)), and what the read found, with the merged heads it was sent (`workspaceMergedHeads`).
@@ -8683,7 +8684,7 @@ A record of a target the sweep has decided goes where the deciding finish took i
 Where the act was made (for the pod: its Sandbox gone, Suspended, or running another pod; for the volume: the Sandbox of that uid gone), the round ends as that replacement from the read made before it, or the launch's notice goes out, and the pod is never read again nor kept; where the pod still runs, or the Sandbox of that uid runs a pod on its volume again, the record is forgotten under that turn, and the round decides afresh; a Suspended Sandbox of that uid leaves a volume's record standing.
 
 Everything a round decides comes from durable records, its claim columns, the decline row of an earlier keep and the unfinished `pod_replacements` row of its replacement, so a daemon restart resumes a round where it stood, and each claim shows it as `updateRound` and `updateHead` on every claim view, except to a caller in a pod whose claims record a plugin contract below 46, whose strict reader knows neither field: `GET /legion/v1/state` serves that caller, known by the pod that holds its address, the claim views without them.
-The sweep keeps the following round state in memory and none in the store, and a restart costs each part one thing (`reconcilePodUpdates`):
+The sweep keeps the following round state in memory and none in the store, and a restart costs each part one thing (`walkPodUpdates`):
 
 - the pace of its openings (`podUpdateOpenings`): a daemon that has just booted opens its first round at its first sweep;
 

@@ -62,7 +62,7 @@ func TestPodUpdateSchedulingHoldsLive(t *testing.T) {
 		r.finish()
 		return
 	}
-	candidate := r.selectClaim(r.token(issue, a), round, opened, bound, "")
+	candidate := r.selectClaim(r.token(issue, a), round, opened, bound)
 	if variant == "holding" {
 		candidate["replacementHeldByOtherClaim"] = string(r.token(issue, b))
 	}
@@ -242,7 +242,7 @@ func (r *schedulingRig) restartCase(issue, round string, opened, bound time.Time
 	r.publicationHeld = false
 	r.mu.Unlock()
 	for _, role := range []claim.Role{a, b} {
-		row := r.selectClaim(r.token(issue, role), round, opened, bound, "")
+		row := r.selectClaim(r.token(issue, role), round, opened, bound)
 		r.checkAsk(row, time.Now().Add(schedulingLimit))
 		r.tell(r.token(issue, role), schedulingPlan{Answer: round, Report: true})
 	}

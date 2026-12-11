@@ -3367,7 +3367,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
 // tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
+// the daemon's walkPodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own

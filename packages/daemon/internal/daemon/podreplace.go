@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -465,7 +466,8 @@ func (s *supervision) endTakenRounds(ctx context.Context, issue string, took []s
 func (s *supervision) endRecordedRound(ctx context.Context, group []supervise.Claim, r store.PodReplacement, rec replacementRecord) (store.PodReplacementFinish, bool) {
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, r.Issue, rec.Round)
 	lost := lostClaims(group, rec.Round, earlierWork)
-	return s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
+	finish, over, _ := s.roundReplaced(ctx, r.Issue, rec.Round, r.PodUID, rec.Reasons, roundEnd{}, lost, lost, rec.read(r.PodUID), group, earlierWork, r, false)
+	return finish, over
 }
 
 // endTakenRound ends the round of r, a round's record that the finish of another act took already,
@@ -563,10 +565,7 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 	if err != nil {
 		return nil, err
 	}
-	held := make(map[string]bool, len(active))
-	for issue := range active {
-		held[issue] = true
-	}
+	held := maps.Clone(active)
 	decided := map[actKey]targetDecided{}
 	// went is every record a finish at this sweep took, by operation; a launch's finish ended the
 	// round of each round's record it took (endTakenRounds).

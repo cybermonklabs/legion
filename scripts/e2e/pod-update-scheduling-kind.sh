@@ -14,6 +14,10 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 work=$(mktemp -d "$TMPDIR/pod-update-scheduling.XXXXXXXX")
 cluster=legion-pod-update-$$
@@ -32,16 +36,17 @@ mkdir -p "$GOCACHE" "$GOMODCACHE"
 note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 begin() { check=$1; printf '== %s\n' "$check"; }
+# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
+# run that reached run_end, the script's last statement, which the failed accumulator's exit stands
+# before. A run a signal ended reads FAIL, and the teardown keeps the cluster's evidence for it.
 cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$nats" "$pg" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$((status + failed))" "$evidence"
+  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
   rm -rf -- "$work"
-  if [ "$status" -eq 0 ] && [ "$failed" -eq 0 ]; then
-    printf 'pod update scheduling kind e2e: PASS in %ss (evidence: %s)\n' "$((SECONDS - started))" "$evidence"
-  else
-    printf 'pod update scheduling kind e2e: FAIL at %s after %ss (evidence: %s)\n' "$check" "$((SECONDS - started))" "$evidence"
-  fi
+  run_verdict "$status" \
+    "pod update scheduling kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
+    "pod update scheduling kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 trap cleanup EXIT
 
@@ -161,7 +166,7 @@ done
 docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null || fail 'Postgres did not become ready'
 
 run_case() {
-  local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2
+  local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2 missing
   local revision=$base
   case $arm in head|holdgate) revision=$head_revision ;; esac
   begin "$arm-$variant"
@@ -169,19 +174,26 @@ run_case() {
   docker exec "$pg" createdb -U postgres "$db"
   (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "$db" >"$work/driver.env")
   # The worker image has the real git/jj the whole daemon's boot needs; busybox alone does not.
+  # It has no `ip` (no iproute2, and its busybox installs no applet links), so the driver reads
+  # its IPv4 address on the kind network from the /etc/hosts entry Docker writes for its hostname,
+  # through getent, which the essential libc-bin package installs.
   # shellcheck disable=SC2016
   docker run --rm --name "$driver" --network kind --cpus 2 --memory 3g --user "$(id -u):$(id -g)" \
     --entrypoint /bin/bash -v "$work:$work" -v "$evidence:$evidence" \
     -e HOME="$dir/home" -e TMPDIR="$dir/tmp" -e XDG_CACHE_HOME="$dir/tmp/cache" \
-    -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" -e LEGION_E2E_EXPECT="$arm" \
+    -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" \
     -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
     --env-file "$work/driver.env" "$image" -c \
-    'export LEGION_E2E_STREAM_HOST; LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1); exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
+    'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
     scheduling-driver "$work/$arm.test" "$test" 2>&1 | tee "$dir/driver.log" || status=$?
   if [ "$arm" = head ]; then
-    if [ "$status" -ne 0 ] || ! grep -Fq -- "--- PASS: $test" "$dir/driver.log"; then failed=1; fi
+    if [ "$status" -ne 0 ]; then
+      note "the head driver exited $status"; failed=1
+    elif ! missing=$(go_tests_passed "$dir/driver.log" "$test"); then
+      note "the head driver printed no --- PASS line for $missing: it skipped, or -test.run matched no test"; failed=1
+    fi
   else
     if [ "$status" -eq 0 ] || ! grep -Fq 'OBSERVATIONS-COMPLETE' "$dir/driver.log"; then
       note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
@@ -221,3 +233,4 @@ else
 fi
 begin verdict
 [ "$failed" -eq 0 ] || exit 1
+run_end

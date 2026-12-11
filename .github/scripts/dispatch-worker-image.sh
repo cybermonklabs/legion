@@ -96,10 +96,10 @@ NEW_RUN_READS=4
 # NEW_RUN_READS for a run this script dispatched, until its jobs are first read; 1 for a reused one
 # and for one it moved to.
 new_run_reads=1
-# A pending build is cancelled only when a newer build of its commit is queued, and each of the 4
+# A pending build is cancelled only when a newer build of its commit is queued, and each of the 5
 # proofs .github/e2e-scripts.json marks head_worker_image dispatches one build at most: of one
-# wave of their builds, a job can wait on at most 3 that get cancelled.
-MOVES_MAX=3
+# wave of their builds, a job can wait on at most 4 that get cancelled.
+MOVES_MAX=4
 # 7 reads WAIT_SECONDS apart span 180 s at 30: over twice the 79 s GitHub's list has lagged a run.
 MOVE_READS=7
 # The runs this script waited on, in turn: the reused or dispatched one, then each it moved to.

@@ -91,7 +91,7 @@ func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owne
 
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {
 	t.Helper()
-	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN", "LEGION_E2E_EXPECT"} {
+	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; run scripts/e2e/pod-update-scheduling-kind.sh", name)
 		}
@@ -496,7 +496,7 @@ func (r *schedulingRig) open(issue string) (string, time.Time, time.Time) {
 	fmt.Printf("ROUND issue=%s round=%s opened=%s effectiveBound=%s\n", issue, round, opened.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
 	return round, opened, bound
 }
-func (r *schedulingRig) selectClaim(token claim.Token, round string, opened, bound time.Time, heldBy string) map[string]any {
+func (r *schedulingRig) selectClaim(token claim.Token, round string, opened, bound time.Time) map[string]any {
 	c := r.stored(token)
 	r.mu.Lock()
 	candidate, selected := r.candidates[token]
@@ -509,9 +509,8 @@ func (r *schedulingRig) selectClaim(token claim.Token, round string, opened, bou
 		"session": c.Session, "state": string(c.State), "pod": pod, "round": round, "openedAt": opened,
 		"lastReady": c.LastReady, "effectiveBound": bound, "snapshotAt": time.Now().UTC(), "selectedBeforeEvents": true,
 		"eligibilityKnown": selected && candidate.Session == c.Session, "eligible": true, "clockKnown": true,
-		"alreadyDelivered":            candidate.UpdateRound == round && candidate.UpdateTaskedAt != nil,
-		"alreadyAnswered":             candidate.UpdateRound == round && candidate.UpdateSignalledAt != nil,
-		"replacementHeldByOtherClaim": heldBy}
+		"alreadyDelivered": candidate.UpdateRound == round && candidate.UpdateTaskedAt != nil,
+		"alreadyAnswered":  candidate.UpdateRound == round && candidate.UpdateSignalledAt != nil}
 	r.selected = append(r.selected, row)
 	r.snapshot(c.Issue)
 	return row

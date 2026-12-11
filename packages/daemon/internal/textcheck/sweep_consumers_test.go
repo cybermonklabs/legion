@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// sweepConsumers is every function of internal/daemon the minute sweep's claims list reaches, by
+// sweepConsumers is every function of internal/daemon the orphan sweep's claims list reaches, by
 // its depth: the calls of the sweep's loop that take the list sweepClaims answers (1), and each
 // call a consumer makes that hands the list on (2 and deeper). A consumer added to the sweep is
 // added here by hand, where its reading of the list (live claims and machine-only entries,
@@ -22,14 +22,21 @@ import (
 var sweepConsumers = []string{
 	"1 backstopStalledTurns",
 	"1 knownClaims",
-	"1 reconcilePodUpdates",
 	"1 refreshStalePlugins",
 	"1 tellSilentPhaseWorkers",
-	"2 walkPodUpdates",
-	"3 finishReplacements",
-	"3 noteBootRounds",
-	"3 podUpdateGroups",
-	"4 claimsOf",
+}
+
+// podUpdateConsumers is every function of internal/daemon the pod-update scheduler's claims list
+// reaches (schedulePodUpdates), by its depth, as sweepConsumers is the orphan sweep's: its full
+// walk and its ask-only pass (1), and each call they make that hands the list on (2 and deeper).
+// A consumer added to the scheduler is added here by hand, for the same reason.
+var podUpdateConsumers = []string{
+	"1 settlePodUpdateAsks",
+	"1 walkPodUpdates",
+	"2 finishReplacements",
+	"2 noteBootRounds",
+	"2 podUpdateGroups",
+	"3 claimsOf",
 }
 
 // claimsReadNames are the reads of claims a consumer could take a list of its own from instead of
@@ -44,8 +51,8 @@ type sweepWalk struct {
 	anew      []string
 }
 
-// walkSweep parses the non-test Go files of dir, finds the loop of the minute sweep (the function
-// sweep, whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
+// walkSweep parses the non-test Go files of dir, finds the loop of a sweep (the function sweep,
+// whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
 // into each function of dir it is handed to, through every function that hands it on.
 func walkSweep(t *testing.T, dir, sweep string) sweepWalk {
 	t.Helper()
@@ -160,18 +167,26 @@ func paramAt(fn *ast.FuncDecl, i int) string {
 	return ""
 }
 
-// Every consumer of the minute sweep's claims list takes the one list sweepClaims answers (the
-// live claims and an entry for each machine the read does not hold), at every depth: the sweep's
-// loop and each function it hands the list to hand it on as it was given, and none takes a list
-// of its own from a read of claims. The consumers found, with their depths, are the list this test
-// names, so a new consumer is a decision written here.
+// Every consumer of a sweep's claims list takes the one list sweepClaims answers (the live claims
+// and an entry for each machine the read does not hold), at every depth, in the orphan sweep and in
+// the pod-update scheduler alike: the loop and each function it hands the list to hand it on as it
+// was given, and none takes a list of its own from a read of claims. The consumers found, with
+// their depths, are the lists this test names, so a new consumer is a decision written here.
 func TestEverySweepConsumerTakesTheSweepsList(t *testing.T) {
-	walk := walkSweep(t, "../daemon", "reconcileOrphans")
-	for _, anew := range walk.anew {
-		t.Error(anew)
-	}
-	if !slices.Equal(walk.consumers, sweepConsumers) {
-		t.Errorf("the sweep's list reaches %q, want %q: a consumer added to the sweep is named in sweepConsumers", walk.consumers, sweepConsumers)
+	for _, loop := range []struct {
+		sweep, named string
+		consumers    []string
+	}{
+		{"reconcileOrphans", "sweepConsumers", sweepConsumers},
+		{"schedulePodUpdates", "podUpdateConsumers", podUpdateConsumers},
+	} {
+		walk := walkSweep(t, "../daemon", loop.sweep)
+		for _, anew := range walk.anew {
+			t.Error(anew)
+		}
+		if !slices.Equal(walk.consumers, loop.consumers) {
+			t.Errorf("%s's list reaches %q, want %q: a consumer added to it is named in %s", loop.sweep, walk.consumers, loop.consumers, loop.named)
+		}
 	}
 }
 

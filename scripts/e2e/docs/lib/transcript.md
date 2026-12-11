@@ -1,7 +1,7 @@
 # lib/transcript.sh
 
 The stage proof's transcript.
-`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
+`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh` and `pod-update-scheduling-kind.sh` use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run

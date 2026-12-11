@@ -115,24 +115,23 @@ export function evaluate(input: ObjectValue): Report {
     if (row.status === "fail") report.counts.failed++;
     if (row.status === "inconclusive") report.counts.inconclusive++;
   }
+  const slowIntervals = slowSteps.flatMap((step) => {
+    const start = moment(step.startedAt),
+      end = moment(step.endedAt);
+    const duration = step.seconds;
+    return text(step.step) !== undefined &&
+      step.sharedSweep === true &&
+      start !== undefined &&
+      end !== undefined &&
+      end >= start &&
+      typeof duration === "number" &&
+      duration > 120 &&
+      Math.abs((end - start) / 1000 - duration) <= 2
+      ? [{ start, end }]
+      : [];
+  });
   function triggered(from: number, to: number): boolean {
-    return slowSteps.some((step) => {
-      const start = moment(step.startedAt),
-        end = moment(step.endedAt);
-      const duration = step.seconds;
-      return (
-        text(step.step) !== undefined &&
-        step.sharedSweep === true &&
-        start !== undefined &&
-        end !== undefined &&
-        end >= start &&
-        typeof duration === "number" &&
-        duration > 120 &&
-        Math.abs((end - start) / 1000 - duration) <= 2 &&
-        start <= to &&
-        end >= from
-      );
-    });
+    return slowIntervals.some((step) => step.start <= to && step.end >= from);
   }
   const selectedIds = new Set<string>();
   for (const [index, c] of claims.entries()) {

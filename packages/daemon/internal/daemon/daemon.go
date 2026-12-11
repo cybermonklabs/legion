@@ -1868,7 +1868,7 @@ type plan struct {
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
 	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
+	// notices, asks and issue message (walkPodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
 	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
@@ -2502,7 +2502,7 @@ type supervision struct {
 	reportedGaps []string
 	reports      map[claim.Token]capabilities.Report
 	// podUpdateMu guards podUpdateOpenedAt and podUpdateOpened, what the update-round sweep keeps
-	// between ticks to pace its openings (reconcilePodUpdates): when this daemon last opened a pod
+	// between ticks to pace its openings (walkPodUpdates): when this daemon last opened a pod
 	// round, and the rounds it has opened whose claims have not recorded one yet, by issue, each
 	// with the reasons it posted. The two pace the sweep's openings, and the controller's
 	// (requestPodUpdate), under `pod_update_rounds_per_minute` and `pod_update_max_open_rounds`;
@@ -3331,7 +3331,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 // and asks its worker nothing (supervise's refreshPlugin, relaunchStale) — but the daemon this
 // one replaces could, and a round nobody ends holds the claim's next task behind it for ever:
 // the round's own answer is what releases that task, and no sweep of this release opens, carries
-// or ends a plugin round at all (reconcilePodUpdates reads pod rounds). So the boot ends them,
+// or ends a plugin round at all (walkPodUpdates reads pod rounds). So the boot ends them,
 // once, over the claims it read from the store.
 //
 // The end takes the claim out of the round whole: the ask the round left unread goes, every
@@ -3543,7 +3543,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // — which is the one thing the count exists not to do.
 //
 // A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
-// round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
+// round is carrying it, and the process is replaced when the round ends (walkPodUpdates),
 // so a StalePlugin post would relaunch mid-turn a claim the round is waiting on and take the
 // pod's replacement its answer; the count says the same, because a claim the pass will not
 // post is not work the lane has left.
@@ -3766,10 +3766,11 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 	}
 }
 
-// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
-// claim live at the read, through claims_live (store.LiveClaims), and a retired entry for each
-// machine the supervisor holds when that read returns whose token the read lacks, carrying the
-// identity its machine publishes (project, tree, issue, role, generation) and no step and no
+// sweepClaims is the list of claims that the orphan sweep (reconcileOrphans) and the pod-update
+// scheduler (schedulePodUpdates) each read once a pass, and that every consumer of either takes:
+// every claim live at the read, through claims_live (store.LiveClaims), and a retired entry for
+// each machine the supervisor holds when that read returns whose token the read lacks, carrying
+// the identity its machine publishes (project, tree, issue, role, generation) and no step and no
 // activity of its own, all in token byte order.
 //
 // A token the read lacks was retired at the read, or made after it, so a claim made during the

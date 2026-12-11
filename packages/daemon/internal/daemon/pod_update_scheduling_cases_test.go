@@ -59,7 +59,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	}{{p, pr, po, pb}, {q, qr, qo, qb}} {
 		for _, role := range []claim.Role{a, b} {
 			token := r.token(pair.issue, role)
-			row := r.selectClaim(token, pair.round, pair.opened, pair.bound, "")
+			row := r.selectClaim(token, pair.round, pair.opened, pair.bound)
 			r.checkAsk(row, pair.opened.Add(schedulingLimit))
 			plan := schedulingPlan{Answer: pair.round, Report: true}
 			if role == b {
@@ -125,7 +125,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 				x := r.stored(r.token(item.issue, c))
 				if supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == item.round {
 					*item.eligible = true
-					*item.row = r.selectClaim(x.Token, item.round, item.opened, item.bound, "")
+					*item.row = r.selectClaim(x.Token, item.round, item.opened, item.bound)
 					*item.deadline = x.LastReady.Add(schedulingLimit)
 					margin := 2 * time.Minute
 					if item.issue == p {

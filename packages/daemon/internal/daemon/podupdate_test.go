@@ -514,6 +514,25 @@ func (r *podUpdateRig) worker() context.Context {
 	return store.ForConcurrentWorker(r.ctx)
 }
 
+// reconcilePodUpdates is one full update walk made synchronously, for a test: the walk
+// (walkPodUpdates), then each replacement it decided, one after another on the caller's goroutine,
+// each registered active around its operation (beginPodReplacement, endPodReplacement) as the
+// scheduler registers the goroutine it makes each one on (schedulePodUpdates).
+func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
+	for _, replace := range s.walkPodUpdates(ctx, claims) {
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.beginPodReplacement(replace.issue) {
+			continue
+		}
+		func() {
+			defer s.endPodReplacement(replace.issue)
+			s.makePodReplacement(ctx, replace)
+		}()
+	}
+}
+
 // tick is one synchronous full update walk, including the replacements it dispatches in production.
 // It reads the list through the rig's own store, so a test that traces the supervisor's store
 // sees the walk's path and not the list it is handed.

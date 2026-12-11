@@ -3082,7 +3082,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 }
 
 // PodUpdateTold marks this claim's open update round as told to the controller, so the daemon's
-// sweep (internal/daemon's reconcilePodUpdates) tells one round once however many ticks find it
+// sweep (internal/daemon's walkPodUpdates) tells one round once however many ticks find it
 // still open. It is no event: the sweep is what decides a round is stalled, and the mark is
 // bookkeeping of that decision, as StartedBy is of the row running against the claim.
 //
@@ -3710,7 +3710,7 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 
 // RegisteredPods is the set of pods an agent of the claim registered a session in
 // (Claim.RegisteredPods), as the machine last published it. The daemon's pod-update sweep reads it
-// of every claim it groups (internal/daemon's reconcilePodUpdates), as it reads AwaitsPod, and for
+// of every claim it groups (internal/daemon's podUpdateGroups), as it reads AwaitsPod, and for
 // the same reasons it never waits on the decision in flight and copies the set alone.
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
