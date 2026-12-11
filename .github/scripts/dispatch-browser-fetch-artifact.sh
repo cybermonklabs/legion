@@ -1,67 +1,38 @@
 #!/usr/bin/env bash
-# The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
-# its own run, run when actions/download-artifact's first read of it did not complete within its
-# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
-# the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# Download an artifact by exact id for .github/actions/dispatch-browser-builds/action.yml
+# (binaries, dashboard and shared placement) and dispatch-browser-leg-check.sh rows (row lists).
 #
-# Who runs it, and what it takes:
+#   GH_TOKEN=<token> dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name> <artifact-id>
 #
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
+# The caller selects the id from a jobs/artifacts snapshot. This script reads that id's REST
+# metadata and requires its name and run identity to match. It refuses expired artifacts and
+# metadata without a sha256 digest. <out-dir> must be absent or empty; the verified zip is
+# extracted there. The exact name must use ASCII letters, digits, `_` and `-`, starting with
+# a letter, digit or `_`, because it also names the scratch zip.
 #
-# <out-dir> is the directory the artifact's files are unzipped into, which the step after it
-# places where the job reads them. It must be absent or empty, so that no file another attempt
-# left there mixes with the artifact's own: one that holds anything is refused before any
-# request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
-# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
-# of the job that calls the workflow. Each caller reads its own artifact, even when several
-# callers share a run. The name goes into the artifact list's query and into a file name, so
-# only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
-# GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
-# argument: an argument is on the process's command line, which every process of the runner can
-# read in /proc, so the token reaches curl through a header file this script writes with mode
-# 0600. The runner sets the other three names it reads for every step: GITHUB_API_URL,
-# GITHUB_REPOSITORY and GITHUB_RUN_ID.
+# GH_TOKEN reaches curl through a mode-0600 header file, never an argument. The runner supplies
+# GITHUB_API_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID. Each byte read follows the metadata's
+# archive_download_url. A connection below DISPATCH_BROWSER_FETCH_SPEED_LIMIT bytes/s for
+# DISPATCH_BROWSER_FETCH_SPEED_TIME seconds is ended; the next attempt resumes at the byte
+# reached on a new connection. Each attempt logs curl/HTTP status, bytes, speed, elapsed time
+# and retransmitted TCP segments. Extraction requires the metadata's size and sha256 digest.
 #
-# Why a script and not the action a second time:
-# .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script. In short:
-# a stalled read is the runner's own connection to blob storage going slow or silent while the
-# same blob serves other runners in seconds, and the action (v8.0.1 and v8.0.2 alike) ends a
-# connection only after 30 s with no byte at all, starts again from byte 0, and takes no input
-# that changes either. This script reads the same artifact by its REST address, ends an attempt
-# whose connection stays below DISPATCH_BROWSER_FETCH_SPEED_LIMIT bytes a second for
-# DISPATCH_BROWSER_FETCH_SPEED_TIME seconds (curl's --speed-limit and --speed-time), and resumes
-# the next attempt at the byte the last one reached (curl's --continue-at), on a new connection.
-#
-# Each attempt prints one line: curl's exit status, the HTTP status, the bytes it read and at
-# what speed, the bytes on disk against the artifact's size, and the TCP segments this network
-# namespace retransmitted during it (/proc/net/snmp), so a stalled read says whether the
-# connection was silent or slow and whether packets were lost. The finished zip is held to the
-# artifact's own sha256 digest before it is unzipped. An artifact whose record carries no sha256
-# digest is refused before any byte of it is read, since nothing could then show that the bytes
-# read are the bytes uploaded; each of the 56 artifacts of run 46566060205, its binaries and its
-# dashboard among them, carries one.
-#
-# The step's `timeout-minutes` bounds the whole read; DISPATCH_BROWSER_FETCH_ATTEMPTS (8) attempts
-# of at most DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The
-# three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
-# them at a stand-in server's scale; the workflow sets none of them.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
-# CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
-# attempt that did not complete" of the shard and alone jobs, and at the step "Download the
-# dashboard again, after a first attempt that did not complete" of each job that serves the
-# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
+# Each caller bounds the whole read externally: the builds action wraps each download in
+# `timeout --kill-after=5 115` (115 s plus a 5 s kill grace), and `dispatch-browser-leg-check.sh
+# rows` runs its fetches concurrently under its 15-minute step `timeout-minutes` guard.
+# DISPATCH_BROWSER_FETCH_ATTEMPTS (8), DISPATCH_BROWSER_FETCH_SPEED_LIMIT (1048576) and
+# DISPATCH_BROWSER_FETCH_SPEED_TIME (10) are overridden only by the stand-in server harness,
+# dispatch-browser-fetch-binaries.test.sh.
 set -euo pipefail
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the artifact's exact name, with an optional artifact id"
+if [ "$#" -ne 3 ]; then
+  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into, the artifact's exact name and its id"
   exit 1
 fi
 out=$1
 name=$2
-selected_id=${3:-}
-if [ -n "$selected_id" ] && ! [[ $selected_id =~ ^[1-9][0-9]*$ ]]; then
+selected_id=$3
+if ! [[ $selected_id =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::artifact id is not a positive whole number: $(printf '%q' "$selected_id")"
   exit 1
 fi
@@ -98,52 +69,30 @@ retransmitted() {
        END { if (!found) print "unknown" }' /proc/net/snmp 2>/dev/null || echo unknown
 }
 
-# A wait-selected id is authoritative, including when a stale artifact has a higher id.
-# Name-only reads remain for report row lists; those names include their attempt already.
-if [ -n "$selected_id" ]; then
-  curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
-    -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-    -o "$work/artifact.json" "$api/repos/$repository/actions/artifacts/$selected_id"
-  if ! jq -e --arg name "$name" --argjson id "$selected_id" --arg run "$run" \
-    '.id == $id and .name == $name and (.workflow_run == null or (.workflow_run.id | tostring) == $run)' \
-    "$work/artifact.json" > /dev/null; then
-    echo "::error::artifact $selected_id is not the selected artifact named $name for run $run"
-    exit 1
-  fi
-  held=1
-else
-  curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
-    -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-    -o "$work/artifacts.json" \
-    "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
-  jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
-    "$work/artifacts.json" > "$work/artifact.json"
-  held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
-fi
-if [ ! -s "$work/artifact.json" ]; then
-  echo "::error::run $run holds no artifact named $name, so there is nothing to read again"
+# The caller's selected id is authoritative, even when another artifact has a higher id.
+curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+  -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+  -o "$work/artifact.json" "$api/repos/$repository/actions/artifacts/$selected_id"
+if ! jq -e --arg name "$name" --argjson id "$selected_id" --arg run "$run" \
+  '.id == $id and .name == $name and (.workflow_run == null or (.workflow_run.id | tostring) == $run)' \
+  "$work/artifact.json" > /dev/null; then
+  echo "::error::artifact $selected_id is not the selected artifact named $name for run $run"
   exit 1
 fi
 id=$(jq -r '.id' "$work/artifact.json")
 if [ "$(jq -r '.expired' "$work/artifact.json")" != false ]; then
-  echo "::error::the newest artifact named $name in run $run, id $id, has expired, so there is" \
-    "nothing to read again"
+  echo "::error::artifact $name in run $run, id $id, has expired, so there is nothing to read"
   exit 1
 fi
 url=$(jq -r '.archive_download_url' "$work/artifact.json")
 size=$(jq -r '.size_in_bytes' "$work/artifact.json")
 digest=$(jq -r '.digest // ""' "$work/artifact.json")
 if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
-  echo "::error::the newest artifact named $name in run $run, id $id, carries no sha256 digest," \
+  echo "::error::artifact $name in run $run, id $id, carries no sha256 digest," \
     "so nothing could show that the bytes read are the bytes uploaded; it is not read"
   exit 1
 fi
-if [ -n "$selected_id" ]; then
-  echo "artifact $name, id $id, selected by the wait: $size bytes, digest $digest"
-else
-  echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
-    "digest $digest"
-fi
+echo "artifact $name, selected id $id: $size bytes, digest $digest"
 
 zip="$work/$name.zip"
 done=false

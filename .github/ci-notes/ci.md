@@ -2648,7 +2648,7 @@ holds).
 
 `.github/workflows/dispatch-browser.yaml` holds the Dispatch suite's binaries and dashboard producers, shard legs, three `-alone` projects, `chromium-bus`, two-process job, fake-embedder job, pull-request-only ask-card job and containerised visual review.
 Two jobs of this file call it.
-No merge job remains in the called workflow.
+The called workflow has no job that joins the legs' reports.
 Each required subjob decides its own result and ends with `.github/actions/ci-ok-report/action.yml`, reporting under its caller's id.
 After their uploads, shard and alone legs run `.github/scripts/dispatch-browser-leg-check.sh` in `own` and `rows` modes to require their own complete blob output and the shard selection's rows exactly once.
 The separate `dispatch-browser-report`, `dispatch-browser-pr-report` and `dispatch-references-report` jobs call `.github/actions/dispatch-browser-report/action.yml` to publish the merged reports and four readings.
@@ -2779,11 +2779,11 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
 
-Budget. Both lanes share the shard job's current 110-minute limit in `.github/workflows/dispatch-browser.yaml`.
-It adds four minutes for `own`, fifteen for `rows` and 35 for the independent build wait to the base ceiling of 56 minutes.
-The full lane's browser step still carries 34 minutes, the pull-request lane's 14, and the reference step 3.
+Budget. Both lanes share the shard job's 110-minute limit in `.github/workflows/dispatch-browser.yaml`.
+It adds four minutes for `own`, fifteen for `rows` and 35 for the independent build wait to the 56-minute ceiling without the wait and checks.
+The full lane's browser step carries 34 minutes, the pull-request lane's 14, and the reference step 3.
 The pull-request rows took 155 s at most over the 18 legs above; the reference step's 92 s maximum gives its 3-minute hang guard.
-The base full-lane sum was 56 minutes 9 seconds and the pull-request sum 39 minutes 26 seconds, before the added wait and checks
+The full-lane sum without the wait and checks was 56 minutes 9 seconds and the pull-request sum 39 minutes 26 seconds
 (`.github/ci-notes/dispatch-browser.md#bazel-budgets`).
 The exempt `dispatch-references-report` job has eight minutes.
 
@@ -4333,8 +4333,8 @@ name.
 
 ## A cache restore comes before every step that can write a path it names
 
-The embedder and ask-card jobs restore `go-envoy` and save no Go cache.
-`run-server.sh` builds the Dispatch server, which that family's saving jobs do not.
+In the browser workflow, only `binaries` restores `go-browser-binaries`, and only `multiprocess` restores `go-envoy-test` for its previous-release build.
+All six browser consumers read their connection limit from the selected binaries artifact and run its prebuilt server.
 
 In a job that restores a cache entry (actions/cache/restore, or the restore half of actions/cache),
 the restore runs before every step that can write a path the restore names. For the Go module

@@ -904,7 +904,7 @@
       },
       {
         "id": 141097358163,
-        "name": "dispatch-browser / shard (4)",
+        "name": "dispatch-browser / shard-share (4)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:53:27Z",
@@ -939,7 +939,7 @@
       },
       {
         "id": 141097358698,
-        "name": "dispatch-browser-pr / shard (1)",
+        "name": "dispatch-browser-pr / shard-share (1)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:24:23Z",
@@ -959,7 +959,7 @@
       },
       {
         "id": 141097358840,
-        "name": "dispatch-browser / alone (chromium-alone)",
+        "name": "dispatch-browser / alone-share (chromium-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:20:45Z",
@@ -969,7 +969,7 @@
       },
       {
         "id": 141097358992,
-        "name": "dispatch-browser / shard (1)",
+        "name": "dispatch-browser / shard-share (1)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:22:57Z",
@@ -979,7 +979,7 @@
       },
       {
         "id": 141097359033,
-        "name": "dispatch-browser / shard (6)",
+        "name": "dispatch-browser / shard-share (6)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:21:52Z",
@@ -989,7 +989,7 @@
       },
       {
         "id": 141097359090,
-        "name": "dispatch-browser / shard (3)",
+        "name": "dispatch-browser / shard-share (3)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:22:16Z",
@@ -999,7 +999,7 @@
       },
       {
         "id": 141097359112,
-        "name": "dispatch-browser / alone (firefox-alone)",
+        "name": "dispatch-browser / alone-share (firefox-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:21:51Z",
@@ -1009,7 +1009,7 @@
       },
       {
         "id": 141097359113,
-        "name": "dispatch-browser-pr / shard (4)",
+        "name": "dispatch-browser-pr / shard-share (4)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:24:01Z",
@@ -1029,7 +1029,7 @@
       },
       {
         "id": 141097359230,
-        "name": "dispatch-browser-pr / shard (2)",
+        "name": "dispatch-browser-pr / shard-share (2)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:25:01Z",
@@ -1039,7 +1039,7 @@
       },
       {
         "id": 141097359246,
-        "name": "dispatch-browser-pr / shard (3)",
+        "name": "dispatch-browser-pr / shard-share (3)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:24:16Z",
@@ -1079,7 +1079,7 @@
       },
       {
         "id": 141097359336,
-        "name": "dispatch-browser-pr / shard (5)",
+        "name": "dispatch-browser-pr / shard-share (5)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:24:55Z",
@@ -1089,7 +1089,7 @@
       },
       {
         "id": 141097359375,
-        "name": "dispatch-browser / alone (webkit-alone)",
+        "name": "dispatch-browser / alone-share (webkit-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:21:01Z",
@@ -1099,7 +1099,7 @@
       },
       {
         "id": 141097359405,
-        "name": "dispatch-browser-pr / shard (6)",
+        "name": "dispatch-browser-pr / shard-share (6)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:24:35Z",
@@ -1109,7 +1109,7 @@
       },
       {
         "id": 141097359440,
-        "name": "dispatch-browser / shard (2)",
+        "name": "dispatch-browser / shard-share (2)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:20:58Z",
@@ -1139,7 +1139,7 @@
       },
       {
         "id": 141097359728,
-        "name": "dispatch-browser / shard (5)",
+        "name": "dispatch-browser / shard-share (5)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-28T19:22:34Z",

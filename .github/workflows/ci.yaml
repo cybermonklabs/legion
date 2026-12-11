@@ -657,8 +657,8 @@ jobs:
       build-job: ${{ needs.changes.outputs.dispatch_browser == 'true' && 'dispatch-browser' || '' }}
 
   dispatch-browser-report:
-    needs: dispatch-browser
-    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    needs: [changes, dispatch-browser]
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser']['shard'] != null || fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser']['alone'] != null) && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
     env:
@@ -672,8 +672,8 @@ jobs:
           job: dispatch-browser
 
   dispatch-browser-pr-report:
-    needs: dispatch-browser-pr
-    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    needs: [changes, dispatch-browser-pr]
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser-pr']['shard'] != null && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
     env:

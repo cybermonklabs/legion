@@ -48,7 +48,7 @@
 # attempt runs again has a new started_at, so its older artifact does not; and a leg that has not
 # started (queued, waiting, pending) has not uploaded in this attempt, whatever its started_at
 # holds. Of a leg's usable artifacts the highest attempt is taken, and of two of one attempt the
-# highest id, which is the one dispatch-browser-fetch-artifact.sh reads under that name.
+# highest id. dispatch-browser-fetch-artifact.sh downloads that selected artifact by its exact id.
 #
 # A leg that has not uploaded and whose job is completed will not upload in this attempt. Where
 # its conclusion is success, it was carried from an earlier attempt and runs no own check in this
@@ -65,20 +65,19 @@
 # its lists, the step compares nothing and exits 0. The jobs are read before the artifacts, so a
 # leg that ends without its lists between the two reads is read as open.
 #
-# Otherwise it prints the artifact it took for each leg, downloads each by its exact name with
+# Otherwise it prints the artifact it took for each leg, downloads each by its exact id with
 # dispatch-browser-fetch-artifact.sh into a directory of its own, copies that leg's
 # shard-<n>.selection.jsonl and shard-<n>.ran.jsonl and nothing else into one directory, with
 # cp -R so that a directory in a list's place reaches leg-rows.ts and is named there, and runs
 # leg-rows.ts over that directory and every owed leg; its status is the step's. It downloads no
 # blob report.
 #
-# The downloads run at once, each fetch in the background with its output in a log of its own,
-# and the step waits for every one before it reads any list. The step's budget then holds one
-# artifact's bound, the fetch's list read and its eight attempts, and not the sum of six such
-# bounds: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
-# gives the arithmetic. After the wait it prints each fetch's log in leg order, so the step's log
-# reads as six downloads one after another, and names each download that failed; any failed
-# download fails the step before leg-rows.ts runs.
+# The downloads run concurrently by exact id, each fetch in the background with its output in
+# a log of its own. The step waits for every fetch, then prints their logs in leg order and
+# names each failed download. Any failed download fails the step before leg-rows.ts runs.
+# The step's 15-minute timeout-minutes bounds the jobs/artifacts reads, downloads and comparison
+# together; rows mode gives no individual fetch a shorter timeout:
+# .github/ci-notes/dispatch-browser.md#leg-checks-and-their-step-guards says what the guards cover.
 #
 # Before any read it runs `gh --version` and `yq --version` and prints the first line of each:
 # the legs run in a container that has the runner's gh and yq only through the job's

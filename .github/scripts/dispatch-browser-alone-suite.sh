@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One `-alone` leg of the Dispatch browser suite: the stack's binaries, the Playwright run of
-# one unsharded project one row at a time, the row count the merge job reads, and the memory and
+# one unsharded project one row at a time, the row count its own check and report read, and the memory and
 # CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
@@ -13,8 +13,8 @@
 # readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
 # into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
 # <connections> is the connection limit the stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# packages in connections.txt and the shared build action hands on as `${{ steps.builds.outputs.connections }}`;
+# this job's container has no Go to compute it with. It becomes DISPATCH_E2E_PG_CONNECTIONS below.
 #
 # Both are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
@@ -73,8 +73,8 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
 export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
 export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
+# The blob report this leg uploads for its own check and the report action. Its name carries the
+# leg, so the legs' reports keep their own names when the report action downloads them.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `--project` and `--workers=1` are the whole selection, and the first of them selects
@@ -110,7 +110,7 @@ rm -f "$RUNNER_TEMP/suite-status"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
 kill "$sampler" 2>/dev/null || true
-# The row count this leg printed, for the merge job's first reading. It travels beside
+# The row count this leg printed, for its own check and the report's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
   tail -n 1 > "$RUNNER_TEMP/leg-report/rows/alone-$project.txt"

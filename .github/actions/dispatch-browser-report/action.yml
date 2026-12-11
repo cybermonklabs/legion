@@ -13,10 +13,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Clear the preceding report's files
-      if: ${{ !cancelled() }}
-      shell: bash
-      run: rm -rf "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "$RUNNER_TEMP/report-html" "$RUNNER_TEMP/report.json" "$RUNNER_TEMP/jobs.json"
     - name: Read this run's jobs
       if: ${{ !cancelled() }}
       shell: bash
@@ -29,8 +25,7 @@ runs:
     - name: Install the workspace
       if: ${{ !cancelled() }}
       shell: bash
-      run: |
-        if [ ! -d node_modules ]; then .github/scripts/install-frozen-bun.sh 90; fi
+      run: .github/scripts/install-frozen-bun.sh 90
     - name: Download every leg's blob report
       id: download-blobs
       if: ${{ !cancelled() }}
@@ -74,7 +69,10 @@ runs:
     - name: Reading three, the leg exits with no failed row
       if: always()
       shell: bash
-      run: .github/scripts/dispatch-browser-reading-leg-exits.sh
+      # Caller job conclusions describe the lane, not its non-blocking reference selection.
+      env:
+        SCOPE: ${{ inputs.prefix != '' && 'references' || 'lane' }}
+      run: .github/scripts/dispatch-browser-reading-leg-exits.sh "$SCOPE"
     - name: Reading four, the row durations
       if: always()
       shell: bash

@@ -5,7 +5,7 @@ Paths in this section are from `packages/dispatch` where that directory holds th
 In most merge groups the full browser lane is the last check to finish, and its slowest leg decides when it finishes.
 So the time a spec adds to its leg is time each change in the merge queue waits.
 
-A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and uploads as `dispatch-browser-report-<attempt>`.
+A spec's cost here is the row time of its rows on the lane's shard and alone legs, which `.github/actions/dispatch-browser-report/action.yml` joins into one Playwright report and uploads as `dispatch-browser-report-<attempt>`.
 The multiprocess, embedder and visual jobs write no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is not in it.
 A row is one test in one project.
 Its time is the duration of every attempt it ran, summed, since a retry is time its leg spent.

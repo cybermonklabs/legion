@@ -214,7 +214,7 @@
       },
       {
         "id": 128737742394,
-        "name": "dispatch-browser / alone (chromium-alone)",
+        "name": "dispatch-browser / alone-share (chromium-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T09:41:30Z",
@@ -234,7 +234,7 @@
       },
       {
         "id": 128737742448,
-        "name": "dispatch-browser / shard (4)",
+        "name": "dispatch-browser / shard-share (4)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T11:08:35Z",
@@ -274,7 +274,7 @@
       },
       {
         "id": 128737742680,
-        "name": "dispatch-browser / alone (firefox-alone)",
+        "name": "dispatch-browser / alone-share (firefox-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T09:41:31Z",
@@ -294,7 +294,7 @@
       },
       {
         "id": 128737742824,
-        "name": "dispatch-browser / shard (1)",
+        "name": "dispatch-browser / shard-share (1)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T09:41:30Z",
@@ -309,7 +309,7 @@
     "jobs": [
       {
         "id": 128737742926,
-        "name": "dispatch-browser / alone (webkit-alone)",
+        "name": "dispatch-browser / alone-share (webkit-alone)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T09:41:31Z",
@@ -319,7 +319,7 @@
       },
       {
         "id": 128737742958,
-        "name": "dispatch-browser / shard (3)",
+        "name": "dispatch-browser / shard-share (3)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T11:08:34Z",
@@ -329,7 +329,7 @@
       },
       {
         "id": 128737743072,
-        "name": "dispatch-browser / shard (2)",
+        "name": "dispatch-browser / shard-share (2)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-11-08T09:41:31Z",

@@ -1,15 +1,10 @@
-/** Whether the legs of a sharded run ran each row of their selection exactly once: the check the
- *  merge job of .github/workflows/dispatch-browser.yaml makes over the row lists each shard leg
- *  writes (`e2e/shard-reporter.ts`), and the one `e2e/__tests__/shard-split.test.ts` makes over
- *  its listings.
+/** Whether shard legs ran each row of their selection exactly once. The report action's reading
+ *  one and dispatch-browser-leg-check.sh rows compare the lists each leg writes
+ *  (`e2e/shard-reporter.ts`); `e2e/__tests__/shard-split.test.ts` compares its listings.
  *
- * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
- * the rows the merged report holds, and both count only what the legs ran: a file that no leg
- * kept is missing from both, and a file two legs kept is in both twice, so the counts agree and
- * the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no leg
- * ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can see
- * it is the selection itself, which every leg reads whole before it keeps its own part
- * (`preprocess`), against the rows each leg was given to run (`onBegin`).
+ * Row counts alone cannot detect a file no leg kept, or one two legs kept: the printed count and
+ * merged report both count only what ran. Comparing the whole selection (`preprocess`) with the
+ * rows each leg was given to run (`onBegin`) detects missing, repeated and unexpected rows.
  *
  * A row is any string that names it the same way in both lists: the reporter writes
  * `JSON.stringify([project, file, ...titles])`, one a line. Nothing here imports Playwright.
@@ -27,7 +22,7 @@ const shownAtMost = 10;
 
 /** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
  *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
+ *  spelling for both lists, which the reporter writes and the leg checks and report read. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }

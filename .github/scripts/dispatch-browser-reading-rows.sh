@@ -278,10 +278,9 @@ if [ -n "$unread_legs" ]; then
 fi
 # Every owed blob arrived and every count was read, so the two counts are of the same rows and
 # must be equal: both count every row the legs ran, skipped rows included. A merged total under
-# the legs' is rows the merge dropped, and nothing else here would catch that - reading two and
-# the verdict step both read the merged report alone, so a dropped failure would leave the run
-# green. A merged total over the legs' is rows no leg's log counted, and the message says that
-# and no more.
+# the legs' is rows the merge dropped. Readings two and four consume the merged report alone
+# and cannot detect that loss. A merged total over the legs' is rows no leg's log counted,
+# and the message says that and no more.
 if [ "$merged" -lt "$printed_total" ]; then
   echo "::error::the merged report holds $merged rows and the legs printed" \
     "$printed_total, with every leg's blob report present:" \

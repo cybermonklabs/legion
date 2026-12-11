@@ -625,7 +625,7 @@ job_steps_test(
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         # The multiprocess job's step "Find the retention pair the roll rows need".
@@ -654,7 +654,7 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",

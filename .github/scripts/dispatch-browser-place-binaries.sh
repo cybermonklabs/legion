@@ -13,8 +13,8 @@
 #
 # The directory is copied into packages/envoy/out/dispatch-e2e-broker, where the leg's stacks
 # start the binaries, less connections.txt: that file is no binary but the binaries job's reading
-# of `go run ./internal/dispatch/store/cmd/connections`, a whole number above 0, and the step
-# after this one makes every file of that directory executable. The number goes to $GITHUB_OUTPUT
+# of `go run ./internal/dispatch/store/cmd/connections`, a whole number above 0. The calling
+# action step then makes every file of that directory executable. The number goes to $GITHUB_OUTPUT
 # as `connections`, which the leg's browser step hands e2e/harness-postgres.ts
 # (DISPATCH_E2E_PG_CONNECTIONS). Read from the artifact, it is the reading of the attempt whose
 # binaries the leg runs; a job output of the binaries job would be the last attempt's.

@@ -11,7 +11,8 @@
 #
 # A successful producer must have exactly one unexpired artifact of its name created_at >= its
 # started_at. Carried successful producers retain their earlier start; a rerun's new start rejects
-# stale artifacts. Poll artifact visibility until 58 s after max(entry, latest producer end).
+# stale artifacts. Poll artifact visibility until 58 s after max(entry, latest producer end), and
+# end any lookup still in flight at that deadline.
 # Every consumer needs both builds, so a skipped producer fails rather than returning no output.
 # Ready writes <producer>_artifact_id to GITHUB_OUTPUT; every download uses that exact id.
 #
@@ -30,7 +31,7 @@ esc() {
   esc_out=${text//$'\n'/%0A}
 }
 
-# refuse <message>: fails the step before the wait starts.
+# refuse <message>: fails the step with one ::error:: line.
 refuse() {
   esc "$1"
   printf '::error::%s\n' "$esc_out"
@@ -62,8 +63,6 @@ for var in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_OUTPUT STEP_TIMEOUT_M
   [ -n "${!var:-}" ] || refuse "wait-in-place.sh needs $var, which is not set"
 done
 [[ $STEP_TIMEOUT_MINUTES =~ ^[1-9][0-9]*$ ]] || refuse "wait-in-place.sh: STEP_TIMEOUT_MINUTES is '$STEP_TIMEOUT_MINUTES', not a number of minutes"
-poll_seconds=${WAIT_POLL_SECONDS:-10}
-[[ $poll_seconds =~ ^[1-9][0-9]*$ ]] || refuse "wait-in-place.sh: WAIT_POLL_SECONDS is '$poll_seconds', not a number of seconds"
 
 # Each tool's version, before the first request; a tool that does not run fails the step by name.
 read -ra tool_list <<< "$tools"
@@ -101,7 +100,7 @@ say() { printf 'wait-in-place: %s\n' "$1"; }
 
 entry=$(now_ms)
 now=$entry
-grid=$((poll_seconds * 1000))
+grid=10000
 limit=$((entry + STEP_TIMEOUT_MINUTES * 60000 - 10000)) # L
 bound=$((limit + 5000))                                 # W
 first_deadline=$((entry + 29000))
@@ -243,11 +242,14 @@ finish_fail() {
 
 
 finish_ok() {
-  local i
+  local i ids=''
   cleanup_all
   for ((i = 0; i < n_prod; i++)); do
-    printf '%s_artifact_id=%s\n' "${p_key[i]}" "${p_art_id[i]}"
-  done >> "$GITHUB_OUTPUT"
+    ids+="${p_key[i]}_artifact_id=${p_art_id[i]}"$'\n'
+  done
+  # One write, so the ::error:: below reaches the log rather than the file that refused it.
+  printf '%s' "$ids" >> "$GITHUB_OUTPUT" ||
+    refuse "wait-in-place.sh: could not write artifact ids to $GITHUB_OUTPUT"
   rel "$now"
   say "every producer is ready at +$rel_out s"
   exit 0
@@ -756,7 +758,18 @@ reading() { # reading <i>: succeeds while a read of producer i is out
 }
 
 due() {
-  local T i
+  local T i pid calls=()
+  # A lookup begun before the last producer ended had only the step's bound.
+  # End it at the shared artifact deadline too, before decide names the missing artifact.
+  if [ -n "$all_ended" ] && ((now >= a_end)); then
+    for pid in "${!rq_kind[@]}"; do
+      [ "${rq_kind[$pid]}" != lookup ] || calls+=("$pid")
+    done
+    end_calls "${calls[@]}"
+    for ((i = 0; i < n_prod; i++)); do
+      [ "${p_state[i]}" != lookup ] || { p_lk_n[i]=0; p_lk_due[i]=''; }
+    done
+  fi
   while ((tick_next <= now)); do
     T=$tick_next
     tick_next=$((tick_next + grid))
@@ -860,6 +873,7 @@ wake() {
     fi
     [ "${p_state[i]}" != lookup ] || pick "${p_lk_due[i]}"
   done
+  if [ -n "$all_ended" ] && ((now < a_end)) && in_flight lookup; then pick "$a_end"; fi
 }
 
 in_flight() { # in_flight <kind>: succeeds while a call of that kind is out

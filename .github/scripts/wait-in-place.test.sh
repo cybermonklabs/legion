@@ -42,23 +42,16 @@ ART_BIN=15739200974
 ART_DASH=15738791194
 
 # ---------------------------------------------------------------------------------------------
-# The work directory, the clock's commands, the launcher and the classifier stand-in. A case run
-# by S47's xargs reuses its row's (WAIT_TEST_WORK).
+# The work directory, the clock's commands, the launcher and the HTTP stand-in.
 
-if [ -n "${WAIT_TEST_WORK:-}" ]; then
-  work=$WAIT_TEST_WORK
-  owns_work=''
-else
-  work=$(mktemp -d)
-  owns_work=1
-fi
+work=$(mktemp -d)
 stand_in_pids=()
 cleanup() {
   local pid
   for pid in "${stand_in_pids[@]}"; do
     kill "$pid" 2> /dev/null || true
   done
-  [ -z "$owns_work" ] || rm -rf "$work"
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -245,30 +238,13 @@ exec "$real_timeout" ${kill_after:+--kill-after="$kill_after"} 0 \
 SH
   } > "$work/bin-fake/timeout"
 
-  # bin-real (S41 (a), S41 (b) and the self-test of a leaked held request): the clock's date and
-  # sleep, the real timeout from PATH, and curl and gh behind wrappers that log
-  # `<pid> <command and arguments>` to WAIT_TEST_PIDS and exec the real one. WAIT_TEST_LONG_CURL
-  # makes the curl wrapper set curl's own --max-time to 600 s, and add it where the command line
-  # has none.
+  # bin-real, used by the held-request self-test and cleanup case: the clock's date and sleep,
+  # the real timeout, and wrappers that log each curl/gh pid and arguments before exec.
   cp "$work/bin-fake/date" "$work/bin-fake/sleep" "$work/bin-real/"
   {
     # Expand these in the generated wrapper, not while writing it.
     # shellcheck disable=SC2016
     printf '#!/usr/bin/env bash\nprintf "%%s curl %%s\\n" "$$" "$*" >> "$WAIT_TEST_PIDS"\n'
-    cat << 'SH'
-if [ -n "${WAIT_TEST_LONG_CURL:-}" ]; then
-  args=() bounded=''
-  while [ "$#" -gt 0 ]; do
-    case $1 in
-      --max-time | -m) args+=("$1" 600); bounded=1; shift 2 ;;
-      --max-time=*) args+=(--max-time=600); bounded=1; shift ;;
-      *) args+=("$1"); shift ;;
-    esac
-  done
-  [ -n "$bounded" ] || args=(--max-time 600 "${args[@]}")
-  set -- "${args[@]}"
-fi
-SH
     printf 'exec %q "$@"\n' "$real_curl"
   } > "$work/bin-real/curl"
   # shellcheck disable=SC2016
@@ -288,8 +264,6 @@ SH
 # ---------------------------------------------------------------------------------------------
 # new_case sets up the scenario; run_case drives the real wait and captures its return.
 
-under_test=$wait_script
-under_test_env=()
 
 new_case() { # new_case <name>
   c_name=$1
@@ -299,7 +273,7 @@ new_case() { # new_case <name>
   : > "$case_dir/requests"
   c_event=pull_request c_ref=refs/pull/1/merge c_minutes=35 c_job_minutes=75
   c_args=() c_caller=dispatch-browser c_consumer=''
-  c_wait=$under_test c_env=("${under_test_env[@]}") c_bin=$work/bin-fake c_path_prefix=''
+  c_wait=$wait_script c_env=() c_bin=$work/bin-fake c_path_prefix=''
   c_run=1 c_cwd=$repo_root
   c_real_limit=900
   scen "entry $ENTRY" "repo cybermonklabs/legion"
@@ -1000,6 +974,20 @@ row_S8() {
   expect_failure "dispatch-browser / binaries" '15739000003.*15739000004|15739000004.*15739000003'
   expect_exit_by 80
   expect_no_output binaries_artifact_id
+
+  new_case "S8 (c) (the first lookup hangs before the last producer ends)"
+  browser_run shard
+  ends binaries 10 success
+  ends dashboard 20 success
+  scen "artifact $ART_DASH dispatch-browser-dashboard 18"
+  scen "rule artifacts name=dispatch-browser-binaries from=10 until=11 cost=never"
+  run_case
+  expect_failure "dispatch-browser / binaries" 'no artifact dispatch-browser-binaries.*listed by \+78 s'
+  expect_exit_at 78
+  expect "the lookup begun before dashboard ended was not answered" \
+    "$(is "$(rq '[.[] | select(.route == "artifacts" and .name == "dispatch-browser-binaries" and .t == 10) | .status]')" '[null]')"
+  expect_no_output binaries_artifact_id
+  expect_no_survivors
 }
 
 # A failure or cancellation is a native failure on every event, never replacement state.
@@ -1016,8 +1004,8 @@ failure_cases() {
         run_case
         expect_failure "dispatch-browser / binaries" "$conclusion"
         expect_exit_by "$((when > 0 ? when + 30 : 30))"
-        expect "reads no cancellation classifier evidence" \
-          "$(is "$(rq '[.[] | select(.route == "annotations" or .route == "logs" or .route == "rate_limit")] | length')" 0)"
+        expect "reads only the jobs list, job records and artifact lists" \
+          "$(is "$(rq '[.[] | select(.route != "list" and .route != "job" and .route != "artifacts")] | length')" 0)"
       done
     done
   done
@@ -1074,6 +1062,16 @@ failure_cases() {
   expect_status 0
   expect "prints gh and yq versions" \
     "$(is "$(tf grep -q '^gh version' "$case_dir/all")$(tf grep -q 'yq .*version' "$case_dir/all")" truetrue)"
+
+  new_case "the artifact ids cannot be written to GITHUB_OUTPUT"
+  browser_run shard
+  ready dashboard
+  ready binaries
+  c_env+=(GITHUB_OUTPUT=/dev/full)
+  run_case
+  expect_status 1
+  expect "an ::error:: names the output file" "$(contains "$errors" 'could not write artifact ids to /dev/full')"
+  expect "does not report readiness" "$(tf not grep -q 'every producer is ready' "$case_dir/all")"
 }
 
 timing_cases() {

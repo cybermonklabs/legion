@@ -44,7 +44,7 @@ Each redaction and each hand edit is a line of its own below.
   - Hand edit: carriage returns and blank lines taken out, each command written above its answer with its exit status, the 200's body left out (job 144345983672's record, which `jobs-47131170834-browser.json` holds).
 
 
-- `job-144773559520-cancelled-outside.json`: the test job of run 47251097814 (check run `test / test`), cancelled 36 seconds after its start, after its tests passed.
+- `job-144773559520-cancelled-outside.json`: the test job of run 47251097814 (check run `test / test`), cancelled 36 seconds after its start, with "Test the Dispatch census script" cancelled and the harness-pool wait skipped.
   Command: `gh api repos/cybermonklabs/legion/actions/jobs/144773559520`, read 2026-12-04.
   - Hand edit: `name` becomes `binaries`; the scenario serves it as `dispatch-browser / binaries`.
   - Hand edit: the job's and steps' times move by +111859 seconds, so it ends at fake second +20 and retains its 36-second duration.

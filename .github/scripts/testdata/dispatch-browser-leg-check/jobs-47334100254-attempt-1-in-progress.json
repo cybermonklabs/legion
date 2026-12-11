@@ -704,7 +704,7 @@
       },
       {
         "id": 145064068654,
-        "name": "dispatch-browser-pr / shard (1)",
+        "name": "dispatch-browser-pr / shard-share (1)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-12-04T13:19:47Z",
@@ -714,7 +714,7 @@
       },
       {
         "id": 145064068680,
-        "name": "dispatch-browser-pr / shard (5)",
+        "name": "dispatch-browser-pr / shard-share (5)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-12-04T13:20:23Z",
@@ -724,7 +724,7 @@
       },
       {
         "id": 145064068703,
-        "name": "dispatch-browser-pr / shard (4)",
+        "name": "dispatch-browser-pr / shard-share (4)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-12-04T13:18:40Z",
@@ -734,7 +734,7 @@
       },
       {
         "id": 145064068722,
-        "name": "dispatch-browser-pr / shard (3)",
+        "name": "dispatch-browser-pr / shard-share (3)",
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-12-04T13:20:00Z",
@@ -744,7 +744,7 @@
       },
       {
         "id": 145064068751,
-        "name": "dispatch-browser-pr / shard (6)",
+        "name": "dispatch-browser-pr / shard-share (6)",
         "status": "in_progress",
         "conclusion": null,
         "started_at": "2026-12-04T13:21:15Z",
@@ -754,7 +754,7 @@
       },
       {
         "id": 145064068777,
-        "name": "dispatch-browser-pr / shard (2)",
+        "name": "dispatch-browser-pr / shard-share (2)",
         "status": "in_progress",
         "conclusion": null,
         "started_at": "2026-12-04T13:20:26Z",

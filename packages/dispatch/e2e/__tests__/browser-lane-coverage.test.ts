@@ -13,7 +13,7 @@ import { type Listing, projectsOnCommandLine } from "../configurations";
 import { valuesTakenAt } from "../playwright-argv";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import baseLanes from "./fixtures/browser-lane-arguments.json";
-import { listing, reportedRows } from "./playwright-listing";
+import { listing, projectArguments, reportedRows } from "./playwright-listing";
 
 const shardSuite = fileURLToPath(
   new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url)
@@ -188,12 +188,12 @@ test(
         "test",
         "--config",
         "e2e/playwright.config.ts",
-        `--project=${project}`,
+        ...projectArguments([project]),
         "--workers=1",
         "--reporter=list,blob,./e2e/failure-reporter.ts",
       ]);
     }
-    const aloneArgs = baseLanes.aloneProjects.map((project) => `--project=${project}`);
+    const aloneArgs = projectArguments(baseLanes.aloneProjects);
     const aloneListing = await listing(
       import.meta.url,
       "e2e/playwright.config.ts",
@@ -220,7 +220,7 @@ type SingleLeg = {
 const singleLegs: SingleLeg[] = [
   {
     name: "embedder",
-    arguments: ["--project=chromium", "search-tiers"],
+    arguments: [...projectArguments(["chromium"]), "search-tiers"],
     environment: { DISPATCH_E2E_EMBEDDER: "fake" },
   },
   {
@@ -249,7 +249,7 @@ const singleLegs: SingleLeg[] = [
   },
   {
     name: "visual",
-    arguments: ["--project=visual", "--project=visual-phone"],
+    arguments: projectArguments(["visual", "visual-phone"]),
     environment: {},
   },
 ];

@@ -1034,8 +1034,10 @@ c3=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditio
 s3=$?
 c4=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/err"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e4")
 s4=$?
+cond_log_before=$(wc -l < "$cond_dir/log")
 c5=$(GH_TOKEN='' GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e5")
 s5=$?
+cond_log_after=$(wc -l < "$cond_dir/log")
 set -e
 check "200 returns body and exits 0" "$(is "$s1:$c1" '0:{"status": "in_progress"}')"
 check "304 replays cached body and exits 0" "$(is "$s2:$c2" '0:{"status": "in_progress"}')"
@@ -1043,7 +1045,7 @@ check "second request sent If-None-Match from first response" \
   "$(is "$(sed -n '2p' "$cond_dir/log")" '/repos/o/r/actions/jobs/1|W/"v1"|Bearer tok')"
 check "302 redirect is refused without following" "$(is "$s3" 1)"
 check "502 error is refused" "$(is "$s4" 1)"
-check "missing GH_TOKEN returns 2 without calling server" "$(is "$s5" 2)"
+check "missing GH_TOKEN returns 2 without calling server" "$(is "$s5:$cond_log_before:$cond_log_after" "2:$cond_log_before:$cond_log_before")"
 check "refused responses print no body as successful output" "$(is "$c3$c4$c5" '')"
 check "refused responses retain their HTTP diagnostics" \
   "$(is "$(contains "$(<"$cond_dir/e3")" 'HTTP 302')$(contains "$(<"$cond_dir/e4")" 'HTTP 502')" truetrue)"

@@ -26,8 +26,8 @@ in real time for a fake second. <case dir>/now holds `<fake epoch> <real epoch> 
 
 What the processes of the case wait for, each a timer of the clock at a fake time:
   - an answer of this stand-in, which an HTTP request's rule charges seconds for (its cost);
-  - a `sleep`, a `timeout` cap and its kill-after, and a stand-in classifier's delay, which the
-    harness's shims ask for over the clock's port (the protocol below).
+  - a `sleep`, a `timeout` cap and its kill-after, which the harness's shims ask for over the
+    clock's port (the protocol below).
 The clock jumps to its earliest timer once the case is quiescent: every thread of every process in
 the case's session (the session that the harness's launcher names with HELLO) sleeps in the
 kernel, six reads of /proc 8 ms apart see the same threads in the same states and no process that
@@ -49,8 +49,8 @@ has not been woken yet. A jump in that moment passes a consequence that was alre
 `timeout` whose cap fired but whose kill-after has not reached the clock yet was moved past its own
 kill-after to the next sleep (CI job 145814129712, the self-test of the kill-after). So:
   - a timer that fired holds the clock until its connection acknowledges it, by sending any
-    command (a `timeout` registers its kill-after, or says DONE) or by closing (a `sleep` and a
-    stand-in classifier exit once they read FIRED);
+    command (a `timeout` registers its kill-after, or says DONE) or by closing (a `sleep` exits
+    once it reads FIRED);
   - a socket of the stand-in's two ports that /proc/net/tcp shows with bytes queued in either
     direction, or with a handshake or a FIN not yet acknowledged, holds it too. gVisor's netstack
     delivers loopback bytes at once and reports no queues there, so on gVisor only the first
@@ -58,7 +58,7 @@ kill-after to the next sleep (CI job 145814129712, the self-test of the kill-aft
 
 A connection held open (`cost=hold`) runs the clock in real time instead (rate 1) until its
 client closes it: no answer and no header is sent, and timers fire as the real seconds reach them.
-Row S41 (a) holds the poll at the wait limit so that the real `timeout` ends it.
+The cleanup case holds the poll at the wait limit so that the real `timeout` ends it.
 
 Each answer is made from the scenario as it stands at the request's start; it is sent at start +
 cost.
@@ -71,7 +71,7 @@ until the connection sends its next command or closes (above).
   SLEEP <duration>...    a sleep's timer (GNU sleep's durations, summed; `infinity` never fires)
   CAP <duration>         a timeout's cap
   KILLAFTER <duration>   a timeout's kill-after
-  ANSWER <duration>      an answer's delay (a stand-in classifier)
+  ANSWER <duration>      an answer's delay (also exercised by the clock's self-test)
   DONE                   the connection has acted on the timer that fired, and keeps its connection
   STOP                   the case is over: the clock no longer advances
 <case dir>/clock-log gets one JSON line per timer set, fired or dropped.
@@ -94,16 +94,11 @@ strictly after T.
   set <key> <T> <field>=<value>...
       From T the record holds these fields. A field ending in _at takes T (or null, or an ISO
       time); any other takes a JSON value, or else the word as a string.
-  step <key> <T> <step name> <field>=<value>...
-      From T the step of that name holds these fields (a step not there yet is added, pending);
-      `remove=true` takes the step out of the record instead.
   filler <file> [exclude=<regex>] [count=<n>]
       Adds the jobs of a jobs fixture whose name does not match the regex, at most n of them.
-  artifact <id> <name> <T> [visible=T] [expired=true] [zip=<file>] [fixture=<file>]
+  artifact <id> <name> <T> [visible=T] [expired=true] [fixture=<file>]
       An artifact of the run created at T and listed from visible= (default T); fixture= takes
-      the rest of its record from that artifact list. zip= is the bytes its download serves.
-  annotations <job key|id> <file>  the check run's annotations
-  log <job key|id> <file>|404      the job's log, or a log GitHub has lost (its blob answers 404)
+      the rest of its record from that artifact list.
   rule <route> [job=<key|id>] [page=<n>] [call=<n>] [from=T] [until=T] [name=<artifact name>]
        [cost=<seconds>|never|hold] [status=<code>] [ratelimit]
       How a request of that route is answered, the first rule that matches it deciding: call= is
@@ -111,11 +106,10 @@ strictly after T.
       its page= where it names one, else over the route; from= and until= bound its start. cost=
       delays the answer (never: no answer, ever). status= answers that status: with `ratelimit`, a
       403 or 429 carries x-ratelimit-remaining: 0, its reset a minute off, and Retry-After: 60.
-      Routes: list, job, artifacts, artifact, zip, blob, annotations, logs, logblob, rate_limit.
+      Routes: list, job, artifacts, rate_limit.
   response <method> <path> <file> [status=<code>]
-      A route needed by the real reporter/verdict. The file is read afresh on each request;
-      bodies are not verdicts or precomputed classifier answers. A request body is recorded.
-      For zip downloads use rule route `blob` to delay the redirected byte response.
+      An explicit REST response used by the self-test. The file is read afresh on each request,
+      and a request body is recorded.
 
 What it serves (GitHub's REST answers, for the scenario's repo and run):
   GET /repos/<repo>/actions/runs/<run>/jobs (and /attempts/<n>/jobs): the jobs listed at the
@@ -127,10 +121,6 @@ What it serves (GitHub's REST answers, for the scenario's repo and run):
       answered 200.
   GET /repos/<repo>/actions/runs/<run>/artifacts: the artifacts visible at the start, name=
       filtering, per_page and page as above.
-  GET /repos/<repo>/actions/artifacts/<id>, and its /zip, which redirects to the bytes at
-      /_blob/<id> (route blob, with Range).
-  GET /repos/<repo>/check-runs/<id>/annotations and /actions/jobs/<id>/logs (which redirects to
-      the log's blob at /_log/<id>, route logblob, as GitHub's does).
   GET /rate_limit.
 Any other GET, a GET of another repo or run, and a POST that no `response` names answer 404; any
 other method, 501 (http.server's answer to a method it has no handler for).
@@ -667,8 +657,6 @@ class Scenario:
         self.jobs = []  # each: dict(key, id, base, patches, listed=(t, strict) or None or "never")
         self.by_key = {}
         self.artifacts = []
-        self.annotations = {}
-        self.logs = {}
         self.rules = []
         self.responses = {}
         with open(path) as handle:
@@ -782,10 +770,7 @@ class Scenario:
         job["patches"].append((at, strict, len(job["patches"]), change))
 
     def d_set(self, key, when, *words):
-        self.patch(key, when, ("set", self.fields(words)))
-
-    def d_step(self, key, when, name, *words):
-        self.patch(key, when, ("step", name, self.fields(words)))
+        self.patch(key, when, self.fields(words))
 
     def d_filler(self, fixture, *words):
         opts = self.options(words, ("exclude", "count"))
@@ -803,7 +788,7 @@ class Scenario:
             count -= 1
 
     def d_artifact(self, ident, name, created, *words):
-        opts = self.options(words, ("visible", "expired", "zip", "fixture"))
+        opts = self.options(words, ("visible", "expired", "fixture"))
         record = {}
         if "fixture" in opts:
             data, _ = load_fixture(opts["fixture"])
@@ -812,14 +797,9 @@ class Scenario:
                 raise ValueError(f"no artifact {ident} in {opts['fixture']}")
             record = copy.deepcopy(found[0])
         created_at = self.t(float(created))
-        zip_path = opts.get("zip")
-        data = b""
-        if zip_path:
-            with open(zip_path, "rb") as handle:
-                data = handle.read()
         record.update({
             "id": int(ident), "name": name,
-            "size_in_bytes": len(data) if data else int(record.get("size_in_bytes", 1024)),
+            "size_in_bytes": int(record.get("size_in_bytes", 1024)),
             "url": f"http://api.github.localhost/repos/{self.repo}/actions/artifacts/{ident}",
             "archive_download_url": f"http://api.github.localhost/repos/{self.repo}/actions/artifacts/{ident}/zip",
             "expired": opts.get("expired", "false") == "true",
@@ -830,24 +810,10 @@ class Scenario:
         record.setdefault("workflow_run", {"id": self.run, "repository_id": 1, "head_repository_id": 1,
                                            "head_branch": "main", "head_sha": "0" * 40})
         record["workflow_run"]["id"] = self.run
-        if data:
-            record["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
-        else:
-            record.setdefault("digest", "sha256:" + hashlib.sha256(f"{ident}".encode()).hexdigest())
+        record.setdefault("digest", "sha256:" + hashlib.sha256(f"{ident}".encode()).hexdigest())
         visible = at_time(opts["visible"]) if "visible" in opts else (float(created), False)
-        self.artifacts.append({"record": record, "visible": visible, "zip": data})
+        self.artifacts.append({"record": record, "visible": visible})
 
-    def d_annotations(self, key, path):
-        with open(os.path.join(FIXTURES, path)) as handle:
-            self.annotations[str(self.job(key)["id"])] = json.load(handle)
-
-    def d_log(self, key, path):
-        ident = str(self.job(key)["id"])
-        if path == "404":
-            self.logs[ident] = None
-            return
-        with open(os.path.join(FIXTURES, path), "rb") as handle:
-            self.logs[ident] = handle.read()
 
     def d_rule(self, route, *words):
         opts = self.options(words, ("job", "page", "call", "from", "until", "name", "cost", "status", "ratelimit"))
@@ -873,23 +839,7 @@ class Scenario:
         for at, strict, _, patch in sorted(job["patches"], key=lambda p: (p[0], p[2])):
             if not self.applies(at, strict, rel):
                 continue
-            if patch[0] == "set":
-                record.update(patch[1])
-            else:
-                _, name, fields = patch
-                steps = record.setdefault("steps", [])
-                found = [s for s in steps if s.get("name") == name]
-                if fields.get("remove") is True:
-                    record["steps"] = [s for s in steps if s.get("name") != name]
-                    continue
-                if found:
-                    step = found[0]
-                else:
-                    step = {"name": name, "status": "pending", "conclusion": None,
-                            "number": max([s.get("number", 0) for s in steps] + [0]) + 1,
-                            "started_at": None, "completed_at": None}
-                    steps.append(step)
-                step.update(fields)
+            record.update(patch)
         return record
 
     def listed(self, job, rel):
@@ -911,14 +861,8 @@ class Scenario:
 ROUTES = [
     ("list", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/runs/(?P<run>\d+)(?:/attempts/\d+)?/jobs$")),
     ("job", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/jobs/(?P<id>\d+)$")),
-    ("logs", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/jobs/(?P<id>\d+)/logs$")),
     ("artifacts", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/runs/(?P<run>\d+)/artifacts$")),
-    ("artifact", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/artifacts/(?P<id>\d+)$")),
-    ("zip", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/actions/artifacts/(?P<id>\d+)/zip$")),
-    ("annotations", re.compile(r"^/repos/(?P<repo>[^/]+/[^/]+)/check-runs/(?P<id>\d+)/annotations$")),
     ("rate_limit", re.compile(r"^/rate_limit$")),
-    ("blob", re.compile(r"^/_blob/(?P<id>\d+)$")),
-    ("logblob", re.compile(r"^/_log/(?P<id>\d+)$")),
 ]
 REQUESTS = itertools.count(1)
 CALLS = {}
@@ -1070,7 +1014,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 route = name
                 break
         groups = match.groupdict() if match else {}
-        job = int(groups["id"]) if route in ("job", "logs", "annotations") else None
+        job = int(groups["id"]) if route == "job" else None
         page = int(query.get("page", ["1"])[0])
         name = query.get("name", [None])[0]
         start = CLOCK.now()
@@ -1175,49 +1119,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         items, per_page, page = self.window(held, query)
         self.send_json(200, {"total_count": len(held), "artifacts": items}, self.link(query, per_page, page, len(held)))
 
-    def artifact(self, ident, rel):
-        found = [a for a in SCENARIO.artifacts if a["record"]["id"] == int(ident) and SCENARIO.visible(a, rel)]
-        return found[0] if found else None
-
-    def r_artifact(self, groups, query, rel):
-        found = self.artifact(groups["id"], rel)
-        if found is None:
-            return self.refuse(404, False)
-        return self.send_json(200, found["record"])
-
-    def r_zip(self, groups, query, rel):
-        if self.artifact(groups["id"], rel) is None:
-            return self.refuse(404, False)
-        host = self.headers.get("Host", "api.github.localhost")
-        return self.send(302, b"", [("Location", f"http://{host}/_blob/{groups['id']}")])
-
-    def r_blob(self, groups, query, rel):
-        found = self.artifact(groups["id"], rel)
-        if found is None:
-            return self.refuse(404, False)
-        data = found["zip"]
-        offset = 0
-        ranged = re.match(r"bytes=(\d+)-", self.headers.get("Range", ""))
-        if ranged:
-            offset = int(ranged.group(1))
-        headers = [("Content-Range", f"bytes {offset}-{len(data) - 1}/{len(data)}")] if offset else []
-        return self.send(206 if offset else 200, data[offset:], headers, content_type="application/zip")
-
-    def r_annotations(self, groups, query, rel):
-        items, _, _ = self.window(SCENARIO.annotations.get(groups["id"], []), query)
-        return self.send_json(200, items)
-
-    def r_logs(self, groups, query, rel):
-        host = self.headers.get("Host", "api.github.localhost")
-        return self.send(302, b"", [("Location", f"http://{host}/_log/{groups['id']}")])
-
-    def r_logblob(self, groups, query, rel):
-        data = SCENARIO.logs.get(groups["id"])
-        if data is None:
-            body = (b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?><Error><Code>BlobNotFound</Code>'
-                    b"<Message>The specified blob does not exist.</Message></Error>")
-            return self.send(404, body, content_type="application/xml")
-        return self.send(200, data, content_type="text/plain; charset=utf-8")
 
     def r_rate_limit(self, groups, query, rel):
         bucket = {"limit": 15000, "used": 0, "remaining": 15000, "reset": int(CLOCK.now()) + 3600}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The two ways the scripts beside this file, and the workflow steps that source it, make a GitHub
-# call with the run's token: gh_wait_reset, which every call goes through, and gh_read, a retry
-# ladder over it for transient failures.
+# Three entry points for scripts and workflow steps: gh_wait_reset runs a call and handles its
+# rate-limit wait; gh_read adds the transient retry ladder over it; gh_read_conditional makes
+# one conditional REST read with ETag/body caching, no ladder and no budget wait.
 #
 # Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
 #

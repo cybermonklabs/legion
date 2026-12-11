@@ -10,9 +10,9 @@
 # The step "Browser-test dispatch dashboard against its baselines" of
 # .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
 # an earlier step. <connections> is the connection limit the stack's Postgres must allow, which
-# the visual job's own step "Read the connections the visual stack's Postgres must allow" reads
-# outside this step's budget and hands on as `${{ steps.connections.outputs.connections }}`; it
-# becomes DISPATCH_E2E_PG_CONNECTIONS below. It is an argument rather than a key of the step's
+# the shared build action reads from the selected binaries artifact's connections.txt and hands
+# on as `${{ steps.builds.outputs.connections }}`; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+# It is an argument rather than a key of the step's
 # `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives. The step keeps its own `timeout-minutes` and its working
@@ -45,7 +45,7 @@ export TMPDIR="$RUNNER_TEMP"
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
 export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-# Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
+# Read from the selected binaries artifact, outside this step's budget (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
 # Playwright run inside the container reads DISPATCH_E2E_REUSE_SERVERS=1 among that

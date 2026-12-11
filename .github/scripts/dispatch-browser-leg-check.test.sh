@@ -8,6 +8,8 @@
 # The fixtures are answers of the real system, kept under
 # .github/scripts/testdata/dispatch-browser-leg-check/ and trimmed with jq to the fields the
 # scripts read; each case changes one field of one of them.
+# The jobs' name fields use shard-share/alone-share in place of shard/alone: these captures
+# predate the matrix jobs' renaming. All other captured fields are unchanged.
 #
 # - F1, jobs-46179591750-attempt-1.json and jobs-46179591750-attempt-2.json: run 46179591750 of
 #   ci.yaml, a pull request labelled full-ci that ran dispatch-browser and dispatch-browser-pr
@@ -282,7 +284,7 @@ f1a2_base() {
   local n
   new_fx
   cp "$f1a2" "$fx/gh/jobs.json"
-  set_job 'dispatch-browser / shard (4)' "$in_progress"
+  set_job 'dispatch-browser / shard-share (4)' "$in_progress"
   good_lists 6
   for n in 1 2 3 4 5 6; do
     rows_from_blob "shard-$n-1"
@@ -642,7 +644,7 @@ check "naming A and that leg" \
 
 echo "case: C12 six rows artifacts, and the jobs list without shard (6)"
 complete_f1a1
-drop_job 'dispatch-browser / shard (6)'
+drop_job 'dispatch-browser / shard-share (6)'
 row 3 >> "$fx/lists/shard-6.ran.jsonl"
 stage_rows dispatch-browser 6 1
 rows 1
@@ -660,7 +662,7 @@ check "compares the six" "$(is "$(compared)" 6)"
 
 echo "case: S2 five fresh, shard (3) none, its job in_progress"
 complete_f1a1
-set_job 'dispatch-browser / shard (3)' "$in_progress"
+set_job 'dispatch-browser / shard-share (3)' "$in_progress"
 drop_artifact dispatch-browser-rows-shard-3-1
 rows 1
 check "exits 0" "$(is "$status" 0)"
@@ -670,7 +672,7 @@ check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 echo "case: S3 only shard (6) uploaded, the five others in_progress"
 complete_f1a1
 for n in 1 2 3 4 5; do
-  set_job "dispatch-browser / shard ($n)" "$in_progress"
+  set_job "dispatch-browser / shard-share ($n)" "$in_progress"
   drop_artifact "dispatch-browser-rows-shard-$n-1"
 done
 rows 1
@@ -733,9 +735,9 @@ check "and attempt 1 of the five" "$(is "$(grep -c '^using dispatch-browser-rows
 echo "case: S8 attempt 2, shard (2) and shard (5) run again, only shard (2) uploaded"
 f1a2_base
 rows_from_blob shard-4-2
-set_job 'dispatch-browser / shard (4)' '.status = "completed" | .conclusion = "success"'
-set_job 'dispatch-browser / shard (2)' '.started_at = "2026-11-28T19:53:30Z"'
-set_job 'dispatch-browser / shard (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
+set_job 'dispatch-browser / shard-share (4)' '.status = "completed" | .conclusion = "success"'
+set_job 'dispatch-browser / shard-share (2)' '.started_at = "2026-11-28T19:53:30Z"'
+set_job 'dispatch-browser / shard-share (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
 add_artifact dispatch-browser-rows-shard-2-2 2026-11-28T20:03:00Z 15279300001
 stage_rows dispatch-browser 2 2
 rows 2
@@ -746,8 +748,8 @@ check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 echo "case: S9 attempt 2, shard (5) runs again and never uploads"
 f1a2_base
 rows_from_blob shard-4-2
-set_job 'dispatch-browser / shard (4)' '.status = "completed" | .conclusion = "success"'
-set_job 'dispatch-browser / shard (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
+set_job 'dispatch-browser / shard-share (4)' '.status = "completed" | .conclusion = "success"'
+set_job 'dispatch-browser / shard-share (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
 for leg in one two; do
   rows 2
   check "leg $leg: exits 0 naming shard (5)" "$(is "$status/$(contains "$out" '::notice::.*shard (5)')" 0/true)"
@@ -765,7 +767,7 @@ check "and owes the six" "$(is "$(compared)" 6)"
 
 echo "case: S11 the listing does not hold this leg's own rows artifact yet"
 complete_f1a1
-set_job 'dispatch-browser / shard (3)' "$in_progress"
+set_job 'dispatch-browser / shard-share (3)' "$in_progress"
 drop_artifact dispatch-browser-rows-shard-3-1
 rows 1
 check "names itself among the legs not uploaded" "$(is "$status/$(contains "$out" '::notice::.*shard (3)')" 0/true)"
@@ -778,12 +780,12 @@ for n in 1 2 3 4; do
   rows_from_blob "shard-$n-1"
   stage_rows dispatch-browser "$n" 1
 done
-set_job 'dispatch-browser / shard (5)' '.conclusion = "skipped"'
-set_job 'dispatch-browser / shard (6)' '.conclusion = "skipped"'
+set_job 'dispatch-browser / shard-share (5)' '.conclusion = "skipped"'
+set_job 'dispatch-browser / shard-share (6)' '.conclusion = "skipped"'
 rows 1
 check "owes nothing for them: compares four" "$(is "$status/$(compared)" 0/4)"
 check "and leg-rows.ts reads four legs" "$(contains "$out" 'the 4 shard legs read one selection of 8 rows')"
-for n in 1 2 3 4; do set_job "dispatch-browser / shard ($n)" '.conclusion = "skipped"'; done
+for n in 1 2 3 4; do set_job "dispatch-browser / shard-share ($n)" '.conclusion = "skipped"'; done
 rows 1
 check "all skipped: exits 0" "$(is "$status" 0)"
 check "all skipped: says none is owed" "$(contains "$out" '^::notice::no shard legs are owed for dispatch-browser')"
@@ -794,7 +796,7 @@ cp "$f5queued" "$fx/gh/jobs.json"
 echo '[{"total_count": 0, "artifacts": []}]' > "$fx/gh/artifacts.json"
 good_lists 6
 for n in 1 2 4 5 6; do
-  set_job "dispatch-browser / shard ($n)" '.status = "completed" | .conclusion = "success" | .started_at = "2026-12-04T13:00:00Z"'
+  set_job "dispatch-browser / shard-share ($n)" '.status = "completed" | .conclusion = "success" | .started_at = "2026-12-04T13:00:00Z"'
 done
 for n in 1 2 3 4 5 6; do
   add_artifact "dispatch-browser-rows-shard-$n-1" 2026-12-04T13:40:0${n}Z $((970000 + n))
@@ -830,7 +832,7 @@ check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
 echo "case: S16 attempt 1, five fresh, shard (3) completed failure with no rows artifact"
 complete_f1a1
-set_job 'dispatch-browser / shard (3)' '.conclusion = "failure"'
+set_job 'dispatch-browser / shard-share (3)' '.conclusion = "failure"'
 drop_artifact dispatch-browser-rows-shard-3-1
 rows 1
 check "exits 0" "$(is "$status" 0)"
@@ -845,7 +847,7 @@ echo "case: S16b attempt 2, shard (1) carried success and shard (3) run again fa
 f1a2_base
 rows_from_blob shard-4-2
 drop_artifact dispatch-browser-rows-shard-1-1
-set_job 'dispatch-browser / shard (3)' '.conclusion = "failure" | .started_at = "2026-11-28T19:53:30Z"'
+set_job 'dispatch-browser / shard-share (3)' '.conclusion = "failure" | .started_at = "2026-11-28T19:53:30Z"'
 rows 2
 check "fails" "$(is "$status" 1)"
 check "naming shard (1) in the one ::error::" \
@@ -856,8 +858,8 @@ check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
 echo "case: S17 attempt 2, shard (5) in_progress and shard (1) carried with no rows artifact"
 f1a2_base
-set_job 'dispatch-browser / shard (4)' '.status = "completed" | .conclusion = "success" | .started_at = "2026-11-28T19:22:02Z"'
-set_job 'dispatch-browser / shard (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
+set_job 'dispatch-browser / shard-share (4)' '.status = "completed" | .conclusion = "success" | .started_at = "2026-11-28T19:22:02Z"'
+set_job 'dispatch-browser / shard-share (5)' "$in_progress | .started_at = \"2026-11-28T19:53:31Z\""
 drop_artifact dispatch-browser-rows-shard-1-1
 rows 2
 check "fails" "$(is "$status" 1)"
@@ -901,8 +903,7 @@ check "comparing nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
 echo "case: S19 current main shard-share/alone-share names under approval prefix and ask-card"
 complete_f1a1
-jq_in "$fx/gh/jobs.json" 'map(.jobs |= map(.name |=
-  ("approval / " + (sub(" / shard \\("; " / shard-share (") | sub(" / alone \\("; " / alone-share (")))))'
+jq_in "$fx/gh/jobs.json" 'map(.jobs |= map(.name |= ("approval / " + .)))'
 jq_in "$fx/gh/jobs.json" '.[0].jobs += [{"id": 999901, "name": "approval / dispatch-browser / ask-card", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:22:00Z"}]'
 rows 1
 check "compares all six shard-share legs under nested approval prefix" "$(is "$status/$(compared)" 0/6)"

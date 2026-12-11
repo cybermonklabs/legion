@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-reading-rows.sh`, reading one of dispatch-browser.yaml's merge job.
+# Tests for dispatch-browser-reading-rows.sh, reading one of the browser report action.
 # The cases cover what it says about the legs' blob reports and row counts for each way its two
 # input steps can end. The download ("Download every leg's blob report") succeeded, failed, was
 # cancelled, was skipped, or ended in a conclusion the script does not know. The selection after
@@ -8,29 +8,15 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs. The run holds jobs that are not this caller's
-# (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
-# prove the read does not confuse them or match just a caller's prefix.
+# case supplies each caller's own pre-read jobs snapshot.
 #
-# The case it was written for is run 44754426131, attempt 1. There the job's time limit
-# cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
-# blob report arrived from: shard-1 shard-2 shard-3 shard-4", though each shard had uploaded its
-# blob before the merge job started. The first case drives that shape.
-#
-# Each case builds a root holding what the merge job's earlier steps leave in $RUNNER_TEMP: the
-# downloaded artifacts, the selected blob reports and row counts, and the merged report. The
-# root also holds a copy of the script under test, the real one beside this file, and a
-# stand-in for .github/scripts/dispatch-browser-run-reads.sh, which the script calls relative
-# to its working directory. The stand-in writes a fixture's jobs of the caller it is handed
-# instead of reading GitHub; the real read, which keeps only the jobs named under that caller,
-# is dispatch-browser-run-reads.test.sh's. The root's bin/ holds a stand-in `bun`, first
-# on the call's PATH, for the script's reading of the shard legs' row lists
-# (packages/dispatch/e2e/tools/leg-rows.ts, whose own tests are leg-rows.test.ts): it records its
-# arguments and answers with the case's status. The script is run from that root through
-# the merge job's own call: the step "Reading one, the rows" as dispatch-browser.yaml beside
-# this directory writes it, with each `${{ steps.<id>.conclusion }}` replaced by the case's
-# conclusion and `${{ inputs.job }}` by the case's caller. So a workflow that passes the script
-# the wrong conclusion or no caller fails here too.
+# Each case builds a root holding what the report action's earlier steps leave in RUNNER_TEMP:
+# the jobs snapshot, downloaded artifacts, selected blob reports and row counts, and the merged
+# report. The root holds the script under test and stand-in gh/bun commands. Any gh call fails:
+# reading one consumes jobs.json without making another API read. The bun stand-in records the
+# row-list comparison's arguments and returns the case's status.
+# The harness runs the report action's "Reading one, the rows" command with its two step
+# conclusions replaced by the case's values.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -62,21 +48,14 @@ if [ "${#step_runs[@]}" -ne 1 ]; then
 fi
 step_run=${step_runs[0]}
 
-# The id of the job that calls dispatch-browser.yaml, which the report action's call passes as
-# `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.
+# The caller whose pre-read snapshot the fixture supplies: ci.yaml's full lane,
+# dispatch-browser, unless a case says otherwise.
 caller=dispatch-browser
 
-# fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
-# test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
-# leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
-# stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
-# arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
-# the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
-# holds no jobs for fails it. The fixture holds dispatch-browser's: the four shards ran and the
-# alone leg was skipped, so it owes no blob. It carries a leg name, so only the script's filter on
-# the conclusion keeps it out of the legs that owe one. Echoes the root. A repeated name is
-# refused here rather than surfacing as one case reading another's files.
+# fixture <name>: one case's root, with RUNNER_TEMP, summary, script, stand-in gh and stand-in bun.
+# The bun stand-in accepts leg-rows.ts, records its arguments and returns bin/leg-rows.status
+# (0 if absent). The snapshot has four successful shards and one skipped alone leg; the latter
+# owes no blob. Echoes the root, refusing a duplicate name to keep cases' files separate.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -141,10 +120,9 @@ merged() {
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: a fixture holding the full and pull-request caller names together, so a
-# shared prefix cannot make the read confuse their jobs. dispatch-browser-pr has the fixture's
-# legs under its own name, its alone leg skipped. The full caller's alone leg ran, so those
-# jobs owe its blob report.
+# two_callers <root>: supplies the selected caller's snapshot. The pull-request caller's alone
+# leg is skipped; the full caller's ran and owes a blob. Their artifact contents are identical,
+# so the cases distinguish the owed output through their snapshots alone.
 two_callers() {
   local temp="$1/temp"
   if [ "$caller" = dispatch-browser-pr ]; then
@@ -157,10 +135,9 @@ two_callers() {
   mv "$temp/jobs.next.json" "$temp/jobs.json"
 }
 
-# run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
-# script, with its two conclusions and $caller filled in, run from that root with the five
-# variables the runner sets and the token the step gives it. A call holding an expression this
-# harness does not fill is refused rather than run with the expression's text as an argument.
+# run_rows <root> <download conclusion> <selection conclusion>: the report action's command,
+# with the case's two conclusions, run from that root with the runner's paths.
+# An expression the harness does not fill is refused rather than passed to the script.
 # Sets `out` to the combined output and `status` to the exit code. Not a subshell, so both
 # survive the call.
 run_rows() {
@@ -416,10 +393,8 @@ check "and reads the shard legs' row lists once, from the selected rows, for the
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
 echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# The fixture holds full and pull-request legs under the same leg names to test caller
-# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
-# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
-# sent no blob to this lane, which never ran it.
+# The report action pre-reads only its caller's jobs. This case supplies that snapshot:
+# the pull-request lane owes no alone blob, while the full lane's snapshot does.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 two_callers "$root"
@@ -433,8 +408,8 @@ check "the notice holds this lane's four shards and nothing else" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the legs (shard-1 30, shard-2 30, shard-3 30, shard-4 30)$')"
 check "and the full lane's alone leg is not named" "$(is "$(contains "$out" 'alone')" false)"
 caller=dispatch-browser
-# The control: the same blobs read as the full lane's merge job. Its jobs owe the alone leg's
-# blob, which this run never sent, so the fixture's two lanes are told apart by the caller alone.
+# The control supplies the full lane's snapshot against the same blobs. Its alone leg ran
+# and owes a blob, distinguishing the reports without another jobs read.
 root=$(fixture full-caller)
 two_callers "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done

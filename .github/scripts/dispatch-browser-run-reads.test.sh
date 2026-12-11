@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-run-reads.sh`, the two reads dispatch-browser.yaml's merge job
-# makes of its own run: the jobs of this attempt, which the merge job's readings name legs from,
-# and the line that says a blob download could not be completed.
+# Tests for dispatch-browser-run-reads.sh, the browser legs' and exempt report jobs' reads:
+# this attempt's jobs, the run's blob/rows artifacts, and the diagnostic for a blob download
+# that could not be completed.
 #
 # Each case writes the one slurped page a stand-in `gh` answers with - the array of page objects
 # `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
@@ -460,12 +460,12 @@ sleeps() {
   echo "$waits"
 }
 
-echo "case: this attempt's jobs become the four fields the readings consume"
+echo "case: this attempt's jobs become the records the checks and readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's eight job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
+check "reports exactly this lane's seven job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,18,21]')"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 12 '"\(.id) \(.name) \(.conclusion)"')" '12 dispatch-browser / shard-share (2) failure')"
 check "the alone job's too" \
@@ -476,8 +476,8 @@ check "the second reads shard-2" "$(is "$(field 12 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 13 .leg)" alone-webkit-alone)"
 check "the multiprocess job carries a null leg" "$(is "$(field 14 .leg)" null)"
 check "and keeps its conclusion" "$(is "$(field 14 .conclusion)" skipped)"
-check "the merge job carries a null leg" "$(is "$(field 15 .leg)" null)"
-check "and its conclusion, which is null while it runs" "$(is "$(field 15 .conclusion)" null)"
+check "the merge name is excluded like any other non-lane job" \
+  "$(is "$(jq '[.[] | select(.id == 15)] | length' "$work/out.json")" 0)"
 check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
@@ -503,12 +503,8 @@ check "slurps the pages, since gh refuses --slurp beside --jq" \
   "$(contains "$(args)" '--paginate --slurp')"
 
 echo "case: an attempt of more jobs than a page: thirty to a page, and every page read"
-# Run 46179591750, a pull request labelled full-ci, had 122 jobs to an attempt, and GitHub
-# answered each read of them at 100 to a page with HTTP 502 in the merge jobs of attempts 2, 3
-# and 4, so the merge job failed with every browser row passed. The stand-in pages this
-# attempt's 122 jobs as GitHub does and refuses a page of more than 50 of them, so a read at 100
-# to a page fails here as it failed there, and a read of the first page alone misses the lane's
-# jobs on the pages after it: the lane's five are on pages 1 to 5 of 30.
+# The stand-in pages 122 jobs as GitHub does and refuses a page of more than 50.
+# The lane's four jobs are on pages 1 to 4; page 5 holds a merge name, which is excluded.
 fixture 0
 jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "success", run_attempt: 2}]
   | .[0].name = "dispatch-browser / binaries"
@@ -520,36 +516,33 @@ drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "reads the list in one attempt" "$(is "$(calls)" 1)"
 check "at thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
-check "writes the lane's five jobs, from the first page to the fifth, and no other" \
-  "$(is "$(jq -r '[.[].id] | join(" ")' "$work/out.json")" '1 45 75 105 122')"
+check "writes the lane's four jobs and no other" \
+  "$(is "$(jq -r '[.[].id] | join(" ")' "$work/out.json")" '1 45 75 105')"
 check "the shard leg on page 3 keeps its leg and its conclusion" \
   "$(is "$(field 75 '"\(.leg) \(.conclusion)"')" 'shard-2 failure')"
 check "the alone leg on page 4 keeps its leg" "$(is "$(field 105 .leg)" alone-webkit-alone)"
-check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatch-browser / merge')"
+check "the merge name on page 5 is excluded" "$(is "$(jq '[.[] | select(.id == 122)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
-echo "case: the other caller's merge job reads its own jobs alone"
-# This fixture holds both caller names together. The pull-request caller's merge job must
-# read its own legs and none of the full caller's, or it would name that caller's red leg
-# as its own. The shared prefix does not make them the same caller.
+echo "case: the other caller's report reads its own jobs alone"
+# The pull-request report must read its own legs and none of the full caller's.
+# The shared prefix does not make them the same caller.
 fixture 0
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"
-check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
+check "writes that caller's one job and no other" "$(is "$(entries)" 1)"
 check "its shard leg reads shard-1" "$(is "$(field 19 .leg)" shard-1)"
 check "with its own conclusion" "$(is "$(field 19 .conclusion)" failure)"
 check "and the full lane's shard-share (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
 
 echo "case: under an outer job's name, the caller's legs are found, each with its leg"
-# Run 46163941895's merge job, job 141044122226, failed on 2026-11-28 and took ci-ok with it,
-# because the filter held each name to start with `<caller> / ` and every leg of that run started
-# `approval / `: reading one found no shard or alone leg. The leg is read after the caller's
-# segment, so it is the one the same job gets without the outer name.
+# The caller's segment is read under one outer job name too, giving each leg the same
+# identity it gets without the outer name.
 fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 7)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
     '32 approval / dispatch-browser / shard-share (2) failure')"
@@ -561,7 +554,7 @@ check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" n
 check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
 check "the visual job is kept, with a null leg and its conclusion" \
   "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
-check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
+check "the merge name is excluded" "$(is "$(jq '[.[] | select(.id == 37)] | length' "$work/out.json")" 0)"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
 check "and so are the other two callers' jobs under the same outer name" \
@@ -570,16 +563,16 @@ check "and a leg named under two outer names" \
   "$(is "$(jq -r '[.[] | select(.id == 45)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
-echo "case: under the same outer name, the other caller's merge job reads its own jobs alone"
+echo "case: under the same outer name, the other caller's report reads its own jobs alone"
 # The other side of the same page: dispatch-browser-pr's legs are found under `approval / ` too,
 # and none of the full lane's, whose segment `dispatch-browser` only starts that caller's id.
 fixture 0
 outer_page
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"
-check "writes that caller's three jobs and no other" "$(is "$(entries)" 3)"
+check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
 check "its shard leg reads shard-1" "$(is "$(field 40 .leg)" shard-1)"
-check "its merge job carries a null leg" "$(is "$(field 41 .leg)" null)"
+check "its merge name is excluded" "$(is "$(jq '[.[] | select(.id == 41)] | length' "$work/out.json")" 0)"
 check "its ask-card job is kept, with a null leg and its conclusion" \
   "$(is "$(field 46 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "and the full lane's shard-share (1) is not in it" \

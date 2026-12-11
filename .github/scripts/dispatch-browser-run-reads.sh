@@ -105,17 +105,16 @@ case "$1" in
       read_pages "$scratch" "$route" \
         "this run's jobs could not be read, so the legs this lane owed are unknown" jobs
       # Match complete caller segments, including nested approval prefixes, and complete job
-      # suffixes. Accept historical matrix names for carried-job fixtures as well as main's
-      # shard-share/alone-share names. Keep only the latest execution of each leg/job name.
+      # suffixes. Keep only the latest execution of each leg/job name.
       jq --arg caller "$caller" '
         def after_caller: split(" / ") as $segments | (0, 1) as $at
           | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
         [.[].jobs[]
           | first(.name | after_caller
-              | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|merge|shard(-share)? \\([0-9]+\\)|alone(-share)? \\([^)]*\\))$"))) as $job
+              | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$"))) as $job
           | {id, name, status, conclusion, started_at, created_at,
-              leg: (($job | capture("^shard(-share)? \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
-                // ($job | capture("^alone(-share)? \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+              leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
+                // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
                 // null)}]
         | to_entries | group_by(.value.name)
         | map(max_by([.value.started_at // .value.created_at // "", .value.created_at // "", .value.id]))

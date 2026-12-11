@@ -661,9 +661,9 @@ def save_families(steps: list, where: str) -> tuple:
 def restores_of(documents: dict) -> dict:
     """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
     document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
-    dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
-    embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
-    is every restore of ci.yaml's run;
+    dispatch-browser.yaml's binaries job alone restores go-browser-binaries, and its multiprocess
+    job alone restores go-envoy-test for the previous release; all six consumers take their
+    connection limit from the binaries artifact. This set is every restore of ci.yaml's run;
     paired against ci.yaml alone, a save that only a called workflow restores would read as a fill
     nobody wants. Given the rest of the directory, it is the restores of the release builds and
     the other workflows. The set holds each file once however many of ci.yaml's jobs name it, so
@@ -1472,8 +1472,8 @@ BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
-# The step that reads the stacks' connection limit before a browser step starts its stacks
-# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
+# The binaries producer reads the stacks' connection limit and packages it in connections.txt.
+# All six browser consumers pass that artifact's reading as DISPATCH_E2E_PG_CONNECTIONS.
 BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
 BROWSER_CONNECTIONS_SCRIPT = """\
 connections=$(go run ./internal/dispatch/store/cmd/connections)

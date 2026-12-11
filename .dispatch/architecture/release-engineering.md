@@ -17,5 +17,5 @@ After their uploads, each checks this attempt's blob and count, and shards also 
 Each available complete set of owed shard lists is compared for missing, repeated and unexpected row identities.
 Every required subjob retains the caller's final ci-ok report step.
 The three CI report jobs and the nightly report job merge and publish reports separately; CI's report jobs are exempt and outside `ci-ok.needs`.
-Their shared action pre-reads `jobs.json`, then runs all four report readings over that snapshot.
+Their shared action pre-reads `jobs.json`, which readings one and three share; readings two and four read the merged report.
 Reference reports read the PR caller's jobs with a distinct artifact prefix.

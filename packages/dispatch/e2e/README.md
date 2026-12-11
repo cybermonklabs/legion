@@ -54,7 +54,6 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 
-
 CI's binaries and dashboard producers start beside the browser consumers.
 After independent setup, each consumer waits in place and fetches the exact artifact ids selected against the producers' start times.
 The binaries artifact carries `connections.txt`, so its connection limit and executables always come from the same build.

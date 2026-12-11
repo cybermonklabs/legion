@@ -84,16 +84,12 @@ architecture and on the Go version the family's own module installs (go-envoy-in
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build and its readme-guard job, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
-and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
-the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
-envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
-(envoy-go, the multiprocess and
-visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
-lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
-build the Dispatch server with cgo on, whose packages
-the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
-.github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
+and envoy-refill, the re-record job of `.github/workflows/dispatch-browser-nightly.yaml`,
+and ci-caches.yaml's envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
+(envoy-go and the multiprocess job of `.github/workflows/dispatch-browser.yaml`, which alone
+restores that family for its previous-release build, the two jobs of
+`.github/workflows/ci-job-dispatch-two-builds.yaml`, whose ceiling and twobuild steps build
+from the same family, the dispatch-memory job of `.github/workflows/ci-job-dispatch-memory.yaml`
 (not its dispatch-memory-cistore, which restores no Go family) and
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
 go-browser-binaries (the binaries job of
@@ -109,6 +105,7 @@ envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
 the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
 build job of release-envoy-infra.yaml).
+All six browser consumer jobs read their connection limit from the selected binaries artifact and run its prebuilt server; embedder, ask-card and visual restore no Go cache.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -261,7 +258,7 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
 runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-build,
-envoy-go-checks, the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
+envoy-go-checks, the nightly browser re-record and ci-caches.yaml's
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and

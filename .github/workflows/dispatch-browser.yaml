@@ -39,7 +39,7 @@ on:
         type: string
         default: ""
       build-job:
-        description: Existing caller supplying both builds; empty builds them in this call.
+        description: Caller supplying both builds; empty builds them in this call.
         type: string
         default: ""
 
@@ -162,7 +162,7 @@ jobs:
         - /usr/bin/yq:/usr/local/bin/yq:ro
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 110 # 56 existing + 4 own + 15 rows + max(10, 6) + 25 wait.
+    timeout-minutes: 110 # 56 setup/tests + 4 own + 15 rows + max(10, 6) producers + 25 wait.
     env:
       JOB_TIMEOUT_MINUTES: 110
       BAZEL_UNIT: dispatch-browser/shard[6]
@@ -415,7 +415,7 @@ jobs:
         - /usr/bin/gh:/usr/local/bin/gh:ro
         - /usr/bin/yq:/usr/local/bin/yq:ro
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 72 # 18 existing + 4 own + 15 rows + max(10, 6) + 25 wait.
+    timeout-minutes: 72 # 18 setup/tests + 4 own + 15 rows + max(10, 6) producers + 25 wait.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       JOB_TIMEOUT_MINUTES: 72
@@ -552,7 +552,7 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
-    timeout-minutes: 68 # Existing 33 + max(10, 6) + 25 wait.
+    timeout-minutes: 68 # 33 setup/tests + max(10, 6) producers + 25 wait.
     env:
       JOB_TIMEOUT_MINUTES: 68
       BAZEL_UNIT: dispatch-browser/multiprocess
@@ -607,6 +607,22 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
+      - name: Install Playwright Chromium
+        # why: .github/ci-notes/dispatch-browser.md#chromium-install
+        timeout-minutes: 4
+        run: bunx playwright install chromium
+        working-directory: packages/dispatch
+      - name: Pull the multiprocess stack's Postgres image
+        # why: .github/ci-notes/dispatch-browser.md#postgres-image
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       - name: Wait in place for binaries and dashboard
         id: wait
         timeout-minutes: 35 # max(10, 6) + 25.
@@ -640,22 +656,6 @@ jobs:
           [[ "$status" -eq 0 ]] || exit "$status"
           echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
         working-directory: packages/dispatch
-      - name: Install Playwright Chromium
-        # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      - name: Pull the multiprocess stack's Postgres image
-        # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ${{ inputs.job }}
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
@@ -710,7 +710,7 @@ jobs:
   embedder:
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
     runs-on: ubuntu-24.04
-    timeout-minutes: 54 # Existing 19 + max(10, 6) + 25 wait.
+    timeout-minutes: 54 # 19 setup/tests + max(10, 6) producers + 25 wait.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       JOB_TIMEOUT_MINUTES: 54
@@ -814,7 +814,7 @@ jobs:
   ask-card:
     if: inputs.lane == 'pull-request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55 # Existing 20 + max(10, 6) + 25 wait.
+    timeout-minutes: 55 # 20 setup/tests + max(10, 6) producers + 25 wait.
     env:
       JOB_TIMEOUT_MINUTES: 55
     steps:
@@ -881,7 +881,7 @@ jobs:
   visual:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 50 # Existing 15 + max(10, 6) + 25 wait.
+    timeout-minutes: 50 # 15 setup/tests + max(10, 6) producers + 25 wait.
     env:
       JOB_TIMEOUT_MINUTES: 50
       BAZEL_UNIT: dispatch-browser/visual

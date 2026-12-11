@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-fetch-artifact.sh`, the second read of an artifact the browser suite
-# downloads from its own run, run for each of the two artifacts it reads: the binaries, four
-# files, and the dashboard, a page with its assets under assets/ and its notices. Each case starts
-# a stand-in GitHub on 127.0.0.1: the run's artifact list, which holds this caller's binaries and
-# dashboard beside another caller's, which no run of ci.yaml holds (its two callers run one at a
-# time), so the case shows the read takes this caller's artifacts by name alone, and
-# answers a `name=` query with the artifacts of that name, as the REST API does; the artifact's
-# API address, which redirects to a blob address on another host name (localhost); and the blob,
-# which serves a fixture zip and honours a byte range. A case's mode makes the blob stall partway
-# through its first answer, or end that answer short of the length it gave; serve bytes whose
-# digest is not the artifact's; the list hold only the run's other artifacts, hold the one read
-# three times as a re-run does (out of id order, the lower ids serving an older build), hold it
-# expired, hold it with no digest, or answer with every artifact of the run whatever the query
-# names. The script runs against it as a step runs it, for the caller dispatch-browser-pr, with the
-# low-speed bound shortened to the stand-in's scale.
+# Tests for `dispatch-browser-fetch-artifact.sh`, the exact-id artifact download used by
+# `.github/actions/dispatch-browser-builds/action.yml` and `dispatch-browser-leg-check.sh rows`.
+# Each case starts a stand-in GitHub on 127.0.0.1 serving the by-id metadata endpoint, a
+# redirect to a blob address on another host name (`localhost`), and the blob with byte ranges.
+# Cases cover clean download, low-speed stall and resume, short-read resume, digest mismatch,
+# expired metadata, missing digest, mismatched artifact name, wrong run id, invalid id, non-empty
+# output directory, invalid artifact name, and wrong argument count.
 #
-# The stall case has a control: the same stall with a low-speed bound longer than the case's
-# limit never completes, which shows the stand-in really stalls and the bound is what ends it.
-#
+# The stall case has a control: the same stall with a low-speed bound past the case's timeout
+# never completes, showing the stand-in stalls and the speed bound ends it.
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-binaries.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -32,8 +23,8 @@ server=""
 trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # The fixtures, each zipped as upload-artifact zips the directory it is given (deflate, paths
-# relative to it), with an older build of each, which a re-run case's lower-id artifacts serve:
-# the binaries, four files of random bytes, the older build the same four names with other bytes;
+# relative to it), with an older build of each, which artifact 1003 serves: a higher id than the
+# selected 1002. The binaries are four files of random bytes, the older build the same four names with other bytes;
 # and the dashboard, a page, a script and a style sheet under assets/ and the notices file, the
 # older build naming its script by another hash, as a build of other source does, so a file of it
 # left beside the newer build's shows in the tree.
@@ -68,7 +59,6 @@ cat > "$work/server.py" <<'PY'
 import hashlib, http.server, json, sys, time, urllib.parse
 mode, kind, fixtures, port_file, log_path = sys.argv[1:6]
 name = f"dispatch-browser-pr-{kind}"
-other_kind = "dashboard" if kind == "binaries" else "binaries"
 blob = open(f"{fixtures}/{kind}/new.zip", "rb").read()
 digest = "sha256:" + hashlib.sha256(blob).hexdigest()
 old = open(f"{fixtures}/{kind}/old.zip", "rb").read()
@@ -96,45 +86,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/repos/o/r/actions/runs/7/artifacts":
             self.note("list")
-            asked = urllib.parse.parse_qs(url.query).get("name")
-            self.write_log(f"query name={','.join(asked) if asked else 'none'}")
-            if self.headers.get("Authorization") != "Bearer test-token":
-                return self.send_error(401)
-            # The other caller's binaries and dashboard, and this caller's other artifact, whose
-            # address serves nothing: a read of them fails. Their ids are above every id of the
-            # artifact read, so a read that took the run's highest id under any name would take
-            # one of them.
-            held = [{"id": id_, "name": other, "expired": False, "size_in_bytes": 4,
-                     "created_at": "2026-11-24T02:00:00Z",
-                     "digest": "sha256:" + hashlib.sha256(b"none").hexdigest(),
-                     "archive_download_url": f"http://127.0.0.1:{port}/other-zip"}
-                    for id_, other in ((2001, "dispatch-browser-binaries"), (2002, "dispatch-browser-dashboard"),
-                                       (2003, f"dispatch-browser-pr-{other_kind}"))]
-            def this(id_, at, path, expired=False):
-                artifact = {"id": id_, "name": name, "expired": expired, "created_at": at,
-                            "size_in_bytes": len(blob) if path == "/zip" else len(old),
-                            "archive_download_url": f"http://127.0.0.1:{port}{path}"}
-                if mode != "nodigest":
-                    artifact["digest"] = digest if path == "/zip" else old_digest
-                return artifact
-            if mode == "rerun":
-                # A re-run's attempts, each holding this caller's artifact under the same name,
-                # listed out of id order. The highest id is the one actions/download-artifact
-                # takes, though its created_at is not the newest, as in run 45306887784; the two
-                # others serve an older build whose bytes are not the fixture's.
-                for id_, at, path in ((1001, "2026-11-24T01:47:58Z", "/old-zip"),
-                                      (1003, "2026-11-24T02:03:33Z", "/zip"),
-                                      (1002, "2026-11-24T02:14:39Z", "/old-zip")):
-                    held.append(this(id_, at, path))
-            elif mode != "missing":
-                held.append(this(1001, "2026-11-24T01:47:58Z", "/zip", expired=mode == "expired"))
-            artifacts = [a for a in held if mode == "unfiltered" or asked is None or a["name"] in asked]
-            body = json.dumps({"total_count": len(artifacts), "artifacts": artifacts}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            return self.wfile.write(body)
+            return self.send_error(404)
         if url.path.startswith("/repos/o/r/actions/artifacts/"):
             self.note("by-id")
             if self.headers.get("Authorization") != "Bearer test-token":
@@ -247,16 +199,15 @@ stop() {
   server=""
 }
 
-# fetch_as_step [timeout] [env...]: runs the script as a step of the caller dispatch-browser-pr
-# runs it, for the artifact named $artifact, against this case's stand-in; prints its output and
-# sets $status.
+# fetch_as_step <timeout> <id> [env...]: runs the script for the artifact named $artifact and
+# exact id <id> against this case's stand-in; sets $output and $status.
 fetch_as_step() {
-  local limit=$1
-  shift
+  local limit=$1 id=$2
+  shift 2
   status=0
   output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
     GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
-    "$@" timeout "$limit" "$fetch" "$out" "$artifact" 2>&1) || status=$?
+    "$@" timeout "$limit" "$fetch" "$out" "$artifact" "$id" 2>&1) || status=$?
 }
 
 # same_tree: true when the case's out-dir holds the newer build of $kind's files, byte for byte,
@@ -268,23 +219,22 @@ cases() {
   kind=$1
   artifact=dispatch-browser-pr-$kind
 
-  echo "The $kind: a read that completes: one attempt, this caller's artifact, the token kept to the API's host"
+  echo "The $kind: a read that completes: one attempt, selected exact id, the token kept to the API's host"
   start "$kind" clean
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "exits 0 ($status)" "$(is "$status" 0)"
-  check "unzips its own caller's artifact, byte for byte, and nothing beside it" "$(same_tree)"
+  check "unzips the selected artifact, byte for byte, and nothing beside it" "$(same_tree)"
   check "reads in one attempt" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"
-  check "asks the run's artifact list for this artifact's exact name" \
-    "$(is "$(grep '^query' "$log")" "query name=$artifact")"
-  check "sends the token to the artifact list and to the artifact's API address" \
-    "$(is "$(grep -c '^\(list\|zip\) auth=yes' "$log")" 2)"
+  check "reads the by-id endpoint and never lists" "$(is "$(grep -c '^by-id auth=yes' "$log"):$(grep -c '^list ' "$log")" '1:0')"
+  check "sends the token to the by-id metadata and zip endpoints" \
+    "$(is "$(grep -c '^\(by-id\|zip\) auth=yes' "$log")" 2)"
   check "sends no token to the blob's host" "$(contains "$(grep '^blob' "$log")" '^blob auth=no range=none$')"
   check "reads no other artifact's address" "$(is "$(grep -c '^\(other-zip\|old-zip\)' "$log")" 0)"
   stop
 
   echo "The $kind: a read that stalls partway: the low-speed bound ends it, and the next attempt resumes"
   start "$kind" stall
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
   check "reads in two attempts" "$(is "$(grep -c '^attempt ' <<<"$output")" 2)"
@@ -296,14 +246,14 @@ cases() {
 
   echo "The $kind: control: the same stall with a low-speed bound past the case's limit never completes"
   start "$kind" stall
-  fetch_as_step 4 DISPATCH_BROWSER_FETCH_SPEED_TIME=60
+  fetch_as_step 4 1001 DISPATCH_BROWSER_FETCH_SPEED_TIME=60
   check "is ended by the case's limit (status 124, was $status)" "$(is "$status" 124)"
   check "reads the blob once" "$(is "$(grep -c '^blob' "$log")" 1)"
   stop
 
   echo "The $kind: a first answer that ends short of its length: the next attempt resumes after the bytes it got"
   start "$kind" short
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
   check "reads in two attempts" "$(is "$(grep -c '^attempt ' <<<"$output")" 2)"
@@ -315,7 +265,7 @@ cases() {
 
   echo "The $kind: a blob whose bytes are not the artifact's digest: refused, and read again from byte 0"
   start "$kind" corrupt
-  fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=2
+  fetch_as_step 30 1001 DISPATCH_BROWSER_FETCH_ATTEMPTS=2
   check "exits 1 ($status)" "$(is "$status" 1)"
   check "says the sha256 is not the artifact's" "$(contains "$output" 'their sha256 is not the artifact')"
   check "says the artifact was not read whole, and that no row failed" \
@@ -324,33 +274,9 @@ cases() {
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
   stop
 
-  echo "The $kind: a run that holds this caller's other artifact and the other caller's, but not this one: refused, naming it"
-  start "$kind" missing
-  fetch_as_step 30
-  check "exits 1 ($status)" "$(is "$status" 1)"
-  check "names the artifact it found none of" "$(contains "$output" "holds no artifact named $artifact,")"
-  check "reads no artifact's address" "$(is "$(grep -c '^\(zip\|old-zip\|other-zip\|blob\)' "$log")" 0)"
-  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
-  stop
-
-  # A re-run uploads the artifact again under the same name. actions/download-artifact, given a
-  # name and no run id, takes the highest id of the run's artifacts of that name, so the second
-  # read must take that one too, and its address, size and digest from it alone.
-  echo "The $kind: a re-run that holds this caller's artifact three times: the highest id is read, as the action reads it"
-  start "$kind" rerun
-  fetch_as_step 30
-  check "exits 0 ($status)" "$(is "$status" 0)"
-  check "unzips the highest id's files, byte for byte, and no older build's beside them" "$(same_tree)"
-  check "says which of the three it read" \
-    "$(contains "$output" "^artifact $artifact, id 1003, the highest of the 3 the run holds under that name")"
-  check "reads the highest id's address alone, never an older attempt's" \
-    "$(is "$(grep -c '^zip auth=yes' "$log"):$(grep -c '^old-zip' "$log")" '1:0')"
-  check "reads in one attempt, held to that artifact's own size and digest" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"
-  stop
-
-  echo "The $kind: a run whose only artifact of the name has expired: refused, naming it"
+  echo "The $kind: an expired selected artifact: refused, naming it"
   start "$kind" expired
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "exits 1 ($status)" "$(is "$status" 1)"
   check "names the expired artifact by its id" "$(contains "$output" "$artifact in run 7, id 1001, has expired")"
   check "reads no blob" "$(is "$(grep -c '^\(zip\|blob\)' "$log")" 0)"
@@ -358,22 +284,12 @@ cases() {
 
   echo "The $kind: an artifact whose record carries no digest: refused before any byte of it is read"
   start "$kind" nodigest
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "exits 1 ($status)" "$(is "$status" 1)"
   check "says the artifact carries no sha256 digest" \
-    "$(contains "$output" "artifact named $artifact in run 7, id 1001, carries no sha256 digest")"
+    "$(contains "$output" "artifact $artifact in run 7, id 1001, carries no sha256 digest")"
   check "reads no blob" "$(is "$(grep -c '^\(zip\|blob\)' "$log")" 0)"
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
-  stop
-
-  echo "The $kind: a list that holds every artifact of the run whatever the query names: this caller's artifact alone is read"
-  start "$kind" unfiltered
-  fetch_as_step 30
-  check "exits 0 ($status)" "$(is "$status" 0)"
-  check "unzips this caller's artifact, byte for byte, and nothing beside it" "$(same_tree)"
-  check "takes the one artifact of its name, not the higher ids of the others" \
-    "$(contains "$output" "^artifact $artifact, id 1001, the highest of the 1 the run holds under that name")"
-  check "reads no other artifact's address" "$(is "$(grep -c '^other-zip' "$log")" 0)"
   stop
 }
 
@@ -386,7 +302,7 @@ artifact=dispatch-browser-pr-dashboard
 start dashboard clean
 mkdir -p "$out"
 echo "from another attempt" > "$out/index.html"
-fetch_as_step 30
+fetch_as_step 30 1001
 check "exits 1 ($status)" "$(is "$status" 1)"
 check "says the directory already holds files" "$(contains "$output" "$out already holds files")"
 check "makes no request" "$(is "$(wc -l < "$log")" 0)"
@@ -402,7 +318,7 @@ for artifact in '' '../dispatch-browser-pr-dashboard' 'dispatch-browser-pr-dashb
   'dispatch-browser-pr-dashboard&name=dispatch-browser-dashboard' 'dispatch-browser-pr-dashboard?' \
   '-dispatch-browser-pr-dashboard' 'dispatch browser-pr-dashboard' $'dispatch-browser-pr-dashboard\n' \
   $'dispatch-browser-pr-dashb\xd0\xbeard'; do
-  fetch_as_step 30
+  fetch_as_step 30 1001
   check "refuses $(printf '%q' "$artifact") (exit 1, was $status)" "$(is "$status" 1)"
   check "and says what a name it reads is made of" \
     "$(contains "$output" "reads an artifact whose name is ASCII letters, digits, '_' and '-' and does not start with '-'")"
@@ -411,23 +327,22 @@ check "makes no request for any of them" "$(is "$(wc -l < "$log")" 0)"
 check "makes no out-dir for any of them" "$(is "$([ -e "$out" ] && echo made || echo none)" none)"
 stop
 
-echo "Called without the artifact's name: refused"
+echo "Called without the artifact's id: refused"
 status=0
-output=$("$fetch" "$work/unused" 2>&1) || status=$?
+output=$("$fetch" "$work/unused" "$artifact" 2>&1) || status=$?
 check "exits 1 ($status)" "$(is "$status" 1)"
-check "says what it takes" "$(contains "$output" "takes the directory to unzip into and the artifact's exact name")"
-
+check "says what it takes" "$(contains "$output" "takes the directory to unzip into, the artifact's exact name and its id")"
 echo "Selected artifact id: fetches the exact id even when a higher id exists, and refuses mismatches"
 kind=binaries
 artifact=dispatch-browser-pr-binaries
-start binaries rerun
+start binaries clean
 status=0
 output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
   GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
   timeout 30 "$fetch" "$out" "$artifact" 1002 2>&1) || status=$?
 check "lower selected id exits 0 ($status)" "$(is "$status" 0)"
 check "unzips selected id's bytes" "$(same_tree)"
-check "reports selected by the wait" "$(contains "$output" "^artifact $artifact, id 1002, selected by the wait:")"
+check "reports selected id" "$(contains "$output" "^artifact $artifact, selected id 1002:")"
 check "reads the by-id endpoint and never lists" "$(is "$(grep -c '^by-id auth=yes' "$log"):$(grep -c '^list ' "$log")" '1:0')"
 rm -rf "$out"
 status=0
