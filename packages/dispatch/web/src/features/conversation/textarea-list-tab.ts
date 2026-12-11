@@ -8,11 +8,10 @@ import {
   itemTabEdit,
   joinEdits,
   joinsList,
-  keepItemsOut,
+  keepLinesOut,
   type ListTabEdit,
   liftItems,
   moveItem,
-  shiftBlocksOut,
 } from "./textarea-list-move";
 import {
   afterTaskBox,
@@ -492,14 +491,14 @@ function selectionTabEdit(
         shift,
         pending.shift !== 0
       );
-      if (lift === undefined) edits.length = before;
-      else liftedColumn = lift.column;
+      if (lift) liftedColumn = lift.column;
+      else edits.length = before;
     };
     /** Keeps the items of `list`, `nodes[at]`, from `index` on, and the blocks of `nodes` after
      *  it, out of the item a key puts right before them, whose content starts at `column`
-     *  (`keepItemsOut`, `shiftBlocksOut`). The list's lines have moved by `listShift`, those of the
-     *  blocks after it by `shift`. `shifts`, where given, gets each item it moves, with the columns
-     *  its lines then move by. */
+     *  (`keepLinesOut`). The list's lines have moved by `listShift`, those of the blocks after it
+     *  by `shift`. `shifts`, where given, gets each item it moves, with the columns its lines then
+     *  move by. */
     const keepOut = (
       list: List,
       at: number,
@@ -510,32 +509,17 @@ function selectionTabEdit(
     ) => {
       const container = parent === undefined ? 0 : contentIndent(parent);
       const before = edits.length;
-      const { last } = keepItemsOut(
+      const end = keepLinesOut(
         text,
-        list,
+        { after: nodes.slice(at + 1), list },
         index,
         column,
-        container + shift - listShift,
+        container,
         quotes,
         original,
         edits,
-        listShift,
-        shifts
+        { blocks: moved, items: shifts, listShift, shift }
       );
-      const end =
-        last === undefined
-          ? undefined
-          : shiftBlocksOut(
-              text,
-              nodes.slice(at + 1),
-              last + listShift - shift,
-              container,
-              quotes,
-              original,
-              edits,
-              shift,
-              moved
-            );
       const made = edits.slice(before);
       const earlier = edits.slice(0, before).filter((edit) => !kept.has(edit));
       const overlaps = made.some((edit) =>

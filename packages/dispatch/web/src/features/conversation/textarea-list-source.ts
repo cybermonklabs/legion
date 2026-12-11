@@ -299,11 +299,7 @@ export function selectionMarker(
   if (head === undefined || head.at !== offset) return undefined;
   const start = lineStart(text, offset);
   const line = text.slice(start, offset);
-  const containers = line.replace(/[^ \t>]/g, " ");
-  let prefixEnd = quotePrefixLength(containers, quotes);
-  // A normalized marker is not the quote's optional following space.
-  if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
-  const baseColumn = columns(containers.slice(0, prefixEnd));
+  const { baseColumn, containers, prefixEnd } = containerPrefix(line, quotes);
   const column = columns(line);
   let split = offset;
   while (split > start && (text[split - 1] === " " || text[split - 1] === "\t")) split--;
@@ -763,7 +759,8 @@ export function holdsWords(text: string, at: number, quotes: number): boolean {
 
 /** The marker at `at` of an item that stands in the item whose marker opens the line that starts
  *  at `start`, inside `quotes` quotes, as `markerLine` reads a marker that opens its line: the
- *  markers before it count as the spaces of its indent. */
+ *  markers before it count as the spaces of its indent, and as the spaces of a quote's prefix
+ *  where a quote that holds it opens the item before it on that line. */
 export function innerMarker(
   text: string,
   start: number,
@@ -772,17 +769,34 @@ export function innerMarker(
 ): ListMarker | undefined {
   const own = markerLine(text, at, 0);
   if (own?.at !== at) return undefined;
-  const { baseColumn, needsQuoteSpace, prefixEnd } = indentation(text.slice(start, at), quotes);
-  const indent = columns(text.slice(start + prefixEnd, at), baseColumn) - baseColumn;
+  const line = text.slice(start, at);
+  const { baseColumn, prefixEnd } = containerPrefix(line, quotes);
+  const indent = columns(line.slice(prefixEnd), baseColumn) - baseColumn;
   return {
     ...own,
     baseColumn,
     indent,
     indentEnd: at - start,
-    needsQuoteSpace,
+    needsQuoteSpace: prefixEnd > 0 && line[prefixEnd - 1] === ">",
     prefixEnd,
     width: markerWidth(own.token, own.padding, baseColumn + indent),
   };
+}
+
+/** `prefix`, the part of a line before an item's marker that other markers share, with each of
+ *  their characters a space, so that only the line's quotes and spaces stay. */
+function containerColumns(prefix: string): string {
+  return prefix.replace(/[^ \t>]/g, " ");
+}
+
+/** Where the first `quotes` quotes of `line`, the part of a line before an item's marker, end,
+ *  where other markers may stand before them or after them (`containerColumns`), and the column
+ *  there. A marker's character right after a `>` is no space the quote takes. */
+function containerPrefix(line: string, quotes: number) {
+  const containers = containerColumns(line);
+  let prefixEnd = quotePrefixLength(containers, quotes);
+  if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
+  return { baseColumn: columns(containers.slice(0, prefixEnd)), containers, prefixEnd };
 }
 
 /** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
@@ -791,25 +805,54 @@ export function innerMarker(
  *  marker follows `head` on the line, a caret past the place after `head`'s marker and padding
  *  stands in the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's
  *  caret stands in the inner item there; the markers before an inner item go before a new
- *  marker of its list as spaces. */
+ *  marker of its list as spaces. Where `found` opens on that line with a quote that opens with a
+ *  list, as in `- > - q`, the line is no list item line of `found`, which the editor holds with an
+ *  empty first paragraph before the quote, but one of the quote's first item: every caret on it
+ *  stands in that item, as in `> - q`, at the quote's first level, and a new marker of its list
+ *  goes after the line's quotes, the markers before them as spaces. */
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
+  // The item whose marker the line's markers after it follow, past any quote that opens on it.
+  let lineFirst = found;
   for (;;) {
     const words = itemHead.at + itemHead.token.length + itemHead.padding.length;
-    const list = item.item.children[0];
-    if (itemHead.empty || caret <= words || list?.type !== "list") break;
-    const inner = list.children[0];
+    const first = item.item.children[0];
+    if (first?.type === "blockquote" && first.position?.start.offset === words) {
+      const list = first.children[0];
+      const inner = list?.type === "list" ? list.children[0] : undefined;
+      const at = inner?.position?.start.offset;
+      const innerHead =
+        at === undefined || at > lineEndAt(text, start)
+          ? undefined
+          : innerMarker(text, start, at, item.quotes + 1);
+      if (list?.type !== "list" || inner === undefined || innerHead === undefined) break;
+      item = {
+        after: first.children.slice(1),
+        before: undefined,
+        depth: item.depth + 3,
+        item: inner,
+        list,
+        parent: undefined,
+        previous: undefined,
+        quotes: item.quotes + 1,
+      };
+      itemHead = innerHead;
+      lineFirst = item;
+      continue;
+    }
+    if (itemHead.empty || caret <= words || first?.type !== "list") break;
+    const inner = first.children[0];
     if (inner?.position?.start.offset !== words) break;
-    const innerHead = innerMarker(text, start, words, found.quotes);
+    const innerHead = innerMarker(text, start, words, item.quotes);
     if (innerHead === undefined) break;
     item = {
       after: item.item.children.slice(1),
       before: undefined,
       depth: item.depth + 2,
       item: inner,
-      lineFirst: found,
-      list,
+      lineFirst,
+      list: first,
       outer: item,
       parent: item.item,
       previous: undefined,
@@ -862,10 +905,12 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
 
 /** What goes before a marker of the list of the item whose marker `head` reads, where that marker
  *  follows other markers on the line that starts at `start` (`innerMarker`): the line's quotes,
- *  and the markers before it as spaces, so a marker after them stands at its column. */
+ *  the markers before them as spaces, and the markers before it as spaces, so a marker after them
+ *  stands at its column. */
 export function innerLead(text: string, start: number, head: ListMarker): string {
   const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
-  return `${text.slice(start, start + head.prefixEnd)}${" ".repeat(head.indent + quoteSpace)}`;
+  const quotes = containerColumns(text.slice(start, start + head.prefixEnd));
+  return `${quotes}${" ".repeat(head.indent + quoteSpace)}`;
 }
 
 /** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:

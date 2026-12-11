@@ -1525,6 +1525,36 @@ for (const [before, after, blocks] of [
   });
 }
 
+// So can a table's header row under the paragraph, which reads as a delimiter row too, as `-|-`:
+// before the key the paragraph's last line, `a | x | y`, held more cells, and GFM read `-|-` as
+// the header of the table under the paragraph, but under the new item's first line, `x | y`, it
+// would make the two a table whose header is the new item's words. A backslash escapes its first
+// character, as above, and GFM reads `x | y` as the new item's words and the table under them
+// with its header row, as the editor holds them, before and after `Zed` typed at the caret
+// (`blocks`, `typed`). `^` marks the caret, before the key and after it, since `|` is a table's.
+for (const [before, after, blocks, typed] of [
+  [
+    "- a | ^x | y\n  -|-\n  -|-",
+    "- a | \n- ^x | y\n  \\-|-\n  -|-",
+    [["a |"], ["x | y", "table"]],
+    [["a |"], ["Zedx | y", "table"]],
+  ],
+  [
+    "- a | ^x | y\n  --|--\n  --|--\n  1 | 2",
+    "- a | \n- ^x | y\n  \\--|--\n  --|--\n  1 | 2",
+    [["a |"], ["x | y", "table"]],
+    [["a |"], ["Zedx | y", "table"]],
+  ],
+] as const) {
+  test(`the newline key keeps a table's header row under the new item's words: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("^");
+    const text = after.replace("^", "");
+    expect(pressNewline(before.replace("^", ""), before.indexOf("^"))).toEqual({ caret, text });
+    expect(itemBlocks(text)).toEqual(blocks);
+    expect(itemBlocks(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
 // A row of a GFM table, its header row, its delimiter row or a body row, is no line of an item's
 // words, though the keys' own tree reads the table as the item's paragraph: there the newline is
 // the browser's own, as in a table outside a list. So it is on an item's marker line where the
@@ -2558,6 +2588,81 @@ for (const [before, after, items, typed] of [
   ],
 ] as const) {
   test(`the newline key in words that start after an empty marker line splits that item: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// A task's box with words right after it, as `[x]Zed`, is words to GFM, as to the editor, whose
+// Enter right after its `]` makes the item the task the box asks for, `[ ]` or `[x]`, with the
+// words after the box as its own. So the newline key there puts in the space after which GFM reads
+// a task's words, and the caret ends after it, before those words, where the editor's caret
+// stands, in a bullet, a numbered item, a quote, among other items and in a sublist whose item goes
+// on past a blank line. `[X]` asks for no task: the editor splits the words there, and so does the
+// key, as it does after a box alone that is an item's words, the new item's empty first line before
+// the later paragraph, which `Zed` typed joins: difference (3). GFM reads the editor's items after
+// the key (`items`) and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the
+// key and after it.
+for (const [before, after, items, typed] of [
+  ["- [x]|Zed", "- [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
+  ["- [ ]|Zed", "- [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
+  ["1. [x]|Zed", "1. [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
+  ["> - [ ]|Zed", "> - [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
+  [
+    "- a\n- [x]|Zed\n- b",
+    "- a\n- [x] |Zed\n- b",
+    [
+      ["a", null, 1, null],
+      ["Zed", null, 1, true],
+      ["b", null, 1, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["ZedZed", null, 1, true],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n  - [x]|Zed\n\n    more",
+    "- Zero\n  - [x] |Zed\n\n    more",
+    [
+      ["Zero", null, 1, null],
+      ["Zed", "Zero", 2, true],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["ZedZed", "Zero", 2, true],
+    ],
+  ],
+  [
+    "- [X]|Zed",
+    "- [X]\n- |Zed",
+    [
+      ["[X]", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+    [
+      ["[X]", null, 1, null],
+      ["ZedZed", null, 1, null],
+    ],
+  ],
+  [
+    "- [X] |\n\n  more",
+    "- [X] \n\n- |\n  more",
+    [
+      ["[X]", null, 1, null],
+      ["more", null, 1, null],
+    ],
+    [
+      ["[X]", null, 1, null],
+      ["Zed\nmore", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key right after a task's box that words follow makes the task it asks for: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
     const text = after.replace("|", "");
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });

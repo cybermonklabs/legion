@@ -17,6 +17,7 @@ import {
   standInExecCommand,
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
+import { changesNothing } from "./textarea-list-move";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
@@ -1085,6 +1086,66 @@ for (const [key, before] of [
     field.value = applyEdit(value, edit);
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
     expectMarked(field, before);
+  });
+}
+
+// Where a paragraph after the list comes first, the key moves only that paragraph to the column of
+// the blocks that hold the list: once there it closes the item before it, and the blocks after it,
+// indented code among them, read as they read before the key, so no other line changes. Tab puts
+// `b` under `a`, or under the empty item before it, and Shift+Tab lifts it out of `a`, also over a
+// selection, as the editor does, which stores the first row as `* a\n  * b`, the paragraph and the
+// code, which it writes fenced. GFM reads the blocks as the editor's after the key (`blocks`), and
+// with `Zed` typed at the caret (`typed`), where the key leaves a caret. `|` marks the caret, or
+// the selection's ends, before and after the key.
+for (const [key, before, after, blocks, typed] of [
+  [
+    "Tab",
+    "- a\n-   |b\n\n  para\n\n    code",
+    "- a\n  -   |b\n\npara\n\n    code",
+    'list[item(p:"a", list[item(p:"b")])] / p:"para" / code:"code"',
+    'list[item(p:"a", list[item(p:"Zedb")])] / p:"para" / code:"code"',
+  ],
+  [
+    "Tab",
+    "- a\n-\n\n  - |b\n\n  para\n\n    code",
+    "- a\n-\n  - |b\n\npara\n\n    code",
+    'list[item(p:"a"), item(list[item(p:"b")])] / p:"para" / code:"code"',
+    'list[item(p:"a"), item(list[item(p:"Zedb")])] / p:"para" / code:"code"',
+  ],
+  [
+    "Shift+Tab",
+    "-    a\n     - |b\n\n  para\n\n    code",
+    "-    a\n- |b\n\npara\n\n    code",
+    'list[item(p:"a"), item(p:"b")] / p:"para" / code:"code"',
+    'list[item(p:"a"), item(p:"Zedb")] / p:"para" / code:"code"',
+  ],
+  [
+    "Tab",
+    "- |a\n-   b|\n\n  para\n\n    code",
+    "- |a\n  -   b|\n\npara\n\n    code",
+    'list[item(p:"a", list[item(p:"b")])] / p:"para" / code:"code"',
+    undefined,
+  ],
+  [
+    "Tab",
+    "- a\n-   |b\n\n  para\n\n  more",
+    "- a\n  -   |b\n\npara\n\n  more",
+    'list[item(p:"a", list[item(p:"b")])] / p:"para" / p:"more"',
+    'list[item(p:"a", list[item(p:"Zedb")])] / p:"para" / p:"more"',
+  ],
+] as const) {
+  test(`${key} moves only the first block after the list where it closes the item before it: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(outline(field.value)).toBe(blocks);
+    if (typed === undefined) return;
+    const end = field.selectionEnd;
+    expect(outline(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toBe(typed);
   });
 }
 
@@ -2303,6 +2364,21 @@ for (const [key, text, fromMark, toMark, after] of [
     if (edit === undefined) throw new Error("The key was not taken");
     expect(applyEdit(text, edit)).toBe(after);
   });
+}
+
+// A list in a quote that opens an item on its marker line, as in `- a` / `- > - q`, holds the
+// line's list item, `q`'s: the outer item has none there, as the editor holds an empty first
+// paragraph before the quote. Tab and Shift+Tab act on `q`'s item, the first of its list at the
+// quote's first level, so they change nothing and are taken, keeping the focus, as the editor's
+// leave the document, with the caret before the quote, before `q`'s words or after them.
+for (const outdent of [false, true]) {
+  for (const caret of [6, 10, 11]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} on a list item in a quote on an item's marker line acts on that item: at ${caret}`, () => {
+      const edit = listSelectionTabEdit("- a\n- > - q", caret, caret, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      expect(changesNothing(edit)).toBe(true);
+    });
+  }
 }
 
 // A list marker alone on the line right under an item's words is a setext underline to GFM, which

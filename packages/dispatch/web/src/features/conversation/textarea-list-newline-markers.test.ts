@@ -1,6 +1,7 @@
 /**
  * The newline key on a line of several list markers: a line of markers left after a paragraph,
- * the outer and the inner of two markers, and a line of three.
+ * the outer and the inner of two markers, a line of three, and a list item in a quote on an item's
+ * marker line.
  */
 
 import { expect, test } from "bun:test";
@@ -504,5 +505,72 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// A list in a quote that opens an item on its marker line, as in `- a` / `- > - q`, holds the
+// line's list item: the outer item has none there, as the editor holds an empty first paragraph
+// before the quote. The newline key acts on `q`'s item, as in `> - q`, wherever the caret stands
+// on the line: the new item goes on `q`'s list in the quote, on a line of the quote at the outer
+// item's content column, as the editor stores `* a\n*\n  > * q\n  > *` for a caret after `q`, and
+// a caret before `q`'s words, before the quote too, stands at their start. GFM reads the editor's
+// items after the key (`items`) and once `Zed` is typed at the caret (`typed`). `|` marks the
+// caret, before the key and after it.
+for (const [before, after, items, typed] of [
+  [
+    "- a\n- > - q|",
+    "- a\n- > - q\n  > - |",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["q", "", 2, null],
+      ["", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["q", "", 2, null],
+      ["Zed", "", 2, null],
+    ],
+  ],
+  [
+    "- a\n- > - |q",
+    "- a\n- > - \n  > - |q",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedq", "", 2, null],
+    ],
+  ],
+  [
+    "- a\n- |> - q",
+    "- a\n- > - \n  > - |q",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["q", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedq", "", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key on a list item in a quote on an item's marker line acts on that item: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
   });
 }
