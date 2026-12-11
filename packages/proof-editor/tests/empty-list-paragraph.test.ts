@@ -934,44 +934,71 @@ for (const [state, seed, make, written, spread] of [
     spread: { holds: (block) => block.type.name === "table", value: spread },
   });
 
-// The paragraph before the sublist writes nothing: Milkdown drops its final soft break, and the
-// writer omits the hard breaks before it. The sublist opens with an empty item, so only the
-// table-adjacent marker-line rule can keep its parent's bare marker off the line after the table.
+/** `seed`, read with every list tight, with Z replaced by hard break nodes, each soft where
+ *  `inline` says so. Both writers must write `written`, which must read back as that tree as
+ *  Markdown holds it, and writing must leave the live editor's document as it was. */
+async function expectBreaksInPlaceOfZ(
+  seed: string,
+  inline: readonly boolean[],
+  written: string
+): Promise<void> {
+  const engine = await createHeadlessProof();
+  const read = tightRead(engine, seed);
+  const at = wordAt(read, "Z");
+  const doc = new Transform(read).replaceWith(
+    at,
+    at + 1,
+    inline.map((isInline) => engine.schema.nodes.hardbreak.create({ isInline }))
+  ).doc;
+  const expected = heldByMarkdown(shapeOf(doc));
+  const check = (saved: string) => {
+    expect(saved).toBe(written);
+    const reopened = engine.parseMarkdown(saved);
+    expect(shapeOf(reopened)).toEqual(expected);
+  };
+  check(engine.serializeMarkdown(doc));
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(doc.toJSON());
+      check(handle.getMarkdown());
+      expect(shapeOf(view.state.doc)).toEqual(shapeOf(doc));
+    },
+    { proofMarks: false }
+  );
+}
+
+// An item whose first paragraph holds hard breaks alone, soft (`isInline`) or not, in any order,
+// over a sublist that opens with an empty item. Both writers write that paragraph as nothing, as
+// Go does: the item writer empties it, since Milkdown writes a soft break before a paragraph's
+// last break as a line ending. Right after a table, only the table-adjacent marker-line rule can
+// keep the item's bare marker off the line after the table's last row. Under words, the bare
+// marker cannot interrupt them, so a blank line stands before it.
 for (const [name, inline] of [
   ["a soft break", [true]],
   ["hard breaks ending in a soft break", [false, false, true]],
+  ["a soft break then a hard break", [true, false]],
 ] as const) {
   const seed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
   const written = "* P\n  | a |\n  | - |\n  | b |\n  * *\n    * Kid\n";
   for (const inQuote of [false, true]) {
     test(`a table then an item opening with ${name} and a sublist ${inQuote ? "in a quote" : "at the top level"}`, async () => {
-      const engine = await createHeadlessProof();
-      const read = tightRead(engine, inQuote ? quoted(seed) : seed);
-      const at = wordAt(read, "Z");
-      const doc = new Transform(read).replaceWith(
-        at,
-        at + 1,
-        inline.map((isInline) => engine.schema.nodes.hardbreak.create({ isInline }))
-      ).doc;
-      const expected = heldByMarkdown(shapeOf(doc));
-      const check = (saved: string) => {
-        expect(saved).toBe(inQuote ? quoted(written) : written);
-        const reopened = engine.parseMarkdown(saved);
-        expect(shapeOf(reopened)).toEqual(expected);
-      };
-      check(engine.serializeMarkdown(doc));
-      await withMarksEditor(
-        "",
-        ({ handle, view }) => {
-          handle.setDocumentJSON(doc.toJSON());
-          check(handle.getMarkdown());
-          expect(shapeOf(view.state.doc)).toEqual(shapeOf(doc));
-        },
-        { proofMarks: false }
+      await expectBreaksInPlaceOfZ(
+        inQuote ? quoted(seed) : seed,
+        inline,
+        inQuote ? quoted(written) : written
       );
     });
   }
 }
+
+test("words then an item opening with a soft break then a hard break and a sublist", async () => {
+  await expectBreaksInPlaceOfZ(
+    "- P\n  - Z\n\n    -\n    - Kid\n",
+    [true, false],
+    "* P\n\n  *\n    *\n    * Kid\n"
+  );
+});
 
 // A heading's final breaks must not make the default join spread a tight item: the root handler's
 // pass takes them off before any block is written, so the heading is written ATX and opens right

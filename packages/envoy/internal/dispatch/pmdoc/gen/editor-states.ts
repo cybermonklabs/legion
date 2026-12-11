@@ -84,14 +84,15 @@ export type Edit =
       readonly mark?: "strong" | "emphasis" | "strike_through";
     }
   /** `breaks` hard break nodes put in by a transaction right after `word`, or where it stood where
-   *  `empty` deletes it first, the last of them a soft line break (`isInline`) where `softLast`;
-   *  then, where `tighten`, every list and list item made tight, as the editor's Enter and Tab
-   *  make them. */
+   *  `empty` deletes it first, the first of them a soft line break (`isInline`) where `softFirst`
+   *  and the last of them one where `softLast`; then, where `tighten`, every list and list item
+   *  made tight, as the editor's Enter and Tab make them. */
   | {
       readonly kind: "insert-breaks";
       readonly word: string;
       readonly breaks: number;
       readonly empty: boolean;
+      readonly softFirst?: boolean;
       readonly softLast?: boolean;
       readonly tighten?: boolean;
     }
@@ -678,20 +679,23 @@ for (const [what, seed] of [
     });
 
 // A sub-item on the line right after a table in a tight item, over a sublist that opens with an
-// empty item, whose first paragraph holds only a soft line break, or hard breaks that end in one:
-// a paragraph both writers write as nothing, so the sub-item must write its sublist on its
-// marker's line, and the sublist must stay in it; at the top level and in a quote.
+// empty item, whose first paragraph holds only a soft line break, hard breaks that end in one, or
+// a soft line break and then a hard break: a paragraph both writers write as nothing, so the
+// sub-item must write its sublist on its marker's line, and the sublist must stay in it; at the
+// top level and in a quote.
 const softBreakSeed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
-for (const [what, breaks] of [
-  ["only a soft line break", 1],
-  ["two hard breaks and a soft line break", 3],
+for (const [what, breaks, softFirst] of [
+  ["only a soft line break", 1, false],
+  ["two hard breaks and a soft line break", 3, false],
+  ["a soft line break and a hard break", 2, true],
 ] as const) {
   const edit: Edit = {
     kind: "insert-breaks",
     word: "Z",
     breaks,
     empty: true,
-    softLast: true,
+    softFirst,
+    softLast: !softFirst,
     tighten: true,
   };
   const name = `a sub-item right after a table whose first paragraph holds ${what}, over a sublist, every list tight`;
@@ -951,7 +955,11 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       else at += edit.word.length;
       const { hardbreak } = view.state.schema.nodes;
       const breaks = Array.from({ length: edit.breaks }, (_, index) =>
-        hardbreak.create({ isInline: edit.softLast === true && index === edit.breaks - 1 })
+        hardbreak.create({
+          isInline:
+            (edit.softFirst === true && index === 0) ||
+            (edit.softLast === true && index === edit.breaks - 1),
+        })
       );
       view.dispatch(view.state.tr.insert(at, breaks));
       if (edit.tighten) tightenEveryList(view);

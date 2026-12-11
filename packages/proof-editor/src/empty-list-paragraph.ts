@@ -10,24 +10,33 @@ type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
 /** A node of a container's flow, as remark hands it to a `join` rule. */
 type FlowNode = Parameters<Join>[0];
 
-/** Whether `node` is a paragraph that the writer writes as nothing. One that holds nothing is: the
- *  preset's paragraph writer writes it so, since the live editor leaves out the preset's
- *  preserved-line plugin (`PRESET_REMARK_PLUGINS` in ./lib.ts) and the headless engine registers
- *  none. Milkdown's `serializeText` (@milkdown/preset-commonmark) drops the paragraph's last child
- *  when it is a `hardbreak`, whether `isInline` or not. Earlier soft breaks write line endings,
- *  while a final run of hard breaks writes nothing (./hard-break-before-html.ts), as the Go
- *  renderer's `asWritten` drops it before its list writer asks whether a paragraph is empty. */
+/** Whether `node` is a paragraph that holds nothing or hard breaks alone, soft (`isInline`) or
+ *  not. An item's first such paragraph is written as nothing (`withFirstParagraphEmptied`), as
+ *  Go's `childrenAsWritten` writes it (packages/envoy/internal/dispatch/pmdoc/render.go).
+ *  The preset's paragraph writer writes an empty paragraph as nothing, since the live editor
+ *  leaves out its preserved-line plugin (`PRESET_REMARK_PLUGINS` in ./lib.ts) and the headless
+ *  engine registers none. */
 function isEmptyParagraph(node: ProseMirrorNode | null | undefined): boolean {
   if (node?.type.name !== "paragraph") return false;
   for (let index = 0; index < node.childCount; index++) {
-    const child = node.child(index);
-    if (
-      child.type.name !== "hardbreak" ||
-      (child.attrs.isInline === true && index < node.childCount - 1)
-    )
-      return false;
+    if (node.child(index).type.name !== "hardbreak") return false;
   }
   return true;
+}
+
+/**
+ * `item` with a breaks-only first paragraph emptied for writing, keeping the paragraph's
+ * attributes and block id. Milkdown's `serializeText` (@milkdown/preset-commonmark) drops only
+ * the last break and writes an earlier soft break as a line ending. Emptying the paragraph before
+ * the marker-line decisions makes those decisions and the serializer agree that it writes nothing.
+ * Otherwise a bare marker after a table would read as a row in Go, or end the item before its
+ * sublist in the browser. Hard breaks alone, or hard breaks followed by one soft break, already
+ * write nothing (./hard-break-before-html.ts), so emptying them changes no Markdown.
+ */
+function withFirstParagraphEmptied(item: ProseMirrorNode): ProseMirrorNode {
+  const first = item.firstChild;
+  if (first === null || first.childCount === 0 || !isEmptyParagraph(first)) return item;
+  return item.copy(item.content.replaceChild(0, first.copy()));
 }
 
 /** Whether `item` opens with a paragraph that the writer writes as nothing (`isEmptyParagraph`). */
@@ -55,8 +64,8 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
 
 /** Whether `item` is a task that holds another block after a first paragraph written as nothing:
  *  the shape a task takes when its words are deleted, and the shape Tab makes when it moves an
- *  item into such a task. `isEmptyParagraph` accounts for the last break Milkdown drops and the
- *  final run of hard breaks the writer omits. */
+ *  item into such a task. A first paragraph of hard breaks alone is one, which the item's runner
+ *  empties (`withFirstParagraphEmptied`). */
 function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
   return item.attrs.checked != null && item.childCount >= 2 && opensWithEmptyParagraph(item);
 }
@@ -250,7 +259,10 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
 }
 
 /**
- * The task-aware list item, with four changes to how it is written.
+ * The task-aware list item, with five changes to how it is written.
+ * It first empties the item's first paragraph where that paragraph holds hard breaks alone
+ * (`withFirstParagraphEmptied`), which the Go renderer writes as nothing, so the changes below take
+ * it as any other empty first paragraph.
  * A task that holds another block after an empty first paragraph is written as a plain item
  * (`isEmptiedTaskBeforeBlock`; `writesSecondBlockOnMarkerLine` says why), which the changes below
  * then take as any other item; every other task is written as the preset writes it.
@@ -276,7 +288,8 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
-          const item = isEmptiedTaskBeforeBlock(node) ? asPlainItem(node) : node;
+          const emptied = withFirstParagraphEmptied(node);
+          const item = isEmptiedTaskBeforeBlock(emptied) ? asPlainItem(emptied) : emptied;
           const written =
             writesSecondBlockOnMarkerLine(item) || opensListRightAfterTable(state, item)
               ? withoutEmptyParagraph(item)
@@ -301,9 +314,10 @@ function holdsBreak(nodes: readonly Phrasing[]): boolean {
 
 /** Whether `node`, a node of the tree Milkdown's serializer hands remark, is a paragraph that the
  *  writer writes as nothing (`isEmptyParagraph` says why): it holds nothing, where Milkdown's
- *  serializer leaves `children` off, or hard breaks alone before the root handler takes that run
- *  off. Milkdown's `serializeText` has already dropped a final `hardbreak`, even a soft break;
- *  earlier soft breaks reach this tree as text and are not empty. */
+ *  serializer leaves `children` off, as an item's first paragraph of breaks alone reaches this tree
+ *  (`withFirstParagraphEmptied`), or hard breaks alone before the root handler takes that run off.
+ *  In any other paragraph, Milkdown's `serializeText` has already dropped a final `hardbreak`, even
+ *  a soft break, and earlier soft breaks reach this tree as text and are not empty. */
 function isEmptyMdastParagraph(
   node:
     | { readonly type: string; readonly children?: readonly { readonly type: string }[] }

@@ -742,11 +742,24 @@ func replacingText(word, typed, mark string) treeEdit {
 	}
 }
 
+// softBreak says which of the hard break nodes insertingBreaks appends is a soft line break
+// (isInline), as softFirst and softLast say for gen/editor-states.ts's insert-breaks edit.
+type softBreak int
+
+const (
+	// noSoftBreak makes every break hard.
+	noSoftBreak softBreak = iota
+	// softFirst makes the first break soft.
+	softFirst
+	// softLast makes the last break soft.
+	softLast
+)
+
 // insertingBreaks appends count hard break nodes to word's paragraph or heading, deleting word
-// first where empty, the last of them a soft line break (isInline) where softLast. Each seed's
-// textblock holds word alone, and each hard break has the attributes Parse gives it, as
-// gen/editor-states.ts's insert-breaks transaction makes it.
-func insertingBreaks(word string, count int, empty, softLast bool) treeEdit {
+// first where empty, the first or the last of them a soft line break (isInline) as soft says.
+// Each seed's textblock holds word alone, and each hard break has the attributes Parse gives it,
+// as gen/editor-states.ts's insert-breaks transaction makes it.
+func insertingBreaks(word string, count int, empty bool, soft softBreak) treeEdit {
 	return func(t *testing.T, doc *Node) {
 		t.Helper()
 		path := wordPath(t, doc, word)
@@ -756,7 +769,8 @@ func insertingBreaks(word string, count int, empty, softLast bool) treeEdit {
 		}
 		textblock.Children = slices.Grow(textblock.Children, count)
 		for index := range count {
-			textblock.Children = append(textblock.Children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(softLast && index == count-1)}}})
+			inline := soft == softFirst && index == 0 || soft == softLast && index == count-1
+			textblock.Children = append(textblock.Children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(inline)}}})
 		}
 	}
 }
@@ -993,7 +1007,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		seed := "- P\n" + indented(before.block, 2) + "\n  # Zed\n"
 		for _, empty := range []bool{true, false} {
 			heading, goHeading, proofHeading := "a heading ending in two hard breaks", "# Zed", "# Zed"
-			edit := insertingBreaks("Zed", 2, false, false)
+			edit := insertingBreaks("Zed", 2, false, noSoftBreak)
 			if empty {
 				heading, goHeading, proofHeading = "an empty heading", "# ", "#"
 				edit = deleting("Zed")
@@ -1297,7 +1311,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				if empty {
 					where = "in a paragraph of breaks alone"
 				}
-				add(writerTreeRow{name: fmt.Sprintf("%s as nodes %s: %s", hardBreaks(breaks), where, container.name)}, container.seed, insertingBreaks("Zed", breaks, empty, false))
+				add(writerTreeRow{name: fmt.Sprintf("%s as nodes %s: %s", hardBreaks(breaks), where, container.name)}, container.seed, insertingBreaks("Zed", breaks, empty, noSoftBreak))
 			}
 		}
 	}
@@ -1309,21 +1323,29 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"a sublist, in a task", "- [ ] X\n  - Kid\n"},
 	} {
 		for _, breaks := range []int{1, 2, 3} {
-			add(writerTreeRow{name: fmt.Sprintf("%s as nodes alone in an item's first paragraph, over %s", hardBreaks(breaks), over.what)}, over.seed, insertingBreaks("X", breaks, true, false))
+			add(writerTreeRow{name: fmt.Sprintf("%s as nodes alone in an item's first paragraph, over %s", hardBreaks(breaks), over.what)}, over.seed, insertingBreaks("X", breaks, true, noSoftBreak))
 		}
 	}
 	// A sub-item on the line right after a table in a tight item, over a sublist that opens with an
-	// empty item, whose first paragraph holds only a soft line break, or hard breaks that end in one:
-	// a paragraph both writers write as nothing, so the sub-item writes its sublist on its marker's
-	// line, and the sublist stays in it; at the top level and in a quote.
+	// empty item, whose first paragraph holds only a soft line break, hard breaks that end in one, or
+	// a soft line break and then a hard break: a paragraph both writers write as nothing, so the
+	// sub-item writes its sublist on its marker's line, and the sublist stays in it; at the top level
+	// and in a quote. The last pins Go's writing (goWrites).
 	const softBreakSeed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n"
 	for _, holds := range []struct {
-		what   string
-		breaks int
-	}{{"only a soft line break", 1}, {"two hard breaks and a soft line break", 3}} {
+		what     string
+		breaks   int
+		soft     softBreak
+		goWrites string
+	}{
+		{"only a soft line break", 1, softLast, ""},
+		{"two hard breaks and a soft line break", 3, softLast, ""},
+		{"a soft line break and a hard break", 2, softFirst, "- P\n  | a |\n  | --- |\n  | b |\n  - - \n    - Kid\n"},
+	} {
 		name := "a sub-item right after a table whose first paragraph holds " + holds.what + ", over a sublist, every list tight"
-		add(writerTreeRow{name: name}, softBreakSeed, insertingBreaks("Z", holds.breaks, true, true), tightening)
-		add(writerTreeRow{name: name + ", in a quote"}, quoted(softBreakSeed), insertingBreaks("Z", holds.breaks, true, true), tightening)
+		edit := insertingBreaks("Z", holds.breaks, true, holds.soft)
+		add(writerTreeRow{name: name, goWrites: holds.goWrites}, softBreakSeed, edit, tightening)
+		add(writerTreeRow{name: name + ", in a quote", goWrites: quoted(holds.goWrites)}, quoted(softBreakSeed), edit, tightening)
 	}
 
 	// A heading's final run of hard breaks, by Shift+Enter at the end of Zed and as nodes, after Zed
@@ -1340,7 +1362,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				if empty {
 					where = "in a heading of breaks alone"
 				}
-				add(writerTreeRow{name: fmt.Sprintf("%s as nodes %s: %s", hardBreaks(breaks), where, heading)}, seed, insertingBreaks("Zed", breaks, empty, false))
+				add(writerTreeRow{name: fmt.Sprintf("%s as nodes %s: %s", hardBreaks(breaks), where, heading)}, seed, insertingBreaks("Zed", breaks, empty, noSoftBreak))
 			}
 		}
 	}
