@@ -16,6 +16,7 @@ no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
 the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
 The citation rule is the server's and not the model's:
 a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own

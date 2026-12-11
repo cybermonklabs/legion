@@ -25,6 +25,29 @@ where started_at >= current_date and started_at < current_date + interval '1 day
 order by started_at;
 ```
 
+### Define completion and recovery
+
+A Define ends in the web app's popover within 150 s of the press, with its definition or with its failure and the failure's reason in the popover's text.
+The page's own bound is 145 s, leaving time to draw that end, and it sends nothing more for the Define after its answer or bound.
+A second press of the same words in the same place and document version joins the Define still pending instead of sending another write.
+
+A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define with that refusal, so the page does not repeat its model call.
+An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
+After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
+
+The server gives Define a 150 s request context (`defineBound`, on the server's clock), instead of the keyed layer's ten minutes ([Keyed writes](/legion/dispatch/server/keyed-writes/)).
+Its reads, model call, transaction, listener send and answer read use that context.
+An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
+Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
+
+A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use.
+A repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.
+A repeat of a Define whose answer the key kept is answered that answer.
+Once Define has called its model, a `5xx` it answers is its key's answer: a repeat under the key is answered that `5xx`, replayed (`Idempotency-Replayed: ?1`), or the definition where it committed before the `5xx`, and the model is not called again.
+
+A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
+Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+
 ### One pacer per deployment
 
 Every caller of a model deployment in one process charges one token limiter (`internal/dispatch/modelpace`), keyed by the caller's kind, the endpoint's host and the deployment's name or model id.

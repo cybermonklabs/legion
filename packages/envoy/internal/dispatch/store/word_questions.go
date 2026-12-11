@@ -52,8 +52,8 @@ type DefineUseWriter interface {
 //
 // The record belongs to the request that made the definition (POST /api/v1/definitions), which
 // passes its own transaction as q: the definition and its use commit together or not at all, so a
-// repeat under the request's Idempotency-Key, answered KEY_COMMITTED, never finds the definition
-// without its use.
+// repeat under the request's Idempotency-Key, answered the definition its key's recovery point
+// names (api's replayDefinition), never finds the definition without its use.
 func (s *Store) RecordDefineUse(ctx context.Context, q DefineUseWriter, use DefineUse) error {
 	if use.DefinitionID == "" || use.Person == "" {
 		return errors.New("record a Define use: the definition and the person are required")
