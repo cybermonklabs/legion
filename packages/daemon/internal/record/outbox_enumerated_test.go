@@ -82,7 +82,7 @@ func enumeratedSamples(t *testing.T, at time.Time) map[OutboxKind][]OutboxRow {
 		}
 		samples[kind] = append(samples[kind], row)
 	}
-	for _, payload := range payloads {
+	for _, payload := range predicateSamples(at) {
 		add(payload)
 	}
 	add(ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"})
@@ -168,6 +168,48 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 						t.Errorf("%s rejects the sentinel but is neither enumerated nor named as a SQL-inexpressible check", key)
 					}
 				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(row.Payload, &fields); err != nil {
+					t.Fatal(err)
+				}
+				names := make([]string, 0, len(fields))
+				for key := range fields {
+					names = append(names, key)
+				}
+				slices.Sort(names)
+				for _, key := range names {
+					original := fields[key]
+					delete(fields, key)
+					encoded, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					candidate := row
+					candidate.Payload = encoded
+					if _, unreadable := DecodeOutboxPayload(candidate); unreadable != nil {
+						accounted := slices.Contains(sqlCannotCheck, string(kind)+":$."+key)
+						for scope, keys := range requiredKeys {
+							if scope.Kind != kind || !slices.Contains(keys, key) {
+								continue
+							}
+							if scope.Discriminator != "" {
+								var value string
+								encodedValue := fields[scope.Discriminator]
+								if scope.Discriminator == key {
+									encodedValue = original
+								}
+								if err := json.Unmarshal(encodedValue, &value); err != nil || value != scope.Value {
+									continue
+								}
+							}
+							accounted = true
+						}
+						if !accounted {
+							t.Errorf("%s:$.%s is rejected when absent but is neither required for this branch nor listed as a conditional check", kind, key)
+						}
+					}
+					fields[key] = original
+				}
 			}
 		}
 	})
@@ -179,5 +221,6 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 	if leavesChecked == 0 {
 		t.Fatal("no rejecting string leaves were exercised")
 	}
+	t.Run("required-key-inventory", TestRequiredKeysAreWitnessedWithinTheirDiscriminatorBranch)
 	t.Logf("exercised %d rejecting string leaves and %d enumerated field paths", leavesChecked, len(seen))
 }
