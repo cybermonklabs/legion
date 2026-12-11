@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEachRequestFormAnswersEachConnectionEvent verifies that each request form returns a reply
-// that was already queued in its inbox when the connection watch cancels the wait for a connection
-// loss, rather than discarding the arrived reply as ErrRequestLostWithConnection.
 func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 	t.Parallel()
 
