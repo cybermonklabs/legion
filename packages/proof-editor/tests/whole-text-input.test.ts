@@ -27,7 +27,8 @@ import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import { endOfTask } from "../src/progressive-build";
-import { EditorUndoManager } from "../src/shared-undo";
+import { EditorUndoManager, separateUndoStep } from "../src/shared-undo";
+import { asTheHost } from "../src/whole-text-input";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
@@ -2462,4 +2463,277 @@ for (const undo of ["local", "shared"] as const) {
       );
     });
   }
+}
+
+/** A Retry place at the end of Charlie, made from a picture outside history. The later Retry
+ *  goes through the real handle and adds an Undo step of its own. */
+function pictureForTheHost({ handle, view }: MarksEditor) {
+  const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+  const picture = { address: PENDING, name: "shot.png" };
+  view.dispatch(
+    view.state.tr
+      .insert(charlie, view.state.schema.nodes.image.create({ alt: picture.name, src: PENDING }))
+      .setMeta("addToHistory", false)
+  );
+  const place = handle.removePendingPicture(PENDING);
+  if (place === undefined) throw new Error("the pending picture has no Retry place");
+  return { picture, place };
+}
+
+/**
+ * A composition before Bravo and an undoable host insert in Charlie. The host inserts the pending
+ * picture through the real handle, with a capture boundary on either side. In the waiting-end
+ * cases nothing yields between compositionend and the host write.
+ */
+async function composeWithTheHostsPicture(
+  undo: "local" | "shared",
+  multiline: boolean,
+  options: {
+    cancelled?: boolean;
+    kilo?: "end" | "before";
+    afterTheEnd?: boolean;
+  } = {}
+): Promise<void> {
+  const { cancelled = false, kilo, afterTheEnd = false } = options;
+  await withMarksEditor(
+    TWO_PARAGRAPHS,
+    async (editor) => {
+      const { depths, handle, press, view } = editor;
+      const { picture, place } = pictureForTheHost(editor);
+      const seed = blocks(view.state.doc);
+      if (kilo) {
+        const at = before(view.state.doc, "Bravo") + (kilo === "end" ? "Bravo".length : 0);
+        typeKeys(view, at, "Kilo");
+      }
+      const original = view.state.doc;
+      const typed = blocks(original);
+      const caret = before(original, "Bravo");
+      placeCaret(view, caret);
+      const words = multiline ? "Zed\nMore" : "Zed";
+      const first = multiline ? "Zed\nM" : "Z";
+      if (multiline) growOnThePage(view, caret);
+      else {
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", first);
+        readOver(view, caret, caret, first);
+      }
+      if (afterTheEnd) {
+        composeOnThePage(view, "compositionupdate", words);
+        readOver(view, caret, before(view.state.doc, "Bravo"), words);
+      }
+      // Close captures as in the paced rows, without sleeping through a capture window.
+      separateUndoStep(view);
+      if (afterTheEnd) composeOnThePage(view, "compositionend", words);
+      expect(handle.insertPendingPicture(place, picture), "the host adds its own entry").toBe(true);
+      separateUndoStep(view);
+      if (!afterTheEnd) {
+        composeOnThePage(view, "compositionupdate", words);
+        readOver(view, caret, before(view.state.doc, "Bravo"), words);
+        composeOnThePage(view, "compositionend", cancelled ? "" : words);
+      }
+      await endOfTask();
+      const hostOnly = typed.map(([block, text]) => [
+        block,
+        text === "Charlie" ? "Charlie\uFFFC" : text,
+      ]);
+      const committed = blocksWith(original, caret, cancelled ? "" : words).map(([block, text]) => [
+        block,
+        text === "Charlie" ? "Charlie\uFFFC" : text,
+      ]);
+      expect(blocks(view.state.doc)).toEqual(committed);
+      expect(pictures(view.state.doc)).toEqual([PENDING]);
+      if (!cancelled) {
+        press("Mod-z");
+        expect(blocks(view.state.doc), "Undo 1 takes back the composition alone").toEqual(hostOnly);
+        expect(pictures(view.state.doc), "the host's picture stays after Undo 1").toEqual([
+          PENDING,
+        ]);
+      }
+      press("Mod-z");
+      expect(
+        blocks(view.state.doc),
+        cancelled ? "Undo 1 takes back the host's picture" : "Undo 2 takes back the host's picture"
+      ).toEqual(typed);
+      expect(pictures(view.state.doc)).toEqual([]);
+      if (kilo) {
+        press("Mod-z");
+        expect(blocks(view.state.doc), "Undo 2 takes back Kilo; the cancel left no step").toEqual(
+          seed
+        );
+      }
+      expect(
+        undo === "shared" ? depths().yjs : depths().history,
+        "no composition read or cancelled fragment leaves an entry behind"
+      ).toBe(0);
+      if (kilo) {
+        press("Mod-Shift-z");
+        expect(blocks(view.state.doc), "Redo 1 restores Kilo").toEqual(typed);
+      }
+      press("Mod-Shift-z");
+      expect(blocks(view.state.doc), "Redo restores the host's picture on its own").toEqual(
+        hostOnly
+      );
+      expect(pictures(view.state.doc)).toEqual([PENDING]);
+      if (!cancelled) {
+        press("Mod-Shift-z");
+        expect(blocks(view.state.doc), "the next Redo restores the composition").toEqual(committed);
+        expect(pictures(view.state.doc)).toEqual([PENDING]);
+      }
+    },
+    { undo }
+  );
+}
+
+// A single-line composition keeps one step above an interleaved host picture. Without the fix
+// shared Undo removes the picture with Zed, and local Undo leaves an earlier read of Zed.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, an Undoable host picture mid-composition of Zed stays through Undo 1, goes with Undo 2, and Redo twice restores both`, async () => {
+    await composeWithTheHostsPicture(undo, false);
+  });
+}
+
+// A grown multiline commit has one step above the host's picture. Without the fix shared Undo
+// folds the picture into the composition, and local Undo leaves a spent read event behind it.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, an Undoable host picture mid-composition of Zed\\nMore stays through Undo 1, and Undo 2 takes back the picture alone`, async () => {
+    await composeWithTheHostsPicture(undo, true);
+  });
+}
+
+// A cancel leaves the picture's entry alone. Without the fix shared Undo folds it away with the
+// cancelled reads, and local Undo spends an entry on the earlier reads before reaching it.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, an Undoable host picture mid-composition of Zed\\nMore stays after an empty end, and one Undo takes back exactly the picture`, async () => {
+    await composeWithTheHostsPicture(undo, true, { cancelled: true });
+  });
+}
+
+// Kilo keeps its earlier step beneath the host's picture, with no cancelled reads between them.
+// Without the fix shared Undo joins the picture to Kilo, and local Undo spends the second Undo
+// on a composition read instead of Kilo.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, an Undoable host picture during a cancelled multiline composition after Kilo leaves Undo 1 for the picture and Undo 2 for Kilo`, async () => {
+    for (const kilo of ["end", "before"] as const) {
+      await composeWithTheHostsPicture(undo, true, { cancelled: true, kilo });
+    }
+  });
+}
+
+// The hold still distinguishes host writes while the end waits, including for a single line.
+// Without the fix shared Undo takes the picture with the commit; local Undo removes the picture
+// first for a single line, or the repair takes its history entry off for a multiline commit.
+for (const undo of ["local", "shared"] as const) {
+  for (const multiline of [false, true]) {
+    test(`under ${undo} Undo, an Undoable host picture after compositionend of ${multiline ? "Zed\\nMore" : "Zed"} but before its task stays through Undo 1, and Undo 2 takes back the picture`, async () => {
+      await composeWithTheHostsPicture(undo, multiline, { afterTheEnd: true });
+    });
+  }
+}
+
+// A bare host dispatch supplies no capture boundary of its own. Without the fix Yjs can put the
+// host's word and a read in one item, and local history joins the next read to the host's event.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, an Undoable bare host write within a composition read's capture window gets its own entry below Zed`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ press, view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", "Z");
+        readOver(view, caret, caret, "Z");
+        asTheHost(() => {
+          view.dispatch(
+            view.state.tr.insertText("Host", before(view.state.doc, "Charlie") + "Charlie".length)
+          );
+        });
+        composeOnThePage(view, "compositionupdate", "Zed");
+        readOver(view, caret, caret + 1, "Zed");
+        composeOnThePage(view, "compositionend", "Zed");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha ZedBravo"],
+          ["paragraph", "CharlieHost"],
+        ]);
+        press("Mod-z");
+        expect(blocks(view.state.doc), "Undo 1 takes back Zed, not the host's word").toEqual([
+          ["paragraph", "Alpha Bravo"],
+          ["paragraph", "CharlieHost"],
+        ]);
+        press("Mod-z");
+        expect(blocks(view.state.doc), "Undo 2 takes back the host's word").toEqual([
+          ["paragraph", "Alpha Bravo"],
+          ["paragraph", "Charlie"],
+        ]);
+        press("Mod-Shift-z");
+        press("Mod-Shift-z");
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha ZedBravo"],
+          ["paragraph", "CharlieHost"],
+        ]);
+      },
+      { undo }
+    );
+  });
+}
+
+// Local history must rebuild after the broad non-history revert, not merely move the host event
+// below the reads beforehand. Without that rebuild the revert maps this host insertion's Undo
+// away because the host wrote inside the composition's range. This checks the metadata transfer
+// after the document has already been repaired.
+for (const cancelled of [false, true]) {
+  test(`under local Undo, an Undoable host word inside a multiline composition remains its own event after the reads are reverted and the composition is ${cancelled ? "cancelled" : "committed"}`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ press, view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        growOnThePage(view, caret);
+        separateUndoStep(view);
+        asTheHost(() => {
+          view.dispatch(view.state.tr.insertText("Host", before(view.state.doc, "Zed") + 1));
+        });
+        separateUndoStep(view);
+        composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMore");
+        await endOfTask();
+        const hostOnly = [
+          ["paragraph", "Alpha HostBravo"],
+          ["paragraph", "Charlie"],
+        ];
+        expect(blocks(view.state.doc)).toEqual(
+          cancelled
+            ? hostOnly
+            : [
+                ["paragraph", "Alpha HostZed⏎MoreBravo"],
+                ["paragraph", "Charlie"],
+              ]
+        );
+        if (!cancelled) {
+          press("Mod-z");
+          expect(
+            blocks(view.state.doc),
+            "Undo 1 keeps the host word after removing the commit"
+          ).toEqual(hostOnly);
+        }
+        press("Mod-z");
+        expect(
+          blocks(view.state.doc),
+          "the next Undo removes the host word, not a spent read"
+        ).toEqual([
+          ["paragraph", "Alpha Bravo"],
+          ["paragraph", "Charlie"],
+        ]);
+        press("Mod-Shift-z");
+        expect(blocks(view.state.doc), "Redo restores the host word alone").toEqual(hostOnly);
+        if (!cancelled) {
+          press("Mod-Shift-z");
+          expect(blocks(view.state.doc)).toEqual([
+            ["paragraph", "Alpha HostZed⏎MoreBravo"],
+            ["paragraph", "Charlie"],
+          ]);
+        }
+      },
+      { undo: "local" }
+    );
+  });
 }

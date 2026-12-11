@@ -25,6 +25,11 @@ import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
+import {
+  diffStep,
+  holdLocalCompositionStep,
+  type LocalCompositionStep,
+} from "./local-composition-step";
 import { docViewOf, domObserverOf, isTheDocumentsOwn } from "./progressive-build";
 import { type CompositionStep, holdCompositionStep } from "./shared-undo";
 
@@ -88,6 +93,12 @@ import { type CompositionStep, holdCompositionStep } from "./shared-undo";
  * came in, the reads and the step that takes them back leave no step of their own, and the
  * committed text goes in as a step of its own; a cancelled composition leaves no step of its own
  * either (`repair` says why).
+ * A host write that adds history keeps its own step below the composition's. Shared Undo marks
+ * and excludes the host's items from the hold's join and fold. Local Undo closes history around
+ * the host's writes and rebuilds interleaved events on a scratch state (`holdLocalCompositionStep`).
+ * A repair rebuilds after reverting the reads, using the saved history and the settled document:
+ * its broad replacement must not map the host's Undo steps away. Only history metadata is
+ * published, so the live document and selection see no temporary Undos or replays.
  * A composition's end waits for ProseMirror's read of its last edit, which ProseMirror makes after
  * its `compositionend`, in a microtask: its repair, or for a composition that needs none the end of
  * its step, comes a task later, or right before the next act of the reader's on the editable where
@@ -274,6 +285,9 @@ interface Composition {
   /** Its own step of the editor's shared history (`holdCompositionStep`), which its end joins or
    *  folds; null in an editor whose Undo is ProseMirror history's. */
   readonly step: CompositionStep | null;
+  /** Its place in the editor's own history (`holdLocalCompositionStep`), settled after the reads
+   *  are reverted or at an end that needs no repair; null in an editor with shared Undo. */
+  readonly history: LocalCompositionStep | null;
 }
 
 /** Every step applied from the first change after a composition's `compositionstart` on. */
@@ -291,20 +305,6 @@ interface Recording {
 }
 
 const wholeTextInputKey = new PluginKey<Recording | null>("LEGION_WHOLE_TEXT_INPUT");
-
-/**
- * One step that turns `before` into `after`, over the least range that differs (`diffSpans`);
- * null where the two are equal.
- */
-function diffStep(before: Node, after: Node): ReplaceStep | null {
-  const {
-    before: [changed],
-    after: [made],
-  } = diffSpans(before, after);
-  return changed && made
-    ? new ReplaceStep(changed.from, changed.to, after.slice(made.from, made.to))
-    : null;
-}
 
 /**
  * The range each of the editor's own steps of `steps` that prosemirror-history keeps put in,
@@ -631,12 +631,18 @@ function theirChanges(before: Node, after: Node): ReplaceStep[] {
  *  page, only those begun inside that read (`asTheReader`). */
 let hostWrites = 0;
 
+/** Whether a write of the editor's host is in progress (`hostWrites`): what a composition's hold of
+ *  either history asks of each write it sees (`holdCompositionStep`, `holdLocalCompositionStep`). */
+const isTheHosts = (): boolean => hostWrites > 0;
+
 /**
  * Runs `write`, a write of the editor's host, and answers what it answers. A host write can land
  * while a composition is open or while its end waits, as an upload's answer can, and the repair
  * takes back only the reader's composition: each change of the document the write makes stays, as
- * a collaborator's change does (`recordedSteps`). A DOM read triggered by the write belongs to
- * the reader, not the host (`asTheReader` in the plugin's view).
+ * a collaborator's change does (`recordedSteps`). Where the write adds to the history, it keeps an
+ * Undo step of its own there, below the composition's, so that the first Undo after the
+ * composition takes back the composition and the next one the write. A DOM read triggered by the
+ * write belongs to the reader, not the host (`asTheReader` in the plugin's view).
  */
 export function asTheHost<T>(write: () => T): T {
   hostWrites += 1;
@@ -1016,13 +1022,15 @@ function repair(view: EditorView, recording: Recording, text: string): void {
       if (view.state.doc === unreverted) return;
     }
     if (shared === null) {
-      const settled = view.state.doc;
-      const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
-      if (steps.some(({ undoable }) => undoable) && undoNoScroll(view.state, popped)) {
-        const undone = diffStep(view.state.doc, settled);
-        const again = view.state.tr;
-        if (undone !== null && !again.maybeStep(undone).failed)
-          view.dispatch(again.setMeta("addToHistory", false));
+      if (!recording.composition.history?.end(view, true)) {
+        const settled = view.state.doc;
+        const popped = (undo: Transaction) => view.dispatch(undo.setMeta("addToHistory", false));
+        if (steps.some(({ undoable }) => undoable) && undoNoScroll(view.state, popped)) {
+          const undone = diffStep(view.state.doc, settled);
+          const again = view.state.tr;
+          if (undone !== null && !again.maybeStep(undone).failed)
+            view.dispatch(again.setMeta("addToHistory", false));
+        }
       }
     } else {
       // An Undo of the reads would give back each character they deleted where it stood, which can
@@ -1101,19 +1109,26 @@ export const wholeTextInputPlugin = $prose(() => {
   // The end of the composition that ended last, while it waits (`end`), until `finish` finishes
   // it. There is one at a time: a later end, composition or act finishes it first.
   let waiting: WaitingEnd | null = null;
-  /** Finishes the end that waits, where one does: ends its composition's recording, repairs the
-   *  composition with its text where it needs a repair and ProseMirror no longer composes, and ends
-   *  its step of the shared history. A destroyed view gets no repair. */
+  /** Finishes the end that waits, where one does: ends its composition's recording, puts the
+   *  host's undo events made meanwhile below the composition's in an editor whose Undo is
+   *  ProseMirror history's, repairs the composition with its text where it needs a repair and
+   *  ProseMirror no longer composes, and ends its step of the shared history. A destroyed view
+   *  gets neither. */
   const finish = (view: EditorView): void => {
     const ended = waiting;
     if (ended === null) return;
     waiting = null;
     const { composition: ending, text } = ended;
     if (composition === ending) composition = null;
-    if (text !== null && !view.isDestroyed && !view.composing) {
-      const recording = wholeTextInputKey.getState(view.state);
-      if (recording?.composition === ending) repair(view, recording, text);
+    if (view.isDestroyed || view.composing) {
+      ending.step?.join();
+      return;
     }
+    const recording = text === null ? null : wholeTextInputKey.getState(view.state);
+    if (text !== null && recording?.composition === ending) repair(view, recording, text);
+    // A repair with host history settles that history after reverting its reads. A composition
+    // that needs no repair, or whose repair could not apply, still ends its hold here.
+    ending.history?.end(view);
     // The composition's reads and its repair's writes are one step, unless the repair has folded
     // them already.
     ending.step?.join();
@@ -1175,6 +1190,14 @@ export const wholeTextInputPlugin = $prose(() => {
   };
   return new Plugin<Recording | null>({
     key: wholeTextInputKey,
+    filterTransaction(tr) {
+      (waiting?.composition ?? composition)?.history?.separate(tr);
+      return true;
+    },
+    appendTransaction(transactions, before, after) {
+      (waiting?.composition ?? composition)?.history?.count(transactions, before, after);
+      return null;
+    },
     state: {
       init: () => null,
       apply(tr, recording, before) {
@@ -1297,7 +1320,11 @@ export const wholeTextInputPlugin = $prose(() => {
           // recording or step.
           if (composition === null || !view.composing) {
             finishFirst(view);
-            composition = { step: holdCompositionStep(view) };
+            const step = holdCompositionStep(view, isTheHosts);
+            composition = {
+              history: step === null ? holdLocalCompositionStep(view.state, isTheHosts) : null,
+              step,
+            };
             heldLineBreak = null;
           }
           return false;
