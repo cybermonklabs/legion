@@ -138,13 +138,15 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := filepath.Join(dir, "test-binary")
-	src, err := os.Open(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer src.Close()
-	if err := programfile.Write(child, os.O_EXCL, 0700, src); err != nil {
-		t.Fatal(err)
+	if err := os.Link(self, child); err != nil {
+		src, err := os.Open(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Close()
+		if err := programfile.Write(child, os.O_EXCL, 0700, src); err != nil {
+			t.Fatal(err)
+		}
 	}
 	marker := filepath.Join(dir, "executed")
 	if err := execfile.Write(filepath.Join(dir, "legiond"), []byte("#!/bin/sh\ntouch \"$FORWARD_MARKER\"\n"), 0700); err != nil {
