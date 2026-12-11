@@ -251,7 +251,7 @@ Output paths and the record live outside the checkout, except `dependencies`, wh
 | `envoy-dispatch` | Executable built from this arm's `packages/envoy/cmd/dispatch` |
 | `dev-oidc-issuer` | Executable built from this arm's `packages/envoy/cmd/dev-oidc-issuer` |
 | `nats-server` | Executable of the module/version this arm's `packages/envoy/go.mod` requires |
-| `dependencies` | This arm's checkout after `bun install --frozen-lockfile`, including root and every workspace's `node_modules` |
+| `dependencies` | This arm's checkout after `bun install --frozen-lockfile --ignore-scripts`, including root and every workspace's `node_modules` |
 | `claude-envoy` | Plugin directory built with this arm's pinned Bun, including `dist/envoy-channel.js` and `legion/` |
 | `pi-envoy`, `pi-legion` | Tarballs made by this arm's existing `lib/pack-plugin.sh` |
 | `claude` | Native Claude Code executable matching this arm's `packages/daemon/docker/claude-code` lockfile installation |
@@ -335,7 +335,7 @@ built dev-oidc-issuer "$out/dev-oidc-issuer"
 nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
 GOBIN="$out/nats-bin" go -C "$root/packages/envoy" install "github.com/nats-io/nats-server/v2@$nats_version"
 built nats-server "$out/nats-bin/nats-server"
-(cd "$root" && bun install --frozen-lockfile)
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts)
 built dependencies "$root"
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$out/claude-envoy"
 built claude-envoy "$out/claude-envoy"

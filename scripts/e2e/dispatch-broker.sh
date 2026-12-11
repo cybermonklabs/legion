@@ -59,8 +59,9 @@
 # ::1 with exit 2, before anything builds or starts. The DSN is read by name and exported with
 # scoped xtrace suppression: `bash -x` prints no credentials, and no child argv holds the DSN.
 # Ordinary tracing resumes after the export. This script starts no database. It runs
-# `bun install` at the checkout's root when node_modules is missing, and builds with GOCACHE when
-# it is set, else a cache under TMPDIR. Nothing reaches a deployed broker, Dispatch or GitHub.
+# `bun install --ignore-scripts` at the checkout's root when node_modules is missing, and builds
+# with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a deployed broker,
+# Dispatch or GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -89,7 +90,7 @@ require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops data
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
   echo "$root/node_modules is missing; running bun install at the checkout's root"
-  (cd "$root" && bun install) || fail "bun install at $root failed"
+  (cd "$root" && bun install --ignore-scripts) || fail "bun install at $root failed"
 fi
 
 export_broker_database_url() {

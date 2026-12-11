@@ -834,34 +834,46 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	return r.send(request)
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch. Dispatch then relays the
-// event of that write, of type kind, which carries the issue's title. The daemon's consumer reads
-// it as it reads any issue event.
+// personMoves is a person setting the walk's issue to status in Dispatch, and the relay of the
+// event that write stores, of type kind, which carries the issue's title (relayIssueEvent).
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(r.key, status, kind, r.title, nil, liveDispatchLabels(true), moved)
+	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
-// relayIssueEvent is the event of type kind Dispatch relays for a person's write of status on key,
-// as Dispatch answered that write (moved), carrying the issue's title, parent and labels. The
-// daemon's consumer reads it as it reads any issue event.
-func (r *stepRecordsRig) relayIssueEvent(key, status, kind, title string, parent *string, labels []string, moved createdIssue) {
+// relayIssueEvent publishes the event of type kind that a person's write of status on key stored,
+// as Dispatch answered that write (moved). The scratch Dispatch runs with NATS off, so the rig
+// reads that event from the issue's feed and publishes it as Dispatch's publisher does, under its
+// own id (dispatch-<id>), by which the daemon's consumer reads it back.
+func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{
-		"id": moved.LastSeq, "issue_key": key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": kind,
-		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": title, "parent": parent, "rank": moved.Rank,
-			"labels": labels, "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	var feed []json.RawMessage
+	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
-	r.publish("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("%s-%s-%d", key, status, moved.LastSeq), string(payload))
+	var event json.RawMessage
+	var id int64
+	for _, stored := range feed {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(stored, &head); err != nil {
+			t.Fatalf("decode an event of %s's feed: %v", key, err)
+		}
+		if head.Seq == moved.LastSeq && head.Type == kind {
+			event, id = stored, head.ID
+		}
+	}
+	if event == nil {
+		t.Fatalf("the feed of %s after sequence %d holds %s, want the %s event of the move to %s at sequence %d",
+			key, moved.LastSeq-1, feed, kind, status, moved.LastSeq)
+	}
+	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
 // writeHandoff is writeHandoffOf the walk's issue.

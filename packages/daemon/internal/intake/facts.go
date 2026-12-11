@@ -4,7 +4,9 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -488,14 +490,27 @@ type DispatchArtifact struct {
 	RequestWaitsOnAgent bool
 	// Actor is who Dispatch names as having made the review: the event's own actor, decoded from an
 	// artifact.approved or artifact.changes_requested event wherever one is decoded (the live
-	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event and for a
-	// fact the gate seed builds from its read of Dispatch's approval, which names nobody. A
-	// person's (Actor.Person()) approval of a parked labelled root's primary document is what has
-	// the workflow queue that root; a review a session or Dispatch itself wrote queues nothing.
+	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
+	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
+	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
+	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a
+	// parked labelled root's primary document (PersonApproval) is what has the workflow queue that
+	// root; a review a session, an App or Dispatch itself wrote, and a plan review, open and queue
+	// nothing.
 	Actor dispatch.Actor
+	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
+	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
+	// Kind, CarriesVersion and CarryKnown: the review's kind (nil only where the payload holds no
+	// `kind` key), the version of the person's approval the review is Dispatch's carry of (nil for
+	// a review that is no carry, Carry), and whether the payload holds the `carries_version` key at
+	// all. A carry is told by CarriesVersion alone, never by the words of its reason. Kind above
+	// keeps its meaning: an approval, a changes request, a version or a digest.
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
-	// the daemon's workflowRuntime.prepareArtifact, for a person's approval that is not a carried
-	// one (CarriedApproval), outside the fact lock: the issue's row in the listing of its project's
+	// the daemon's workflowRuntime.prepareArtifact, for a person's own approval that is no carry
+	// (PersonApproval), outside the fact lock: the issue's row in the listing of its project's
 	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
 	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
 	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
@@ -555,6 +570,14 @@ type ApprovalRead struct {
 	CurrentSHA256 string
 	Verdict       *bool
 	VerdictMark   record.EventMark
+	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the latest review the read
+	// found, as dispatch.Approval holds its Kind, CarriesVersion and CarryKnown. Refused says the
+	// read showed an approval that Dispatch does not record as a person's (RefusedApproval), which
+	// it reads as no approval; the reader that made the read logs it (NotAPersonsApprovalLine).
+	ReviewKind     *string
+	CarriesVersion *int
+	CarryKnown     bool
+	Refused        bool
 }
 
 // ReadApproval is what a read of approval records, the one rule of both readers of a gated
@@ -563,30 +586,34 @@ type ApprovalRead struct {
 // the reader read before the approval, readAt the read's own time, and carried says the read is of
 // a carried copy's document, an old root's.
 //
-// The review is approval.version where Dispatch shows an approval: in hash mode (Dispatch sends
-// digest_owed) wherever state is approved, of whatever version, with its reviewer (approval.By),
-// since a read records approval.version as the approved version and never records the latest
-// version as approved (R3 of dispatch://INFRA-6065, "A read"), also while a digest is owed; in
-// version mode only an approval of the latest version (dispatch.Approval.Stands), as before.
-// Otherwise it is a changes request of the latest version, with its reason, else none, at the
-// latest version. The review is marked where Dispatch recorded it (approval.Seq, approval.At).
+// The review is approval.version where Dispatch shows a person's approval (the one rule of who
+// approved, dispatch.Approval.ByPerson): in hash mode (Dispatch sends digest_owed) wherever state
+// is approved, of whatever version, with its reviewer (approval.By), since a read records
+// approval.version as the approved version and never records the latest version as approved, also
+// while a digest is owed; in version mode only an approval of the latest version
+// (dispatch.Approval.Stands), as before. Otherwise it is a changes request of the latest version,
+// with its reason, else none, at the latest version. The review is marked where Dispatch recorded
+// it (approval.Seq, approval.At). An approval that is no person's (by a session, an App, Dispatch
+// itself, nobody, or a plan review) reads as none, and the read says it refused it (Refused).
 //
 // Where Dispatch sends digest_owed false, the read gives its verdict at its latest version: whether
-// the approval stands (dispatch.Approval.Stands), marked at a sequence floor and the read's own
-// time, each raised to the review's where Dispatch's runs ahead, so no review the read shows is
-// marked after the verdict, and every event the read does not show, a review whose transaction
-// began before the read and committed after it among them, has a later sequence and is ordered
-// after the verdict. The floor is since, or the review's sequence where it is higher; a carried
-// copy's read takes the review's sequence alone, a place in the old root's event log, since its
-// since is the copy's and no place in that log. A read that owes the digest, and one of a Dispatch
-// that sends no digest_owed, give no verdict: nil and the zero mark.
+// a person's approval stands (dispatch.Approval.Stands and ByPerson), marked at a sequence floor
+// and the read's own time, each raised to the review's where Dispatch's runs ahead, so no review
+// the read shows is marked after the verdict, and every event the read does not show, a review
+// whose transaction began before the read and committed after it among them, has a later sequence
+// and is ordered after the verdict. The floor is since, or the review's sequence where it is
+// higher; a carried copy's read takes the review's sequence alone, a place in the old root's event
+// log, since its since is the copy's and no place in that log. A read that owes the digest, and
+// one of a Dispatch that sends no digest_owed, give no verdict: nil and the zero mark.
 func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, carried bool) ApprovalRead {
-	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion}
+	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion, ReviewKind: approval.Kind,
+		CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown, Refused: RefusedApproval(approval)}
 	review := record.EventMark{Seq: approval.Seq, At: approval.At}
 	changes, reason := approval.ChangesRequestedLatest()
 	hash := approval.DigestOwed != nil
+	person := approval.ByPerson()
 	switch {
-	case approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
+	case person && approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
 		read.Kind, read.Version, read.Mark, read.Actor = DispatchArtifactApproved, *approval.Version, review, approval.By
 	case changes != 0:
 		read.Kind, read.Version, read.Mark, read.Actor, read.Reason = DispatchArtifactChangesRequested, changes, review, approval.By, reason
@@ -605,7 +632,7 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 	if carried {
 		floor = approval.Seq
 	}
-	stands := approval.Stands()
+	stands := person && approval.Stands()
 	read.Verdict, read.VerdictMark = &stands, record.EventMark{Seq: floor, At: readAt}
 	if approval.At.After(readAt) {
 		read.VerdictMark.At = approval.At
@@ -613,36 +640,115 @@ func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, car
 	return read
 }
 
-// CarriedApprovalReasonPrefix opens the reason of a carried approval: the review Dispatch writes
-// in a person's name at a later version that holds nothing they have not agreed to - one whose
-// text is the text of the version they approved, or one whose only change is readings, the
-// answered ask blocks the restore writes back, the decisions the conversion writes, or the ask
-// attributes the server drops (packages/envoy/internal/dispatch/docs/approval_carry.go,
-// restoreReason, restoreCarriedReason and carriedReasonPrefix, whose format is "Carried forward
-// from the approval of version %d: ..."). A person's answer, resolve or decline of an ask writes
-// one version. When the answer, resolve or decline is that version's whole change (that package's
-// changesAskAttributesAlone: text a person was editing in the browser can settle into the same
-// version), the version changes only the server-owned attributes of the ask's block (`state`, and
-// `answered_by` and `answered_at` where it is answered), so its carry is the last of these, a
-// carried approval like any other. The daemon cannot import that package, so it holds the prefix
-// before the version number as a literal of its own.
-const CarriedApprovalReasonPrefix = "Carried forward from the approval of version"
+// NotAPersonsApprovalLine is the line that names an approval Dispatch does not record as a
+// person's (dispatch.ByPerson): it opens no gate, ends no wait and queues no root. One cause has
+// one message text, whichever reader passes over such an approval, so the constant lives here,
+// beside ReadApproval: the workflow, the outbox and api all write it, and api does not import
+// the workflow. Each reader that decides on who approved writes it once for each such approval a
+// read of its own showed, right after that read, with the review's fields (ReviewAttrs):
+// LogRefusedApproval for a read of a document's approval, LogRefusedReview for a review of the
+// document's list.
+const NotAPersonsApprovalLine = "intake: an approval Dispatch does not record as a person's opens nothing"
 
-// CarriedApproval says whether the review is a carried approval, by its reason's prefix
-// (CarriedApprovalReasonPrefix). A carry is Dispatch's bookkeeping of an earlier approval, not a
-// person's new act, so it queues no parked root. An empty reason (a null `reason` on the event, as
-// an approval given with none carries) is not a carry.
-func (a DispatchArtifact) CarriedApproval() bool {
-	return strings.HasPrefix(a.Reason, CarriedApprovalReasonPrefix)
+// RefusedApproval says whether approval, a read of a document's approval, shows an approval that
+// Dispatch does not record as a person's (dispatch.Approval.ByPerson): its state is approved or
+// stale, the two in which Dispatch names an approval as the document's latest review, and its
+// review is by anyone but a person (a session, an App, Dispatch itself, nobody, a `user` with no
+// id) or of any kind but `person` (a plan review), a carry of such a review among them. In
+// awaiting Dispatch keeps the latest review's reviewer but not its state, so such a read shows no
+// approval, and neither does one in changes_requested or draft.
+func RefusedApproval(approval dispatch.Approval) bool {
+	return (approval.State == "approved" || approval.State == "stale") && !approval.ByPerson()
 }
 
-// PersonApproval says whether the review is an approval a person made themselves: an approval,
-// not a changes request or a version, by an actor Dispatch names a person, and not a carried one
-// (CarriedApproval). It is the one review the daemon reads the issue for when it prepares the
-// fact, and the one that can queue a parked labelled root as the person's handover, so the read
-// side and the deciding side test one predicate.
+// LogRefusedApproval logs with log the review that approval, a read of artifact's approval,
+// shows, where it is an approval Dispatch does not record as a person's (RefusedApproval): the
+// info line NotAPersonsApprovalLine with the review's fields (ApprovalAttrs) and then attributes,
+// the caller's own. It says whether it logged.
+func LogRefusedApproval(log *slog.Logger, artifact string, approval dispatch.Approval, attributes ...any) bool {
+	if !RefusedApproval(approval) {
+		return false
+	}
+	log.Info(NotAPersonsApprovalLine, append(ApprovalAttrs(artifact, approval), attributes...)...)
+	return true
+}
+
+// LogRefusedReview logs with log review, one of Dispatch's list of the reviews of artifact on
+// issue, where it is an approval Dispatch does not record as a person's: its state is approved
+// and it is no person's (dispatch.Review.ByPerson). The line is NotAPersonsApprovalLine with the
+// issue, the document, the review's fields (ReviewAttrs) and then attributes, the caller's own; a
+// review of the list carries no sequence, so it has no `seq`.
+func LogRefusedReview(log *slog.Logger, issue, artifact string, review dispatch.Review, attributes ...any) {
+	if review.State == "approved" && !review.ByPerson() {
+		log.Info(NotAPersonsApprovalLine, append(reviewOnAttrs(issue, artifact, review), attributes...)...)
+	}
+}
+
+// ReviewAttrs is the fields by which NotAPersonsApprovalLine names review, beside the issue and the
+// document its caller names: its version, its actor as `<kind>:<id>` ("" for nobody), its kind and
+// the version it carries as Dispatch records them (`review_kind` and `carries_version` null where
+// the record holds no kind and no carry), and whether Dispatch sent the `carries_version` key.
+func ReviewAttrs(review dispatch.Review) []any {
+	return []any{"version", review.Version, "actor", review.Actor.Name(), "review_kind", pointedValue(review.Kind),
+		"carries_version", pointedValue(review.CarriesVersion), "carry_known", review.CarryKnown}
+}
+
+// reviewOnAttrs is the fields by which NotAPersonsApprovalLine names review of artifact on issue:
+// the issue, the document and the review's fields (ReviewAttrs), in that order.
+func reviewOnAttrs(issue, artifact string, review dispatch.Review) []any {
+	return append([]any{"issue", issue, "artifact", artifact}, ReviewAttrs(review)...)
+}
+
+// ApprovalAttrs is the fields by which NotAPersonsApprovalLine names the review a read of artifact's
+// approval showed: the issue Dispatch names the document on, the document, the review's fields
+// (ReviewAttrs) and the sequence of its event (`seq`).
+func ApprovalAttrs(artifact string, approval dispatch.Approval) []any {
+	version := 0
+	if approval.Version != nil {
+		version = *approval.Version
+	}
+	shown := dispatch.Review{Version: version, Actor: approval.By, Kind: approval.Kind, CarriesVersion: approval.CarriesVersion, CarryKnown: approval.CarryKnown}
+	return append(reviewOnAttrs(approval.IssueKey, artifact, shown), "seq", approval.Seq)
+}
+
+// NotAPersonsAttrs is the fields by which NotAPersonsApprovalLine names the review the fact is:
+// its issue, its document, its fields (ReviewAttrs) and the sequence of its event (`seq`).
+func (a DispatchArtifact) NotAPersonsAttrs() []any {
+	shown := dispatch.Review{Version: a.Version, Actor: a.Actor, Kind: a.ReviewKind, CarriesVersion: a.CarriesVersion, CarryKnown: a.CarryKnown}
+	return append(reviewOnAttrs(a.Key, a.ArtifactID, shown), "seq", a.Mark.Seq)
+}
+
+// pointedValue is the value p points to, nil for a nil p, so a log line names an absent value as
+// null.
+func pointedValue[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// PersonApproval says whether the review is an approval a person made themselves: an approval that
+// opens a gate (OpensGate) and is no carry (Carry). It is the one review the daemon reads the
+// issue for when it prepares the fact, and the one that can queue a parked labelled root as the
+// person's handover, so the read side and the deciding side test one predicate. A carry is
+// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no parked
+// root.
 func (a DispatchArtifact) PersonApproval() bool {
-	return a.Kind == DispatchArtifactApproved && a.Actor.Person() && !a.CarriedApproval()
+	return a.OpensGate() && !a.Carry()
+}
+
+// OpensGate says whether the review is an approval that opens a gate: an approval that Dispatch
+// records as a person's (dispatch.ByPerson of Actor and ReviewKind), the person's own or
+// Dispatch's carry of it, since a carry keeps the actor and the kind of the approval it carries.
+// An approval that is no person's opens nothing (NotAPersonsApprovalLine).
+func (a DispatchArtifact) OpensGate() bool {
+	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
+}
+
+// Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
+// It reads no words of the review's reason.
+func (a DispatchArtifact) Carry() bool {
+	return a.CarriesVersion != nil
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
@@ -712,6 +818,11 @@ type BasisRead struct {
 	Approval dispatch.Approval
 	Ancestor AncestorRead
 	Closed   *BasisClose
+	// Reviews is every review of the document, newest first (dispatch.Client.Reviews), read where
+	// Approval is a person's carry that stands at a version above the basis version and carries a
+	// version below it, for dispatch.CarryOpens to find whether Dispatch carried the same approval
+	// onto the basis version; nil for every other read.
+	Reviews []dispatch.Review
 }
 
 // BasisClose is the close of the approval request a step waits on, read from Dispatch by the ask's
@@ -3596,8 +3707,10 @@ func LookIDLine(id string) string {
 // in the same transaction (recordStreamPosition), so a consumer found missing is created at the
 // last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
-// already applied (closeReplayed). The fact commits through store.Transact, so a fact whose
-// commit's reply is lost is reported by what the store says of it.
+// already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
+// (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
+// fact commits through store.Transact, so a fact whose commit's reply is lost is reported by what
+// the store says of it.
 //
 // Facts apply one at a time. Handlers read and rewrite whole records, and admission's slots span
 // every tree, so two facts in flight together would each act on what the other is about to change;
@@ -3667,6 +3780,15 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
+		}
+		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
+		// a later live delivery of the event is a duplicate. The id is marked already where the
+		// live delivery came first or an earlier generation's catch-up marked it, which is no
+		// error, and the answer is not read.
+		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
+			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
+				return err
+			}
 		}
 		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
 		// past it either way.
@@ -3800,6 +3922,54 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 		}
 	}
 	return applied, nil
+}
+
+// errFoundUnmarked rolls back the transaction of recordDuplicate for an id it finds unmarked.
+var errFoundUnmarked = errors.New("the fact's id was found unmarked")
+
+// recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
+// does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
+// pool's turn as ApplyFact does and, in one transaction under
+// the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
+// records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
+// as already applied (closeReplayed). It answers whether it found the id marked. A committed
+// processed_events row goes away only inside the transaction of the fact that marked it
+// (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
+// the same rolls the transaction back, its mark with it, and answers false, for the caller to
+// handle the fact as one not applied.
+func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
+	source, eventID = storetext.Text(source), storetext.Text(eventID)
+	turn := func() {}
+	if turns, ok := pool.(factTurns); ok {
+		release, err := turns.FactTurn(ctx)
+		if err != nil {
+			return false, fmt.Errorf("wait for the pool's turn to record fact %s/%s as applied already: %w", source, eventID, err)
+		}
+		turn = release
+	}
+	defer turn()
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		store.OnCommit(ctx, turn)
+		if err := SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+		}
+		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
+		if err != nil {
+			return err
+		}
+		if firstSeen {
+			return errFoundUnmarked
+		}
+		if err := recordStreamPosition(ctx, tx); err != nil {
+			return err
+		}
+		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
+	})
+	if errors.Is(err, errFoundUnmarked) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // settleObserved is the fact ApplyFact applies in fact's place, under the fact lock, and whether it

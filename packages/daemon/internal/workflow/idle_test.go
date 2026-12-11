@@ -522,6 +522,57 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceUnread,
 		},
 		{
+			// No path of the pod can read its workspace: the same read of the same pod gets the
+			// same answer, so no time ends the decline, and the pod is held past the retry a failed
+			// read has, with no turn and no start.
+			name: "a decline of a pod no path can read stands past the retry of a failed read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			// A person confirmed that the pod's workspace may go, and nothing of the issue moved
+			// since: the pass marks the release again, and its check finds the confirmation.
+			name: "a confirmation that holds ends a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
+		},
+		{
+			// A claim started after the person confirmed: what the start left in the workspace is no
+			// part of that word.
+			name: "a confirmation a start has passed does not end a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Claims[1].LastStartRow = 6
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					StartedRow: 6, Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a", StartedRow: 5}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			name: "a confirmation of another pod does not end a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-b"}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
 			// A later check read the same work again after the turn, so the turn is one a check
 			// has already read: the decline keeps its first moment and still stands.
 			name: "a turn after the decline but before its last check does not end it",
@@ -847,7 +898,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 	t.Parallel()
 	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceUnread; hold++ {
+	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceNoReader; hold++ {
 		name := hold.String()
 		if name == "unknown" {
 			t.Fatalf("hold %d has no name", int(hold))
@@ -857,7 +908,11 @@ func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 		}
 		seen[name] = hold
 	}
-	if got := IdleHold(int(IdleHoldUnownedWorkspaceUnread) + 1).String(); got != "unknown" {
+	if got := IdleHold(int(IdleHoldUnownedWorkspaceNoReader) + 1).String(); got != "unknown" {
 		t.Fatalf("an unmapped hold prints %q, want unknown", got)
+	}
+	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {
+		t.Fatalf("the holds of a pod no path can read are named %q and %q, want workspace_no_reader and unowned_workspace_no_reader",
+			IdleHoldWorkspaceNoReader, IdleHoldUnownedWorkspaceNoReader)
 	}
 }

@@ -366,6 +366,8 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // completion stands while its issue is in testing and drops phases.states_serial, and
 // 20261207134404_check_state_serials', which drops check_state_serials; then the check states'
 // two, whose release reaches main before it (runTheCheckStatesWaysBack), then
+// 20261207034849_workspace_no_reader's, which restores idle_release_declines' reason check and
+// drops workspace_no_reader_observations and workspace_release_confirmations, then
 // 20261206031656_next_change_follows_repo's, which drops issues.next_change_follows_repo,
 // next_change_start_number, next_change_start_base and next_change_start_head, then
 // 20261204192929_pull_requests_by_repository_and_number's, which keys pull_requests and
@@ -429,8 +431,11 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	conn := openWayBackConn(t, store)
 	runTheTestingMoveWaysBack(t, conn)
 	runTheCheckStatesWaysBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, after the check states' ways back: %v", workspaceNoReaderRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, after the check states' ways back: %v", nextChangeFollowsRepoRelease, err)
+		t.Fatalf("run the way back of %s, after the workspace-no-reader way back: %v", nextChangeFollowsRepoRelease, err)
 	}
 	if _, err := conn.run(t, wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByRepositoryRelease, err)
@@ -522,7 +527,8 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // orders them. It runs none of the ways back of the testing move's release
 // (20261207134404_check_state_serials, 20261207134405_phase_verdict_gone and
 // 20261207134406_phase_return_to), the check states (20261207134402_check_states and
-// 20261207134403_check_states_seq), 20261206031656_next_change_follows_repo,
+// 20261207134403_check_states_seq), 20261207034849_workspace_no_reader,
+// 20261206031656_next_change_follows_repo,
 // 20261204192929_pull_requests_by_repository_and_number, 20261208143936_step_commits,
 // 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
 // merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.

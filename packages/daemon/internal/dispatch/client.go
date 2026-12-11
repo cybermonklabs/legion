@@ -34,6 +34,10 @@ type HTTPClient struct {
 	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
+	// readBack is httpClient's transport under a client that follows no redirect, for IssueEvent
+	// and ProjectEvent: httpClient follows one before its caller reads the status, so a redirect to
+	// an answer of `[]` would hide the failed read.
+	readBack *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
 	// made with no option, whose writes name the session of the key's project (DaemonSession).
 	session string
@@ -80,7 +84,10 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
-		log:        slog.Default(),
+		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+		log: slog.Default(),
 	}
 	for _, option := range options {
 		option(c)
@@ -869,6 +876,96 @@ type EventPage struct {
 	More   bool
 }
 
+// IssueEvent reads the event id of issue key's Dispatch event log through GET
+// /api/v1/issues/{key}/events?ids={id} and nothing else: the read-back of a delivered Dispatch
+// event before its fact is prepared or applied. Dispatch answers that route with a bare array of
+// the issue's events of that id, and `[]` for an id it does not store, an id of another issue and
+// an issue nobody holds. The read is a hit, the event as Dispatch serves it, only for an array of
+// exactly one event whose id is id and whose issue_key is key, and a miss for `[]`. Every other
+// answer is an error, neither a hit nor a miss: a status that is not 2xx, a redirect among them,
+// which the read does not follow, `null`, a body that is no array, an event of another id or of
+// another issue, or more than one event. An id below 1 names no event Dispatch stores, and is
+// refused with no request.
+func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if id < 1 {
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
+	}
+	var events []json.RawMessage
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
+		return nil, false, err
+	}
+	switch {
+	case events == nil:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered null, not a list of events", id, key)
+	case len(events) == 0:
+		return nil, false, nil
+	case len(events) > 1:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered %d events, not one", id, key, len(events))
+	}
+	var event struct {
+		ID       *int64  `json:"id"`
+		IssueKey *string `json:"issue_key"`
+	}
+	if err := json.Unmarshal(events[0], &event); err != nil {
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: %w", id, key, err)
+	}
+	switch {
+	case event.ID == nil || event.IssueKey == nil:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered an event that names no id or no issue", id, key)
+	case *event.ID != id || *event.IssueKey != key:
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered event %d of %s", id, key, *event.ID, *event.IssueKey)
+	}
+	return events[0], true, nil
+}
+
+// ProjectEvent reads event id of project's Dispatch event log through GET
+// /api/v1/events/log?after={id-1}&limit=1 and nothing else: the read-back of a delivered project
+// update before its fact is prepared or applied. Dispatch answers with a bare array, at most
+// one event, up to its safe horizon. One event whose id is id and whose project is project is
+// a hit, as Dispatch serves it; one whose id is higher is a miss, a gap below the horizon.
+// An empty page wraps ErrEventBeyondHorizon, a failed read rather than a miss. Every other answer
+// is an error, neither a hit nor a miss: a status that is not 2xx, a redirect, which the read does
+// not follow, null, a body that is no array, more than one event, an event with no id, one of a lower id,
+// or an event of the requested id that names no project or another project.
+// An id below 1 is refused with no request.
+func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	if id < 1 {
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
+	}
+	var events []json.RawMessage
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+		return nil, false, err
+	}
+	switch {
+	case events == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered null, not a list of events", id, project)
+	case len(events) == 0:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, ErrEventBeyondHorizon)
+	case len(events) > 1:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered %d events, not one", id, project, len(events))
+	}
+	var event struct {
+		ID      *int64  `json:"id"`
+		Project *string `json:"project"`
+	}
+	if err := json.Unmarshal(events[0], &event); err != nil {
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, err)
+	}
+	switch {
+	case event.ID == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no id", id, project)
+	case *event.ID < id:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered event %d", id, project, *event.ID)
+	case *event.ID > id:
+		return nil, false, nil
+	case event.Project == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no project", id, project)
+	case *event.Project != project:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, *event.Project)
+	}
+	return events[0], true, nil
+}
+
 type EventLogError struct {
 	Event int
 	Seq   int64
@@ -971,7 +1068,10 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
 // with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
 // it, and what the document is on that issue: its primary flag and its role, which is how a
-// design-gate step finds the document it binds to, and its slug.
+// design-gate step finds the document it binds to, and its slug. The latest review's `kind` and
+// `carries_version` are read as Dispatch's record holds them (DecodeReviewKind,
+// DecodeCarriesVersion), and a `carries_version` that is no version fails the read, naming the
+// document.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
@@ -980,21 +1080,28 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 	if response.Approval == nil {
 		return Approval{}, fmt.Errorf("Dispatch artifact %q has no approval", artifactID)
 	}
+	carries, carryKnown, err := DecodeCarriesVersion(response.Approval.CarriesVersion)
+	if err != nil {
+		return Approval{}, fmt.Errorf("Dispatch artifact %q approval: %w", artifactID, err)
+	}
 	issueKey := ""
 	if response.IssueKey != nil {
 		issueKey = *response.IssueKey
 	}
 	approved := Approval{
-		IssueKey:      issueKey,
-		State:         response.Approval.State,
-		LatestVersion: response.Approval.LatestVersion,
-		Version:       response.Approval.Version,
-		Reason:        response.Approval.Reason,
-		Primary:       response.Primary,
-		Role:          response.Role,
-		Slug:          response.Slug,
-		CurrentSHA256: response.Approval.CurrentSHA256,
-		DigestOwed:    response.Approval.DigestOwed,
+		IssueKey:       issueKey,
+		State:          response.Approval.State,
+		LatestVersion:  response.Approval.LatestVersion,
+		Version:        response.Approval.Version,
+		Reason:         response.Approval.Reason,
+		Primary:        response.Primary,
+		Role:           response.Role,
+		Slug:           response.Slug,
+		CurrentSHA256:  response.Approval.CurrentSHA256,
+		DigestOwed:     response.Approval.DigestOwed,
+		Kind:           DecodeReviewKind(response.Approval.Kind),
+		CarriesVersion: carries,
+		CarryKnown:     carryKnown,
 	}
 	if response.Approval.At != nil {
 		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
@@ -1040,16 +1147,29 @@ func (c *HTTPClient) Ask(ctx context.Context, id string) (Ask, error) {
 }
 
 // Reviews reads GET /api/v1/artifacts/{id}/reviews: every review Dispatch keeps of the document,
-// newest first in the order their events committed, as Dispatch lists them.
+// newest first in the order their events committed, as Dispatch lists them, each review's `kind`
+// and `carries_version` as Dispatch's record holds them (DecodeReviewKind, DecodeCarriesVersion).
+// A review whose `carries_version` is no version fails the read, naming the document.
 func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, error) {
 	var response []reviewResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
 		return nil, err
 	}
+	return decodeReviews(artifactID, response)
+}
+
+// decodeReviews is the review list of artifactID as Dispatch answered it, each review's `kind` and
+// `carries_version` as Dispatch's record holds them; a review whose `carries_version` is no
+// version fails the read, naming the document.
+func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
 	reviews := make([]Review, len(response))
 	for i, review := range response {
+		carries, known, err := DecodeCarriesVersion(review.CarriesVersion)
+		if err != nil {
+			return nil, fmt.Errorf("Dispatch artifact %q review %d of the list: %w", artifactID, i+1, err)
+		}
 		reviews[i] = Review{Version: review.Version, State: review.State, Actor: Actor(review.Actor), At: review.CreatedAt.UTC(),
-			Reason: deref(review.Reason)}
+			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
 	}
 	return reviews, nil
 }
@@ -1111,7 +1231,11 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		}
 		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
 	}
-	var artifact artifactResponse
+	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
+	// plan read: the plan reads no approval.
+	var artifact struct {
+		IssueKey *string `json:"issue_key"`
+	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &artifact); err != nil {
 		return DocumentVersion{}, err
 	}
@@ -1154,30 +1278,43 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 }
 
 // ApprovedVersionBefore reads GET /api/v1/artifacts/{id}/reviews, every review of the document,
-// newest first, and answers the highest version below version that one of them approved, 0 when
+// newest first, and answers the highest version below version that a person approved, 0 when
 // none did: the version a holder whose told version the record does not know is taken to have
-// worked from. It takes the highest such version wherever it stands in the list, so the answer
-// rests on no order of the list: a changes request names no approved version, and a review of a
-// version at or above the one asked about is not before it. A 404 ARTIFACT_NOT_FOUND is
-// ErrDocumentNotFound wrapped around Dispatch's own refusal, as ArtifactChanges answers it: a
-// document deleted since its gate recorded it, whose review history the caller records unread at
-// once rather than read again on its backoff.
-func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, error) {
-	var reviews []reviewResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &reviews); err != nil {
+// worked from. A review is a person's by the one rule of who approved (Review.ByPerson), so a
+// carry of a person's approval counts and an approval by a session, an App or a plan review does
+// not. It takes the highest such version wherever it stands in the list, so the answer rests on
+// no order of the list: a changes request names no approved version, and a review of a version at
+// or above the one asked about is not before it. It answers as well every approved review below
+// version that is no person's, whatever its version and wherever it stands in the list, Dispatch
+// ordering the list by when each review was made and not by version, for the caller to log each
+// as passed over. A 404 ARTIFACT_NOT_FOUND is ErrDocumentNotFound wrapped around Dispatch's own
+// refusal, as ArtifactChanges answers it: a document deleted since its gate recorded it, whose
+// review history the caller records unread at once rather than read again on its backoff.
+func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
+	var response []reviewResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
 		var refusal *Error
 		if errors.As(err, &refusal) && artifactNotFound(refusal) {
-			return 0, documentNotFound(err)
+			return 0, nil, documentNotFound(err)
 		}
-		return 0, err
+		return 0, nil, err
+	}
+	reviews, err := decodeReviews(artifactID, response)
+	if err != nil {
+		return 0, nil, err
 	}
 	approved := 0
+	var passed []Review
 	for _, review := range reviews {
-		if review.State == "approved" && review.Version < version && review.Version > approved {
-			approved = review.Version
+		switch {
+		case review.State != "approved" || review.Version >= version:
+		case !review.ByPerson():
+			passed = append(passed, review)
+		default:
+			approved = max(approved, review.Version)
 		}
 	}
-	return approved, nil
+	return approved, passed, nil
 }
 
 func documentNotFound(err error) error {
@@ -1213,7 +1350,12 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 // that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
 // not decoded. Where into is not nil, a stored file's bytes answer ErrStoredFile (callKeyed).
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
-	payload, err := c.callKeyed(ctx, method, path, key, body, into != nil)
+	return c.requestThrough(ctx, c.httpClient, method, path, key, body, into)
+}
+
+// requestThrough is requestKeyed sent through client, one of the HTTPClient's own.
+func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
+	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
 	if err != nil {
 		return err
 	}
@@ -1240,6 +1382,11 @@ func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([
 // decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored file's
 // bytes then answer ErrStoredFile. call reads every 2xx as it came.
 func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
+}
+
+// callThrough is callKeyed sent through client, one of the HTTPClient's own.
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -1269,7 +1416,7 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
 	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
 	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
-	response, err := c.httpClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}

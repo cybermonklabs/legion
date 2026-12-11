@@ -1209,11 +1209,6 @@ func OpenRolesOf(p phase.Phase, fixRunning bool) []claim.Role {
 	return roles
 }
 
-// OpenRoles is OpenRolesOf issue's phase and whether a fix runs beside its step.
-func OpenRoles(issue record.Issue) []claim.Role {
-	return OpenRolesOf(issue.Phase, issue.RunningFix > 0)
-}
-
 // FixWork says whether role's work on issue is the fix that runs beside the issue's step rather
 // than the work of the issue's phase (FixWorkOf).
 func FixWork(issue record.Issue, role claim.Role) bool {

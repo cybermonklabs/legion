@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The role the pod start gate puts first (supervise's Deps.PhaseRole) is the first of the issue's
-// open roles (workflow.OpenRoles): the worker of its phase where the phase has one, and the
-// implementer of a running fix where the phase has none, as while a fix runs beside the owner's
-// acceptance. An issue with no running fix answers the worker of its phase, or none. The control,
+// The role the pod start gate puts first (supervise's Deps.PhaseRole) is the worker of the issue's
+// first step that takes work (record.Issue.FirstOpenStep), or the implementer of a running fix
+// where no step takes work, as while a fix runs beside the owner's acceptance. An issue with no
+// running fix answers the first step's worker, or none. The control,
 // kept: a fix that still reads its failed job runs at no entry, so an issue in accepting with such
 // a fix still has no role first.
 func TestThePodStartGatePutsTheFixsImplementerFirstWhereThePhaseHasNoWorker(t *testing.T) {

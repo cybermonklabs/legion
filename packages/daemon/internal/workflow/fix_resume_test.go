@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The fix runs beside the review: each path that resumes or wakes the role of the issue's phase
-// reaches the fix's implementer too while the fix runs (OpenRoles), and sends it the fix's own
-// work, never the phase's.
+// The fix runs beside the review: each path that resumes or wakes a step's worker also reaches
+// the running fix's implementer (suspendedPhaseOwners, readyStepOf and FixWork), and sends it the
+// fix's own work, never the step's.
 
 // clearStarts takes every start the outbox holds for LEGION-208 out, as the outbox's lanes take a
 // start out once it ran, so a later read finds only the starts the next fact writes.

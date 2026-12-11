@@ -351,8 +351,12 @@ trap 'exit 143' TERM
 # pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
+    # The password reaches the container through a file of the run's own that only its user reads
+    # (--env-file), not through docker's arguments, which every user of the machine can read until
+    # the container starts.
+    (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-      -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
+      --env-file "$work/postgres.env" \
       -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
@@ -1392,8 +1396,9 @@ dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "
 if [ -n "$prebuilt_inputs" ]; then
   cp -a -- "$(jq -r '.outputs["claude-envoy"].path' "$prebuilt_inputs")" "$work/claude-envoy"
 else
-  (cd "$root" && bun install --frozen-lockfile >/dev/null)
-  # A pull request's tree carries no fresh dist/ or legion/, so build the pane's plugin outside it.
+  (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
+  # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
   bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 fi
 # A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every

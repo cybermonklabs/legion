@@ -9,7 +9,7 @@ import (
 
 // A pause's stop of the implementer that runs a fix beside the review arms the implementer's
 // backstop, as the stop of the reviewer, the worker of the issue's phase, arms the reviewer's:
-// both are workers of the issue's open phase while the fix runs (workflow.OpenRoles), and the
+// both are workers of the issue's open steps or its running fix (workflow.OpenWorkers), and the
 // record names the fix (record.Issue.RunningFix). The implementer's phases row records the
 // completion of its implementing step, which the fix's start leaves in place: the implementer owes
 // the fix whatever its row records (getsBackstop), where its phase alone would owe nothing

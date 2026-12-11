@@ -1546,10 +1546,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
 	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
 	// stopped since would be refused as late with its record written as the row's last one
-	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
-	// the generation's and the architect's refusals, before any answer that writes, on the row and
-	// the pull request this transaction reads. A completion level with its row is none of the
-	// rule's (record.EntriesDiffer), and goes on as before.
+	// (spendLateHandoff). So the route's one rule (intake.CompletionFence) is judged again here,
+	// after the generation's and the architect's refusals, before any answer that writes, on the
+	// row, the pull request and the task's current running fix this transaction reads. A completion
+	// level with its row is none of the rule's (record.EntriesDiffer), and goes on as before.
 	//
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
 	// later call under that key is judged by the fence again. The row read here, on the walk of the
