@@ -815,24 +815,17 @@ func (b *issueTreeBuilder) hide(target refs.Target) {
 	}
 }
 
-// treeAuthors decodes a node's made_by as the store holds it, one actor or a list of them, as its
-// authors; null is none.
+// treeAuthors decodes a node's made_by, a single actor (graphstore.Node.MadeBy), as its authors;
+// null is none.
 func treeAuthors(raw []byte) ([]model.Actor, error) {
-	authors := []model.Actor{}
-	switch {
-	case len(raw) == 0 || string(raw) == "null":
-		return authors, nil
-	case raw[0] == '[':
-		if err := json.Unmarshal(raw, &authors); err != nil {
-			return nil, err
-		}
-		return authors, nil
+	if len(raw) == 0 || string(raw) == "null" {
+		return []model.Actor{}, nil
 	}
 	var actor model.Actor
 	if err := json.Unmarshal(raw, &actor); err != nil {
 		return nil, err
 	}
-	return append(authors, actor), nil
+	return []model.Actor{actor}, nil
 }
 
 // readMessages enters each message of the issue's conversation (conversationMessages) - of its
