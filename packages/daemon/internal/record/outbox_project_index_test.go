@@ -161,12 +161,17 @@ func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 	for _, count := range []int{5000, 50000} {
 		from := 1
 		if count == 50000 {
-			from = 5001
+			from = 5000
 		}
 		_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			select 'supervise', 'LEGION-' || (i + 1), '{"op":"start","role":"architect"}'::jsonb, 0, now(), ''
-			from generate_series($1::int, $2::int) i`, from, count)
+			from generate_series($1::int, $2::int) i`, from, count-1)
 		must(t, err)
+		var actual int
+		must(t, st.Pool().QueryRow(ctx, `select count(*) from outbox where project = 'LEGION'`).Scan(&actual))
+		if actual != count {
+			t.Fatalf("project outbox rows = %d, want %d", actual, count)
+		}
 		_, err = st.Pool().Exec(ctx, `analyze outbox; analyze slots`)
 		must(t, err)
 		meter := pgplan.New(t, "outbox")
@@ -203,14 +208,14 @@ func TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 				t.Fatalf("generic plan did not read the issue index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
 			}
 			reads = append(reads, measured.RowsRead)
-			t.Logf("project_outbox_rows=%d generic_outbox_rows_read=%d", count+1, measured.RowsRead)
+			t.Logf("project_outbox_rows=%d generic_outbox_rows_read=%d", actual, measured.RowsRead)
 		}
 		if !found {
 			t.Fatal("generic plan missing")
 		}
 	}
 	if len(reads) != 2 || reads[0] != reads[1] {
-		t.Fatalf("generic outbox rows read at 5,001 and 50,001 rows = %v, want the same positive count", reads)
+		t.Fatalf("generic outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", reads)
 	}
 }
 
@@ -231,12 +236,17 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 	for _, count := range []int{5000, 50000} {
 		from := 1
 		if count == 50000 {
-			from = 5001
+			from = 4999
 		}
 		_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			select 'dispatch_message', 'LEGION-' || (i + 1), '{"body":"other"}'::jsonb, 0, now() - interval '1 hour', ''
-			from generate_series($1::int, $2::int) i`, from, count)
+			from generate_series($1::int, $2::int) i`, from, count-2)
 		must(t, err)
+		var actual int
+		must(t, st.Pool().QueryRow(ctx, `select count(*) from outbox where project = 'LEGION'`).Scan(&actual))
+		if actual != count {
+			t.Fatalf("project outbox rows = %d, want %d", actual, count)
+		}
 		_, err = st.Pool().Exec(ctx, `analyze outbox; analyze slots`)
 		must(t, err)
 		for _, tc := range []struct {
@@ -288,7 +298,7 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 				}
 				key := tc.name + "/" + measured.Form.String()
 				reads[key] = append(reads[key], measured.RowsRead)
-				t.Logf("%s project_outbox_rows=%d outbox_rows_read=%d", key, count+2, measured.RowsRead)
+				t.Logf("%s project_outbox_rows=%d outbox_rows_read=%d", key, actual, measured.RowsRead)
 			}
 			if !forms[pgplan.Generic] || (!tc.genericOnly && !forms[pgplan.Custom]) {
 				t.Fatalf("%s: missing required plan forms: %v", tc.name, forms)
@@ -297,7 +307,7 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 	}
 	for key, values := range reads {
 		if len(values) != 2 || values[0] != values[1] {
-			t.Errorf("%s outbox rows read at 5,002 and 50,002 rows = %v, want the same positive count", key, values)
+			t.Errorf("%s outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", key, values)
 		}
 	}
 }

@@ -161,10 +161,17 @@ func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 		}
 		_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			select 'supervise', 'LEGION-' || (i + 1), '{"op":"pause_stop","role":"implementer"}'::jsonb, 0,
-			$1::timestamptz - interval '1 hour', '' from generate_series(1, $2::int) i`, now, count)
+			$1::timestamptz - interval '1 hour', '' from generate_series(1, $2::int) i`, now, count-1)
 		if err == nil {
 			_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('supervise', 'LEGION-1', '{"op":"pause_stop","role":"implementer"}', 0, $1::timestamptz + interval '1 hour', '')`, now)
+		}
+		var actual int
+		if err == nil {
+			err = seed.QueryRow(ctx, `select count(*) from outbox where project = 'LEGION'`).Scan(&actual)
+		}
+		if err == nil && actual != count {
+			err = fmt.Errorf("project outbox rows = %d, want %d", actual, count)
 		}
 		if err == nil {
 			_, err = seed.Exec(ctx, `analyze outbox`)
@@ -210,13 +217,13 @@ func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 				t.Fatalf("custom plan did not read the due-time index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
 			}
 			reads = append(reads, measured.RowsRead)
-			t.Logf("project_outbox_rows=%d custom_outbox_rows_read=%d", count+1, measured.RowsRead)
+			t.Logf("project_outbox_rows=%d custom_outbox_rows_read=%d", actual, measured.RowsRead)
 		}
 		if !found {
 			t.Fatal("custom plan missing")
 		}
 	}
 	if len(reads) != 2 || reads[0] != reads[1] {
-		t.Fatalf("custom outbox rows read at 5,001 and 50,001 rows = %v, want the same positive count", reads)
+		t.Fatalf("custom outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", reads)
 	}
 }
