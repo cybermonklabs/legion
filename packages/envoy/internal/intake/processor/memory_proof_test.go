@@ -1,4 +1,4 @@
-//go:build intake_memory_proof && unix
+//go:build intake_memory_proof && linux
 
 package processor_test
 
@@ -34,6 +34,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -62,6 +63,8 @@ import (
 // payload construction and listing verification belong to the driver, never
 // the measured child. The test-binary RSS is report-only; the compiled-program
 // cgroup peak and working set remain the separate harness's measurements.
+// It runs on Linux alone: the measured child runs on the processor's production
+// CPUs (memoryProofCPUs) by the scheduler affinity it inherits.
 const (
 	memoryProofBucketBytes = 2500 << 20
 	memoryProofLimit       = uint64(1503238553) // floor(0.70 * 2 GiB)
@@ -69,6 +72,8 @@ const (
 	// Churn rounds below write exactly 1,000 records. The shared one-sided
 	// bound must admit those current-round changes in addition to live records.
 	memoryProofChurnChanges = 1000
+	// memoryProofCPUs is the CPU count of the processor's container, its component's default.
+	memoryProofCPUs = 2
 )
 
 var memoryProofAccess held.ProofBridge
@@ -155,6 +160,9 @@ type memoryProofRefreshStage struct {
 	Peak                                        [2]int64
 	Heap, Stack, PendingReplies                 uint64
 	Executors, RequestChildren, AddedGoroutines int
+	// Reached is how long after the sample began both routes first had a read at the stage,
+	// empty when one never did.
+	Reached string
 }
 
 func memoryProofRefreshKeys() map[string]bool {
@@ -257,17 +265,33 @@ func (b *memoryProofRefreshBarrier) sample(ctx context.Context, point string) (m
 		return row, fmt.Errorf("unknown refresh stage %q", point)
 	}
 	limit := int64(held.RefreshReadsPerRoute)
-	giveUp := time.NewTimer(2 * time.Second)
+	// The 2-second window starts once both routes have a read at this stage: a scan of a full
+	// bucket of the smallest records lists millions of keys before its first read. A route that
+	// reaches no read within memoryProofRefreshReach ends the sample with its numeric occupancy.
+	reach := time.NewTimer(memoryProofRefreshReach)
 	tick := time.NewTicker(time.Millisecond)
-	defer giveUp.Stop()
+	defer reach.Stop()
 	defer tick.Stop()
+	var window *time.Timer
+	var windowEnd <-chan time.Time
+	defer func() {
+		if window != nil {
+			window.Stop()
+		}
+	}()
 	var fullSince time.Time
+	began := time.Now()
 observing:
 	for {
 		row.AddedGoroutines = max(row.AddedGoroutines, runtime.NumGoroutine()-b.baseGoroutines)
 		a, z := b.active[stage][0].Load(), b.active[stage][1].Load()
 		if a > limit || z > limit || row.AddedGoroutines > 4*held.RefreshReadsPerRoute+32 {
 			break
+		}
+		if window == nil && a > 0 && z > 0 {
+			window = time.NewTimer(2 * time.Second)
+			windowEnd = window.C
+			row.Reached = time.Since(began).String()
 		}
 		if a == limit && z == limit {
 			if fullSince.IsZero() {
@@ -279,8 +303,10 @@ observing:
 		select {
 		case <-ctx.Done():
 			return row, ctx.Err()
-		case <-giveUp.C:
+		case <-reach.C:
 			break observing // Report numeric occupancy, not a timeout-only failure.
+		case <-windowEnd:
+			break observing
 		case <-tick.C:
 		}
 	}
@@ -324,6 +350,10 @@ func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
 	t.Helper()
 	require.Len(t, rows, 3, "all three real refresh stages must be measured")
 	for _, row := range rows {
+		// Each row is logged before its assertions, so a failure keeps its numbers.
+		t.Logf("refresh stage=%s reached=%q peaks=%v executors=%d request children=%d added goroutines=%d heap=%d stacks=%d pending replies=%d", row.Stage, row.Reached, row.Peak, row.Executors, row.RequestChildren, row.AddedGoroutines, row.Heap, row.Stack, row.PendingReplies)
+	}
+	for _, row := range rows {
 		for lane, route := range delivery.Routes() {
 			require.LessOrEqual(t, row.Peak[lane], int64(held.RefreshReadsPerRoute), "%s %s refresh occupancy-never-exceeds-limit", row.Stage, route)
 			require.EqualValues(t, held.RefreshReadsPerRoute, row.Peak[lane], "%s %s refresh occupancy-equals-limit", row.Stage, route)
@@ -334,7 +364,6 @@ func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
 		admitted := admission.IncomingGitHubLimit + admission.HeldGitHubLimit + admission.IncomingSlackLimit + admission.HeldSlackLimit + 1
 		require.LessOrEqual(t, row.RequestChildren, 2*held.RefreshReadsPerRoute+admitted+4)
 		require.LessOrEqual(t, row.AddedGoroutines, 4*held.RefreshReadsPerRoute+2*admitted+12)
-		t.Logf("refresh stage=%s peaks=%v executors=%d request children=%d added goroutines=%d heap=%d stacks=%d pending replies=%d", row.Stage, row.Peak, row.Executors, row.RequestChildren, row.AddedGoroutines, row.Heap, row.Stack, row.PendingReplies)
 	}
 }
 
@@ -489,7 +518,7 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string) *memory
 	}))
 	t.Cleanup(wire.Close)
 	c.cmd = exec.CommandContext(t.Context(), memoryProofCopy(t))
-	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL)
+	c.cmd.Env = append(os.Environ(), memoryProofRole+"=measure", "ENVOY_MEMORY_PROOF_URL="+proxy.URL(), "ENVOY_MEMORY_PROOF_GENERATOR="+generator, "ENVOY_MEMORY_PROOF_WIRE="+wire.URL, fmt.Sprintf("GOMAXPROCS=%d", memoryProofCPUs))
 	var err error
 	c.w, err = c.cmd.StdinPipe()
 	require.NoError(t, err)
@@ -497,7 +526,7 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string) *memory
 	require.NoError(t, err)
 	c.cmd.Stderr = &c.log
 	c.in, c.out = json.NewEncoder(c.w), json.NewDecoder(out)
-	require.NoError(t, c.cmd.Start())
+	require.NoError(t, memoryProofStartOnProcessorCPUs(c.cmd))
 	t.Cleanup(func() {
 		_ = c.w.Close()
 		if err := c.cmd.Wait(); err != nil {
@@ -506,6 +535,36 @@ func memoryProofStart(t *testing.T, rig *proctest.Rig, generator string) *memory
 	})
 	c.watch(t)
 	return c
+}
+
+// memoryProofStartOnProcessorCPUs starts cmd on the first memoryProofCPUs CPUs this thread may
+// run on, the processor container's CPU count. A forked process inherits the affinity of the
+// thread that forks it, so the starting thread takes that set for the start and its own back
+// after. NATS and the driver, in this process, keep every CPU, those two included.
+func memoryProofStartOnProcessorCPUs(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var own, processor unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &own); err != nil {
+		return fmt.Errorf("read the CPUs this thread may run on: %w", err)
+	}
+	for cpu, seen := 0, 0; seen < own.Count() && processor.Count() < memoryProofCPUs; cpu++ {
+		if own.IsSet(cpu) {
+			seen++
+			processor.Set(cpu)
+		}
+	}
+	if processor.Count() < memoryProofCPUs {
+		return fmt.Errorf("this thread may run on %d CPUs, fewer than the processor's %d", own.Count(), memoryProofCPUs)
+	}
+	if err := unix.SchedSetaffinity(0, &processor); err != nil {
+		return fmt.Errorf("take the processor's CPUs for the child's start: %w", err)
+	}
+	started := cmd.Start()
+	if err := unix.SchedSetaffinity(0, &own); err != nil {
+		return errors.Join(started, fmt.Errorf("give this thread its CPUs back: %w", err))
+	}
+	return started
 }
 
 func (c *memoryProofChild) ask(t *testing.T, command memoryProofCommand) memoryProofReading {
@@ -537,9 +596,14 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 			count := memoryProofFill(t, rig, shape)
 			child := memoryProofStart(t, rig, generator.URL)
 			read := child.ask(t, memoryProofCommand{Op: "calibrate", Count: count})
+			require.Equal(t, memoryProofCPUs, read.Processors, "the measured child runs on the processor's production CPUs")
 			fills = append(fills, read)
-			memoryProofCheckCalibration(t, read)
-			memoryProofCheckRefresh(t, read.RefreshStages)
+			// A failed check of the calibration fails this subtest alone; every later subtest of
+			// the shape still runs and names its own cause.
+			t.Run("calibration", func(t *testing.T) {
+				memoryProofCheckCalibration(t, read)
+				memoryProofCheckRefresh(t, read.RefreshStages)
+			})
 			fault := child.ask(t, memoryProofCommand{Op: "omitted-snapshot", Count: count})
 			require.GreaterOrEqual(t, fault.SnapshotBytes, uint64(96*count))
 			if memoryProofDistance(fault.Retained, int64(fault.Layout.Retained())) <= int64(32*count) {
@@ -569,12 +633,17 @@ func TestHeldMemoryDerivationAndDecodeOccupancy(t *testing.T) {
 			})
 			maximum = memoryProofLarger(maximum, child.ask(t, memoryProofCommand{Op: "status"}))
 			child.ask(t, memoryProofCommand{Op: "stop"})
-			t.Run("simultaneous occupancy", func(t *testing.T) {
+			occupied := t.Run("simultaneous occupancy", func(t *testing.T) {
 				child.watch(t)
 				memoryProofOccupancy(t, rig, child, count)
 			})
 			maximum = memoryProofLarger(maximum, child.ask(t, memoryProofCommand{Op: "status"}))
 			child.ask(t, memoryProofCommand{Op: "stop"})
+			if !occupied {
+				// A passing occupancy deletes every record of its phases; a failed one leaves them
+				// in the full bucket, which would refuse the writes of every later subtest.
+				memoryProofPurgePhase(t, rig, child)
+			}
 			t.Run("refused retries remain durable", func(t *testing.T) {
 				child.watch(t)
 				memoryProofRefusedRetries(t, rig, child)
@@ -942,6 +1011,26 @@ type memoryProofComponent struct {
 	refreshClock           *materializationRefreshClock
 	refresh                *memoryProofRefreshBarrier
 	leaderReads            *memoryProofLeaderReads
+	// clockAt is the latest moment any fake clock of this child has read. Each new fake starts
+	// there, so a time that a stopped processor wrote, such as its released lease's deadline, is
+	// never ahead of the next processor's clock, as on a real clock.
+	clockAt time.Time
+}
+
+// newClock is a fake clock that starts at clockAt, or at the proof's first moment.
+func (c *memoryProofComponent) newClock() *clocktest.Fake {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if c.clockAt.After(at) {
+		at = c.clockAt
+	}
+	return clocktest.New(at)
+}
+
+// keepClock records how far clk has read, for the next newClock.
+func (c *memoryProofComponent) keepClock(clk *clocktest.Fake) {
+	if now := clk.Now(); now.After(c.clockAt) {
+		c.clockAt = now
+	}
 }
 
 // memoryProofLeaderReads counts the held store's leader reads by route as the
@@ -1172,7 +1261,8 @@ func (c *memoryProofComponent) calibrate(ctx context.Context, count int, omitted
 	if err != nil {
 		return read, err
 	}
-	clk := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clk := c.newClock()
+	defer c.keepClock(clk)
 	l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName, Holder: "memory-proof-calibration", Term: held.LeaseTerm, Clock: clk})
 	if err != nil {
 		return read, err
@@ -1297,7 +1387,7 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 	if c.p != nil {
 		return errors.New("processor already running")
 	}
-	c.clock = clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	c.clock = c.newClock()
 	c.refreshClock = newMaterializationRefreshClock(c.clock)
 	c.refresh = nil
 	c.reads, c.mapped, c.network = map[string]*memoryProofBarrier{}, map[string]*memoryProofBarrier{}, map[string]*memoryProofBarrier{}
@@ -1378,6 +1468,7 @@ func (c *memoryProofComponent) shutdown() error {
 	if c.admin != nil {
 		err = errors.Join(err, c.admin.Stop(context.Background()))
 	}
+	c.keepClock(c.clock)
 	c.p, c.admin = nil, nil
 	return err
 }
@@ -1761,6 +1852,9 @@ func memoryProofSend(t *testing.T, rig *proctest.Rig, route delivery.Route, id s
 const (
 	memoryProofWaitBound = 10 * time.Minute
 	memoryProofWaitPace  = 10 * time.Millisecond
+	// memoryProofRefreshReach bounds a refresh sample's wait for both routes' first read at a
+	// stage, the time a full bucket's key listing takes before any read.
+	memoryProofRefreshReach = 10 * time.Minute
 )
 
 // memoryProofUntil waits until read holds and returns what it read then. Once
@@ -1893,6 +1987,27 @@ func memoryProofLiveKeys(t *testing.T, kv nats.KeyValue) string {
 	}
 }
 
+// memoryProofPurgePhase purges each held record of the child's last phase that is still stored.
+// Purging a record frees its bytes; an absent key is left alone, since a purge marker of its own
+// would take room in the full bucket.
+func memoryProofPurgePhase(t *testing.T, rig *proctest.Rig, child *memoryProofChild) {
+	t.Helper()
+	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
+	require.NoError(t, err)
+	purged := 0
+	for _, key := range child.phase {
+		name := string(key.route) + "." + bus.SenderToken(key.id)
+		if _, err := kv.Get(name); errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		} else {
+			require.NoError(t, err)
+		}
+		require.NoError(t, kv.Purge(name))
+		purged++
+	}
+	t.Logf("purged %d held records the failed phase left of its %d deliveries", purged, len(child.phase))
+}
+
 func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChild, population int) {
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
@@ -1932,6 +2047,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 				memoryProofPut(t, rig, memoryProofRecord(route, id, event, body, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), body)
 			}
 		}
+		booting := time.Now()
 		child.ask(t, memoryProofCommand{Op: "boot"})
 		var booted memoryProofReading
 		for _, route := range delivery.Routes() {
@@ -1941,7 +2057,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 		// The boot scan's live leader reads beside the index it built. A
 		// record read live and not indexed waits for a later scan, and only
 		// the refresh permits below start one.
-		t.Logf("simultaneous occupancy phase=%d boot scan: index count=%d, by route/reason=%v, leader reads=%v", phase, booted.Count, booted.Indexed, booted.LeaderReads)
+		t.Logf("simultaneous occupancy phase=%d boot scan: %s from boot to all eight held workers queued on both routes, index count=%d, by route/reason=%v, leader reads=%v", phase, time.Since(booting), booted.Count, booted.Indexed, booted.LeaderReads)
 		// Start the actual serving refreshers only after initial discovery and
 		// admission queues exist. Future background keys alone are gated;
 		// retry leader reads retain their separate admission limits.
@@ -2417,7 +2533,9 @@ func (c *memoryProofComponent) allDue(ctx context.Context, count int) (memoryPro
 	read := memoryProofReading{Processed: map[string]int64{}}
 	logger := logging.NewWithWriter("all-due-memory-proof", memoryProofStderr)
 	registry := metrics.New()
-	p, err := processor.New(processor.Config{Bus: c.client, Publisher: ghrename.Publishing(c.client, ghrename.Renames{}, logger), CI: &memoryProofCI{}, Hooks: proctest.HookList(), Holder: "all-due-memory-proof", Clock: clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), Logger: logger, Metrics: registry})
+	clk := c.newClock()
+	defer c.keepClock(clk)
+	p, err := processor.New(processor.Config{Bus: c.client, Publisher: ghrename.Publishing(c.client, ghrename.Renames{}, logger), CI: &memoryProofCI{}, Hooks: proctest.HookList(), Holder: "all-due-memory-proof", Clock: clk, Logger: logger, Metrics: registry})
 	if err != nil {
 		return read, err
 	}
