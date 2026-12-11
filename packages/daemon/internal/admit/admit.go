@@ -687,6 +687,9 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 			return returned, nil, err
 		}
+		if _, boot := fact.(intake.DaemonBooted); boot {
+			return nil, nil, nil
+		}
 		if _, read := fact.(intake.RankDecisionRead); read && !a.bootRankSkipped {
 			a.bootRankSkipped = true
 			return nil, nil, nil
