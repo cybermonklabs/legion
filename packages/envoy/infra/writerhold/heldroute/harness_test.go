@@ -476,8 +476,8 @@ const natsConf = `{
     "max_memory_store": 0,
     "store_dir": $HELD_NATS_STORE_DIR
   },
-  "lame_duck_duration": "5s",
-  "lame_duck_grace_period": "2s"
+  "lame_duck_duration": "30s",
+  "lame_duck_grace_period": "10s"
 }
 `
 

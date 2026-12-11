@@ -18,6 +18,8 @@ body: |-
   unreadable state, and gained messages or consumers refuse recovery. Older journals acquire
   no empty-target authority from later reads. Restart restores all stores from empty and
   discharges the fence only after immediate and postcheck record verification pass.
+  `streams census` also preserves the retired `KV_legion_tasks` stream and its data when
+  a later topology no longer declares it, while still deleting ordinary undeclared streams.
   Release the prerequisite writer-hold support first. Deploy the broker and operator together
   before using a `store-recovery` journal.
 time: 2026-12-11T08:05:03Z

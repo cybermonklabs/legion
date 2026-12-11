@@ -401,8 +401,8 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 }
 
 // heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code. The
-// declared set and its binding take the hub's copies (hubCopies), read once the census has checked
-// what needs no write and before the hold is prepared or taken.
+// declared set and its binding take the hub's copies (reconcile.Copies) on RunHeld's held
+// operator connection in PrepareInputs, before admission, without another connection.
 func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout io.Writer, d Deps) (int, error) {
 	records, err := d.Records(ctx, o.HubFlags, true)
 	if err != nil {
@@ -419,10 +419,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 			return 0, err
 		}
 	}
-	if settings.Replicas, err = hubCopies(ctx, op); err != nil {
-		return 0, err
-	}
-	w := &heldWord{o: o, settings: settings, binding: streamsBinding(settings), shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
+	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
 	var c HeldCommand
 	switch o.word {
 	case "update":
@@ -456,6 +453,8 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 // streams.Census answered (an unread reader, a refused admission, a failed set or connect), or one
 // they refused at their phase or convert check, which return a zero report beside the error,
 // prints no report, since the zero report's last line reads CLEAN.
+// PrepareInputs binds settings.Replicas with reconcile.Copies(nc) on RunHeld's held operator
+// connection before admission, with no extra connection; update and lower also bind their inputs.
 type heldWord struct {
 	o        streamsOptions
 	settings streamset.Settings
@@ -497,7 +496,12 @@ func (w *heldWord) update() HeldCommand {
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
 		HoldID: w.o.holdID, Reason: w.o.reason,
 		Absent: streamset.HoldStreams(),
-		Inputs: w.binding,
+		Inputs: nil,
+		PrepareInputs: func(_ context.Context, nc *nats.Conn, _ string) (map[string]string, error) {
+			w.settings.Replicas = reconcile.Copies(nc)
+			w.binding = streamsBinding(w.settings)
+			return w.binding, nil
+		},
 		Change: func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]Change, map[string]string, error) {
 			if err := w.boundToLower(ctx, holdID); err != nil {
 				return nil, nil, err
@@ -541,7 +545,12 @@ func (w *heldWord) lower() HeldCommand {
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsLower,
 		HoldID: w.o.holdID, Reason: w.o.reason,
 		Absent: streamset.HoldStreams(),
-		Inputs: w.binding,
+		Inputs: nil,
+		PrepareInputs: func(_ context.Context, nc *nats.Conn, _ string) (map[string]string, error) {
+			w.settings.Replicas = reconcile.Copies(nc)
+			w.binding = streamsBinding(w.settings)
+			return w.binding, nil
+		},
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
 			result, err := streams.Lower(ctx, nc, w.settings, w.phase)
 			for _, reading := range result.Readings {
@@ -574,7 +583,7 @@ const lowerReadingPrefix = "reading."
 // table's inputs, the session age the run's --session-max-age gives and the hub's copies,
 // topology.InputsDigest of topology.Inputs, which is the inputs stamp every row declared for them
 // carries (topology.InputsMetadataKey); and the two settings that pick the declared rows' copies and
-// the notification stream's byte limit (streamset.Declared), the hub's copies (hubCopies) under
+// the notification stream's byte limit (streamset.Declared), the hub's copies (reconcile.Copies) under
 // replicasKey, 0 read as the 1 it means, and --stream-max-bytes under streamMaxBytesKey, any value
 // of 0 or less read as 0, which leaves the notification stream the table's byte limit. Both
 // commands of one hold apply the same declared set only when every value is equal.
@@ -585,20 +594,6 @@ func streamsBinding(settings streamset.Settings) map[string]string {
 		replicasKey:        strconv.Itoa(max(settings.Replicas, 1)),
 		streamMaxBytesKey:  strconv.FormatInt(max(settings.StreamMaxBytes, 0), 10),
 	}
-}
-
-// hubCopies is the copies the streams words take on the hub op reaches, by the rule `envoy-infra
-// topology apply` takes them by (reconcile.Copies): one on a server in no cluster, the table's 3 on
-// a server in a cluster. It reads them on one connection as the operator, closed before it returns,
-// so a held update and a topology apply stamp the same inputs digest on the same hub. A connect
-// that fails is UNKNOWN at the preflight, before anything is written.
-func hubCopies(ctx context.Context, op *Operator) (int, error) {
-	nc, err := op.Connect(ctx)
-	if err != nil {
-		return 0, &Unknown{Step: StepPreflight, What: "connect to the hub as the operator to read whether its server is in a cluster", Err: err}
-	}
-	defer nc.Close()
-	return reconcile.Copies(nc), nil
 }
 
 // boundToLower refuses a `streams update` in hold holdID whose binding (w.binding: its topology
@@ -718,7 +713,12 @@ func loweredLimit(target, current int64) int64 {
 // streams-census hold of its own.
 func (w *heldWord) census() HeldCommand {
 	c := HeldCommand{Command: CommandStreamsCensus, HoldID: w.o.holdID, Reason: w.o.reason,
-		Reads: func() []string { return w.reads }}
+		Reads: func() []string { return w.reads },
+		PrepareInputs: func(_ context.Context, nc *nats.Conn, _ string) (map[string]string, error) {
+			w.settings.Replicas = reconcile.Copies(nc)
+			return nil, nil
+		},
+	}
 	if w.o.holdID == "" {
 		c.Workflow = holdrecord.WorkflowStreamsCensus
 	}
