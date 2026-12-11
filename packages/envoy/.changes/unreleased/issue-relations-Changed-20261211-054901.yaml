@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Use needs for issue dependencies. Refuse blocked_by-only writes by name and use only needs when both members are present. Store needs, duplicate_of and filed_from as event-caused graph facts in the issue transaction, retaining dependency projections and the deployed artifact-id fields.
+time: 2026-12-11T05:49:01Z
+custom:
+    Issue: issue-relations

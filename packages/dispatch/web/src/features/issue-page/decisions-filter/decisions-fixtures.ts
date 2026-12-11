@@ -74,7 +74,7 @@ export function issueDetails(): IssueDetails {
     advances_revision: 0,
     artifacts: [SPEC_DOCUMENT],
     assignee: null,
-    blocked_by: [],
+    needs: [],
     children: [],
     claim: null,
     closed_at: null,

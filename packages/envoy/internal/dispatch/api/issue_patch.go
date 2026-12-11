@@ -58,7 +58,10 @@ type updateIssueInput struct {
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
-	BlockedBy     *[]string             `json:"blocked_by"`
+	Needs         *[]string             `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by" description:"Refused unless needs is also present; use needs."`
+	DuplicateOf   json.RawMessage       `json:"duplicate_of"`
+	FiledFrom     json.RawMessage       `json:"filed_from"`
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -248,13 +251,9 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	var blockers []string
-	if input.BlockedBy != nil {
-		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
+	blockers, waitsProvided, err := resolveIssueWaits(input.Needs, input.BlockedBy)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
 	var advances []string
 	if input.Advances != nil {
@@ -358,14 +357,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	// A credential that names one project is asked about the parent and each target where their
 	// project is read, since this route's own address names neither (project_scope.go): a parent
-	// or a blocked_by target that no issue holds, or of a private project that the credential does
+	// or a needs target that no issue holds, or of a private project that the credential does
 	// not name, gets the 400 of a key that does not exist. They are read first here, with no lock
 	// held and before a close settles the issue's documents or the transaction begins, so a write
 	// the credential may not make settles nothing, and a key that does not exist and a private
 	// key are refused at the same step whatever else the body holds. The read takes the
 	// credential's own project as the issue's, which is not read yet: that project only decides
 	// which keys the answer calls foreign, and this call does not use the answer. The lock step
-	// asks again before any lock, against the issue's project, and writeBlockedBy or
+	// asks again before any lock, against the issue's project, and writeIssueNeeds or
 	// validateIssueParent under them. A status change asks the same about each issue a step of it
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
@@ -438,7 +437,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -535,6 +534,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
+	duplicateOf, duplicateProvided, err := resolveDuplicateOf(ctx, tx, key, before.Project, input.DuplicateOf)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	filedFrom, filedProvided, err := resolveFiledFrom(ctx, tx, before.Project, input.FiledFrom)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	var needsBefore issueNeedsState
+	if waitsProvided {
+		needsBefore, err = readIssueNeeds(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// Check explicit P0 first against the issue's own priority, then moves and clears
 	// against the effective priority held still by the dependency lock. These are the
 	// first refusals that read the issue. Recheck a controller grant in the write phase.
@@ -598,7 +612,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || duplicateProvided || filedProvided || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -756,7 +770,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || duplicateProvided || filedProvided || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -846,10 +860,28 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if input.BlockedBy != nil {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+	relationsAt := s.clock().Now().UTC()
+	var relations issueRelationFacts
+	if waitsProvided {
+		needs, err := writeIssueNeeds(ctx, tx, key, before.Project, callerProject, blockers, needsBefore, relationsAt)
+		if err != nil {
 			return issueWriteResult{}, err
 		}
+		relations.tuples = needs
+	}
+	if duplicateProvided {
+		target := ""
+		if duplicateOf != nil {
+			target = *duplicateOf
+		}
+		relations.claim(key, graphstore.TupleDuplicateOf, graphstore.KindIssue, target, relationsAt)
+	}
+	if filedProvided {
+		kind, id := graphstore.KindAsk, ""
+		if filedFrom != nil {
+			kind, id = filedFrom.kind, filedFrom.id
+		}
+		relations.claim(key, graphstore.TupleFiledFrom, kind, id, relationsAt)
 	}
 	if input.Advances != nil {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
@@ -932,14 +964,23 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	if duplicateProvided {
+		after.DuplicateOf = duplicateOf
+	}
+	if filedProvided {
+		after.FiledFrom = nil
+		if filedFrom != nil {
+			after.FiledFrom = &filedFrom.ref
+		}
+	}
 	eventType := "issue.updated"
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
 	// What the write changed, the issue's ancestors, and, for a status or an assignee move, whose
-	// Inbox rows it can move. A retitle keeps the issue's child_of and blocked_by edges but moves
-	// the excerpt they show, so it names their targets; a blocked_by change moves the count of
-	// each blocker it added or removed, so it names those.
+	// Inbox rows it can move. A retitle keeps the issue's structural edges but moves their
+	// excerpts, so it names their targets; a relation change names each target it added or
+	// removed, whose backlink count moved.
 	changedFields := issueChangedFields(before, after)
 	edgeChanges, err := issueEdgeChanges(ctx, tx, before, after, slices.Contains(changedFields, "title"))
 	if err != nil {
@@ -997,6 +1038,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The node write is queued here, after every row and document write the patch queued above,
 	// and what it states right after the issue's own event (graphstore.QueueCaused over
 	// graphstore.LatestEvent), as the create's is.
+	if err := stateFiledFromNode(ctx, tx, filedFrom); err != nil {
+		return issueWriteResult{}, err
+	}
 	var issueNode graphstore.Uncaused
 	if len(changedFields) > 0 {
 		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
@@ -1011,6 +1055,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err != nil {
 			return issueWriteResult{}, err
 		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, issueNode)
+			return nil
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if len(issueNode.Nodes) == 0 && (len(relations.claims) > 0 || len(relations.tuples) > 0) {
+		var creator model.Actor
+		if before.CreatedBy != nil {
+			creator = *before.CreatedBy
+		}
+		issueNode = graphstore.PlanUncaused([]graphstore.Node{graphstore.IssueNode(key, before.Project, creator, before.CreatedAt)}, nil)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, issueNode)
 			return nil
@@ -1076,6 +1133,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+		if err := queueIssueRelations(b, relations, actor); err != nil {
+			return err
+		}
 		return nil
 	}); err != nil {
 		return issueWriteResult{}, err

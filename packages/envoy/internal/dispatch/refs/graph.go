@@ -316,7 +316,7 @@ func keyedStoreArm(blockKind string) string {
 // not list it. Each pointer of pointerRules is here by construction;
 // TestTheStoreArmReadsEveryKindThePointerRulesHold holds each of its placements to
 // storeArmPlacements, and none of those to PointerKinds.
-var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore.PointerKinds()...)
+var storeArmPointers = append([]string{graphstore.TupleChangedByRun, graphstore.TupleDuplicateOf, graphstore.TupleFiledFrom}, graphstore.PointerKinds()...)
 
 // storeArmPlacements are the kinds of graphstore's pointerRules that keyedStoreArm leaves out of
 // storeArmPointers: part_of, which the table holds as a placement (graphstore.PlacementKinds), a

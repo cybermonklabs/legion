@@ -1135,13 +1135,13 @@ What each part is for:
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
   may be quiet — no issue of it moving and no agent of it stepping — before the project's
   controller is told once about that tree, decimals allowed; a tree with a role at work is never
-  told, nor is one every quiet issue of which waits by design — on a person, on a `blocked_by`
+  told, nor is one every quiet issue of which waits by design — on a person, on a `needs`
   link, on its open children (before its first phase or in `awaiting_children`), or for a slot it
   needs and does not hold — while the project's line
   can still move — some issue of the project holds a slot and waits by no such rule, some claim of it is
   at work, or an issue of the line that waits on no other issue can start — nor, whether or not
   the line can move, one whose only quiet issues wait in `verifying` for the checks of their goal
-  or gave their slot back to wait on work outside their tree: a `blocked_by` link to an
+  or gave their slot back to wait on work outside their tree: a `needs` link to an
   unfinished issue of any project, or an open child the daemon has released. So a root that
   waits in `verifying` is never told, whatever else the project runs. Its tree is still told
   where an issue beneath it has stopped. A wait on a child an architect has not released is no such wait. Where

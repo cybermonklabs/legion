@@ -261,7 +261,7 @@ func TestIssuePatchAndClaim(t *testing.T) {
 		BlockedBy: []string{"PRJ-2"}, Route: new("session:s1"), Claim: &replayClaim{Actor: replayActor{Kind: "session", ID: "s1"}}}
 	cur := liveIssue{Status: "triage", Labels: []string{}}
 	patch := issuePatch(cur, want)
-	for _, k := range []string{"status", "priority", "labels", "parent", "blocked_by", "route"} {
+	for _, k := range []string{"status", "priority", "labels", "parent", "needs", "route"} {
 		if _, ok := patch[k]; !ok {
 			t.Errorf("patch lacks %s", k)
 		}

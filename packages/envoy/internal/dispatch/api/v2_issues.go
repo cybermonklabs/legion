@@ -70,6 +70,9 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
+		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
+		{Condition: apicode.DuplicateOfInvalid, Code: apicode.DuplicateOfInput},
+		{Condition: apicode.FiledFromInvalid, Code: apicode.FiledFromInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -340,7 +343,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.Needs != nil || fields.BlockedBy != nil || fields.DuplicateOf != nil || fields.FiledFrom != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}

@@ -833,7 +833,7 @@ function issueDetails(): IssueDetails {
     advances_revision: 0,
     artifacts: [specDocument],
     assignee: null,
-    blocked_by: [],
+    needs: [],
     children: [],
     claim: null,
     closed_at: null,

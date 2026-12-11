@@ -42,13 +42,15 @@ type reconstruction struct {
 // wireIssue is the issue snapshot of issue.created, issue.updated and issue.closed (Title set),
 // or the claim payload of issue.claimed and issue.released (Title nil).
 type wireIssue struct {
-	Title             *string      `json:"title"`
-	Status            string       `json:"status"`
-	Parent            *string      `json:"parent"`
-	Priority          *int         `json:"priority"`
-	Labels            []string     `json:"labels"`
-	Route             *string      `json:"route"`
-	Claim             *replayClaim `json:"claim"`
+	Title    *string      `json:"title"`
+	Status   string       `json:"status"`
+	Parent   *string      `json:"parent"`
+	Priority *int         `json:"priority"`
+	Labels   []string     `json:"labels"`
+	Route    *string      `json:"route"`
+	Claim    *replayClaim `json:"claim"`
+	// Historical events keep blocked_by. New events name needs, which wins when both exist.
+	Needs             *[]string    `json:"needs"`
 	BlockedBy         []string     `json:"blocked_by"`
 	PrimaryArtifactID string       `json:"primary_artifact_id"`
 	CreatedAt         time.Time    `json:"created_at"`
@@ -216,6 +218,9 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 				is.Exists = true
 				is.Title, is.Status, is.Parent, is.Priority = *w.Title, w.Status, w.Parent, w.Priority
 				is.Labels, is.Route, is.Claim, is.BlockedBy = w.Labels, w.Route, w.Claim, w.BlockedBy
+				if w.Needs != nil {
+					is.BlockedBy = *w.Needs
+				}
 				is.PrimaryArtifactID, is.CreatedAt, is.CreatedBy = w.PrimaryArtifactID, w.CreatedAt, w.CreatedBy
 			} else if ev.Type == evIssueClaimed || ev.Type == evIssueReleased {
 				is.Claim = w.Claim

@@ -34,15 +34,6 @@
         "string"
       ]
     },
-    "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "blocks": {
       "items": {
         "type": "string"
@@ -126,6 +117,12 @@
         "string"
       ]
     },
+    "duplicate_of": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "external_links": {
       "items": {
         "$ref": "#/components/schemas/ExternalLink"
@@ -133,6 +130,12 @@
       "type": [
         "array",
         "null"
+      ]
+    },
+    "filed_from": {
+      "type": [
+        "null",
+        "string"
       ]
     },
     "holder_state": {
@@ -162,6 +165,15 @@
     },
     "last_seq": {
       "type": "integer"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "number": {
       "type": "integer"
@@ -292,7 +304,9 @@
     "rank",
     "labels",
     "parent",
-    "blocked_by",
+    "needs",
+    "duplicate_of",
+    "filed_from",
     "advances",
     "advances_revision",
     "assignee",

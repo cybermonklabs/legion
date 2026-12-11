@@ -45,7 +45,7 @@ func TestTreeWaits(t *testing.T) {
 [ "$1" = api ] && [ "$2" = --path ] && [ "$#" = 3 ] || exit 3
 case "$3" in
   /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","needs":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
   /api/v1/issues/EX-3) echo '{"key":"EX-3","status":"testing"}' ;;
   /api/v1/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"comment":{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null}}' ;;
   *) exit 1 ;;
@@ -122,8 +122,8 @@ func TestTreeWaitsScope(t *testing.T) {
 printf '%s\n' "$3" >> reads
 case "$3" in
   /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
-  /api/v1/issues/EX-3) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","needs":[]}' ;;
+  /api/v1/issues/EX-3) echo '{"key":"EX-3","parent":"EX-1","status":"todo","needs":["EX-2"]}' ;;
   /api/v1/comments/` + id + `) echo '{"comment":{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `}}' ;;
   *) exit 1 ;;
 esac

@@ -18775,7 +18775,7 @@ describe("executeDispatchTool", () => {
     // newest first, as the server orders a read. DSP-42 is in no edge.
     const edges = [
       { kind: "mentions", from: "dispatch://DSP-1/spec", to: "dispatch://DSP-3", at: "10-23" },
-      { kind: "blocked_by", from: "dispatch://DSP-3", to: "dispatch://DSP-2", at: "10-22" },
+      { kind: "needs", from: "dispatch://DSP-3", to: "dispatch://DSP-2", at: "10-22" },
       { kind: "child_of", from: "dispatch://DSP-3", to: "dispatch://DSP-1", at: "10-21" },
       { kind: "child_of", from: "dispatch://DSP-2", to: "dispatch://DSP-1", at: "10-20" },
     ] as const;
@@ -18802,12 +18802,12 @@ describe("executeDispatchTool", () => {
     /** `GET /api/v1/issues/<key>/references` over `edges`, one hop each way: `links` holds each
      *  node the issue's own content (a document under its address, here DSP-1's spec) links to,
      *  via that document, and `linked_from` each node that links to the issue, via the issue. A
-     *  structural edge (`child_of`, `blocked_by`) is in neither list: the read prints it from the
+     *  structural edge (`child_of`, `needs`) is in neither list: the read prints it from the
      *  graph read. */
     const issueReferences = (key: string): ReferencesAnswer => {
       const issue = `dispatch://${key}`;
       const related = edges.filter(
-        (edge) => edge.kind !== "child_of" && edge.kind !== "blocked_by"
+        (edge) => edge.kind !== "child_of" && edge.kind !== "needs"
       );
       const row = (ref: string, kind: string, via: ReferenceVia): ReferenceLinkRow => ({
         node: nodes[ref],
@@ -18884,17 +18884,17 @@ describe("executeDispatchTool", () => {
         ["- none"],
       ],
       [
-        "DSP-2 reads the blocked_by edge pointing at it as blocks, and its own child_of as written",
+        "DSP-2 reads the needs edge pointing at it as blocks, and its own child_of as written",
         "DSP-2",
         ["- blocks issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
         ["- child_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
       ],
       [
-        "DSP-3 reads its own blocked_by and child_of as written, and a mention, a kind with no named inverse, as mentions from",
+        "DSP-3 reads its own needs and child_of as written, and a mention, a kind with no named inverse, as mentions from",
         "DSP-3",
         ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
-          "- blocked_by issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
+          "- needs issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
           "- child_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
         ],
       ],
@@ -18929,12 +18929,12 @@ describe("executeDispatchTool", () => {
         "- serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
       ],
       [
-        "a blocked_by, a kind with an inverse, under Referenced by as blocks",
+        "a needs, a kind with an inverse, under Referenced by as blocks",
         "linked_from",
         {
           node: { kind: "issue", id: "DSP-45", ref: "dispatch://DSP-45" },
           name: "Waiting work",
-          kinds: ["blocked_by"],
+          kinds: ["needs"],
           via: toIssue,
         },
         "- blocks issue dispatch://DSP-45 · to issue DSP-42",
@@ -18982,7 +18982,7 @@ describe("executeDispatchTool", () => {
     // The words of every structural kind and of a typed block's attribute kind (`serves`): a kind
     // whose other direction has a name of its own reads with it, and any other with `from`.
     test.each([
-      ["blocked_by", "blocks"],
+      ["needs", "blocks"],
       ["child_of", "parent of"],
       ["owned_by", "owns"],
       ["followed_by", "follows"],
@@ -19025,10 +19025,10 @@ describe("executeDispatchTool", () => {
     // The words of one row's kinds pointing at the read node: each kind with an inverse reads as
     // it, each other kind as itself, and `from` follows once where any kind has no inverse.
     test.each([
-      [["blocked_by"], "blocks"],
+      [["needs"], "blocks"],
       [["mentions"], "mentions from"],
       [["mentions", "serves"], "mentions,serves from"],
-      [["blocked_by", "mentions"], "blocks,mentions from"],
+      [["needs", "mentions"], "blocks,mentions from"],
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
       expect(inboundWords(kinds)).toBe(words);
@@ -19934,7 +19934,7 @@ describe("executeDispatchTool", () => {
     // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
     // mention the issue; the issue's own content, its spec mentioning it from a block and its two
     // documents' `attached_to`; and the structural edges, a child's `child_of` and the
-    // `blocked_by` of an issue that waits on it.
+    // `needs` of an issue that waits on it.
     const mentionsIn = [
       edgeIn(
         "mentions",
@@ -19970,7 +19970,7 @@ describe("executeDispatchTool", () => {
     ];
     const structuralIn = [
       edgeIn("child_of", nodes.child, { text: "Child work" }, "2026-09-10T10:00:00Z"),
-      edgeIn("blocked_by", nodes.waiting, { text: "Waiting work" }, "2026-09-12T10:00:00Z"),
+      edgeIn("needs", nodes.waiting, { text: "Waiting work" }, "2026-09-12T10:00:00Z"),
     ];
     const structuralInLines = [
       "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
@@ -20186,7 +20186,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by"]);
+      expect(graphIn).toEqual(["child_of,needs,duplicate_of,filed_from"]);
     });
 
     // The answer's type lets either list be null, which this build never writes: a null reads as a
@@ -20325,7 +20325,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+      expect(graphIn).toEqual(["child_of,needs,duplicate_of,filed_from", ""]);
     });
 
     // A references read cut at the server's 2 s bound answers 503 REFERENCES_TIMEOUT. The issue
@@ -20358,7 +20358,7 @@ describe("executeDispatchTool", () => {
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
-        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+        expect(graphIn).toEqual(["child_of,needs,duplicate_of,filed_from", ""]);
       }
     );
   });

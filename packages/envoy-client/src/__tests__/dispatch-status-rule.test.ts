@@ -989,7 +989,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       `PARENT_STATUS_CONFLICT: ${errorOf(parentRefusal)}`,
       "ACME-4 [done] Parent closed with its tree",
       expect.stringMatching(
-        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*--blocked-by\b.*\blast_seq\b.*--expected-sequence\b/
+        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*--needs\b.*\blast_seq\b.*--expected-sequence\b/
       ),
       "",
     ]);

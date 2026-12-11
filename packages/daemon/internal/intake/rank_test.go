@@ -44,7 +44,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 
 func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	t.Parallel()
-	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
+	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","needs":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
 	data := envelopeJSON(t, "dispatch-301", "dispatch", payload)
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {

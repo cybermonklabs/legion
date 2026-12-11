@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Read issue dependencies from needs in issue responses and issue events.
+time: 2026-12-11T05:49:01Z
+custom:
+    Issue: issue-relations

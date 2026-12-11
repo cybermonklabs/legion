@@ -372,7 +372,7 @@ test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C
   page,
 }) => {
   const { a, b, b1, b2, c, c1, r, x } = await seedMap();
-  await patchIssue(a.key, { blocked_by: [x.key, c.key] });
+  await patchIssue(a.key, { needs: [x.key, c.key] });
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r.key}/children`);
   await expect
@@ -402,7 +402,7 @@ test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the
   page,
 }) => {
   const { a, b, b1, b2, c, c1, r, x } = await seedMap();
-  await patchIssue(a.key, { blocked_by: [x.key, c.key] });
+  await patchIssue(a.key, { needs: [x.key, c.key] });
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r.key}/children`);
   await expect
@@ -583,7 +583,7 @@ test("a status write and a new wait reach R's open map live, with no reload, and
 
   await patchIssue(c1.key, { status: "in_progress" });
   await expect(mapCard(page, c1)).toHaveAttribute("data-map-state", "bright");
-  await patchIssue(a.key, { blocked_by: [x.key, c1.key] });
+  await patchIssue(a.key, { needs: [x.key, c1.key] });
   await expect.poll(() => drawnArrows(page)).toContain(arrow(c1, a));
 
   await expectLoadSettled(traffic);

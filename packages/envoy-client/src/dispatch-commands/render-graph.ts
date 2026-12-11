@@ -34,13 +34,13 @@ function referenceLines(read: GraphReferences | string, direction: EdgeDirection
 
 /**
  * The word an edge pointing at the read node reads with from that node's side, for each kind
- * whose other direction has a name of its own: B `blocked_by` A reads on A's read as `blocks` B.
+ * whose other direction has a name of its own: B `needs` A reads on A's read as `blocks` B.
  * Every other kind reads as `inboundWords` says. An edge the read node writes reads with its own
  * kind. A map rather than an object, since a kind is whatever string the server sends,
  * `constructor` included.
  */
 const INVERSE_KINDS: ReadonlyMap<GraphEdgeKind, string> = new Map([
-  ["blocked_by", "blocks"],
+  ["needs", "blocks"],
   ["child_of", "parent of"],
   ["owned_by", "owns"],
   ["followed_by", "follows"],

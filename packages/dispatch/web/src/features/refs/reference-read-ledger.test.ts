@@ -442,7 +442,7 @@ function issueWrite(changed: readonly string[], fields: Record<string, unknown> 
   return event("issue.updated", {
     ancestors: ["CORE-0"],
     assignee: null,
-    blocked_by: [],
+    needs: [],
     changed,
     key: "CORE-1",
     parent: "CORE-0",

@@ -103,7 +103,7 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 	if changed != "" {
 		changed = `,"changed":` + changed
 	}
-	payload := fmt.Sprintf(`{"key":%q,"status":%q,"title":%q,"parent":%s,"rank":%q,"priority":%s%s,"labels":%s,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null%s}`,
+	payload := fmt.Sprintf(`{"key":%q,"status":%q,"title":%q,"parent":%s,"rank":%q,"priority":%s%s,"labels":%s,"resolved_repo":"acme/widgets","needs":[],"claim":null%s}`,
 		stored.Key, stored.Status, title, parent, stored.Rank, ownLevel, resolvedPayload(resolved), labels, changed)
 	event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"actor":{"kind":"user","id":"human"},"notify":true,"type":"issue.updated","created_at":"2026-09-23T11:00:00Z","payload":%s}`,
 		seq, stored.Key, seq, payload)

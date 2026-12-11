@@ -116,7 +116,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		delivered := editedEnvelope(t, pair.envelope, func(event map[string]any) {
 			event["seq"] = 102
 			payload := object(t, event, "payload")
-			payload["status"], payload["blocked_by"] = "backlog", []string{"RANK-9"}
+			payload["status"], payload["needs"] = "backlog", []string{"RANK-9"}
 		})
 		d := r.deliver(r.message(pair.subject, delivered, 10, readBackStored))
 		r.requireRankReads(t, nil, []feedRead{pair.asked()})
@@ -132,7 +132,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r.setIssueAnswer(readBackCapture(t, "issue-updated.ids.json"))
 		delivered := editedEnvelope(t, pair.envelope, func(event map[string]any) {
-			object(t, event, "payload")["blocked_by"] = []string{"RANK-9"}
+			object(t, event, "payload")["needs"] = []string{"RANK-9"}
 		})
 		r.run.spec.RankWatch = func(_ string, blockers []string) bool {
 			return len(blockers) > 0

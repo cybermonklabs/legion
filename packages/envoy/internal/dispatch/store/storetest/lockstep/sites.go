@@ -96,7 +96,9 @@ var storeWriteCallSites = map[string]string{
 	// node as PlanChangedForRun plans it (QueueNodes), the issue's own event, and what the node
 	// states with its changed_by_run under that event (QueueCaused). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
-	"api/issue_patch.go#writeIssue": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_patch.go#writeIssue":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_relations.go#queueIssueRelations": "api#TestIssueRelationWritersTakeTheStoreLockOrder",
+	"api/issue_relations.go#stateFiledFromNode":  "api#TestIssueRelationWritersTakeTheStoreLockOrder",
 	// An edit of an ask's or a comment's words made for a run (api/asks.go, api/comment_actions.go),
 	// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 	// which it reads the row, then, in its write phase, the row's update, then, on a context that
@@ -209,6 +211,7 @@ var storeWriteCallSites = map[string]string{
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
 	// each written in the batch that copies their rows, in its project, before any row of it.
 	"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	"cmd/dispatch-seed/write_core.go#writeIssueLinks":     "cmd/dispatch-seed#TestTheSeedsDependencyWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
@@ -232,8 +235,9 @@ var storeWriteCallSites = map[string]string{
 	// and under them, and the project of the comment and block nodes written before a node named
 	// one (graphstore.FillScopes, whose lock and fill are one batch of their own), the block batch
 	// under the revision fence (lockBlockDocuments).
-	"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/projects_backfill.go#writeObjectBatch":       "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/projects_backfill.go#writeScopeBatch":        "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/backfill_issue_links.go#writeIssueLinkBatch": "graphcensus#TestIssueLinkBackfillTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
 	// node's row, then the state tuple, under the removal's own event.

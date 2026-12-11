@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Issue commands send needs and expose duplicate_of and filed_from. Render dependency lists and graph links under needs.
+time: 2026-12-11T05:49:01Z
+custom:
+    Issue: issue-relations

@@ -80,8 +80,8 @@ test("a new issue and a closed one refresh the maps of the issues above them", (
 test("a blocked_by write refreshes the maps of the issues above the issue it changed", () => {
   const blocked = issueEvent("issue.updated", "CORE-4", {
     ancestors: ABOVE_CORE_4,
-    blocked_by: ["CORE-9"],
-    changed: ["blocked_by"],
+    needs: ["CORE-9"],
+    changed: ["needs"],
   });
 
   expect(refreshedMaps(blocked)).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4"]);

@@ -217,7 +217,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 
 	reason := "a spike"
 	issue := newIssue("ASOF-1", "ASOF", 1, "Every table", made)
-	issue.BlockedBy = []string{blocker.Key}
+	issue.Needs = []string{blocker.Key}
 	issue.ExternalLinks = []model.ExternalLink{{URL: "https://example.com/asof/1", Kind: "url"}}
 	issue.Components = model.IssueComponents{Mode: "none", IDs: []string{}, Unknown: []string{}, Reason: &reason}
 	issue.Claim = &model.IssueClaim{Actor: sessionActor("s-1"), At: made.Add(time.Minute)}

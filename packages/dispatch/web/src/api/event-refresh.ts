@@ -930,7 +930,7 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
       const changes = issueChanges(event);
       return (
         changes === undefined ||
-        ["parent", "blocked_by", "components", "title"].some((field) => changes.has(field))
+        ["parent", "needs", "duplicate_of", "filed_from", "components", "title"].some((field) => changes.has(field))
       );
     }
     default:
@@ -1072,12 +1072,12 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   }
 
-  // A `child_of` edge into the parent and a `blocked_by` edge into each blocker are rows of their
+  // A `child_of` edge into the parent and a `needs` edge into each dependency are rows of their
   // backlink panels: the new parent and blockers are the payload's, the old ones are the panels
   // that still list an edge from this issue.
-  if (moved("parent") || moved("blocked_by")) {
+  if (moved("parent") || moved("needs")) {
     const parent = payloadString(event, "parent");
-    const blockers = payloadStrings(event, "blocked_by") ?? [];
+    const blockers = payloadStrings(event, "needs") ?? [];
     targets.push(
       referencePanels(
         ({ edges, node }) =>
@@ -1088,7 +1088,7 @@ function issueWriteTargets(
               (edge) =>
                 edge.node.kind === "issue" &&
                 edge.node.id === key &&
-                (edge.kind === "child_of" || edge.kind === "blocked_by")
+                (edge.kind === "child_of" || edge.kind === "needs")
             ))
       )
     );

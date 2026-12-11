@@ -304,11 +304,20 @@ A project key that is empty or is not a project key keeps its `400`, and a crede
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
-A `blocked_by` target and a parent may each be an issue of any project.
-The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
+A `needs` target and a parent may each be an issue of any project.
+The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `needs` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeIssueNeeds` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
 For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
-Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
+Such a parent is `400 PARENT_INPUT` and such a target `400 NEEDS_INPUT`, each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
+
+`needs` is the public spelling in issue requests, answers, events and graph edges.
+A create or patch that sends `blocked_by` without `needs` is refused `400 BLOCKED_BY_INPUT`, naming both fields and storing nothing.
+When both fields are present, only `needs` contributes dependencies.
+The `issue_links` projection retains its stored kind `blocked_by`; no historical event is rewritten.
+Each marked dependency row projects the issue's `needs` tuple, appended under the issue event in the same transaction.
+`duplicate_of` names another issue of the same project, and `filed_from` names one public ask, comment or issue message of that project by its canonical `dispatch://` reference.
+Both are single-valued graph relations; a patch clears either with `null`.
+The issue read continues to serve `verification_artifact_id` and `plan_artifact_id` for deployed clients.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.
@@ -1718,7 +1727,7 @@ The database retains the migrated schema; tests only truncate rows they create.
 ## A large test database
 
 By default `go run ./cmd/dispatch-seed` fills an empty database with the original statement-measurement corpus:
-10 projects, 20,000 issues over parent chains and `blocked_by` links, 40,000 documents with 200,000 versions, 80,000 asks, 370,000 comments, 60,000 messages, and 1,250,000 filler events at `--scale 1`, plus the ask openings and deliveries.
+10 projects, 20,000 issues over parent chains and `needs` links, 40,000 documents with 200,000 versions, 80,000 asks, 370,000 comments, 60,000 messages, and 1,250,000 filler events at `--scale 1`, plus the ask openings and deliveries.
 Use `--profile expert-press` for the six expert-route traces at recent production sizes.
 It is deterministic: one fixed base time, one fixed random seed, and block ids from a counter each version's render holds, b1, b2, … in document order (`renderVersion`, `pmdoc.ParseWithBlockIDs`), so two runs at one scale write the same rows and a reading taken before a change and one taken after it read the same data.
 The text is drawn from a Zipf list of 20,000 words, so the `tsvector` columns carry real lexemes at known frequencies.

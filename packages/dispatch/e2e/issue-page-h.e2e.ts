@@ -1447,7 +1447,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(keys, "the refused list closed the editor").toBeVisible();
     await keys.fill(three);
     await blockedBy.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }).click();
-    await expect.poll(async () => (await getIssue(two)).blocked_by).toEqual([three]);
+    await expect.poll(async () => (await getIssue(two)).needs).toEqual([three]);
     await reopen(two);
     const blocker = detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
       exact: true,

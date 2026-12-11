@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // unsetIssue is the issue an issue.created's changed list is measured from: no field holds a
@@ -45,7 +46,9 @@ func issueChangedFields(before, after model.Issue) []string {
 	add("due_date", !stringPointersEqual(before.DueDate, after.DueDate))
 	add("components", !issueComponentsEqual(before.Components, after.Components))
 	add("advances", !slices.Equal(before.Advances, after.Advances))
-	add("blocked_by", !slices.Equal(before.BlockedBy, after.BlockedBy))
+	add("needs", !slices.Equal(before.Needs, after.Needs))
+	add("duplicate_of", !stringPointersEqual(before.DuplicateOf, after.DuplicateOf))
+	add("filed_from", !stringPointersEqual(before.FiledFrom, after.FiledFrom))
 	add("external_links", !slices.Equal(before.ExternalLinks, after.ExternalLinks))
 	return changed
 }
@@ -92,14 +95,14 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own
-// child_of and blocked_by edges. A retitle (retitled) names its parent and the issues it is blocked
-// by: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
-// title) moves. Every issue the write added to or removed from blocked_by is named too, since its
+// child_of and needs edges. A retitle (retitled) names its parent and the issues it waits on:
+// the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
+// title) moves. Every issue the write added to or removed from needs is named too, since its
 // referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
 // blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
 // name appears once.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
-	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
+	targets := make([]refs.Target, 0, len(before.Needs)+2*len(after.Needs)+5)
 	name := func(key string) {
 		targets = append(targets, refs.Target{Kind: "issue", ID: key})
 	}
@@ -107,18 +110,34 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 		if after.Parent != nil {
 			name(*after.Parent)
 		}
-		for _, blocker := range after.BlockedBy {
+		for _, blocker := range after.Needs {
 			name(blocker)
 		}
 	}
-	for _, blocker := range before.BlockedBy {
-		if !slices.Contains(after.BlockedBy, blocker) {
+	for _, blocker := range before.Needs {
+		if !slices.Contains(after.Needs, blocker) {
 			name(blocker)
 		}
 	}
-	for _, blocker := range after.BlockedBy {
-		if !slices.Contains(before.BlockedBy, blocker) {
+	for _, blocker := range after.Needs {
+		if !slices.Contains(before.Needs, blocker) {
 			name(blocker)
+		}
+	}
+	if retitled || !stringPointersEqual(before.DuplicateOf, after.DuplicateOf) {
+		for _, target := range []*string{before.DuplicateOf, after.DuplicateOf} {
+			if target != nil {
+				name(*target)
+			}
+		}
+	}
+	if retitled || !stringPointersEqual(before.FiledFrom, after.FiledFrom) {
+		for _, source := range []*string{before.FiledFrom, after.FiledFrom} {
+			if source != nil {
+				if ref, ok := text.ParseRef(*source, text.Origins{}); ok {
+					targets = append(targets, refs.Target{Kind: ref.Kind, ID: ref.ID})
+				}
+			}
 		}
 	}
 	return refs.CountedChanges(ctx, tx, targets)

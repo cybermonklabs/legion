@@ -395,7 +395,7 @@ func (r *seedRun) issuePayloads(ctx context.Context) (map[string]model.IssueEven
 		var createdBy []byte
 		var tooDeep bool
 		if err := rows.Scan(&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Priority,
-			&issue.Rank, &issue.Labels, &issue.Parent, &issue.BlockedBy, &issue.Assignee, &issue.Route,
+			&issue.Rank, &issue.Labels, &issue.Parent, &issue.Needs, &issue.Assignee, &issue.Route,
 			&createdBy, &issue.CreatedAt, &issue.ClosedAt, &issue.PrimaryArtifactID,
 			&issue.Repo, &issue.ResolvedRepo, &tooDeep); err != nil {
 			return nil, fmt.Errorf("read the issues the updates carry: %w", err)

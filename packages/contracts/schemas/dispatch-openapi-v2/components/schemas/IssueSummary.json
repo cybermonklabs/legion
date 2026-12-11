@@ -20,15 +20,6 @@
         "string"
       ]
     },
-    "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "claim": {
       "anyOf": [
         {
@@ -90,6 +81,15 @@
     },
     "moved_by": {
       "$ref": "#/components/schemas/Actor"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "open_asks": {
       "type": "integer"
@@ -184,7 +184,7 @@
     "rank",
     "labels",
     "parent",
-    "blocked_by",
+    "needs",
     "advances",
     "advances_revision",
     "assignee",

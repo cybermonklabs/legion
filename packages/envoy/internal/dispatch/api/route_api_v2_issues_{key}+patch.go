@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
-			"blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
+			"needs, duplicate_of, filed_from, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
 			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, "+
 			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+
 			"value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside "+
@@ -37,11 +37,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
-			"that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would "+
+			"that sequence. A parent that would make the issue its own ancestor, and a parent or needs that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
 			"409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, "+
-			"send status and optionally expected_sequence and actor; an option sent as "+
+			"changes nothing appends no event. "+
+			"needs replaces the issue's dependency list; [] clears it. blocked_by without needs is 400 BLOCKED_BY_INPUT "+
+			"naming needs; when both are present, only needs is stored. duplicate_of names another issue of this "+
+			"project, and filed_from names a public ask, comment or issue message of this project by its canonical "+
+			"dispatch:// reference; null clears either. Invalid values are 400 DUPLICATE_OF_INPUT or FILED_FROM_INPUT. "+
+			"With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+

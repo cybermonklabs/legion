@@ -180,21 +180,37 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 	})
 }
 
-// writeIssueLinks writes the blocked_by links. The heavily linked issue takes HubLinks of them,
-// so it is blocked by that many issues; the rest are spread so that the total is exactly the
-// figure the spec gives and a known share of the issues carry three or more.
+// writeIssueLinks writes each dependency fact and its latency projection in the same batch
+// transaction. The table retains its stored kind; the graph relation is needs.
 func (r *seedRun) writeIssueLinks(ctx context.Context) error {
+	var marked bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns where table_schema = current_schema()
+		and table_name = 'issue_links' and column_name = 'node_kind'
+	)`).Scan(&marked); err != nil {
+		return err
+	}
 	links := r.plan.blockedByLinks()
 	return r.inBatches(ctx, "issue links", len(links), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
+		tuples := make([]graphstore.Tuple, 0, to-from)
 		for _, link := range links[from:to] {
-			rows = append(rows, []any{
-				r.plan.issues[link[0]].Key, "blocked_by", r.plan.issues[link[1]].Key,
-				r.plan.issues[link[0]].CreatedAt,
-			})
+			issue, target := r.plan.issues[link[0]], r.plan.issues[link[1]]
+			row := []any{issue.Key, "blocked_by", target.Key, issue.CreatedAt}
+			if marked {
+				row = append(row, graphstore.KindIssue, issue.Key)
+				tuples = append(tuples, graphstore.IssueNeeds(issue.Key, target.Key, true, seedAuthor, issue.CreatedAt))
+			}
+			rows = append(rows, row)
 		}
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"},
-			[]string{"issue_key", "kind", "target_key", "created_at"}, pgx.CopyFromRows(rows))
+		if err := graphstore.Write(ctx, tx, nil, tuples); err != nil {
+			return fmt.Errorf("the issue dependency facts: %w", err)
+		}
+		columns := []string{"issue_key", "kind", "target_key", "created_at"}
+		if marked {
+			columns = append(columns, "node_kind", "node_address")
+		}
+		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"}, columns, pgx.CopyFromRows(rows))
 		return err
 	})
 }

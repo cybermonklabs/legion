@@ -365,7 +365,7 @@ test("Details' Referenced by reads no count until its list is read, then the row
   try {
     const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
     await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
+      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "needs" })
     );
     expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
     expect(listReads(), "Details read the list before the reader opened it").toBe(0);

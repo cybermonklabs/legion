@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Use the needs dependency field in forwarded issue updates and controller command scenarios.
+time: 2026-12-11T05:49:01Z
+custom:
+    Issue: issue-relations

@@ -221,7 +221,7 @@ func newLinkDetails(t *testing.T) *linkDetails {
 				links = append(links, map[string]string{"url": url})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "project": "CAPTURE", "title": "root", "status": "in_progress", "rank": "U",
-				"labels": []string{"legion"}, "last_seq": 7, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil, "external_links": links})
+				"labels": []string{"legion"}, "last_seq": 7, "resolved_repo": "acme/widgets", "needs": []string{}, "claim": nil, "external_links": links})
 		default:
 			http.NotFound(w, r)
 		}

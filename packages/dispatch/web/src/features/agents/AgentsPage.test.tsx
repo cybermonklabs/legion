@@ -1471,7 +1471,7 @@ const coreIssue: IssueSummary = {
   open_asks: 0,
   progress: { tasks: null, children: null },
   parent: null,
-  blocked_by: [],
+  needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,
   priority_from: null,

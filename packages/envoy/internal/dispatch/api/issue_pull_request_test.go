@@ -17,10 +17,10 @@ import (
 // issueReadKeysWithoutPullRequest is every key GET /api/v1/issues/{key} answers for
 // buildFullIssueRead's issue while no pull request is attributed to it, sorted.
 var issueReadKeysWithoutPullRequest = []string{
-	"advances", "advances_revision", "approval_gate", "artifacts", "assignee", "blocked_by", "blocks", "children",
+	"advances", "advances_revision", "approval_gate", "artifacts", "assignee", "blocks", "children",
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
-	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
-	"last_seen", "last_seq", "number", "open_asks", "parent", "plan_artifact_id",
+	"decisions_artifact_id", "design_gates", "due_date", "duplicate_of", "external_links", "filed_from", "holder_state", "key", "labels",
+	"last_seen", "last_seq", "needs", "number", "open_asks", "parent", "plan_artifact_id",
 	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank",
 	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
 	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",

@@ -43,7 +43,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	create(map[string]any{"title": "Child of the counted issue", "parent": issue})
 	blocked := create(map[string]any{"title": "Waits on the counted issue"})
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{
-		"blocked_by": []string{issue},
+		"needs": []string{issue},
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block an issue on the counted one: status=%d body=%s", patched.Code, patched.Body.String())
 	}

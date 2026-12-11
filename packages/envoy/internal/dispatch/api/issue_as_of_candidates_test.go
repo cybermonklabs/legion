@@ -296,31 +296,31 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 	w.unlinkedAfter = createAtCutIssue(t, handler, project, "Blocked by the subject until after the first cut", nil)
 	w.unlinkedBefore = createAtCutIssue(t, handler, project, "Blocked by the subject and unlinked before the first cut", nil)
 	w.linkedAfter = createAtCutIssue(t, handler, project, "Blocked by the subject from after the first cut", nil)
-	patch(w.subject, map[string]any{"blocked_by": []string{w.firstBlocker}})
+	patch(w.subject, map[string]any{"needs": []string{w.firstBlocker}})
 	patch(w.subject, links(cutWorldLinks[0]))
 	for _, blocked := range []string{w.otherTree, w.unlinkedAfter, w.unlinkedBefore} {
-		patch(blocked, map[string]any{"blocked_by": []string{w.subject}})
+		patch(blocked, map[string]any{"needs": []string{w.subject}})
 	}
-	patch(w.unlinkedBefore, map[string]any{"blocked_by": []string{}})
+	patch(w.unlinkedBefore, map[string]any{"needs": []string{}})
 	w.cuts[0] = cutAfterSettling(t, database, settle)
 
 	w.added = createAtCutIssue(t, handler, project, "A child added after the first cut", map[string]any{"parent": w.subject})
 	patch(w.movedFirst, map[string]any{"parent": w.newParent})
 	patch(w.closed, map[string]any{"status": "done"})
 	patch(w.closedGrandchild, map[string]any{"status": "done"})
-	patch(w.subject, map[string]any{"blocked_by": []string{w.firstBlocker, w.secondBlocker}})
+	patch(w.subject, map[string]any{"needs": []string{w.firstBlocker, w.secondBlocker}})
 	patch(w.subject, links(cutWorldLinks[0], cutWorldLinks[1]))
-	patch(w.unlinkedAfter, map[string]any{"blocked_by": []string{}})
-	patch(w.linkedAfter, map[string]any{"blocked_by": []string{w.subject}})
+	patch(w.unlinkedAfter, map[string]any{"needs": []string{}})
+	patch(w.linkedAfter, map[string]any{"needs": []string{w.subject}})
 	w.cuts[1] = cutAfterSettling(t, database, settle)
 
 	patch(w.movedSecond, map[string]any{"parent": w.newParent})
-	patch(w.subject, map[string]any{"blocked_by": []string{w.secondBlocker}})
-	w.createdAfter = createAtCutIssue(t, handler, project, "Created after the second cut, blocked by the subject", map[string]any{"blocked_by": []string{w.subject}})
+	patch(w.subject, map[string]any{"needs": []string{w.secondBlocker}})
+	w.createdAfter = createAtCutIssue(t, handler, project, "Created after the second cut, blocked by the subject", map[string]any{"needs": []string{w.subject}})
 	w.cuts[2] = cutAfterSettling(t, database, settle)
 
 	w.late = createAtCutIssue(t, handler, project, "A child added after the last cut", map[string]any{"parent": w.subject})
-	patch(w.otherTree, map[string]any{"blocked_by": []string{}})
+	patch(w.otherTree, map[string]any{"needs": []string{}})
 	patch(w.subject, links(cutWorldLinks[1]))
 	settle()
 	return w
@@ -477,7 +477,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 		if done, total := childrenCount(progress); done != want.childrenDone || total != want.childrenTotal {
 			t.Errorf("the subject's row at %s counts %d of %d children done, want %d of %d", name, done, total, want.childrenDone, want.childrenTotal)
 		}
-		if got := slices.Sorted(slices.Values(issue.BlockedBy)); !slices.Equal(got, want.ownBlockers) {
+		if got := slices.Sorted(slices.Values(issue.Needs)); !slices.Equal(got, want.ownBlockers) {
 			t.Errorf("the subject's row at %s is blocked by %v, want %v", name, got, want.ownBlockers)
 		}
 		for _, key := range want.absent {
@@ -818,7 +818,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 		createAtCutIssue(t, handler, project, "Blocked by the subject, a root of its own", nil),
 	}
 	for _, key := range blocked {
-		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{rig.subject}}, "alice")
+		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"needs": []string{rig.subject}}, "alice")
 	}
 	rig.children = slices.Sorted(slices.Values([]string{child, second, closed}))
 	rig.blockedBy = slices.Sorted(slices.Values(blocked))

@@ -8,13 +8,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -144,9 +147,9 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-func normalizeIssueBlockers(targets []string) ([]string, error) {
+func normalizeIssueNeeds(targets []string) ([]string, error) {
 	if len(targets) > contracts.MaxIssueBlockers {
-		return nil, countExceededError(apicode.BlockedByInput, "blocked_by", len(targets), contracts.MaxIssueBlockers)
+		return nil, countExceededError(apicode.NeedsInput, "needs", len(targets), contracts.MaxIssueBlockers)
 	}
 	slices.Sort(targets)
 	return slices.Compact(targets), nil
@@ -171,7 +174,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // exclusively, so no two dependency walks of this build ever run at once and no ring can be
 // closed by two writes of this build that each walk a graph the other is changing — whatever
 // projects their components touch, and with nothing read before a lock deciding it. What it
-// costs is that dependency writes — a blocked_by write and a reparent — serialize across the
+// costs is that dependency writes — a needs write and a reparent — serialize across the
 // deployment rather than per project; every other write takes neither this lock nor a project's.
 //
 // It serializes every dependency write only while one build serves: a server of the build
@@ -210,7 +213,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // owner locks and its rank-allocation lock, and its row locks in its write phase. Its reads are
 // plain and its locks are advisory transaction locks, so none of it assigns the transaction an id
 // (INFRA-636): it is the first step of the write's read phase. project is the issue's own project,
-// targets are its blocked_by targets, parent is the parent it names ("" for none), and caller is
+// targets are its needs targets, parent is the parent it names ("" for none), and caller is
 // the one project the request's credential names, empty for a credential that names none.
 //
 // The project locks are taken in lock id order, not key order, because the lock id is what
@@ -225,7 +228,7 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // exclusively whatever they said. Reading a target's or the parent's project unlocked is sound
 // because no route moves an issue between projects (project_scope.go's file doc), and a key
 // created between that read and the lock is still refused by the write's own read inside the
-// transaction (writeBlockedBy's, validateIssueParent's and the create's read of its parent).
+// transaction (writeIssueNeeds, validateIssueParent and the create's read of its parent).
 //
 // A caller whose credential names one project links a target, and puts its issue under a parent,
 // of every project that access.CredentialCovers covers. The one exception is a private project
@@ -237,8 +240,8 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // writes anything (createIssueFrom), and a PATCH before a close settles the issue's documents
 // (writeIssue). For such a caller each step refuses a key that no issue holds and a key of a
 // private project that the credential does not name with one answer, the answer of a key that
-// does not exist (parentNotFound, blockedByNotFound). The write reads each key again under the
-// locks, which is the final check: writeBlockedBy for a target, and validateIssueParent or the
+// does not exist (parentNotFound, needsNotFound). The write reads each key again under the
+// locks, which is the final check: writeIssueNeeds for a target, and validateIssueParent or the
 // create's own read for the parent.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, targets []string, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, targets, parent)
@@ -262,14 +265,14 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return lockDeploymentIssueDependencies(ctx, tx)
 }
 
-// foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
+// foreignDependencyTargets is the parent ("" for none) and every needs target of targets
 // that belongs to a project other than project, the issue's own, read with no lock held, in one
 // statement (readDependencyKeys). caller is the one project the request's credential names, empty
 // for a credential that names none. Such a caller names a parent, and links a target, of every
 // project access.CredentialCovers covers, before anything else is read. It is refused the first
 // key that no issue holds or that is of a private project the credential does not name, with the
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
-// parent first (parentNotFound), then the targets in key order (blockedByNotFound). So such a
+// parent first (parentNotFound), then the targets in key order (needsNotFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
 // caller that names no project is refused nothing here: the write's own read refuses a key that
 // no issue holds, inside the transaction. The lock step, a create's check before its near-copy
@@ -295,7 +298,7 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if caller != "" {
 		for _, target := range namedTargets {
 			if target.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
-				return nil, blockedByNotFound(target.key)
+				return nil, needsNotFound(target.key)
 			}
 		}
 	}
@@ -308,7 +311,7 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	return foreign, nil
 }
 
-// dependencyKey is a blocked_by target or a parent as a write names it, the project of the issue
+// dependencyKey is a needs target or a parent as a write names it, the project of the issue
 // that holds it ("" for a key that no issue holds), and whether that project is private.
 type dependencyKey struct {
 	key, project string
@@ -317,8 +320,8 @@ type dependencyKey struct {
 
 // readDependencyKeys reads each key of keys, in the order of keys, with the project of the issue
 // that holds it and whether that project is private, in one statement: a key that no issue holds
-// reads with no project. A blocked_by list is in key order (normalizeIssueBlockers), which is the
-// order writeBlockedBy reads its targets in.
+// reads with no project. A needs list is in key order (normalizeIssueNeeds), which is the
+// order writeIssueNeeds reads its targets in.
 func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -347,12 +350,9 @@ func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
 }
 
-// blockedByNotFound is the 400 BLOCKED_BY_INPUT of a blocked_by target that does not exist. A
-// credential that names one project gets it too for a target of a private project that it does
-// not name, at each step that asks about a target (foreignDependencyTargets and writeBlockedBy),
-// so the two answers cannot drift.
-func blockedByNotFound(target string) error {
-	return errorf(apicode.BlockedByInput, "blocked_by issue %s not found", target)
+// needsNotFound gives a missing and an inaccessible dependency the same refusal.
+func needsNotFound(target string) error {
+	return errorf(apicode.NeedsInput, "needs issue %s not found", target)
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the
@@ -607,7 +607,7 @@ func seenForeignChildren(children []foreignChildOpen, caller string) []foreignCh
 	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
 }
 
-// waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by
+// waitNode is one half of an issue in the dependency graph. An issue starts after its needs
 // targets are done and after its parent starts; it is done after it starts and after its children
 // are done. Splitting the two halves lets sibling dependencies stand while still refusing a child
 // that waits on its parent, or a parent that waits on its descendant.
@@ -626,31 +626,57 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
 }
 
-// writeBlockedBy validates and replaces the normalized target list. A target may be an issue of
-// another project: an issue that waits on work tracked elsewhere has to be able to record that
-// wait, and the walk below is what refuses a ring, between projects as inside one.
+type issueNeedsState struct {
+	tuples  []graphstore.Tuple
+	created map[string]time.Time
+}
+
+// readIssueNeeds runs under the issue owner's lock, before the request's first inline write.
+// A create has no prior relations and passes the zero state. Keeping these reads out of the
+// write phase preserves the existing transaction-id window.
+func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (issueNeedsState, error) {
+	tuples, err := graphstore.CurrentOut(ctx, tx, graphstore.KindIssue, issue, []string{graphstore.TupleNeeds})
+	if err != nil {
+		return issueNeedsState{}, err
+	}
+	rows, err := tx.Query(ctx, `select target_key, created_at from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue)
+	if err != nil {
+		return issueNeedsState{}, err
+	}
+	state := issueNeedsState{tuples: tuples, created: make(map[string]time.Time)}
+	var target string
+	var created time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&target, &created}, func() error {
+		state.created[target] = created
+		return nil
+	}); err != nil {
+		return issueNeedsState{}, err
+	}
+	return state, nil
+}
+
+// writeIssueNeeds validates the normalized dependency set and writes its latency projection
+// through tx. It returns the real assertions and retractions for queueIssueRelations to append
+// under the issue event in that same transaction.
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
 // that access.CredentialCovers covers. The one exception is a private project it does not name:
-// such a target answers as a target that does not exist (blockedByNotFound). writeBlockedBy asks
+// such a target answers as a target that does not exist (needsNotFound). writeIssueNeeds asks
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+func writeIssueNeeds(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string, before issueNeedsState, at time.Time) ([]graphstore.Tuple, error) {
 	if slices.Contains(targets, issue) {
-		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
+		return nil, errorf(apicode.NeedsInput, "needs cannot name %s itself", issue)
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if targetProject == "" {
-			return blockedByNotFound(target)
-		}
-		if targetProject != project && caller != "" &&
+		if targetProject == "" || targetProject != project && caller != "" &&
 			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
-			return blockedByNotFound(target)
+			return nil, needsNotFound(target)
 		}
 	}
 	from := make([]waitNode, len(targets))
@@ -658,19 +684,44 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 		from[index] = waitNode{key: target, done: true}
 	}
 	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
-		return err
+	var tuples []graphstore.Tuple
+	waiting := make(map[string]bool, len(before.tuples))
+	for _, tuple := range before.tuples {
+		if tuple.ToKind != graphstore.KindIssue {
+			continue
+		}
+		waiting[tuple.ToID] = true
+		if !slices.Contains(targets, tuple.ToID) {
+			tuples = append(tuples, graphstore.IssueNeeds(issue, tuple.ToID, false, model.Actor{}, at))
+		}
 	}
-	if len(targets) == 0 {
-		return nil
+	for _, target := range targets {
+		created, kept := before.created[target]
+		if waiting[target] && kept {
+			continue
+		}
+		if !kept {
+			created = at
+		}
+		tuples = append(tuples, graphstore.IssueNeeds(issue, target, true, model.Actor{}, created))
 	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, targets)
-	return err
+	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by' and not (target_key = any(coalesce($2::text[], '{}')))`, issue, targets); err != nil {
+		return nil, err
+	}
+	if len(targets) > 0 {
+		if _, err := tx.Exec(ctx, `
+			insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
+			select $1, 'blocked_by', target_key, $3, 'issue', $1 from unnest($2::text[]) as target_key
+			on conflict (issue_key, kind, target_key) do update
+			set node_kind = excluded.node_kind, node_address = excluded.node_address
+			where issue_links.node_kind is null
+		`, issue, targets, at); err != nil {
+			return nil, err
+		}
+	}
+	return tuples, nil
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
@@ -690,7 +741,7 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 			}
 			for _, half := range halves {
 				if half == goal {
-					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.key)
+					return errorf(apicode.DependencyCycle, "%s would wait on itself through needs and parent links", goal.key)
 				}
 				if seen[half] {
 					continue

@@ -85,7 +85,7 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	blockers := []string{create("First blocker", nil).Key, create("Second blocker", nil).Key}
 	slices.Sort(blockers)
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+leaf.Key, map[string]any{
-		"blocked_by": blockers,
+		"needs": blockers,
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("block the leaf: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -228,8 +228,8 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 
 	for _, child := range []model.IssueChild{blocked, claimed} {
 		own := readTestIssue(t, fixture.handler, child.Key)
-		if !slices.Equal(child.Needs, own.BlockedBy) {
-			t.Errorf("%s needs %v as a child and is blocked by %v as an issue", child.Key, child.Needs, own.BlockedBy)
+		if !slices.Equal(child.Needs, own.Needs) {
+			t.Errorf("%s needs %v as a child and waits on %v as an issue", child.Key, child.Needs, own.Needs)
 		}
 		if !reflect.DeepEqual(child.Claim, own.Claim) {
 			t.Errorf("%s is claimed by %#v as a child and %#v as an issue", child.Key, child.Claim, own.Claim)

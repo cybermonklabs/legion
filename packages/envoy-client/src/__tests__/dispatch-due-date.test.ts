@@ -54,7 +54,7 @@ function issueRecord(key: string, title: string, dueDate: string | null) {
     priority: null,
     labels: [],
     parent: null,
-    blocked_by: [],
+    needs: [],
     advances: [],
     advances_revision: 0,
     assignee: null,

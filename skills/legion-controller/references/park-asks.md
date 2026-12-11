@@ -31,7 +31,7 @@ Set a root parked with that mark back to `todo` once its cause is gone or its ev
 
 ## A tree that waits on an event outside Legion
 
-A wait that a `blocked_by` link names gives its slot back by itself: there is nothing to ask. For any other event outside Legion (a deploy, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, with an event's key. Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on. Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
+A wait that a `needs` link names gives its slot back by itself: there is nothing to ask. For any other event outside Legion (a deploy, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, with an event's key. Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on. Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
 
 ## A root the plan defers
 

@@ -30,7 +30,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   `waitingLine.priority` gives the decision's band under priority first.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
-- `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
+- `admission.blocked`: issues waiting on an unfinished `needs` issue, or a parent waiting for its open children.
   A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
 
 - `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.

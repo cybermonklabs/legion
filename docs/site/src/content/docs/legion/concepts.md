@@ -144,7 +144,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+A child may wait on a sibling's merge in the same repository: release it with `--needs` that sibling, and Legion holds it until the sibling is `done`.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
 starts an architect on that child; no agent starts one. That architect owns the child to its close
@@ -375,7 +375,7 @@ names them: a root in `awaiting_person`; a root at `admitted` whose design gate 
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
+a `needs` link to an issue that is not `done`, in another project or in this one, run by a
 Legion tree or by none, or an open child the daemon has released into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.

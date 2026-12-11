@@ -326,6 +326,30 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 		Drive:    pass(backfillEndedPreventions),
 		Counts:   map[StoredKind][]string{{graphstore.KindRisk, graphstore.TuplePreventedBy}: {graphstore.KindRisk}},
 	}, {
+		Name:  "graphcensus/backfill_issue_links.go#writeIssueLinkBatch",
+		Sites: []string{"graphcensus/backfill_issue_links.go#writeIssueLinkBatch"}, Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee) values ('NEEDSB', 'Dependency sizing', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank) values
+				('NEEDSB-1', 'NEEDSB', 1, 'The waiting issue', '{"kind":"user","id":"alice"}', 'U'),
+				('NEEDSB-2', 'NEEDSB', 2, 'The dependency', '{"kind":"user","id":"alice"}', 'V');
+				insert into issue_links (issue_key, kind, target_key) values ('NEEDSB-1', 'blocked_by', 'NEEDSB-2')
+			`); err != nil {
+				t.Fatal(err)
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, []graphstore.Node{
+					graphstore.IssueNode("NEEDSB-1", "NEEDSB", alice, time.Now().UTC()),
+					graphstore.IssueNode("NEEDSB-2", "NEEDSB", alice, time.Now().UTC()),
+				}, nil)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Drive:  pass(backfillIssueLinks),
+		Counts: map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"}},
+	}, {
 		Name: staleLensSweepDrive, Sites: []string{"graphcensus/orphans.go#StateStaleLensesGone", "graphstore/write.go#WriteState"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -514,7 +538,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	return []StoreDrive{{
 		Name: seedDocumentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_docs.go#writeDocument", "cmd/dispatch-seed/write_core.go#writeIssues",
-			"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
+			"cmd/dispatch-seed/write_core.go#writeIssueLinks", "refs/blocks.go#Queue", "graphstore/write.go#Caused"},
 		Ready: func(t *testing.T) {
 			t.Helper()
 			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
@@ -533,6 +557,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.TupleNeeds}:             {"issue_relation"},
 			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},

@@ -41,7 +41,9 @@ export type ToolArguments = {
   readonly anchor?: unknown;
   readonly options?: unknown;
   readonly labels?: unknown;
-  readonly blocked_by?: unknown;
+  readonly needs?: unknown;
+  readonly duplicate_of?: unknown;
+  readonly filed_from?: unknown;
   readonly external_links?: unknown;
   readonly ops?: unknown;
   readonly in_reply_to?: unknown;

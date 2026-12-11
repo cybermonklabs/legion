@@ -109,7 +109,9 @@ export const issueFields = {
   labels: z.array(z.string()),
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
-  blocked_by: z.array(z.string()),
+  needs: z.array(z.string()),
+  duplicate_of: z.string().nullable().optional(),
+  filed_from: z.string().nullable().optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -207,7 +209,7 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
+   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `needs`, `duplicate_of`, `filed_from` and
    *  `external_links`; for `issue.created`, every field the new issue holds a value in.
    *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
    *  it takes it from, which a write of its own priority or of its parent can move, together or

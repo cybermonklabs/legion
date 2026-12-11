@@ -3923,7 +3923,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     });
     blockers.push(blocker.key);
   }
-  await patchIssue(issue.key, { blocked_by: blockers });
+  await patchIssue(issue.key, { needs: blockers });
   const context = await reader(browser, "alice");
   let titles = Promise.withResolvers<void>();
   try {
@@ -4022,7 +4022,7 @@ async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> 
     });
     blockers.push(blocker.key);
   }
-  await patchIssue(issue.key, { blocked_by: blockers });
+  await patchIssue(issue.key, { needs: blockers });
   for (let index = 0; waiting && index < 5; index += 1) {
     // `force`: as for the blockers above.
     const waiter = await createIssue({
@@ -4030,7 +4030,7 @@ async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> 
       project: "CORE",
       title: `Waiter ${index}: ${wrapped}`,
     });
-    await patchIssue(waiter.key, { blocked_by: [issue.key] });
+    await patchIssue(waiter.key, { needs: [issue.key] });
   }
   return issue.key;
 }
@@ -4062,7 +4062,7 @@ async function afterTo(
     await route.continue();
   });
   await page.route("**/api/v1/references?**", async (route) => {
-    if (new URL(route.request().url()).searchParams.get("kind") === "blocked_by") {
+    if (new URL(route.request().url()).searchParams.get("kind") === "needs") {
       await held.waiting;
     }
     await route.continue();
@@ -4070,7 +4070,7 @@ async function afterTo(
   // A read of titles that names a blocker is the blockers' read, held by `titles`; any other is
   // the read of the titles of what waits on the issue, held with that read by `waiting`.
   const blockers = new Set(
-    ((await getIssue(key)).blocked_by ?? []).map((blocker) => `dispatch://${blocker}`)
+    ((await getIssue(key)).needs ?? []).map((blocker) => `dispatch://${blocker}`)
   );
   await page.route("**/api/v1/reference-targets?**", async (route) => {
     const refs = new URL(route.request().url()).searchParams.getAll("ref");
@@ -6029,7 +6029,7 @@ async function seedLongLists() {
     Array.from({ length: LONG_LIST }, (_, index) =>
       // `force`: the titles are alike on purpose, and the duplicate check would refuse them.
       createIssue({
-        blocked_by: [issue.key],
+        needs: [issue.key],
         force: true,
         project: "CORE",
         title: `Waits on the issue (${index + 1})`,

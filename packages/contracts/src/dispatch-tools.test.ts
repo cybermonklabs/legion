@@ -216,7 +216,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, needs, duplicate_of, filed_from, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -1163,8 +1163,12 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
-      { issue: "DSP-1", blocked_by: ["DSP-2"] },
-      { issue: "DSP-1", blocked_by: [] },
+      { issue: "DSP-1", needs: ["DSP-2"] },
+      { issue: "DSP-1", needs: [] },
+      { issue: "DSP-1", duplicate_of: "DSP-2" },
+      { issue: "DSP-1", duplicate_of: null },
+      { issue: "DSP-1", filed_from: "dispatch://DSP-2/comment/11111111-2222-4333-8444-555555555555" },
+      { issue: "DSP-1", filed_from: null },
       { issue: "DSP-1", advances: ["ship-the-daemon"] },
       { issue: "DSP-1", advances: [] },
       { issue: "DSP-1", components: { mode: "inherit" } },
@@ -2454,8 +2458,8 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue_update", "title", ["Min:1", `Max:${ISSUE_TITLE_MAX}`], []],
     ["dispatch_issue", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
-    ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
-    ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue", "needs", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue_update", "needs", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",
@@ -2525,4 +2529,16 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     const description = argumentDescription("dispatch_issue", "external");
     expect(namesMissing(description, ["400 EXTERNAL_PROJECT_MISMATCH"])).toEqual([]);
   });
+});
+
+test("issue tools refuse the retired dependency argument instead of dropping it", () => {
+  for (const [name, call] of [
+    ["dispatch_issue", { project: "DSP", title: "A dependency", needs: ["DSP-2"] }],
+    ["dispatch_issue_update", { issue: "DSP-1", needs: ["DSP-2"] }],
+  ] as const) {
+    expect(schemaFor(name).safeParse(call).success).toBe(true);
+    const retired = schemaFor(name).safeParse({ ...call, blocked_by: ["DSP-3"] });
+    expect(retired.success).toBe(false);
+    expect(JSON.stringify(retired.error?.issues)).toContain("blocked_by");
+  }
 });

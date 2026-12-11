@@ -451,7 +451,7 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 		Seq      int64  `json:"seq"`
 		Payload  struct {
 			Status   string   `json:"status"`
-			Blockers []string `json:"blocked_by"`
+			Blockers []string `json:"needs"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -606,10 +606,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Changed          []string        `json:"changed"`
 			Labels           []string        `json:"labels"`
 			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
-			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
-			// blockers, as an issue waiting on nothing does: unlike a missing repository, which the
-			// consumer fills, nothing reads an absence here.
-			BlockedBy []string `json:"blocked_by"`
+			// The issue event's dependency list is needs alone.
+			BlockedBy []string `json:"needs"`
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
 			Claim json.RawMessage `json:"claim"`

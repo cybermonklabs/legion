@@ -34,7 +34,7 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	subject := createAtCutIssue(t, handler, "AORT", "The subject", nil)
 	createAtCutIssue(t, handler, "AORT", "A child", map[string]any{"parent": subject})
 	blocked := createAtCutIssue(t, handler, "AORT", "Blocked by the subject", nil)
-	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{"blocked_by": []string{subject}}, "alice")
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{"needs": []string{subject}}, "alice")
 	cut := cutAfterSettling(t, database, settle)
 	counter.takeBatched()
 

@@ -17,7 +17,7 @@ package api
 //     `update ... set project_key` and no `update ... set issue_key` exists outside the
 //     migrations and the tests, and the three writes that take another issue's project into
 //     account move nothing: a rank neighbour outside the issue's own project is refused, while
-//     a parent and a `blocked_by` target may each be an issue of any project. The write asks
+//     a parent and a `needs` target may each be an issue of any project. The write asks
 //     access.CredentialCovers about a parent or a target of another project itself, because
 //     this check reads the project of the object the path names and no key in the body. So the
 //     project this check reads before the handler runs is the project the handler will write,
@@ -232,7 +232,7 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 // serves the pre-handler check of an issue's address (projectOfIssue), the results routes' check
 // of a check's issue (checkIssueProject), a status change's check of its named issue under its
 // locks (planStatusChangeUnderLocks), and the reads under the locks of a parent
-// (validateIssueParent) and of a blocked_by target (writeBlockedBy). A write check that needs more
+// (validateIssueParent) and of a needs target (writeIssueNeeds). A write check that needs more
 // of the issue's row reads the project and its visibility in a statement of its own, as a
 // create's read of its parent under its locks does (readCreateParent).
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {

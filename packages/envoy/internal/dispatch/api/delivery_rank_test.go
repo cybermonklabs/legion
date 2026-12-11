@@ -119,7 +119,7 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 	low := rig.issue(t, key, "Lower holder", map[string]any{"priority": 3})
 	borrower := rig.issue(t, key, "Holder with higher inherited rank", map[string]any{"priority": 2})
 	hidden := rig.issue(t, privateTestProject, "Hidden holder lender", map[string]any{
-		"priority": 0, "blocked_by": []string{borrower},
+		"priority": 0, "needs": []string{borrower},
 	})
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
@@ -160,7 +160,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 			priority = 1
 		}
 		previous = rig.issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{
-			"priority": priority, "blocked_by": []string{previous},
+			"priority": priority, "needs": []string{previous},
 		})
 	}
 	request := deliveryRankRequest{Returned: []string{}, Starting: []string{candidate}}
@@ -182,7 +182,7 @@ func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
 	path := "/api/v2/projects/" + key + "/delivery-rank"
 	candidate := rig.issue(t, key, "Prerequisite", map[string]any{"priority": 3})
 	lender := rig.issue(t, privateTestProject, "Dependency lending its priority", map[string]any{
-		"priority": 1, "blocked_by": []string{candidate},
+		"priority": 1, "needs": []string{candidate},
 	})
 	// Use distinct sequences so the raw-byte check can distinguish a leak from visible inputs.
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800001123 where key = $1`, lender)

@@ -8,7 +8,7 @@
   "rank": "U",
   "labels": [],
   "parent": null,
-  "blocked_by": [],
+  "needs": [],
   "advances": [],
   "advances_revision": 0,
   "assignee": "alice",

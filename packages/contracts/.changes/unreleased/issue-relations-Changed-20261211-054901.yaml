@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Expose needs, duplicate_of and filed_from in issue command shapes. Issue reads use needs while retaining the deployed artifact-id fields.
+time: 2026-12-11T05:49:01Z
+custom:
+    Issue: issue-relations

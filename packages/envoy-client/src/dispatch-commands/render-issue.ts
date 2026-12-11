@@ -389,12 +389,12 @@ export function olderServerWarnings(issue: {
 }
 
 /** The edges into an issue node that `Referenced by:` prints from the graph read beside the rows
- *  of `linked_from`: a child's `child_of` and the `blocked_by` of an issue that waits on it. The
+ *  of `linked_from`: a child's `child_of` and the `needs` of an issue that waits on it. The
  *  graph read's other edges into the issue node are mentions, each of which `linked_from` holds
  *  too, and the `attached_to` of the issue's own documents, which are part of the issue and not
  *  nodes related to it. So the issue read asks the graph read for these kinds alone, unless
  *  `Referenced by:` prints every edge in (`referencedByReadsEveryEdgeIn`). */
-export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "needs", "duplicate_of", "filed_from"];
 
 /** Whether an issue read's `Referenced by:` prints every edge of the graph read into the issue
  *  node rather than `linked_from` with the structural edges in (`referenceSections`): for a
@@ -410,7 +410,7 @@ export function referencedByReadsEveryEdgeIn(
  *  issue's node at the near end, which a row of `links` links from (`via`) and a row of
  *  `linked_from` links to (`to`). A row of `linked_from`, under `Referenced by:`, words its kinds
  *  from the issue's side, as a graph edge into the read node does (`inboundWords`): `mentions
- *  from` its source, `blocks` for a `blocked_by`. A row of `links`, under `References:`, is the
+ *  from` its source, `blocks` for a `needs`. A row of `links`, under `References:`, is the
  *  issue's own link and carries its kinds as written, joined by `,`. A comment or message, or a
  *  block of one, carries its post's marks after its address, as a graph row does (`edgeLine`):
  *  `deletedMark` for a deleted one, and `editedMark` for an edited one. */

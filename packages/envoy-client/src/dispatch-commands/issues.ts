@@ -164,14 +164,18 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const repo = optionalString(args, "repo");
   const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
-  const blockedBy = args.blocked_by;
+  const needs = optionalStringArray(args, "needs");
+  const duplicateOf = optionalString(args, "duplicate_of");
+  const filedFrom = optionalString(args, "filed_from");
   const advances = optionalStringArray(args, "advances");
   try {
     const created = await client.issue({
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(Array.isArray(blockedBy) ? { blocked_by: blockedBy as string[] } : {}),
+      ...(needs === undefined ? {} : { needs }),
+      ...(duplicateOf === undefined ? {} : { duplicate_of: duplicateOf }),
+      ...(filedFrom === undefined ? {} : { filed_from: filedFrom }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -273,11 +277,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const assignee = optionalNullableString(args, "assignee");
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
-  const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
+  const needs = optionalStringArray(args, "needs");
+  const duplicateOf = optionalNullableString(args, "duplicate_of");
+  const filedFrom = optionalNullableString(args, "filed_from");
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
-  // after the caller decided, so a write fenced on it would still replace a blocked_by list another
+  // after the caller decided, so a write fenced on it would still replace a needs list another
   // session changed in between.
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
@@ -383,7 +389,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
+      ...(needs === undefined ? {} : { needs }),
+      ...(duplicateOf === undefined ? {} : { duplicate_of: duplicateOf }),
+      ...(filedFrom === undefined ? {} : { filed_from: filedFrom }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
@@ -480,13 +488,11 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...(parent === undefined
       ? []
       : [after.parent === null ? "parent cleared" : `parent -> ${after.parent}`]),
-    ...(blockedBy === undefined
+    ...(needs === undefined
       ? []
-      : [
-          (after.blocked_by ?? []).length === 0
-            ? "blocked_by cleared"
-            : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
-        ]),
+      : [(after.needs ?? []).length === 0 ? "needs cleared" : `needs ${(after.needs ?? []).join(", ")}`]),
+    ...(duplicateOf === undefined ? [] : [after.duplicate_of === null ? "duplicate_of cleared" : `duplicate of ${after.duplicate_of}`]),
+    ...(filedFrom === undefined ? [] : [after.filed_from === null ? "filed_from cleared" : `filed from ${after.filed_from}`]),
     ...(advances === undefined
       ? []
       : [stated.length === 0 ? "advances cleared" : `advances ${stated.join(", ")}`]),

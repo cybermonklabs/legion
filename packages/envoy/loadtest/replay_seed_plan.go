@@ -388,7 +388,7 @@ type liveIssue struct {
 	Priority  *int     `json:"priority"`
 	Labels    []string `json:"labels"`
 	Parent    *string  `json:"parent"`
-	BlockedBy []string `json:"blocked_by"`
+	BlockedBy []string `json:"needs"`
 	Route     *string  `json:"route"`
 	Claim     *struct {
 		Actor replayActor `json:"actor"`
@@ -419,7 +419,7 @@ func issuePatch(cur liveIssue, want *replayIssue) map[string]any {
 		body["parent"] = want.Parent
 	}
 	if !sameSet(want.BlockedBy, cur.BlockedBy) {
-		body["blocked_by"] = nonNil(want.BlockedBy)
+		body["needs"] = nonNil(want.BlockedBy)
 	}
 	if want.Route != nil && !equalStrPtr(want.Route, cur.Route) {
 		body["route"] = *want.Route

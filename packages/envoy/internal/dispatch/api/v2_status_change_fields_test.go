@@ -54,7 +54,7 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 		"external_links":               []map[string]any{{"url": "https://example.com/1"}},
 		"assignee":                     "alice",
 		"parent":                       other.Key,
-		"blocked_by":                   []string{other.Key},
+		"needs":                        []string{other.Key},
 		"advances":                     []string{"prio-1"},
 		"advances_revision":            int64(1),
 		"components":                   map[string]any{"mode": "none"},

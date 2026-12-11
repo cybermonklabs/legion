@@ -66,6 +66,7 @@ go_test(
         "write_deliveries_lock_steps_test.go",
         "write_docs_lock_steps_test.go",
         "write_follower_lock_steps_test.go",
+        "write_issue_links_lock_steps_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
     ],

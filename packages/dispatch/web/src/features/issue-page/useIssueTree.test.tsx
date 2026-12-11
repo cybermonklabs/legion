@@ -101,7 +101,7 @@ const issue: IssueDetails = {
   advances_revision: 0,
   artifacts: [plan],
   assignee: null,
-  blocked_by: [],
+  needs: [],
   children: [],
   claim: null,
   closed_at: null,

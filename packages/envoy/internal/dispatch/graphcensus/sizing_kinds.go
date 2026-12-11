@@ -326,6 +326,11 @@ func storeKinds() []StoreKind {
 		count: `((select count(*) from issues where created_at > ` + sizingWindow + ` and parent_key is not null)
 			+ (select count(*) from issue_links where created_at > ` + sizingWindow + `))`,
 	}, {
+		Name: "issue_extra_relation", MovedBy: movedHere, Tuples: 4,
+		Driver: "upper bound over whole-issue events: duplicate_of and filed_from can each retract one far end and assert one",
+		count: `(select count(*) from events where created_at > ` + sizingWindow + `
+			and type in ('issue.created', 'issue.updated', 'issue.closed'))`,
+	}, {
 		Name: "artifact", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "artifacts.created_at: the artifact's node and its visibility, state and project or parties",
 		count:  `(select count(*) from artifacts where created_at > ` + sizingWindow + `)`,

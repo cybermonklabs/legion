@@ -471,8 +471,8 @@
 // closed_at indicates a close or reopen.
 //
 // changed can include title, status, closed_at, rank, priority, resolved_priority, priority_from,
-// assignee, parent, labels, route, repo, due_date, components, advances, blocked_by and
-// external_links.
+// assignee, parent, labels, route, repo, due_date, components, advances, needs, duplicate_of,
+// filed_from and external_links.
 //
 // On creation, changed lists all fields with a value. ancestors lists the parent chain from the
 // immediate parent to the root. It is empty on a root issue.

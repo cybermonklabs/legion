@@ -42,7 +42,7 @@ const ISSUE = {
   rank: "0|hzzzzz:",
   labels: [],
   parent: "ACME-1",
-  blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -120,6 +120,21 @@ describe("the contract's issue schemas carry the priority an issue takes", () =>
       "IssueEventPayloadSchema reads an older Dispatch's payload, which carries neither field"
     ).toEqual(older);
   });
+});
+
+test("issue schemas keep typed relations and both deployed artifact fields", () => {
+  const body = {
+    ...ISSUE,
+    needs: ["ACME-3"],
+    duplicate_of: "ACME-4",
+    filed_from: "dispatch://ACME-3/comment/11111111-2222-4333-8444-555555555555",
+    verification_artifact_id: "verification-1",
+    plan_artifact_id: "plan-1",
+  };
+  for (const schema of [IssueSchema, WrittenIssueEventPayloadSchema]) {
+    expect(parsed(schema, body)).toEqual({ problems: [], data: body });
+    expect(schema.safeParse({ ...body, blocked_by: ["ACME-5"] }).success).toBe(false);
+  }
 });
 
 const SCHEMAS: Record<string, Record<string, unknown>> = document.components.schemas;

@@ -36,7 +36,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     rank: "U",
     labels: [],
     parent: null,
-    blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,

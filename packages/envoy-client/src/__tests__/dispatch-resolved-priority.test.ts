@@ -107,7 +107,7 @@ function issueBody(key: string) {
     components: { mode: "inherit", ids: [], inherited_from: null, unknown: [] },
     route: null,
     parent: issue?.parent ?? null,
-    blocked_by: [],
+    needs: [],
     external_links: [],
     artifacts: [],
     open_asks: [],

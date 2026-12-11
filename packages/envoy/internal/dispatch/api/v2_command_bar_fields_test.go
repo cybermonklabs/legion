@@ -23,7 +23,7 @@ func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 	blocker := createOutcomeIssue(t, handler, "BARV", "API: rate limit headers")
 	waiting := createOutcomeIssue(t, handler, "BARV", "API: client retries on 429")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+waiting, map[string]any{
-		"blocked_by": []string{blocker},
+		"needs": []string{blocker},
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block %s on %s: status=%d body=%s", waiting, blocker, patched.Code, patched.Body.String())
 	}

@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + issuePriorityFields +
 			". include= adds, each as a member of its " +
-			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; " +
+			"name: blocks, the keys of the issues whose needs names it, sorted, [] when none; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, its spec's task-list items and its direct " +
 			"children, each null when it has none; open_asks, its open asks, oldest first, each as GET " +

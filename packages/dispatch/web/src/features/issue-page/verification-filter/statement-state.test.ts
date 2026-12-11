@@ -449,7 +449,7 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
     advances_revision: 0,
     artifacts: [spec, verification],
     assignee: null,
-    blocked_by: [],
+    needs: [],
     children: [],
     claim: null,
     closed_at: null,

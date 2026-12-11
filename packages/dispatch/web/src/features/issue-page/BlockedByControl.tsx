@@ -72,7 +72,7 @@ export function BlockedByControl({
   /** The write that saves the list (`useIssueBlockedBy`), which closes the editor on a landing. */
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
+  const blockers = issue.needs ?? [];
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);

@@ -201,7 +201,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await patchIssue(one.key, {
     advances: [priority.id],
     assignee: "alice",
-    blocked_by: [three.key],
+    needs: [three.key],
     components: { ids: ["panel"], mode: "explicit" },
     external_links: [
       { kind: "github_pr", url: `https://github.com/${REPOSITORY}/pull/${PULL_NUMBER}` },
@@ -223,7 +223,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   const blockTitles: string[] = [];
   for (let index = 1; index <= ONE_PAST_PAGE; index += 1) {
     const waiter = await createIssue({
-      blocked_by: [one.key],
+      needs: [one.key],
       force: true,
       project: PROJECT,
       title: `Waits on ONE (${index})`,

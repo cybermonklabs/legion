@@ -13,6 +13,7 @@ go_library(
         "comment.go",
         "graphstore.go",
         "interaction.go",
+        "issue_relations.go",
         "lens_catalogue.go",
         "lens_row.go",
         "moved.go",

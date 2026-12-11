@@ -112,7 +112,7 @@ func TestV2Refusals(t *testing.T) {
 			}
 			if issue := decodeBody[struct {
 				Parent    *string  `json:"parent"`
-				BlockedBy []string `json:"blocked_by"`
+				BlockedBy []string `json:"needs"`
 			}](t, read); issue.Parent != nil || len(issue.BlockedBy) != 0 {
 				t.Errorf("%s: %s reads %s after the refusal, want it as it stood, with no parent and no blocked_by", loop, key, read.Body.String())
 			}
@@ -121,8 +121,8 @@ func TestV2Refusals(t *testing.T) {
 		child := create("A loop's child", map[string]any{"parent": root})
 		refusesTheLoop("a parent loop", root, map[string]any{"parent": child})
 		blocker := create("A loop's blocker", nil)
-		waiter := create("A loop's waiter", map[string]any{"blocked_by": []string{blocker}})
-		refusesTheLoop("a dependency loop", blocker, map[string]any{"blocked_by": []string{waiter}})
+		waiter := create("A loop's waiter", map[string]any{"needs": []string{blocker}})
+		refusesTheLoop("a dependency loop", blocker, map[string]any{"needs": []string{waiter}})
 	})
 }
 

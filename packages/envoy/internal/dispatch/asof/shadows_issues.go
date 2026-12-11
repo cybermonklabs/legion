@@ -306,22 +306,24 @@ func IssuesNamingParent(parent string) string {
 // target_key beside this one, and that filter decides the answer.
 func IssuesNamingBlocker(target string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+		` and (e.payload->'needs' @> jsonb_build_array((` + target + `)::text)
+		       or e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text))`
 }
 
-// issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
-// table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
-// inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
-// present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// issueLinksShadow is each dependency the issue's newest payload at the cut names. The
+// projection keeps its stored kind blocked_by; new payloads name needs and historical ones
+// retain blocked_by. writeIssueNeeds preserves each retained row's creation time, so a row
+// created by the cut keeps that time; a link since removed and recreated takes the state
+// event's time instead.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		coalesce(l.created_at, s.created_at) as created_at,
+		null::text as node_kind, null::text as node_address
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	cross join lateral jsonb_array_elements_text(` + jsonArray(`coalesce(s.payload->'needs', s.payload->'blocked_by')`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }

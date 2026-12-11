@@ -58,7 +58,7 @@ function issueDetails(
     advances_revision: 0,
     artifacts: [],
     assignee: null,
-    blocked_by: [],
+    needs: [],
     children: [],
     claim,
     closed_at: null,

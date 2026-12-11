@@ -751,7 +751,7 @@ test.each([
     parent: change.priority_from,
     project: "ACME",
     labels: [],
-    blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {

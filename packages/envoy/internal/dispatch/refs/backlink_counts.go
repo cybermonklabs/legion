@@ -313,6 +313,9 @@ func projectionCarries(table, fromKind, alias string) string {
 	// kept for one release: asks-arms
 	if table == "ask_followers" {
 		session = ` and projected.session_id = ` + alias + `.to_id`
+	} else if table == "issue_links" {
+		session = ` and projected.issue_key = ` + alias + `.from_id` +
+			` and projected.kind = 'blocked_by' and projected.target_key = ` + alias + `.to_id`
 	}
 	return `exists (select 1 from ` + table + ` projected
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
@@ -359,6 +362,7 @@ func TupleKinds() []string {
 	kinds := slices.Concat([]string{
 		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
 		graphstore.TupleFollowedBy, TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy,
+		graphstore.TupleNeeds,
 	}, storeArmPointers, storeArmPlacements, pmdoc.LinkKinds())
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
@@ -631,8 +635,9 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "child_of", from: `issues i`, where: `i.parent_key is not null`, toID: `i.parent_key`,
 			fromKind: "issue", fromID: `i.key`},
 		// issue_links_target (target_key, kind).
-		{kind: "blocked_by", from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
-			fromKind: "issue", fromID: `l.issue_key`},
+		{kind: graphstore.TupleNeeds, from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
+			fromKind: "issue", fromID: `l.issue_key`, projected: `l.node_kind`, tupleKind: graphstore.TupleNeeds, projectedIn: "issue_links"},
+		{kind: graphstore.TupleDuplicateOf, storedFrom: []string{graphstore.KindIssue}},
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},
@@ -679,6 +684,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`,
 			fromKind: "ask_block", fromID: `b.node_id`},
 		lensStandsOn,
+		{kind: graphstore.TupleFiledFrom, storedFrom: []string{graphstore.KindIssue}},
 	},
 	"comment": {
 		// comments_reply_to_text.
@@ -692,6 +698,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
+		{kind: graphstore.TupleFiledFrom, storedFrom: []string{graphstore.KindIssue}},
 	},
 	"message": {
 		// messages_in_reply_to_text.
@@ -701,6 +708,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
 			fromKind: "message_block", fromID: `b.node_id`},
 		lensStandsOn,
+		{kind: graphstore.TupleFiledFrom, storedFrom: []string{graphstore.KindIssue}},
 	},
 	"component": {
 		// components_parent_node, on the same expression the arm selects.

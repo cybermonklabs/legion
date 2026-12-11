@@ -119,7 +119,7 @@ export function searchNotRun(error: unknown): unknown {
  *   of their own. A fenced call split in two keeps its sequence on the first call; the second is
  *   decided again from a read of the issue after the first, and sends that read's `last_seq`.
  *   A read-again sequence alone would let the second call write its stale decision, such as a
- *   whole `--blocked-by` list, over a link another session added between the two calls.
+ *   whole `--needs` list, over a link another session added between the two calls.
  *
  * `issue` is absent from `args` when the owner came from `LEGION_ISSUE`, which a command run again
  * without `--issue` resolves the same way, so a line names `--issue` only where the call did.
@@ -226,7 +226,7 @@ function nextSteps(
   }
   const others = ISSUE_UPDATE_PATCH_FIELDS.some((field) => written[field] !== undefined);
   const secondCall = fenced
-    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's blocked_by), and send that read's last_seq in --expected-sequence."
+    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --needs list from that read's needs), and send that read's last_seq in --expected-sequence."
     : "";
   const apart = (subject: string): string =>
     others

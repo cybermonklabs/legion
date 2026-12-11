@@ -12,7 +12,7 @@ Read what every counted round found, choose one, act on it, and post the rounds 
 
 - **Split**: part of the work cannot settle here.
   On a child, it becomes a child of this issue's parent (a child's own architect sends it up with `envoy_publish`);
-  that parent's architect files it with `--blocked-by <this issue>` and releases it at once.
+  that parent's architect files it with `--needs <this issue>` and releases it at once.
   On the root, open a `dispatch ask`; the part stays a requirement until the person says otherwise.
 
 - **Accept the rounds**: each round found less than the one before, and the last found no defect in the change itself.

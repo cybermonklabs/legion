@@ -931,7 +931,9 @@ type Issue struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs" required:"false"`
+	DuplicateOf      *string  `json:"duplicate_of" required:"false"`
+	FiledFrom        *string  `json:"filed_from" required:"false"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1048,7 +1050,7 @@ type IssueSummary struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs" required:"false"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -4588,14 +4590,21 @@ type GraphExcerpt struct {
 	Text    string `json:"text"`
 }
 
+// EdgeKindNeeds is the kind of a wait, an issue's on an issue and a plan node's on a plan node
+// alike: a structural kind of GraphEdgeKinds and the name of the plan_task's `block[]`
+// attribute, the one name both families of edge hold.
+const EdgeKindNeeds = "needs"
+
 // GraphEdgeKinds is every structural edge kind graph_edges emits: the kinds its arms over the
-// projections write, and the six the node and tuple store states with no projection row behind
+// projections write, the six the node and tuple store states with no projection row behind
 // them (graphstore.TupleChangedByRun and the four beside it, and graphstore.TupleAuthoredBy of an
 // interaction, a lens, a finding, a risk and a constraint), which the view answers from the tuples
-// alone. A typed block's `block[]` attribute makes edges of a kind named by the attribute
-// (pmdoc.LinkKinds), which is never one of these: a schema name equal to one would merge silently
-// with it in every reader.
-var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
+// alone, and an issue's duplicate_of and filed_from, which the store holds alone too. An issue's
+// wait on an issue is needs (EdgeKindNeeds). A typed block's `block[]` attribute makes edges of a
+// kind named by the attribute (pmdoc.LinkKinds), which is none of these but needs: a schema name
+// equal to one would merge silently with it in every reader, and needs is the one relation the
+// two families share, since an issue and a plan node wait by one relation.
+var GraphEdgeKinds = []string{"mentions", "child_of", EdgeKindNeeds, "duplicate_of", "filed_from", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",
 	"changed_by_run", "has_kind", "triggered_by", "constrained_by", "prevented_by", "authored_by"}
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is

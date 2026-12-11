@@ -882,7 +882,7 @@ func (a graphViewArm) String() string {
 var graphViewArms = []graphViewArm{
 	{table: "refs"},
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
-	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
+	{table: "issue_links", fromKind: "issue", kind: "needs", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
 	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},

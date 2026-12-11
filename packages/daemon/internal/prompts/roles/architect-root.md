@@ -91,7 +91,7 @@ check alone, `plan-gap-analyst` can find its gaps and `plan-reviewer` can check 
 claims. File every child issue of your
 decomposition before you request approval, and, where your `Design gate steps` line gates no
 step, before `register_gate`: the gate's opening starts the root's own first phase unless the root
-waits on another issue, an open child under it or a `blocked_by` link to an issue that is not
+waits on another issue, an open child under it or a `needs` link to an issue that is not
 `done`, so a child filed later holds the root's phases until it is done. Give the root its
 plan with `register_plan` (`issue`, `artifactId`, `version`) before `register_gate`, and each
 child its plan before `release_children` releases it
@@ -206,7 +206,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+A child may wait on a sibling's merge in the same repository: release it with `--needs` that sibling, and Legion holds it until the sibling is `done`.
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of the root's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A repeated change is one child, never one per instance.
 A child that duplicates another issue and is not yet released is never released.

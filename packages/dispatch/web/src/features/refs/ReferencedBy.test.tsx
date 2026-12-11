@@ -585,7 +585,7 @@ test("a citing comment's excerpt is rendered, and a citing issue's title is show
         created_at: createdAt,
         direction: "in",
         excerpt: { text: written },
-        kind: "blocked_by",
+        kind: "needs",
         node: {
           ...graphNodeFields(),
           id: "OPS-2",

@@ -71,9 +71,10 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   anchored_to: "Anchored item",
   answers: "Answer",
   attached_to: "Attached document",
-  blocked_by: "Blocked issue",
   child_of: "Child issue",
   followed_by: "Follower",
+  duplicate_of: "Duplicate issue",
+  filed_from: "Filed issue",
   // The two kinds a typed block's `block[]` attributes make (`blocks.json`): a check or a plan
   // task that names a requirement in `serves`, and a plan task that names another in `needs`.
   // Read from the named block, the edge says what the citing block does for it.
@@ -90,7 +91,9 @@ const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   answers: true,
   attached_to: true,
   authored_by: true,
-  blocked_by: true,
+  needs: true,
+  duplicate_of: true,
+  filed_from: true,
   changed_by_run: true,
   child_of: true,
   constrained_by: true,

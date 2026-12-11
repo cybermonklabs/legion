@@ -161,6 +161,12 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 			return report, errors.Join(moved, err)
 		}
 	}
+	done, err := backfillIssueLinks(ctx, database)
+	report.Kinds = append(report.Kinds, done)
+	writeKindBackfill(out, done)
+	if err != nil {
+		return report, errors.Join(moved, err)
+	}
 	return report, moved
 }
 

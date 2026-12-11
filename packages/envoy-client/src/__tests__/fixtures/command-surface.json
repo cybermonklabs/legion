@@ -2303,7 +2303,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
+          "path": "/api/v1/references?kind=child_of,needs,duplicate_of,filed_from&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

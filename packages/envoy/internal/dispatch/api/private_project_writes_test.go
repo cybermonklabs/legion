@@ -10,9 +10,9 @@
 // HTTP case of such a check holds the answer and that nothing is written, and the check's own
 // branch decides the case only where the earlier check passes the key:
 //
-//   - foreignDependencyTargets refuses a parent and a blocked_by target before the reads under
+//   - foreignDependencyTargets refuses a parent and a needs target before the reads under
 //     the locks. TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey calls each of those
-//     reads directly, readCreateParent, validateIssueParent and writeBlockedBy, and so holds the
+//     reads directly, readCreateParent, validateIssueParent and writeIssueNeeds, and so holds the
 //     branch of each.
 //   - resolveCheck leaves out a check of a private project before readResultRequest asks about
 //     the check's issue (refuseUncoveredCheck). The project check of a retraction asks about the
@@ -253,21 +253,21 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 }
 
 // TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken: a token that
-// names its own project links no blocked_by target, and names no parent, of a private project that
-// it does not name. It gets the answer of a key that no issue holds: 400 BLOCKED_BY_INPUT for a
+// names its own project links no needs target, and names no parent, of a private project that
+// it does not name. It gets the answer of a key that no issue holds: 400 NEEDS_INPUT for a
 // target and 400 PARENT_INPUT for a parent. foreignDependencyTargets refuses both keys first, on
 // the pool, before the near-copy gate of a create and before a close settles the issue's
 // documents, so both get one answer whatever else the body holds. Each case holds that answer and
 // that neither write writes anything:
 //
-//   - foreignDependencyTargets, for a blocked_by target and for a parent: a close that also sets the
+//   - foreignDependencyTargets, for a needs target and for a parent: a close that also sets the
 //     field. The issue's spec holds a decision block, whose settlement opens an ask. So a check
 //     that let either key through would leave that ask and its events, even where the write under
 //     the locks refuses the key after it. The same close with a stale expected_sequence, which the
 //     write under the locks would refuse 409 ISSUE_CHANGED, gets the same 400 for both keys.
 //   - A create that names the parent, a PATCH that sets the parent, and a create that names the
 //     target, the writes whose reads under the locks are readCreateParent, validateIssueParent and
-//     writeBlockedBy. foreignDependencyTargets refuses each key first, so these cases hold the
+//     writeIssueNeeds. foreignDependencyTargets refuses each key first, so these cases hold the
 //     answer and that nothing is written. The create's cases also send no title, which the create
 //     judges after foreignDependencyTargets.
 //
@@ -281,7 +281,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		return rig.issue(t, brokerTestProject, title, map[string]any{"spec": closeDecision})
 	}
 	closers := map[string][3]string{}
-	for _, field := range []string{"blocked_by", "parent"} {
+	for _, field := range []string{"needs", "parent"} {
 		closers[field] = [3]string{closer("Closed with a private " + field), closer("Closed with a missing " + field), closer("Closed by the naming token with a " + field)}
 	}
 	parents := [3]string{
@@ -292,14 +292,14 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	rig.makePrivate(t)
 	// value is what a write sends in field to name key.
 	value := func(field, key string) any {
-		if field == "blocked_by" {
+		if field == "needs" {
 			return []string{key}
 		}
 		return key
 	}
-	notFound := map[string]string{"blocked_by": "BLOCKED_BY_INPUT", "parent": "PARENT_INPUT"}
+	notFound := map[string]string{"needs": "NEEDS_INPUT", "parent": "PARENT_INPUT"}
 
-	for _, field := range []string{"blocked_by", "parent"} {
+	for _, field := range []string{"needs", "parent"} {
 		t.Run("foreignDependencyTargets: a close that sets "+field, func(t *testing.T) {
 			close := func(token, issue, target string, members map[string]any) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
@@ -360,31 +360,31 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		}
 	})
 
-	// writeBlockedBy is reached only where foreignDependencyTargets passes the key. This HTTP case
+	// writeIssueNeeds is reached only where foreignDependencyTargets passes the key. This HTTP case
 	// holds the answer and that nothing is written, and
-	// TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey holds writeBlockedBy's own branch.
-	t.Run("writeBlockedBy: a create blocked by the private issue", func(t *testing.T) {
+	// TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey holds writeIssueNeeds's own branch.
+	t.Run("writeIssueNeeds: a create waiting on the private issue", func(t *testing.T) {
 		create := func(token, target, title string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
 				return rig.send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{
-					"project": brokerTestProject, "title": title, "blocked_by": []string{target}, "force": true,
+					"project": brokerTestProject, "title": title, "needs": []string{target}, "force": true,
 				})
 			}
 		}
 		for _, title := range []string{"Waits on another project's issue", ""} {
-			rig.refusedAsMissing(t, []string{private}, http.StatusBadRequest, "BLOCKED_BY_INPUT", private, missingIssue,
+			rig.refusedAsMissing(t, []string{private}, http.StatusBadRequest, "NEEDS_INPUT", private, missingIssue,
 				create(scopedToken, private, title), create(scopedToken, missingIssue, title))
 		}
-		if issue := createdIssue(t, "the create of the token that names the private project", create(namingToken, private, "Waits on another project's issue")()); !slices.Equal(issue.BlockedBy, []string{private}) {
-			t.Fatalf("the create made %s blocked by %v, want %s", issue.Key, issue.BlockedBy, private)
+		if issue := createdIssue(t, "the create of the token that names the private project", create(namingToken, private, "Waits on another project's issue")()); !slices.Equal(issue.Needs, []string{private}) {
+			t.Fatalf("the create made %s needing %v, want %s", issue.Key, issue.Needs, private)
 		}
 	})
 }
 
 // TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey: readCreateParent, validateIssueParent
-// and writeBlockedBy, the reads under the locks of a create's parent, of a PATCH's parent and of a
-// blocked_by target, each answer a parent or a target of a private project that the caller does
-// not name with the error of a key that no issue holds, parentNotFound and blockedByNotFound, in
+// and writeIssueNeeds, the reads under the locks of a create's parent, of a PATCH's parent and of a
+// needs target, each answer a parent or a target of a private project that the caller does
+// not name with the error of a key that no issue holds, parentNotFound and needsNotFound, in
 // status, code and message. Through HTTP, foreignDependencyTargets refuses such a key before each
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
@@ -409,8 +409,9 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
 			return validateIssueParent(ctx, tx, own, caller, key)
 		}},
-		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, []string{key})
+		{"writeIssueNeeds", "NEEDS_INPUT", func(tx pgx.Tx, caller, key string) error {
+			_, err := writeIssueNeeds(ctx, tx, own, brokerTestProject, caller, []string{key}, issueNeedsState{}, time.Now().UTC())
+			return err
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {

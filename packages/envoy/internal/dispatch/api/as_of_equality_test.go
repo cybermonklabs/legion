@@ -198,7 +198,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	w.parent, w.spec = parent.Key, parent.PrimaryArtifactID
 	w.child = asOfIssue(t, handler, map[string]any{
 		"project": asOfProject, "title": "A child that waits on the blocker", "parent": w.parent,
-		"blocked_by": []string{w.other}, "labels": []string{"child"},
+		"needs": []string{w.other}, "labels": []string{"child"},
 	}).Key
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent,
 		map[string]any{"external_links": []map[string]string{{"url": asOfExternalURL}}}, "alice")

@@ -21,7 +21,7 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 const issue: IssueDetails = {
   ...marginIssue,
   artifacts: [],
-  blocked_by: [],
+  needs: [],
   last_seq: 250,
   primary_artifact_id: "",
   status: "todo",

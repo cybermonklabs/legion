@@ -69,7 +69,7 @@ func (f issueMapFixture) patch(t *testing.T, name string, body map[string]any) {
 
 func (f issueMapFixture) waitOn(t *testing.T, name, target string) {
 	t.Helper()
-	f.patch(t, name, map[string]any{"blocked_by": []string{f.keys[target]}})
+	f.patch(t, name, map[string]any{"needs": []string{f.keys[target]}})
 }
 
 func seedIssueMap(t *testing.T) issueMapFixture {
@@ -378,7 +378,7 @@ func TestIssueMapLoops(t *testing.T) {
 				f.create(t, node[0], node[1], "")
 			}
 			f.waitOn(t, "p1", "q1")
-			f.patch(t, "q2", map[string]any{"blocked_by": []string{f.keys["s1"], f.keys["p1"]}})
+			f.patch(t, "q2", map[string]any{"needs": []string{f.keys["s1"], f.keys["p1"]}})
 			f.waitOn(t, "s2", "p2")
 			if withT {
 				f.create(t, "T", "L", "")

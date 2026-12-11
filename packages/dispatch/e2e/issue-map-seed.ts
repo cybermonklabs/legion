@@ -73,7 +73,7 @@ async function expectWritten(written: readonly Written[]): Promise<void> {
   for (const want of written) {
     const read = await getIssue(want.issue.key);
     const got = {
-      blockedBy: [...(read.blocked_by ?? [])].sort(),
+      blockedBy: [...(read.needs ?? [])].sort(),
       parent: read.parent ?? null,
       status: read.status,
     };
@@ -107,9 +107,9 @@ export async function seedMap(): Promise<MapSeed> {
   const c1 = await write(MAP_PROJECT, "Draft the announcement", c);
   const x = await write(MAP_PROJECT, "Approve the legal review");
 
-  await patchIssue(b2.key, { blocked_by: [b1.key] });
-  await patchIssue(c1.key, { blocked_by: [b2a.key] });
-  await patchIssue(a.key, { blocked_by: [x.key] });
+  await patchIssue(b2.key, { needs: [b1.key] });
+  await patchIssue(c1.key, { needs: [b2a.key] });
+  await patchIssue(a.key, { needs: [x.key] });
   // The leaves first and each parent after its children, so a parent's own status is the last
   // write it takes.
   await patchIssue(b1.key, { status: "done" });
@@ -147,9 +147,9 @@ export async function seedLoop(): Promise<LoopSeed> {
   const s1 = await write(LOOP_PROJECT, "Copy the link rows", s);
   const s2 = await write(LOOP_PROJECT, "Drop the old links table", s);
 
-  await patchIssue(p1.key, { blocked_by: [q1.key] });
-  await patchIssue(q2.key, { blocked_by: [s1.key, p1.key] });
-  await patchIssue(s2.key, { blocked_by: [p2.key] });
+  await patchIssue(p1.key, { needs: [q1.key] });
+  await patchIssue(q2.key, { needs: [s1.key, p1.key] });
+  await patchIssue(s2.key, { needs: [p2.key] });
 
   await expectWritten([
     { blockedBy: [q1.key], issue: p1, parent: p.key, status: "triage" },

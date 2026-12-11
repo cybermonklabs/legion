@@ -61,7 +61,7 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == rowPath(key) && r.URL.RawQuery == rowQuery:
 			_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "project": "ACME", "title": key, "status": "done", "parent": nil, "rank": "A",
-				"labels": []string{}, "last_seq": 9, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil, "external_links": []any{}})
+				"labels": []string{}, "last_seq": 9, "resolved_repo": "acme/widgets", "needs": []string{}, "claim": nil, "external_links": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == resultsPath(key) && r.URL.RawQuery == "":
 			s.mu.Lock()
 			results, ok := s.results[key]

@@ -49,7 +49,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			targets = []string{}
 		}
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-			"blocked_by": targets,
+			"needs": targets,
 		}, "alice")
 	}
 	setBlockers := func(what, key string, targets []string) {
@@ -64,7 +64,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
-		return decodeBody[model.Issue](t, response).BlockedBy
+		return decodeBody[model.Issue](t, response).Needs
 	}
 	eventNames := func(key, eventType, blocker string) bool {
 		t.Helper()
@@ -117,12 +117,12 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "ALPHA", "title": "Created waiting on another project",
-		"blocked_by": []string{beta[1]}, "force": true,
+		"needs": []string{beta[1]}, "force": true,
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create waiting on another project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	if got := decodeBody[model.Issue](t, created).BlockedBy; !slices.Equal(got, []string{beta[1]}) {
+	if got := decodeBody[model.Issue](t, created).Needs; !slices.Equal(got, []string{beta[1]}) {
 		t.Fatalf("created blocked_by = %v, want %v", got, []string{beta[1]})
 	}
 
@@ -152,7 +152,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	expectRefusal("a parent waiting on its descendant", patchBlockers(parentKey, []string{childKey}),
 		http.StatusConflict, "DEPENDENCY_CYCLE")
 	expectRefusal("an issue waiting on itself", patchBlockers(alpha[2], []string{alpha[2]}),
-		http.StatusBadRequest, "BLOCKED_BY_INPUT")
+		http.StatusBadRequest, "NEEDS_INPUT")
 
 	ringLanded := func(ring []dependencyEdge) bool {
 		for _, link := range ring {
@@ -321,12 +321,12 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			if read.Code != http.StatusOK {
 				t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
 			}
-			return decodeBody[model.Issue](t, read).BlockedBy
+			return decodeBody[model.Issue](t, read).Needs
 		}
 		patchBlockedBy := func(t *testing.T, key string, targets []string) *httptest.ResponseRecorder {
 			t.Helper()
 			return rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+key, token, map[string]any{
-				"blocked_by": targets,
+				"needs": targets,
 			}))
 		}
 		createProject(brokerTestProject)
@@ -338,7 +338,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		// The link the third row keeps is laid by a person, whose credential names no project, so
 		// that row starts from it whatever the rows before it answered.
 		if laid := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+kept, map[string]any{
-			"blocked_by": []string{outside},
+			"needs": []string{outside},
 		}); laid.Code != http.StatusOK {
 			t.Fatalf("a person links %s to %s: status=%d body=%s", kept, outside, laid.Code, laid.Body.String())
 		}
@@ -346,7 +346,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Run("an issue made with the link is 201", func(t *testing.T) {
 			created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 				"project": brokerTestProject, "title": "Made waiting on another project", "spec": "# Spec",
-				"blocked_by": []string{outside}, "force": true,
+				"needs": []string{outside}, "force": true,
 			}))
 			if created.Code != http.StatusCreated {
 				t.Fatalf("a scoped caller making an issue that waits on %s: status=%d body=%s, want 201",
@@ -378,11 +378,11 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 		})
 
-		t.Run("a link to an issue that does not exist is 400 BLOCKED_BY_INPUT", func(t *testing.T) {
+		t.Run("a link to an issue that does not exist is 400 NEEDS_INPUT", func(t *testing.T) {
 			const missing = "OTH-999"
 			refused := patchBlockedBy(t, sibling, []string{missing})
-			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || !strings.Contains(text, missing) {
-				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 400 BLOCKED_BY_INPUT naming %s",
+			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "NEEDS_INPUT" || !strings.Contains(text, missing) {
+				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 400 NEEDS_INPUT naming %s",
 					sibling, missing, refused.Code, refused.Body.String(), missing)
 			}
 			if got := readBlockedBy(t, sibling); len(got) != 0 {
@@ -785,7 +785,7 @@ func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
 // and closes the issue.
 func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"parent", "blocked_by"} {
+	for _, field := range []string{"parent", "needs"} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			rig := newBrokerTokenRigOn(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t), settle: time.Hour})
@@ -818,9 +818,9 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				}
 				return []string{*issue.Parent}
 			}
-			if field == "blocked_by" {
+			if field == "needs" {
 				value = []string{approved}
-				named = func(issue model.Issue) []string { return issue.BlockedBy }
+				named = func(issue model.Issue) []string { return issue.Needs }
 			}
 			nearCopyChecks := func() int {
 				t.Helper()

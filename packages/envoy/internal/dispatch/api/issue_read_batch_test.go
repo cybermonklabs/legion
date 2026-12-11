@@ -51,14 +51,14 @@ func buildFullIssueRead(t *testing.T, handler http.Handler) fullIssueRead {
 
 	blocker := createReferenceAPIIssue(t, handler, "BATCH")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-		"blocked_by":     []string{blocker.Key},
+		"needs":          []string{blocker.Key},
 		"external_links": []map[string]string{{"url": "https://example.com/batched-issue-read"}},
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block and link the issue: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	blocked := createOutcomeIssue(t, handler, "BATCH", "Waits on the batched issue read")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocked, map[string]any{
-		"blocked_by": []string{issue.Key},
+		"needs": []string{issue.Key},
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("block another issue on the issue: status=%d body=%s", patched.Code, patched.Body.String())
 	}
@@ -349,7 +349,7 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	blockWaiting := func(keys []string) {
 		t.Helper()
 		if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+waiting, map[string]any{
-			"blocked_by": keys,
+			"needs": keys,
 		}, "alice"); patched.Code != http.StatusOK {
 			t.Fatalf("set %s's blocked_by to %v: status=%d body=%s", waiting, keys, patched.Code, patched.Body.String())
 		}

@@ -422,7 +422,7 @@ function event(
 function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     assignee: "alice@example.com",
-    blocked_by: [],
+    needs: [],
     closed_at: null,
     components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
     key: "CORE-1",
@@ -758,13 +758,31 @@ const rules: Record<string, Rule> = {
         "issue.updated",
         issue({
           ancestors: [],
-          changed: ["blocked_by"],
+          changed: ["needs"],
           references_changed: [{ id: "CORE-9", kind: "issue" }],
         })
       ),
       refreshes: ["detail", "unrelatedDetail"],
       spares: ["parent", "grandparent", "summary"],
     },
+  "a duplicate change refreshes its target's count and graph": {
+    event: event("issue.updated", issue({
+      ancestors: [],
+      changed: ["duplicate_of"],
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    })),
+    refreshes: ["detail", "unrelatedDetail", "unrelatedPanel"],
+    spares: ["parent", "grandparent", "summary"],
+  },
+  "a filing-source change refreshes the source ask's count and graph": {
+    event: event("issue.updated", issue({
+      ancestors: [],
+      changed: ["filed_from"],
+      references_changed: [{ id: "ask-9", issue_key: "CORE-9", kind: "ask" }],
+    })),
+    refreshes: ["detail", "otherAsk", "askPanel"],
+    spares: ["parent", "grandparent", "summary"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),

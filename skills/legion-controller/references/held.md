@@ -16,7 +16,7 @@ Name them in the day's report and take nothing for them.
 | `ancestry` | Its Dispatch chain reaches another live root: that tree's unreleased work | That tree's architect releasing it or its parent, or the chain leaving that tree |
 | `root_awaiting_person` | Its root waits on a person | The root's resume |
 | `design_gate` | Its root's design gate is not open at every step that holds the tree: each gated step, and `criteria` where the root registered it | A person's approval of each step's document |
-| `dispatch_blocker` | A `blocked_by` issue is not `done` | Each blocker `done`, or the link taken off |
+| `dispatch_blocker` | A `needs` issue is not `done` | Each blocker `done`, or the link taken off |
 | `children_first` | An open child under it | The last open child leaving the workflow |
 | `accepted_ancestor` | The daemon has accepted the head an ancestor's last step passed | That ancestor standing in neither `retro` nor `merging` (a `held` ancestor stands in the phase it was held from) |
 | `children_before_retro` | A parent whose task's last step is not `acceptance:owner` is held before its merge and retro while an issue beneath it is in the workflow and not in `verifying`, a root still in the workflow rests on its approval, or a Dispatch child of it is open | The last `heldBy` issue leaves the workflow or, for an issue beneath it, waits in `verifying`; then it goes on |

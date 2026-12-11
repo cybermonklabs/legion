@@ -15,7 +15,7 @@ export const issue: Issue = {
   advances: [],
   advances_revision: 0,
   assignee: "alice",
-  blocked_by: [],
+  needs: [],
   claim: null,
   closed_at: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

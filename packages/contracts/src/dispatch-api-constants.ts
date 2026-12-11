@@ -107,7 +107,7 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  */
 export const ISSUE_TITLE_MAX = 1000;
 
-/** Maximum entries in an issue's blocked_by input, before duplicate keys are removed. */
+/** Maximum entries in an issue's needs input, before duplicate keys are removed. */
 export const MAX_ISSUE_BLOCKERS = 20;
 
 /**

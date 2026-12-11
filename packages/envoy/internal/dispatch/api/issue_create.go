@@ -54,10 +54,13 @@ type createIssueInput struct {
 	// Dispatch finds no project from a repository. Title is not required of a caller: an import
 	// takes the external ref as its title when the body names none, and only a create that names
 	// neither a title nor an external ref is refused ("title is required").
-	Project   string   `json:"project" required:"true"`
-	Title     string   `json:"title"`
-	Parent    *string  `json:"parent"`
-	BlockedBy []string `json:"blocked_by"`
+	Project     string          `json:"project" required:"true"`
+	Title       string          `json:"title"`
+	Parent      *string         `json:"parent"`
+	Needs       *[]string       `json:"needs"`
+	BlockedBy   json.RawMessage `json:"blocked_by" description:"Refused unless needs is also present; use needs."`
+	DuplicateOf json.RawMessage `json:"duplicate_of"`
+	FiledFrom   json.RawMessage `json:"filed_from"`
 	// Advances is the priorities the new issue advances, a list of priority ids. A create
 	// carries the whole list and no revision, and is never refused for it: the issue holds no
 	// relation yet, so there is no read to be answering (refuseAdvancesRevision).
@@ -98,7 +101,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	blockers, _, err := resolveIssueWaits(input.Needs, input.BlockedBy)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -157,7 +160,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
 	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
+	// and writeIssueNeeds below read it again, because neither a needs target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
@@ -171,7 +174,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
+	// A scoped caller is asked here too about a parent or a needs target
 	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
 	// write before the transaction, so a create it may not make records no near-copy check. A
 	// parent or a target that no issue holds, or of a private project that the credential does
@@ -573,6 +576,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
+	duplicateOf, _, err := resolveDuplicateOf(r.Context(), tx, "", input.Project, input.DuplicateOf)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	filedFrom, _, err := resolveFiledFrom(r.Context(), tx, input.Project, input.FiledFrom)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := stateFiledFromNode(r.Context(), tx, filedFrom); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
 	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline
@@ -597,9 +614,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var relations issueRelationFacts
+	if len(blockers) > 0 {
+		needs, err := writeIssueNeeds(r.Context(), tx, key, input.Project, callerProject, blockers, issueNeedsState{}, createdAt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		relations.tuples = needs
+	}
+	if duplicateOf != nil {
+		relations.claim(key, graphstore.TupleDuplicateOf, graphstore.KindIssue, *duplicateOf, createdAt)
+	}
+	if filedFrom != nil {
+		relations.claim(key, graphstore.TupleFiledFrom, filedFrom.kind, filedFrom.id, createdAt)
 	}
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
@@ -651,7 +679,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
+	issue.DuplicateOf = duplicateOf
+	if filedFrom != nil {
+		issue.FiledFrom = &filedFrom.ref
+	}
+	// A new issue's needs edges move each dependency's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -679,6 +711,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		if err := queueIssueRelations(b, relations, actor); err != nil {
+			return err
+		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -50,7 +50,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+A child may wait on a sibling's merge in the same repository: release it with `--needs` that sibling, and Legion holds it until the sibling is `done`.
 A repeated change is one child, never one per instance.
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of your own issue's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A child that duplicates another issue and is not yet released is never released.
@@ -129,7 +129,7 @@ says. Release every child with `release_children` as
 soon as it is filed and you have given it its plan with `register_plan` (`issue`, `artifactId`,
 `version`), since its first step can start in the admission pass that releases it
 (`skill://legion-architect/references/plan.md`; the daemon holds a released child until the issues
-its `--blocked-by` links name close), and adjust open children when closures change your
+its `--needs` links name close), and adjust open children when closures change your
 decomposition. Your issue's own first phase has already started
 when you start, and while Dispatch shows an open child under it, one you filed and have not released
 included, it waits in `awaiting_children` with its phase stopped, and an `awaiting-children` notice

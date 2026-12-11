@@ -349,6 +349,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
 	// requirement, and the constraint under that issue.
 	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	var relationSource, relationTarget string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -368,6 +369,34 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.issue, r.spec = created.Key, created.Primary
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
+	}, {
+		Name: "api/issue_relations.go#queueIssueRelations with a legacy filing source", Database: r.database,
+		Sites: []string{"api/issue_relations.go#queueIssueRelations", "api/issue_relations.go#stateFiledFromNode", "api/issue_patch.go#writeIssue"},
+		Ready: func(t *testing.T) {
+			relationTarget = decoded[struct {
+				Key string `json:"key"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "SIZE", "title": "What the issue needs", "force": true}, "alice", http.StatusCreated)).Key
+			// Record the author's node before the measured write, then leave one older
+			// comment unmarked so the measured path must state that comment's actual facts.
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{"body": "The writer is already recorded."}, "alice", http.StatusCreated)
+			if err := r.database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body)
+				values ($1, '{"kind":"user","id":"alice"}', 'An older source.') returning id::text`, r.issue).Scan(&relationSource); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{
+				"needs": []string{relationTarget}, "duplicate_of": relationTarget,
+				"filed_from": "dispatch://" + r.issue + "/comment/" + relationSource,
+			}, "alice", http.StatusOK)
+		},
+		Counts: merged(objectNodeCounted(graphstore.KindComment), map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}: {graphstore.TupleAuthoredBy},
+			{graphstore.KindIssue, graphstore.TupleNeeds}:        {"issue_relation"},
+			{graphstore.KindIssue, graphstore.TupleDuplicateOf}:  {"issue_extra_relation"},
+			{graphstore.KindIssue, graphstore.TupleFiledFrom}:    {"issue_extra_relation"},
+		}),
 	}, {
 		Name: "api/artifacts.go#storeArtifact", Database: r.database,
 		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},

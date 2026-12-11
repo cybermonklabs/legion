@@ -342,7 +342,7 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 	create := func(title string, blockedBy []string) model.Issue {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": "TEST", "title": title, "blocked_by": blockedBy, "force": true,
+			"project": "TEST", "title": title, "needs": blockedBy, "force": true,
 		}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
@@ -383,8 +383,8 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 		}
 		return newestEventPayload[issueEventFields](t, database, "issue.updated", dependent.Key)
 	}
-	if updated := patch(map[string]any{"blocked_by": []string{kept.Key, added.Key}}); !slices.Equal(updated.Changed, []string{"blocked_by"}) {
-		t.Fatalf("a blocked_by-only PATCH's changed = %v, want [blocked_by]", updated.Changed)
+	if updated := patch(map[string]any{"needs": []string{kept.Key, added.Key}}); !slices.Equal(updated.Changed, []string{"needs"}) {
+		t.Fatalf("a needs-only PATCH's changed = %v, want [needs]", updated.Changed)
 	}
 	if got, want := named("issue.updated", dependent.Key), sorted(dropped.Key, added.Key); !slices.Equal(got, want) {
 		t.Errorf("a blocked_by-only PATCH names %v, want the removed and the added blocker %v", got, want)
@@ -392,7 +392,7 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 
 	// The retitle names every blocker it still holds, whose panels show the title; the blocker
 	// change names the one it adds back and the one it drops.
-	patch(map[string]any{"title": "Renamed dependent", "blocked_by": []string{kept.Key, dropped.Key}})
+	patch(map[string]any{"title": "Renamed dependent", "needs": []string{kept.Key, dropped.Key}})
 	if got, want := named("issue.updated", dependent.Key), sorted(kept.Key, dropped.Key, added.Key); !slices.Equal(got, want) {
 		t.Errorf("a retitle that moves blockers names %v, want %v, each once", got, want)
 	}

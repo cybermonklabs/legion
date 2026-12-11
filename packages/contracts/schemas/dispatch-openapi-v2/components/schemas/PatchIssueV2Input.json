@@ -38,13 +38,7 @@
       ]
     },
     "blocked_by": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "null",
-        "array"
-      ]
+      "description": "Refused unless needs is also present; use needs."
     },
     "components": {
       "anyOf": [
@@ -81,6 +75,7 @@
         }
       ]
     },
+    "duplicate_of": {},
     "expected_sequence": {
       "type": [
         "null",
@@ -96,6 +91,7 @@
         "array"
       ]
     },
+    "filed_from": {},
     "include_children": {
       "type": "boolean"
     },
@@ -112,6 +108,15 @@
       ]
     },
     "labels_add": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "needs": {
       "items": {
         "type": "string"
       },

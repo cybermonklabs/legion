@@ -1530,7 +1530,7 @@ type issueSummaryRow struct {
 // targets are the row's scan targets, after leading, which a paged read fills with the columns
 // it carries ahead of the issue's own.
 func (r *issueSummaryRow) targets(leading ...any) []any {
-	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
+	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.Needs)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.issue.MovedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
 	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.CreatedBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
@@ -1706,8 +1706,8 @@ func issueReadCountsBacklinks(values []string) (bool, error) {
 // encoding all three answer.
 type issueDetail struct {
 	model.Issue
-	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none: the
-	// issue_links rows blocked_by reads, read by their target (issueBlocksStatement, or
+	// Blocks is the keys of the issues whose needs names this one, sorted, [] when none: the
+	// issue_links rows needs reads, read by their target (issueBlocksStatement, or
 	// issueBlocksStatementAtCut at a cut). It is this read's alone. model.Issue is also an issue
 	// event's payload and a write's answer, which a write of another issue never updates, and a
 	// listing row (model.IssueSummary) carries none.
@@ -2087,6 +2087,13 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // counts the issue's children (issueProgressLateral, or issueProgressLateralAtCut at a cut), and
 // atCut selects the historical decisions document predicate.
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	duplicate, filed := issueDuplicateOfColumn, issueFiledFromColumn
+	if atCut {
+		// A cut reads immutable issue-event payloads, never today's graph tuples.
+		state := ` from events e where e.issue_key = i.key and e.type in ` + asof.IssueStateList() + ` order by e.seq desc limit 1)`
+		duplicate = `(select e.payload->>'duplicate_of'` + state
+		filed = `(select e.payload->>'filed_from'` + state
+	}
 	return `
 		with recursive subjects as (` + subjects + `),
 		` + advances + `,
@@ -2095,6 +2102,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		` + refs.IssuePriorityTerms + `
 		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
+		       ` + duplicate + `, ` + filed + `,
 		       ` + issueAdvancesColumns + `,
 		       ` + refs.IssuePriorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
@@ -2121,7 +2129,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 const issueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
 
 // issueBlocksStatement reads the keys of the issues an issue blocks, $1 its key: those whose
-// blocked_by names it, sorted as blocked_by is. It answers one row for any key, '{}' for none. Its
+// needs names it, sorted as needs is. It answers one row for any key, '{}' for none. Its
 // filter is the one issue_links_target (target_key, kind) indexes.
 var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
@@ -2129,8 +2137,8 @@ var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 
 // target_key is a value the issue_links shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueBlocksStatement's filter alone builds the state of every
 // issue in the database. So it takes the candidate keys first, the issues whose whole-issue
-// events name this issue in blocked_by (asof.IssuesNamingBlocker, through
-// events_issue_blocked_by), each once (issueCandidates), and then reads each candidate's links by
+// events name this issue in needs or historical blocked_by (asof.IssuesNamingBlocker, through
+// events_issue_needs and events_issue_blocked_by), each once (issueCandidates), then each candidate's links by
 // its key in a lateral fenced by offset 0; the shadow's own target_key still decides the answer.
 // issueChildrenStatementAtCut says why each read by a candidate is such a lateral.
 var issueBlocksStatementAtCut = issueBlocksSelect(issueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
@@ -2211,7 +2219,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	var advances advancesScan
 	targets := []any{
 		&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Priority, &issue.Rank, &issue.Labels,
-		&issue.Parent, &issue.BlockedBy,
+		&issue.Parent, &issue.Needs, &issue.DuplicateOf, &issue.FiledFrom,
 	}
 	targets = append(targets, advances.targets()...)
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
