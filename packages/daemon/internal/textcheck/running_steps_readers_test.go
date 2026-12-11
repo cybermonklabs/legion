@@ -178,8 +178,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
 		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
 	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}: {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
-		"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
 	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 1, tests: []string{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.supervise"}: {calls: 1, tests: []string{"TestAStartOfAnotherStepsRoleFinishesWithoutActing"}},
