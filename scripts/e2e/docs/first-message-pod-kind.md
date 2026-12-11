@@ -1,6 +1,6 @@
 # first-message-pod-kind.sh
 
-This proof starts a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL. It launches the issue's agents in a real Legion Sandbox pod on a private kind cluster. The model, GitHub App leases and leak-check download are test stand-ins; none supplies the message or the session transcript.
+This proof starts a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL. It checks that PostgreSQL's `max_connections` is 400. It launches the issue's agents in a real Legion Sandbox pod on a private kind cluster. The model, GitHub App leases and leak-check download are test stand-ins; none supplies the message or the session transcript.
 
 Before either message, the proof checks the real pod's role-init processes, the daemon's claims and the implementer's phase task in PostgreSQL. It then sends a retained Envoy message and a Dispatch comment, reads each resulting session through the PostgreSQL session reader, and checks the first work input and the pod's process identity. The Envoy publish is repeated with the same key.
 
