@@ -209,6 +209,9 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy:envoy_stack_go_srcs",  # keep
+    # The publisher rig builds the listener with role_publishers_auth_clock.
+    # Gazelle omits that tagged file from envoy_stack_go_srcs.
+    "//packages/envoy/cmd/listener:go_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
 ]

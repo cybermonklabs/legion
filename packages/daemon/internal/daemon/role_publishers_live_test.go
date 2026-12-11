@@ -122,6 +122,9 @@ type rpRun struct {
 	prepared     bool
 	presentation string // private: compared with the next send, never serialized
 	subs         []*nats.Subscription
+
+	// A failed or unconfirmed clock release prevents the next case from starting.
+	brokerClockHeld bool
 }
 
 type rpControl struct {
@@ -340,6 +343,8 @@ func (c *rpControl) serve(w http.ResponseWriter, r *http.Request) {
 			c.mu.Lock()
 			if c.active == nil || c.active.ID != input.ID {
 				err = errors.New("case is not active")
+			} else if c.active.brokerClockHeld {
+				err = errors.New("broker-429 setup: the listener clock hold has not been released")
 			} else if r.URL.Path == "/release" {
 				err = c.release(c.active)
 				if err == nil {
@@ -735,6 +740,19 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 	if run.key == "" {
 		run.key, run.wireKey = key, wireKey
 	}
+	clockHeld := false
+	releaseClock := func() error {
+		if !clockHeld {
+			return nil
+		}
+		clockHeld = false
+		return c.releaseBrokerClock(run)
+	}
+	defer func() {
+		if err := releaseClock(); err != nil {
+			c.t.Errorf("%s/%s setup: %v", run.Row, run.Variant, err)
+		}
+	}()
 	if !run.prepared {
 		run.prepared = true
 		if run.Row == "e" {
@@ -752,14 +770,22 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if run.Row == rpAuthRow && run.Variant == rpBrokerRecovers429 {
-			// The listener checks a token it was asked about a moment ago against no bucket, so
-			// the answer it keeps is waited out before the bucket is spent. The publisher's own
-			// request, forwarded next with its own credential, is then the one the empty bucket
-			// refuses, with the wait the listener names.
+			// Wait out a cached affirmative answer in real time before holding its clock.
 			if hold := c.broker.cacheHold(r.Header.Get("Authorization")); hold > 0 {
 				time.Sleep(hold)
 			}
-			err = c.exhaustTokenChecks(listener, body)
+			run.brokerClockHeld, clockHeld = true, true
+			var every time.Duration
+			every, err = c.brokerClock("hold")
+			if err == nil {
+				err = c.exhaustTokenChecks(listener, body)
+			}
+			if err == nil && os.Getenv("ROLE_PUBLISH_BROKER_429_FORWARD_DELAY") != "" {
+				// The same delay makes an uncontrolled bucket refill before the actual forward.
+				delay := 2 * every
+				c.t.Logf("%s/%s setup: delaying the publisher forward by %s (two exported refill intervals)", run.Row, run.Variant, delay)
+				time.Sleep(delay)
+			}
 		}
 	}
 	if err == nil && run.Row == "d" && len(run.sends) < 5 {
@@ -774,6 +800,7 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Unlock()
 	if err != nil {
+		err = errors.Join(err, releaseClock())
 		http.Error(w, "live scenario setup failed: "+err.Error(), 500)
 		c.t.Errorf("%s/%s setup: %v", run.Row, run.Variant, err)
 		return
@@ -826,6 +853,18 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 		c.stall.Store(false)
 	}
 	c.mu.Unlock()
+	if clockHeld {
+		if err := rpRequireBrokerRateLimit(response, answer); err != nil {
+			// Keep the actual answer intact so the publisher's existing first-send assertion
+			// still sees it, including a 200 in the uncontrolled-clock delay proof.
+			c.t.Errorf("%s/%s setup: publisher forward: %v", run.Row, run.Variant, err)
+		}
+		if err := releaseClock(); err != nil {
+			http.Error(w, "live scenario setup failed: "+err.Error(), http.StatusInternalServerError)
+			c.t.Errorf("%s/%s setup: %v", run.Row, run.Variant, err)
+			return
+		}
+	}
 	for name, values := range response.Header {
 		if name != "Content-Length" {
 			w.Header()[name] = values

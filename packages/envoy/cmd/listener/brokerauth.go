@@ -216,6 +216,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// Everywhere else the connection is what is left, which is right for the listener's other
 		// deployments, where /v1 is reached directly.
 		Address: listenerSourceAddress,
+		Now:     brokerTokenNow(),
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)

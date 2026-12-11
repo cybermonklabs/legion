@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -273,11 +274,56 @@ func (b *rpBroker) trades(session string) []rpTrade {
 	return trades
 }
 
+// brokerClock calls the hook present only in the rig's tagged listener. Its interval comes from
+// ciphertoken.DefaultAddressLimit.Every, which this module cannot import through Go's internal rule.
+func (c *rpControl) brokerClock(action string) (time.Duration, error) {
+	answer, err := c.requireAPI(http.MethodPost, "/__role_publishers/broker-clock/"+action, nil)
+	if err != nil {
+		return 0, fmt.Errorf("broker-429 clock %s failed (the listener needs -tags role_publishers_auth_clock): %w", action, err)
+	}
+	var state struct {
+		Held        bool          `json:"held"`
+		RefillNanos time.Duration `json:"refillNanos"`
+	}
+	if err := json.Unmarshal(answer, &state); err != nil {
+		return 0, fmt.Errorf("broker-429 clock %s response: %w", action, err)
+	}
+	if state.Held != (action == "hold") || state.RefillNanos <= 0 {
+		return 0, fmt.Errorf("broker-429 clock %s was not confirmed: held=%t refill=%s", action, state.Held, state.RefillNanos)
+	}
+	return state.RefillNanos, nil
+}
+
+func (c *rpControl) releaseBrokerClock(run *rpRun) error {
+	if _, err := c.brokerClock("release"); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	run.brokerClockHeld = false
+	c.mu.Unlock()
+	return nil
+}
+
+// rpRequireBrokerRateLimit distinguishes the auth_rate_limited answer from a sender-rate 429.
+// The listener leaves its code empty; its error and Retry-After identify this auth refusal.
+func rpRequireBrokerRateLimit(response *http.Response, answer []byte) error {
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	bodyErr := json.Unmarshal(answer, &refusal)
+	seconds, waitErr := strconv.Atoi(response.Header.Get("Retry-After"))
+	if response.StatusCode != http.StatusTooManyRequests || bodyErr != nil ||
+		refusal.Error != "too many access tokens checked from this address" || waitErr != nil || seconds < 1 {
+		return fmt.Errorf("want auth_rate_limited 429 with a named wait, got status=%d error=%q Retry-After=%q",
+			response.StatusCode, refusal.Error, response.Header.Get("Retry-After"))
+	}
+	return nil
+}
+
 // exhaustTokenChecks spends the introspection bucket of the address the listener sees these
-// requests from (ciphertoken.DefaultAddressLimit: a burst of 20 and five a second), with presenta-
-// tions of tokens the broker never traded, until the listener answers its 429 for too many access
-// tokens checked from one address. It returns at that answer, so the publisher's own request, sent
-// next, finds the bucket empty and is refused with the wait the listener names.
+// requests from, with presentations of tokens the broker never traded, until the listener answers
+// its auth_rate_limited 429. The tagged listener's clock stays held through the publisher's own
+// request, so real time spent before that forward cannot refill the bucket.
 func (c *rpControl) exhaustTokenChecks(listener string, body []byte) error {
 	for i := range 512 {
 		req, err := http.NewRequestWithContext(testwait.Context(c.t), http.MethodPost, listener+"/v1/messages/publish", bytes.NewReader(body))
@@ -291,10 +337,13 @@ func (c *rpControl) exhaustTokenChecks(listener string, body []byte) error {
 		if err != nil {
 			return err
 		}
-		_, _ = io.Copy(io.Discard, response.Body)
+		answer, readErr := io.ReadAll(response.Body)
 		_ = response.Body.Close()
+		if readErr != nil {
+			return readErr
+		}
 		if response.StatusCode == http.StatusTooManyRequests {
-			return nil
+			return rpRequireBrokerRateLimit(response, answer)
 		}
 	}
 	return errors.New("the listener never exhausted its broker-token introspection bucket")

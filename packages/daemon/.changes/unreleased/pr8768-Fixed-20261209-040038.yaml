@@ -29,6 +29,8 @@ body: |-
 
   The cipher client's Retry-After parser moved to `internal/httpwait`.
   The notify publisher shares it, with saturating body-only wait conversion.
+
+  The auth live rig holds the tagged listener's broker-cache and address-bucket clock from token-check exhaustion through the first broker-429 publisher response, then releases it before relaying that response. A test-only delayed-forward control uses the listener's exported refill interval without changing publisher assertions or retry bounds.
 time: 2026-12-09T04:00:38Z
 custom:
   Issue: pr8768

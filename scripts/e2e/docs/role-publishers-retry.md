@@ -25,9 +25,13 @@
     The real listener answers `401 BROKER_TOKEN_NOT_ACTIVE`, the credential drops that presentation, and the owning publisher retries under the same key with a newly traded token.
     The daemon's controller notice reads its role first, so its lookup meets the refusal before its publish, which then presents the replacement token.
 
-  - `broker-429-recovers`: the control exhausts the listener's introspection bucket immediately before forwarding the first publish.
-    A cached affirmative introspection is allowed to expire first; the daemon's preflight can have populated it.
-    The listener answers `429` with `Retry-After`, the publisher waits no less than that floor, and its retry presents the same token under the same key.
+  - `broker-429-recovers`: the control waits out any cached affirmative introspection in real time, then holds the listener's verifier cache and address-bucket clock.
+    It exhausts the bucket to its real auth-rate 429 and forwards the publisher's actual request with its credential unchanged while the clock stays held.
+    The control requires that forward's `auth_rate_limited` 429 and `Retry-After`, then releases the clock before relaying the original response.
+    Release advances the clock by at least `ciphertoken.DefaultAddressLimit.Every` from the held instant and resumes following real time without going backwards.
+    The publisher waits no less than the named floor, and its retry presents the same token under the same key.
+    No other case can finish or begin while the clock hold is outstanding.
+    A missing clock hook or failed hold or release is reported as a scenario setup failure, separately from the publisher's unchanged 429 assertions.
 
   - `fixed-401-final` and `absent-401-final`: the listener's plain 401 ends a publish without a trade or resend.
     A controller notice's refused preflight keeps its row pending and publishes nothing, as that flow already specifies.
@@ -48,6 +52,9 @@
   Needs `go`, `bun`, `jj`, `curl`, `jq`, `flock`, `python3`, GNU coreutils and download access for Go and Bun dependencies.
   The rig refuses to start without `jj`, since the companion rows of `packages/pi-legion`'s `extensions/legion.test.ts` it runs skip without it.
   The runner builds the listener, the route front and the e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
+  Only this script builds the listener with `-tags role_publishers_auth_clock`, which includes the fixture clock and its hold/release route.
+  Ordinary builds pass `Now: nil` to `ciphertoken.New`, keep its `time.Now` default and register no fixture route; no setting, environment variable or flag enables the hook.
+  Proof acceptance and the broker's `exp` stay on their existing real clocks in both builds.
   No Docker, model credential, shared NATS server or live sessions database is used.
   The NATS client, route and monitoring ports, the three route fronts (`dev-airlock-stands front`), the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
   All three members must name their routes at start, so each NATS member listens for routes on `127.0.0.1:-1`, reports its port in its log, and has its front, bound first, pointed at that port, while naming all three fronts in `routes`.
@@ -60,6 +67,20 @@
   `load.log` records a sample every 2 s plus each row's start and end: NATS API/consumer/message counters and response times, process CPU/RSS, and node/cgroup load.
   Load samples decide no verdict.
   Each driver preserves its command's exit status and requires a verdict for every listed case; a build failure, skip or missing case is not a pass.
+
+### Broker-429 delay control
+
+Set `ROLE_PUBLISH_BROKER_429_FORWARD_DELAY=1` for the controlled delayed-forward proof.
+It affects only row f's first `broker-429-recovers` publish, across the daemon, teller and both reminders.
+After the last exhaustion probe, the control sleeps for two `ciphertoken.DefaultAddressLimit.Every` intervals before forwarding that actual publish.
+The tagged hook supplies the exported interval; the driver copies no refill duration.
+The fixed rig must still give the original first-send assertions a 429 with the same delay enabled.
+
+For the uncontrolled-clock comparison, use a separate immutable source overlay that changes only `brokerTokens.open`'s `Now` back to `nil`, retaining the same hook, driver and delay.
+The hook then holds a clock the verifier does not read, reproducing the pre-fix real-time refill.
+The original `expectAuthFirstSend` assertion must receive 200 instead of its expected 429.
+The control also records the failed auth-rate precondition and relays that actual 200 unchanged.
+Do not change assertions, expected outcomes, timeouts or retry counts for either run.
 
 ## Auth-only proof and companions
 

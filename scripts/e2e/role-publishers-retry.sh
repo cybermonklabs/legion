@@ -106,7 +106,7 @@ go_low() {
 }
 (cd "$root" && bun install --frozen-lockfile) || fail "install the checkout's Bun dependencies"
 note "building this checkout's listener, route front and e2e control/daemon driver"
-(cd "$root/packages/envoy" && go_low build -o "$work/bin/listener" ./cmd/listener/) || fail "listener build"
+(cd "$root/packages/envoy" && go_low build -tags role_publishers_auth_clock -o "$work/bin/listener" ./cmd/listener/) || fail "listener build"
 (cd "$root/packages/envoy" && go_low build -o "$work/bin/dev-airlock-stands" ./cmd/dev-proxy-stands/) || fail "dev-airlock-stands build"
 (cd "$root/packages/daemon" && go_low test -tags e2e -c -o "$work/bin/publishers.test" ./internal/daemon/) || fail "e2e driver build"
 # Every recorded auth response came from this listener binary. The external Job records the

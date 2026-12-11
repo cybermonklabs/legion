@@ -1576,6 +1576,7 @@ func main() {
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
+	registerBrokerTokenClock(mux)
 
 	// /metrics is always reachable — NOT gated by readiness.
 	mux.Handle("/metrics", met.Handler())
