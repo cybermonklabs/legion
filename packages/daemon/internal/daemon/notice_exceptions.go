@@ -252,7 +252,11 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
-	state := r.claimState(architect)
+	held, err := r.heldClaim(ctx, nil, architect)
+	if err != nil {
+		return err
+	}
+	state := held.State
 	if ended := architectEnded(tree, state); ended != "" {
 		// An architect whose claim has ended may still be coming: its start can be queued, as a
 		// root's first start waits behind its branch row while that row's notice runs, and a failed
@@ -452,7 +456,10 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	observed := cmp.Or(notice.ResendOf, reported.row)
 	mark := reholdMark(key, notice.Resends)
 	topic := notify.RoleTopicPrefix + string(reported.architect)
-	held := r.supervisedClaim(reported.architect)
+	held, err := r.heldClaim(ctx, nil, reported.architect)
+	if err != nil {
+		return err
+	}
 	if !holdsRole(held) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {

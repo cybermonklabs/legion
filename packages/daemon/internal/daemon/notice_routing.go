@@ -330,6 +330,34 @@ func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
 	return machine.View()
 }
 
+// heldClaim reads a supervised view, or the stored view when its machine was evicted.
+func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.ClaimView, error) {
+	if r.supervisor == nil {
+		return supervise.ClaimView{}, nil
+	}
+	if machine, ok := r.supervisor.supervisedMachine(token); ok {
+		return machine.View(), nil
+	}
+	if r.supervisor.store == nil {
+		return supervise.ClaimView{}, nil
+	}
+	var c supervise.Claim
+	var found bool
+	var err error
+	if tx == nil {
+		c, found, err = r.supervisor.store.ClaimOfProject(ctx, r.project, token)
+	} else {
+		c, found, err = r.supervisor.store.ClaimOfProjectTx(ctx, tx, r.project, token)
+	}
+	if err != nil {
+		return supervise.ClaimView{}, fmt.Errorf("read held claim %s: %w", token, err)
+	}
+	if !found {
+		return supervise.ClaimView{}, nil
+	}
+	return supervise.ClaimView{Claim: c}, nil
+}
+
 // claimState is the state of token's claim, or "" when this daemon does not supervise it.
 func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State

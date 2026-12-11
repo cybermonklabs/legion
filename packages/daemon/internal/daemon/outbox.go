@@ -2685,7 +2685,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	var withheld bool
 	if payload.CatchUp != nil {
-		held := r.supervisedClaim(architect).Claim
+		view, err := r.heldClaim(ctx, nil, architect)
+		if err != nil {
+			return err
+		}
+		held := view.Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
 			// (settleTold); one that never published hands the decisions it names to a fresh
@@ -2756,7 +2760,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	held, err := r.heldClaim(ctx, nil, architect)
+	if err != nil {
+		return err
+	}
+	if stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
@@ -2819,7 +2827,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// ownerStepTold's.
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
-		told = r.supervisedClaim(architect).Claim
+		view, err := r.heldClaim(ctx, nil, architect)
+		if err != nil {
+			return err
+		}
+		told = view.Claim
 	}
 	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
 	if published == nil && payload.OwnerStep != nil {
@@ -2885,8 +2897,10 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	// not owed.
 	var stopped int64
 	if r.supervisor != nil {
-		held := r.supervisedClaim(claim.Token(payload.Role))
-		var err error
+		held, err := r.heldClaim(ctx, nil, claim.Token(payload.Role))
+		if err != nil {
+			return err
+		}
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
 			return err
 		}
@@ -3263,7 +3277,11 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	machine, found := r.supervisor.Machine(token)
-	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
+	view, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return err
+	}
+	if current := view.UpdateRound; !found || current != payload.Round {
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
