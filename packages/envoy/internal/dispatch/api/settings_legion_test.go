@@ -192,8 +192,7 @@ func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	}
 }
 
-// A legacy DELETE body was ignored before the actor field existed. It remains accepted, and the
-// warning identifies who sent it so operators can find callers before a later refusal.
+// Legacy DELETE bodies remain accepted; the warning identifies callers who need to update.
 func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 	// Not parallel: captureLog replaces the process-wide logger.
 	handler := newTestHandler(t)
