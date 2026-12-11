@@ -401,13 +401,25 @@ func forceAToBToAStepdown(t *testing.T, h *heldStore, stream string) (string, er
 	stepdownSubject := "$JS.API.STREAM.LEADER.STEPDOWN." + stream
 	err = withHeldStoreHarnessGrant(t, h.s.Cluster.Servers[0], h.s.Keys, stepdownSubject, func(harnessNC *nats.Conn) error {
 		for _, target := range []string{b, a} {
-			if err := streams.Request(h.ctx, harnessNC, stepdownSubject,
-				map[string]any{"placement": map[string]string{"preferred": target}}, nil); err != nil {
+			stepdown := func() error {
+				return streams.Request(h.ctx, harnessNC, stepdownSubject,
+					map[string]any{"placement": map[string]string{"preferred": target}}, nil)
+			}
+			if err := stepdown(); err != nil {
 				return fmt.Errorf("stepdown %s to %s: %w", stream, target, err)
 			}
+			// A stepdown names a preferred member, but the election can seat another one that is
+			// current, as it does under load: ask again, once a leader serves, until target serves.
 			testwait.Eventually(t, "serving leader "+target+" on "+stream, func() bool {
 				info, ok, readErr := streams.StreamInfo(h.ctx, nc, stream)
-				return readErr == nil && ok && bus.LeaderNotServing(&info.StreamInfo) == "" && info.Cluster.Leader == target
+				if readErr != nil || !ok || bus.LeaderNotServing(&info.StreamInfo) != "" {
+					return false
+				}
+				if info.Cluster.Leader == target {
+					return true
+				}
+				_ = stepdown()
+				return false
 			})
 		}
 		return nil

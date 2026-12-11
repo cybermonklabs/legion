@@ -339,13 +339,25 @@ func TestRestoreVerificationRejectsAToBToAOnARealCluster(t *testing.T) {
 	a := first.Cluster.Leader
 	b := cluster.Name((cluster.Member(a) + 1) % 3)
 	for _, leader := range []string{b, a} {
-		if err := streams.Request(testwait.Context(t), nc, "$JS.API.STREAM.LEADER.STEPDOWN."+name,
-			map[string]any{"placement": map[string]string{"preferred": leader}}, nil); err != nil {
+		stepdown := func() error {
+			return streams.Request(testwait.Context(t), nc, "$JS.API.STREAM.LEADER.STEPDOWN."+name,
+				map[string]any{"placement": map[string]string{"preferred": leader}}, nil)
+		}
+		if err := stepdown(); err != nil {
 			t.Fatal(err)
 		}
+		// A stepdown names a preferred member, but the election can seat another one that is
+		// current, as it does under load: ask again, once a leader serves, until leader serves.
 		testwait.Eventually(t, "the requested serving tenure "+leader, func() bool {
 			info, found, err := streams.StreamInfo(testwait.Context(t), nc, name)
-			return err == nil && found && bus.LeaderNotServing(&info.StreamInfo) == "" && info.Cluster.Leader == leader
+			if err != nil || !found || bus.LeaderNotServing(&info.StreamInfo) != "" {
+				return false
+			}
+			if info.Cluster.Leader == leader {
+				return true
+			}
+			_ = stepdown()
+			return false
 		})
 	}
 	_, err = v.Verify(testwait.Context(t))
