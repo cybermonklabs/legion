@@ -7,8 +7,10 @@ package supervise
 // restored claim brings one back (sendPending, updateRoundOf).
 //
 // Each drop is held alone: a phaseHolds that held back no task of another phase than the issue's
-// would turn the reviewer's phase-task row red, and a sendPending that did not drop a restored
-// `update:` task would turn the `update:` row red.
+// would turn the planner's phase-task row red, and a sendPending that did not drop a restored
+// `update:` task would turn the `update:` row red. The planner, not the reviewer, carries the rows:
+// a reviewer's task adopts nothing whatever its phase (adopts), so no drop is between it and an
+// adoption.
 
 import (
 	"context"
@@ -20,14 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// reviewerToken and reviewerClaim are the reviewer of the implementer's own issue (queuedClaim),
-// the claim the wake tests name thirdToken: two roles of one issue, and so of the one jj workspace
-// its roles share.
-const reviewerToken = thirdToken
+// plannerToken and plannerClaim are the planner of the implementer's own issue (queuedClaim), the
+// claim the wake tests name thirdToken: two roles of one issue, and so of the one jj workspace its
+// roles share.
+const plannerToken = thirdToken
 
-func reviewerClaim() Claim {
+func plannerClaim() Claim {
 	c := queuedClaim()
-	c.Token, c.Role = reviewerToken, claim.RoleReviewer
+	c.Token, c.Role = plannerToken, claim.RolePlanner
 	return c
 }
 
@@ -51,19 +53,19 @@ func TestATaskOfARoleOffItsPhaseLeavesTheWorkingCopysAuthor(t *testing.T) {
 		// prompts its agent is sent. A row whose task is dropped holds nothing afterwards.
 		adoptions, prompts int
 	}{
-		{name: "a reviewer's phase task queued for reviewing", claim: reviewerClaim(),
+		{name: "a planner's phase task queued for planning", claim: plannerClaim(),
 			act: func(h *harness) {
-				h.must(RequestDeliver{Claim: reviewerToken, Task: "review the pull request", ID: "outbox:21", Row: 21,
-					Phase: phase.Reviewing, Generation: 5})
+				h.must(RequestDeliver{Claim: plannerToken, Task: "plan the issue", ID: "outbox:21", Row: 21,
+					Phase: phase.Planning, Generation: 5})
 			}},
 		// An older daemon queued the round's ask as a task, and this daemon restores the claim
 		// holding it. The ask carries the phase the issue is in, as no ask of an older daemon did:
 		// a task of no phase adopts nothing whether it is dropped or sent (adopts), so this one
-		// leaves the drop of an older daemon's ask as the one thing between it and the reviewer's
+		// leaves the drop of an older daemon's ask as the one thing between it and the planner's
 		// adoption.
-		{name: "an update: delivery restored from the store on the reviewer's claim", claim: reviewerClaim(),
+		{name: "an update: delivery restored from the store on the planner's claim", claim: plannerClaim(),
 			act: func(h *harness) {
-				ask := Delivery{ID: updateTaskID(testRound), Task: UpdateTask(claim.RoleReviewer, testRound, testReasons, epoch.Add(time.Hour)),
+				ask := Delivery{ID: updateTaskID(testRound), Task: UpdateTask(claim.RolePlanner, testRound, testReasons, epoch.Add(time.Hour)),
 					Phase: phase.Implementing, Generation: 5, QueuedAt: h.clock.Now()}
 				if err := h.store.PutDelivery(h.ctx, h.token, ask); err != nil {
 					h.t.Fatalf("store the older daemon's ask: %v", err)
@@ -74,9 +76,9 @@ func TestATaskOfARoleOffItsPhaseLeavesTheWorkingCopysAuthor(t *testing.T) {
 				}
 				h.observe(runtime.Alive) // the sweep, which sends what the claim holds
 			}},
-		{name: "a reviewer's message with no phase", claim: reviewerClaim(),
+		{name: "a planner's message with no phase", claim: plannerClaim(),
 			act: func(h *harness) {
-				h.must(RequestDeliver{Claim: reviewerToken, Task: "the implementer asks where the review stands"})
+				h.must(RequestDeliver{Claim: plannerToken, Task: "the implementer asks where the plan stands"})
 			},
 			prompts: 1},
 		{name: "the implementer's own phase task", claim: queuedClaim(),
