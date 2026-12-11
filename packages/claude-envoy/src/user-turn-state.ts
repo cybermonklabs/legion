@@ -55,8 +55,10 @@
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
 // dropping it would prevent recovery when its session resumes. A withdrawal stays while its
-// attempt's reservation is held, or while its answer is owed apart from that receipt, for the
-// same reason: a frame of that attempt can still come back, or its answer is still owed.
+// attempt's reservation is held, while the session has neither a reservation of the attempt nor
+// has handled it (a Stop withdrew its frame before prepare), or while its answer is owed apart
+// from that receipt, for the same reason: a frame of that attempt can still come back, or its
+// answer is still owed.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
@@ -108,8 +110,11 @@ interface Withdrawal {
  * parses as two strings each. This release writes it wherever it writes `withdrawn`, empty or
  * not: a withdrawal it gives no time is one no answer of its Stop names, and a file with
  * `withdrawn` and no `withdrawn_recorded_at` is an earlier release's. `withdrawn_after_write` names
- * the withdrawals whose Stop answer is owed apart from the attempt's receipt; a reader of an
- * earlier release ignores it, and owes such a withdrawal nothing once its receipt is confirmed.
+ * the withdrawals whose Stop answer is owed apart from the attempt's receipt. A reader of an
+ * earlier release ignores it and writes none, so its next save drops it, and it owes such a
+ * withdrawal nothing once the receipt is written or confirmed. After a rollback to it and an
+ * upgrade back, a dropped entry cannot be rebuilt: the file then holds the withdrawal beside a
+ * written or confirmed receipt, which owes nothing (`stopAnswerDue`).
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -529,28 +534,59 @@ export function userTurnState(
   /** The write the marks of `withdrawalUnnamed` made since the last one started share. */
   let unnamedWrite: Promise<void> | undefined
 
-  /** Bounds apply only to settled history, never to work a restart still has to finish. */
-  const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
+  /** Bounds apply only to settled history, never to work a restart still has to finish.
+   *  `onDrop`, where given, is called with each key dropped, after its deletion. */
+  const pruneSettled = <Status>(
+    records: Map<string, Status>,
+    settled: Status,
+    onDrop?: (key: string) => void,
+  ): void => {
     for (const [key, status] of records) {
       if (records.size <= HANDLED_ATTEMPTS_MAX) break
-      if (status === settled) records.delete(key)
+      if (status !== settled) continue
+      records.delete(key)
+      onDrop?.(key)
     }
   }
   const rememberCommand = (key: string, status: CommandReceipt): void => {
     commands.set(key, status)
     pruneSettled(commands, "answered")
   }
-  /** The oldest withdrawals past the bound go, each only once its attempt holds no reservation
-   *  a restart still has to settle, and its answer is not owed apart from its receipt: a frame of
-   *  a reserved attempt can still come back, and a Stop's answer still owed must be posted. */
+  /** The oldest withdrawals past the bound go, each only once the Stop's answer it may owe is
+   *  settled: its reservation confirmed, or no reservation of an attempt the session handled. A
+   *  frame of a reserved attempt can still come back, a withdrawal of an attempt neither reserved
+   *  nor handled is still owed its refusal (`stopAnswerDue`), and a Stop's answer owed apart from
+   *  the receipt must still be posted. */
   const pruneWithdrawals = (): void => {
     for (const [key, withdrawal] of withdrawals) {
       if (withdrawals.size <= HANDLED_ATTEMPTS_MAX) break
       if (withdrawal.afterWrite === true) continue
       const reservation = receipts.get(key)
-      if (reservation === undefined || reservation === "confirmed") withdrawals.delete(key)
+      if (reservation === "confirmed" || (reservation === undefined && handled.has(key))) {
+        withdrawals.delete(key)
+      }
     }
   }
+  /** Drops the withdrawal of `key` once the record that showed its Stop's answer settled leaves
+   *  the bounded history: with neither a receipt nor a handled mark, it would read as one of an
+   *  attempt never prepared, whose refusal is still owed (`stopAnswerDue`). One that still owes
+   *  its answer apart from the receipt (`afterWrite`) stays. */
+  const retireSettledWithdrawal = (key: string): void => {
+    if (withdrawals.get(key)?.afterWrite !== true) withdrawals.delete(key)
+  }
+  /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
+   *  withdrawal of its attempt it settled (`retireSettledWithdrawal`). */
+  const pruneReceipts = (): void => pruneSettled(receipts, "confirmed", retireSettledWithdrawal)
+  /** Retires the withdrawal of an attempt the handled history dropped that holds no reservation
+   *  (`retireSettledWithdrawal`): only its handled mark showed that withdrawal settled. */
+  const retireDroppedHandled = (dropped: string): void => {
+    if (!receipts.has(dropped)) retireSettledWithdrawal(dropped)
+  }
+  /** Remembers that the session handled `key` (`rememberBounded`), retiring the withdrawal of
+   *  each attempt the bounded history drops with no reservation (`retireDroppedHandled`), `key`
+   *  itself among them where a restored set already past the bound holds it oldest. */
+  const rememberHandled = (key: string): void =>
+    rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX, retireDroppedHandled)
 
   const snapshot = (): string => {
     // Wherever the file holds a withdrawal it holds the times too, an empty list included, so a
@@ -608,7 +644,7 @@ export function userTurnState(
     // Confirmation settles the withdrawal, including the queued command that never ran.
     if (withdrawals.has(key) && command === "queued") rememberCommand(key, "answered")
     receipts.set(key, "confirmed")
-    if (previous === undefined) pruneSettled(receipts, "confirmed")
+    if (previous === undefined) pruneReceipts()
     try {
       await write()
     } catch (error) {
@@ -624,13 +660,16 @@ export function userTurnState(
     receipts.has(key) ? confirm(key) : settled
   // Confirms the refusal of `key`, which also answers a withdrawal that owed its Stop's answer
   // apart from the receipt (`afterWrite`): taken away in memory, and put back if the write fails.
+  // Such a withdrawal keeps its receipt as it is; where the bounded history already dropped that
+  // receipt, the refusal is confirmed as any other, so the answered withdrawal never reads as one
+  // of an attempt never prepared.
   const confirmRefusal = async (key: string): Promise<void> => {
     const withdrawal = withdrawals.get(key)
     if (withdrawal?.afterWrite !== true) return confirm(key)
     const { afterWrite: _, ...answered } = withdrawal
     withdrawals.set(key, answered)
     try {
-      await write()
+      await (receipts.has(key) ? write() : confirm(key))
     } catch (error) {
       const current = withdrawals.get(key)
       if (current !== undefined) withdrawals.set(key, { ...current, afterWrite: true })
@@ -676,19 +715,24 @@ export function userTurnState(
   return {
     handled: (key) => handled.has(key),
     handle(key) {
-      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      rememberHandled(key)
       if (!receipts.has(key)) receipts.set(key, "reserved")
-      pruneSettled(receipts, "confirmed")
+      pruneReceipts()
       return write()
     },
     handleWithoutReservation(key) {
-      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      rememberHandled(key)
       return write()
     },
     canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
     async retireReservation(key) {
       const previous = receipts.get(key)
       if (previous === undefined) return settled
+      // Only `handle` makes a reservation, so the attempt was handled. A withdrawn attempt whose
+      // handled mark the bounded history already dropped gets it back, the newest entry: with
+      // neither mark nor receipt, its withdrawal would read as one of an attempt never
+      // prepared, owed its refusal again. The mark stays where the write fails, being true.
+      if (!handled.has(key) && withdrawals.has(key)) rememberHandled(key)
       receipts.delete(key)
       try {
         await write()
@@ -761,10 +805,15 @@ export function userTurnState(
         } catch (error) {
           for (const [key, previous] of carried) {
             // A withdrawal made again since this write started rides the next one, whose failure
-            // puts back what came before both.
+            // puts back what came before both. A brand-new withdrawal goes, since no file holds
+            // it. A withdrawal made again changed its reason alone, so the failure puts back only
+            // that reason: what else happened to the withdrawal since stands, a duty a native
+            // write gave it or a confirmed refusal took away (`afterWrite`), a Stop's word that
+            // no answer names it (`unnamed`), and its retirement once settled history dropped it.
+            const current = withdrawals.get(key)
             if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
-            else if (previous === undefined) withdrawals.delete(key)
-            else withdrawals.set(key, previous)
+            else if (previous === undefined || current === undefined) withdrawals.delete(key)
+            else withdrawals.set(key, { ...current, reason: previous.reason })
           }
           throw error
         }

@@ -1667,7 +1667,7 @@ function nativeUnknownReason(state: UserTurnState, key: string): Error {
   }
   return new Error(
     state.writeUnknown(key)
-      ? "the Legion bridge held this attempt back: a row or line an earlier release wrote under this message's id may be the same Send"
+      ? "the Legion bridge's answer to this attempt's line cannot tell whether Claude Code has the Send: it held the line back for a row or line of this message an earlier release wrote, or wrote it and no read of the transcript has confirmed it"
       : "this session's transcript has not been read since the restore",
   )
 }

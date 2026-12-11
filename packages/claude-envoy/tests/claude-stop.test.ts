@@ -2529,9 +2529,10 @@ for (const [scenario, title, attempts, expectedAttempts] of [
  *  session holds reserved from before a restart. `withdraw`, where given, stands in for the turn
  *  state's record of a Stop's withdrawal. `stateFile` resumes that file, and `now` times its
  *  withdrawals. Dispatch answers each accept and each recovery with a pending write receipt; its
- *  thread holds attempt 1 delivered, with no withdrawal or reply. Each recovery of an attempt
- *  waits for `recovering` before Dispatch answers it, and each reply waits for `replying` before
- *  it is recorded in `replies`. */
+ *  thread holds attempt 1 delivered, with no reply, and withdrawn at `withdrawnAt` where given,
+ *  as Dispatch records a Stop's answer that named it (`withdrawn_at`). Each recovery of an
+ *  attempt waits for `recovering` before Dispatch answers it, and each reply waits for
+ *  `replying` before it is recorded in `replies`. */
 async function terminalSession(
   input: {
     readonly restored?: string
@@ -2543,6 +2544,7 @@ async function terminalSession(
     readonly now?: () => number
     readonly replying?: () => void | Promise<void>
     readonly recovering?: () => void | Promise<void>
+    readonly withdrawnAt?: string
   } = {},
 ) {
   const logs: string[] = []
@@ -2593,7 +2595,16 @@ async function terminalSession(
         },
         confirmMessageDeliveryWritten: async () => undefined,
         getMessageThread: async (id: string) => ({
-          message: { id, deliveries: [{ attempt: 1, state: "delivered" }] },
+          message: {
+            id,
+            deliveries: [
+              {
+                attempt: 1,
+                state: "delivered",
+                ...(input.withdrawnAt === undefined ? {} : { withdrawn_at: input.withdrawnAt }),
+              },
+            ],
+          },
         }),
         deliveryReply: async (
           _resource: string,
@@ -2857,6 +2868,48 @@ test("a confirmed unread row whose Stop answer is lost across a restart gets the
   expect(restarted.state.stopAnswerDue(key)).toBeUndefined()
   await restarted.router.recover()
   expect(restarted.replies).toHaveLength(1)
+  expect(restarted.written).toEqual([])
+})
+
+// The Stop's answer reached Dispatch, which recorded the withdrawal of the confirmed row. Once the
+// saved window has passed, a restarted server's recovery reads that withdrawal in Dispatch's
+// thread: it posts no error reply, the withdrawal owes nothing more, and the write receipt stays
+// confirmed.
+test("a confirmed unread row whose Stop answer reached Dispatch gets no error reply after the saved window", async () => {
+  const sequence = 390
+  const id = messageId(sequence)
+  const key = `${id}#1`
+  const recordedAt = 1_000_000
+  let now = recordedAt
+  const session = await terminalSession({ now: () => now })
+  expect(await session.delivery.enqueue(send(sequence), openDelivery)).toBe(true)
+  expect(session.state.receiptConfirmed(key)).toBe(true)
+  const terminal = terminalStop({
+    mark: session.delivery.markWaitingPersonMessages,
+    unread: () => [...session.unread],
+  })
+  const pending = terminal.stop.stopTurn(TURN)
+  const { token } = await terminal.armed
+  await terminal.keyed
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
+  expect(await pending).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
+  await session.state.idle()
+  const restarted = await terminalSession({
+    stateFile: session.stateFile,
+    now: () => now,
+    withdrawnAt: "2026-12-11T00:00:05Z",
+  })
+  expect(restarted.state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  now = recordedAt + STOP_ANSWER_WINDOW_MS
+  await restarted.router.recover()
+  expect(restarted.replies).toEqual([])
+  expect(restarted.state.stopAnswerDue(key)).toBeUndefined()
+  const saved = await readUserTurnState(restarted.stateFile)
+  expect(saved.withdrawn_after_write).toBeUndefined()
+  expect(saved.receipt_states).toEqual([[key, "confirmed"]])
+  expect(restarted.state.receiptConfirmed(key)).toBe(true)
+  await restarted.router.recover()
+  expect(restarted.replies).toEqual([])
   expect(restarted.written).toEqual([])
 })
 

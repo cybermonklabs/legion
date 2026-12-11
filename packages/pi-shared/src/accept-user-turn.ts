@@ -145,9 +145,12 @@ export interface UserTurnWithdrawals {
   withdrawn(key: string): boolean;
   /** The host's clock, in milliseconds, on which `stopAnswerDue` times a withdrawal. */
   now(): number;
-  /** When the answer of the Stop that withdrew the attempt `key` names is owed to Dispatch
-   *  (`stopAnswerOwed`). Undefined for an attempt no Stop withdrew, or once a recovery answer or
-   *  a posted withdrawal refusal showed Dispatch holding its outcome. */
+  /** When this shared path owes the Stop's answer for attempt `key` to Dispatch
+   *  (`stopAnswerOwed`). Undefined for an attempt no Stop withdrew. Undefined means this path
+   *  owes no answer, not that every host path has settled the withdrawal. Claude Code answers
+   *  native-written withdrawals through an owned thread check. It hides `nativeWritten` keys
+   *  here and excludes confirmed keys before reading their due (`receiptConfirmed`,
+   *  `receiptAttempts`); those keys can still owe the host's separate Stop answer. */
   stopAnswerDue(key: string): StopAnswerDue | undefined;
   /** Posts on the attempt `target` names the Stop's error reply, which says a Stop withdrew the
    *  Send before it reached the session, and resolves once Dispatch holds it, a post Dispatch made
