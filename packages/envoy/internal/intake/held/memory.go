@@ -168,6 +168,10 @@ type swissMapHeaderLayout struct {
 	tomb     bool
 	clearSeq uint64
 }
+type childMapGroupLayout struct {
+	controls uint64
+	keys     [8]any
+}
 type headerGroupLayout struct {
 	controls uint64
 	slots    [8]struct {
@@ -236,10 +240,7 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 	// child map/group, done channel, timer and cancellation closure even when
 	// lazy/shared; no sampled context bytes/record are used.
 	fixedContexts := uint64(2*(ConcurrentTriesPerRoute+2) + 4)
-	childGroup := uint64(unsafe.Sizeof(struct {
-		controls uint64
-		keys     [8]any
-	}{}))
+	childGroup := uint64(unsafe.Sizeof(childMapGroupLayout{}))
 	contextBytes := allocationRound(uint64(unsafe.Sizeof(deadlineContextLayout{})), true) +
 		allocationRound(uint64(unsafe.Sizeof(timeTimerLayout{})), true) + header +
 		allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true) +
@@ -269,11 +270,7 @@ func IndexMemoryUpperBound(records int) uint64 {
 // route, plus old shard/heap storage during growth. Encoded is the actual
 // complete gob length; materialized includes rounded strings/body.
 func (l IndexMemoryLayout) RefreshBound(listed int, encoded, materialized uint64) uint64 {
-	return l.Retained() + l.Growth + 2*refreshRouteBytes(listed, encoded, materialized)
-}
-
-func refreshRouteBytes(listed int, encoded, materialized uint64) uint64 {
-	return refreshRouteBytesAt(uint64(RefreshReadsPerRoute), listed, encoded, materialized)
+	return l.Retained() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, listed, encoded, materialized)
 }
 
 func refreshRouteBytesAt(reads uint64, listed int, encoded, materialized uint64) uint64 {
@@ -284,19 +281,12 @@ func refreshRouteBytesAt(reads uint64, listed int, encoded, materialized uint64)
 	return total
 }
 
-// refreshRouteTerms accounts for every allocation held by one route's bounded
-// refresh scan at concurrency RefreshReadsPerRoute.
-func refreshRouteTerms(listed int, encoded, materialized uint64) []MemoryTerm {
-	return refreshRouteTermsAt(uint64(RefreshReadsPerRoute), listed, encoded, materialized)
-}
-
+// refreshRouteTermsAt accounts for every allocation held by one route's bounded
+// refresh scan at the given read concurrency.
 func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64) []MemoryTerm {
 	header := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true)
 	rawReply := allocationRound((encoded*4+2)/3+4096, false)
-	childGroup := uint64(unsafe.Sizeof(struct {
-		controls uint64
-		keys     [8]any
-	}{}))
+	childGroup := uint64(unsafe.Sizeof(childMapGroupLayout{}))
 	workerClosure := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true)
 	goClosure := allocationRound(uint64(unsafe.Sizeof(waitGroupGoClosureLayout{})), true)
 

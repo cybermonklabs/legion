@@ -52,7 +52,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 			encoded      = 2048
 			materialized = 4096
 		)
-		terms := refreshRouteTerms(listed, encoded, materialized)
+		terms := refreshRouteTermsAt(RefreshReadsPerRoute, listed, encoded, materialized)
 		byName := make(map[string]uint64, len(terms))
 		var sum uint64
 		for _, term := range terms {
@@ -276,11 +276,6 @@ func appendGobBytes(dst, b []byte) []byte {
 	return append(dst, b...)
 }
 
-func appendGobMessage(dst, msg []byte) []byte {
-	dst = appendGobUint(dst, uint64(len(msg)))
-	return append(dst, msg...)
-}
-
 // minimalHeldGobWitness encodes r using the smallest Go 1.27.3 encoding/gob
 // wire stream accepted by held.decodeRecord:
 //   - A 3-byte GobEncoderT descriptor for time.Time at type ID 64 (omitting
@@ -329,7 +324,7 @@ func minimalHeldGobWitness(t testing.TB, r Record) []byte {
 	// Message 1 (3 bytes): wireType{GobEncoderT: &gobEncoderType{}} at ID 64.
 	timeDesc := appendGobInt(nil, -gobTypeTime)
 	timeDesc = append(timeDesc, 5) // wireType field 5 = GobEncoderT
-	out = appendGobMessage(out, timeDesc)
+	out = appendGobBytes(out, timeDesc)
 	if len(out) != minimalTimeDescriptorLen {
 		t.Fatalf("time descriptor length = %d, want %d", len(out), minimalTimeDescriptorLen)
 	}
@@ -348,7 +343,7 @@ func minimalHeldGobWitness(t testing.TB, r Record) []byte {
 			structDesc = append(structDesc, 0) // end fieldType
 		}
 	}
-	out = appendGobMessage(out, structDesc)
+	out = appendGobBytes(out, structDesc)
 
 	// Message 3: value message for Record{Delivery: r.Delivery}.
 	val := appendGobInt(nil, gobTypeStruct)
@@ -375,7 +370,7 @@ func minimalHeldGobWitness(t testing.TB, r Record) []byte {
 	}
 	val = append(val, 1)
 	val = appendGobBytes(val, []byte(r.Delivery.Digest))
-	out = appendGobMessage(out, val)
+	out = appendGobBytes(out, val)
 	return out
 }
 

@@ -30,6 +30,8 @@ body: |-
   Route-isolated leader rereads capture each attempt's exact revision before publication;
   conditional retry/delete preserves successors, and failed scans discard unverifiable hints
   without retaining lifetime change journals.
+  Refresh scans limit each route to 16 concurrent leader reads and join their workers before
+  returning.
   A late not-found refresh or preparation cannot erase a newer indexed revision or lose its
   scheduling state and due time while publication or a conditional retry write completes.
   Admin held listings stream and flush one complete leader-read record at a time with fresh
@@ -56,10 +58,12 @@ body: |-
   corrupt or identity-mismatched held records as errors that never authorize deletion.
   All held-record readers validate attempt IDs, received times and inline/object metadata as
   well as receipt identity before use; corrupt records remain errors, retained in KV, and cannot
-  authorize retry deletion or object reclaim. The population bound counts only mandatory gob
-  value bytes, covering trimmed wire structs and empty-sender Slack receipts without assuming
-  the writer's complete descriptors or a sampled encoded size.
+  authorize retry deletion or object reclaim. The population bound uses the smallest accepted
+  complete gob streams plus FileStorage's per-message byte accounting, including empty-sender
+  Slack receipts, without assuming the writer's complete descriptors or a sampled encoded size.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
+  Its native image checker rejects unexpected binaries and checks the file inventory,
+  entrypoint, sole processor binary and usage line before export.
 custom:
   Issue: pr7752

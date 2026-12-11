@@ -116,7 +116,8 @@ Each leg runs on a runner of its own architecture, so no build runs under emulat
 `docker` builds and smoke-tests Envoy.
 `merge_window_docker` builds the conflict worker from the same revision with the same builder settings.
 `intake_receiver_docker` builds and smoke-tests the standalone receiver, and `intake_processor_docker`
-builds the processor and loads its image to run `--help` before exporting it.
+builds the processor and loads its image to list files, check its entrypoint and sole binary,
+and verify the `--help` usage line before exporting it.
 None pushes: each leg writes its image as an OCI archive and hands it over with its digest,
 two artifacts per leg, for docker_push, merge_window_push, intake_receiver_push or
 intake_processor_push to push on main.

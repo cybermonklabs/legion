@@ -5,11 +5,10 @@ package held
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,17 +41,6 @@ func emptySlackKeyFromDigest(digest []byte) string {
 	copy(buf[:], "slack.body")
 	copy(buf[len("slack.body"):], digest[:28])
 	return string(buf[:])
-}
-
-func isMaxBytesErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == 10077 && strings.Contains(apiErr.Description, "maximum bytes exceeded") {
-		return true
-	}
-	return strings.Contains(err.Error(), "maximum bytes exceeded")
 }
 
 // TestSmallestAcceptedRecordBucketFill fills a real 2,500 MiB FileStorage
@@ -89,14 +77,14 @@ func TestSmallestAcceptedRecordBucketFill(t *testing.T) {
 	// StreamState.Bytes per stream store identically regardless of Replicas
 	// (server/filestore.go:fileStoreMsgSizeRaw and server/stream.go store
 	// limits are per-replica logical stream state).
-	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{
-		Bucket:       bus.IntakeHeldBucket,
-		History:      1,
-		Storage:      nats.FileStorage,
-		Replicas:     1,
-		MaxBytes:     bucketBytes,
-		MaxValueSize: stores.LargestMessage,
+	declared := stores.Declared(1)
+	heldIndex := slices.IndexFunc(declared, func(store stores.Store) bool {
+		return store.Name == bus.IntakeHeldBucket && store.KeyValue != nil
 	})
+	if heldIndex < 0 {
+		t.Fatal("stores.Declared does not declare the held bucket")
+	}
+	kv := testnats.CreateKeyValueOn(t, conn, declared[heldIndex].KeyValue)
 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	client, err := bus.Connect([]string{uri},
@@ -210,7 +198,7 @@ func TestSmallestAcceptedRecordBucketFill(t *testing.T) {
 				acknowledgedMsgs++
 				acknowledgedBytes += storedInline
 			case err := <-item.paf.Err():
-				if isMaxBytesErr(err) {
+				if stores.Full(err) {
 					if hitMaxBytes.CompareAndSwap(false, true) {
 						errMu.Lock()
 						firstMaxBytesErr = err.Error()
@@ -271,7 +259,7 @@ func TestSmallestAcceptedRecordBucketFill(t *testing.T) {
 	copy(extraPayload[digestOffset:], extraDigest[:])
 	extraKey := emptySlackKeyFromDigest(extraDigest[:])
 	_, syncErr := kv.Put(extraKey, extraPayload)
-	if !isMaxBytesErr(syncErr) || !stores.Full(syncErr) {
+	if !stores.Full(syncErr) {
 		t.Fatalf("synchronous Put at full bucket returned %v, want ErrMaxBytes / stores.Full", syncErr)
 	}
 

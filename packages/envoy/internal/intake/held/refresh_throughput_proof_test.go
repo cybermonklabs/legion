@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,14 +152,14 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 	cluster := testnats.FileStoreLimit(clusterFileStoreBytes).StartCluster(t, stores.Copies)
 	admin := testnats.Connect(t, cluster.URL())
 	t.Cleanup(admin.Close)
-	cluster.CreateKeyValue(t, admin, &nats.KeyValueConfig{
-		Bucket:       bus.IntakeHeldBucket,
-		History:      1,
-		Storage:      nats.FileStorage,
-		Replicas:     stores.Copies,
-		MaxBytes:     stores.HeldBytes,
-		MaxValueSize: stores.LargestMessage,
+	declared := stores.Declared(stores.Copies)
+	heldIndex := slices.IndexFunc(declared, func(store stores.Store) bool {
+		return store.Name == bus.IntakeHeldBucket && store.KeyValue != nil
 	})
+	if heldIndex < 0 {
+		t.Fatal("stores.Declared does not declare the held bucket")
+	}
+	cluster.CreateKeyValue(t, admin, declared[heldIndex].KeyValue)
 
 	ctx := testnats.Context(t)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))

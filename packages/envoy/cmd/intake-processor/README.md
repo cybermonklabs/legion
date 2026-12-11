@@ -101,7 +101,9 @@ The four production reason labels are `refused`, `publish_denied`, `too_large` a
 An arbitrary older reason stays exact in storage, logs and admin records, and uses `refused` for the bounded in-memory reason class.
 
 Each route has one due-ordered start dispatcher, eight publication workers and an independent refresh.
+Each refresh feeds at most 16 leader-read workers per route through an unbuffered key handoff.
 Incoming deliveries and held retries use separate per-route materialization admission bounds (`internal/intake/admission`), selective JSON decoding (`internal/intake/selective`), and streamed CI-lane projection (`internal/intake/cilane`) without retaining whole generic JSON trees.
+Retry leader reads use the existing held-retry materialization admission, separate from the refresh worker limit.
 A claimed record waiting at admission or for its leader read stays not started for waiting, lag and late reporting until publication begins, and releasing the materialization slot after mapping lets all eight route workers publish concurrently.
 Every attempt rereads the complete record from the KV leader, validates its key with the shared route-aware receipt identity, and honors a removed record or a postponed next try.
 All held readers, including reclaim and calibration, require a matching receipt identity and lowercase SHA-256 digest, a printable ASCII attempt subject token of 1–22 bytes, and a nonzero received time.
@@ -111,7 +113,7 @@ These checks validate metadata, not JSON content: structurally valid Slack non-o
 The revision from that read, captured before publication, fences the retry update or delete.
 A failed compare-and-swap keeps the successor and does not delete its object.
 An ended lease joins its reads, refreshers and workers before releasing claims.
-Failed or cancelled scans discard unverifiable metadata, not durable retry data.
+Failed or cancelled scans cancel and join all refresh workers before discarding unverifiable metadata, not durable retry data.
 The admin listing streams one complete leader-read record at a time without populating the index or holding its refresh lock.
 Each record is flushed with a fresh 30-second write deadline; a failed or cancelled listing stops reading and leaves its JSON array incomplete.
 An empty listing returns `[]`, and a read failure before the first record returns 503.
@@ -121,10 +123,12 @@ This does not establish a full-process memory-fit claim.
 It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
 Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.
 The page decoder streams subject names instead of retaining a second `Subjects` map; that map term is zero.
-The population denominator counts only mandatory value bytes: 85 for inline records (5-byte route, 1-byte attempt, 15-byte received time and 64-byte digest), including empty-sender Slack receipts.
-A bodyless object adds its shortest 105-byte object name and four encoded size bytes, giving a 194-byte floor.
-Gob can match trimmed or renamed wire structs by field name, so the derivation conservatively omits all descriptors and framing as well as KV keys, headers and stream-message overhead.
-These loose lower bounds do not depend on corpus means, sender lengths or process-global gob type registrations, and prove no memory fit.
+Under pinned Go 1.27.3 `encoding/gob`, the smallest accepted complete streams are 166 bytes for inline records and 299 bytes for bodyless object records, including empty-sender Slack receipts.
+These minima include required descriptors and framing while allowing field-name matching of trimmed or renamed wire structs, without assuming the writer's complete descriptors or process-global gob type registrations.
+For headerless KV Put through pinned nats.go v1.55.0, nats-server v2.15.1 FileStorage adds the shortest accepted 60-byte KV subject and 30-byte message overhead, giving stored minima of 256 and 389 bytes.
+Create/CAS headers add bytes, so the reader-wide denominator uses headerless Put.
+The 2,500 MiB (2,621,440,000-byte) held bucket therefore has a derived upper count of 10,240,000 records: floor(2,621,440,000 / 256).
+These lower bounds do not depend on corpus means or sender lengths, and prove no memory or serving fit.
 The fixed running-pool term includes channel buffers, closures, contexts and timers once; runtime stacks, client/cache and non-heap accounting must still be combined with measured decode peaks and compiled-processor cgroup readings for the resident proof.
 No resource default, accepted body size, receiver rule or durable key changes here.
 
@@ -145,6 +149,11 @@ Derived/observed growth and equal-population shape comparisons use that same all
 The refresh row pauses after every decode of an already populated index and measures both the complete live peak and its excess over the same-population no-held decode peak.
 The churn row uses ten rounds of 1,000 writes, an external lease holder's removals, failed scans and durable recovery.
 Its only retention threshold is the derived upper bound at independently observed live records plus this round's 1,000 changes; zero live records does not require zero cache allocation.
+
+The tagged `TestSmallestAcceptedRecordBucketFill` must validate this count by filling a real 2,500 MiB FileStorage held bucket with distinct 166-byte records until the server refuses at its byte limit.
+It must compare acknowledged bytes and messages and a scalar visited-key count with stream state.
+Run it and the tagged `TestHeldRefreshThroughputAtCandidateLimits` only on a builds/CI executor, never in an issue pod.
+The throughput test's full-bucket projections are not pass criteria.
 
 Plant controls only in disposable immutable copies, run the same named tests and retain their output:
 
