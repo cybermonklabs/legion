@@ -33,8 +33,7 @@ func testOriginalOwnerRouteRows(t *testing.T) {
 		words    string
 		position int
 	}{{"acceptance:owner implementer", 1}, {"tester acceptance:owner", 2}} {
-		parallelOwnerReportRow(t, "acceptance fail with no implementation before it: "+tc.words, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "acceptance fail with no implementation before it: "+tc.words, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, tc.words, record.ReportedPlace(tc.position))
 			run := restartOwnerRun(t, h, ownerRunAt(t, h, key, "a", tc.position), 4)
@@ -47,8 +46,7 @@ func testOriginalOwnerRouteRows(t *testing.T) {
 			}
 		})
 	}
-	parallelOwnerReportRow(t, "a sub-architect above the owner", func(t *testing.T, github *handoffGitHub) {
-		h, facts := newHandoffHarness(t, github, nil, nil)
+	parallelOwnerReportRow(t, "a sub-architect above the owner", func(t *testing.T, h *harness, facts *factRecorder) {
 		seedTree(t, h, "LEGION-1", "LEGION-2")
 		parent := "LEGION-2"
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

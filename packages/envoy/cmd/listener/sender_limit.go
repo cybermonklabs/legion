@@ -103,11 +103,13 @@ func describeSenderLimit(l *senderLimit) string {
 // The sender is the session a secrets-broker token proved, else the request's trimmed
 // source_session: sessionNotBound has already refused a body that names a session the token does
 // not, so a token's session is the sender whether the body names it or not. A message with no
-// sender is not counted, and neither is a bearer request whose sender names the Legion daemon
+// sender is not counted, and neither is a request that presents no secrets-broker token (under
+// the shared token, a service-account token or no credential) whose sender names the Legion daemon
 // (ciphertoken.LegionDaemonSessionPrefix). The daemon sends ordinary notices with that sender
-// (packages/daemon/internal/notify). This opens no new way past the limit: a bearer caller can
-// already leave the sender out and go uncounted. A broker caller gets no exemption for a
-// daemon-looking sender: only a Legion daemon's own broker token (daemonCaller) exempts it.
+// (packages/daemon/internal/notify). This opens no new way past the limit: a caller that presents
+// no secrets-broker token can already leave the sender out and go uncounted. A broker caller gets
+// no exemption for a daemon-looking sender: only a Legion daemon's own broker token (daemonCaller)
+// exempts it.
 // Otherwise the daemon's whole outbox would count as one agent session's sends.
 //
 // A message whose source is not agent is not counted either (contracts.MessageEnvelope writes

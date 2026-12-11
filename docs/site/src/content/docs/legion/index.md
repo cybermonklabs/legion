@@ -33,7 +33,7 @@ starts the next change of the same issue. Every step leaves a record you can rea
 questions and each phase's handoff in Dispatch, and the code and the reviews on GitHub.
 
 The diagram follows the default steps: a plan can leave steps out and name the rest in another
-order, with the implementer before each step that reads its pull request.
+order.
 
 ```mermaid
 flowchart LR

@@ -999,9 +999,7 @@ What each part is for:
   move back is refused, since the hook would never fire: a move from `planning`, `implementing`,
   `testing`, `reviewing`, `accepting` or `step` into `retro` or `merging`, or from `retro` into
   `merging`, since the merge ends every line, with the retro just before it on a run from before
-  the retro moved beside the merge (`merging-retro` is a move back and is taken), and a move from
-  `implementing` to `testing`, `reviewing` or `accepting`, whose steps come after the
-  implementer's.
+  the retro moved beside the merge (`merging-retro` is a move back and is taken).
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`

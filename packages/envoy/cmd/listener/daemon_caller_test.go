@@ -168,12 +168,12 @@ func TestADaemonsTokenMakesTheCleanStopOfAnotherSession(t *testing.T) {
 }
 
 // TestTheSenderLimitDoesNotCountTheDaemonsNotices: the Legion daemon publishes its workflow notices
-// with no source and no source_session (packages/daemon's notify.HTTPPublisher.Publish), which the
-// sender limit does not count, since such a message has no sender. Under the daemon's own broker
-// token the token's session would be the sender, and the operator's limit (4 a minute in
-// production) would hold back the daemon's whole outbox; so a daemon's token (daemonCaller) is not
-// counted, whatever the burst. Every token that is no daemon's (notDaemonAnswers) is counted: its
-// message past the burst is refused 429 naming its session.
+// with source agent and its legion-daemon:<PROJECT> session (packages/daemon's
+// notify.HTTPPublisher.Publish). Under the daemon's own broker token the token's session would be
+// the sender, and the operator's limit (4 a minute in production) would hold back the daemon's
+// whole outbox; so a daemon's token (daemonCaller) is not counted, whatever the burst. Every token
+// that is no daemon's (notDaemonAnswers) is counted: its message past the burst is refused 429
+// naming its session.
 func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)

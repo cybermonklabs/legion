@@ -196,17 +196,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
-	if len(mains) != len(all)-3 {
-		t.Fatalf("main's migration set holds %d migrations, want %d without step runs, owner steps or legacy reviewer runs", len(mains), len(all)-3)
-	}
-	for _, version := range []int{stepRunsVersion, ownerStepsOfAnyRoleVersion, legacyReviewerRunsVersion} {
+	for _, version := range notOnMainVersions {
 		isVersion := func(migration migrations.Migration) bool { return migration.Version == version }
 		if !slices.ContainsFunc(all, isVersion) {
 			t.Fatalf("the embedded migrations hold no %d", version)
 		}
-		if slices.ContainsFunc(mains, isVersion) {
-			t.Fatalf("main's migration set still holds %d", version)
-		}
+	}
+	if len(mains) != len(all)-3 {
+		t.Fatalf("main's migration set holds %d migrations, want %d without step runs, owner steps or legacy reviewer runs", len(mains), len(all)-3)
 	}
 	store := emptyStore(t)
 	if _, err := store.migrate(ctx, mains); err != nil {

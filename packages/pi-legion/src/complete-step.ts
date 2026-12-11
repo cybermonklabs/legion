@@ -64,10 +64,10 @@ const COMPLETION_PHASES = LegionIssueRecordResponse.shape.completionPhase.unwrap
  * before any daemon read; where no matching notice names them, from evidence captured at the call
  * and selected by the issue's record. The implementer's step at implementing reads the issue's
  * record after the capture too, for the pull request it holds: a pull request merged on a branch
- * GitHub deleted makes its head
- * the round's commit (`handoff-record.ts`'s deleted-branch exception). A named commit is refused
- * before any read where the place refuses one and is known without the record (the retro, step 0,
- * or a notice's phase), and after the record read but before any grant otherwise. */
+ * GitHub deleted makes its head the round's commit (`handoff-record.ts`'s deleted-branch exception).
+ * A named commit is refused before any read where the place refuses one and is known without the
+ * record (the retro, step 0, or a notice's phase), and after the record read but before any grant
+ * otherwise. */
 export async function completeOwnerStep(
   client: LegionDaemonClient,
   claim: ClaimCapability,
@@ -128,7 +128,9 @@ export async function completeOwnerStep(
   const run = input.run ?? told?.run;
   if (task === undefined || run === undefined) {
     throw new Error(
-      `complete_step names the run it reports by its task and its run, which the step's owner-step notice names (its ownerStep's task and starts), and no owner-step of step ${step} of ${issue} reached this session: give task and run as that notice names them. Nothing was sent`
+      `complete_step names the run it reports by its task and its run, which the step's owner-step notice names (its ownerStep's task and starts), and no owner-step of step ${step} of ${issue}${
+        input.task !== undefined || input.run !== undefined ? " for the task or run you named" : ""
+      } reached this session: give task and run as that notice names them. Nothing was sent`
     );
   }
   // The retro (step 0) reports its rating and no commit.

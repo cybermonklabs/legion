@@ -659,13 +659,13 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act. complete_step's task: the task of the run you report, as its owner-step notice names it (ownerStep's task); leave it out to take it from the newest owner-step of that step this session was shown"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act. complete_step's task: the task of the run you report, as its owner-step notice names it (ownerStep's task); leave it out to take it from the newest owner-step this session was shown that names that step and, when you name a run, that run"
       )
       .optional(),
     run: z
       .number()
       .describe(
-        "complete_step's run: the run of the step you report, as its owner-step notice names it (ownerStep's starts, 0 for a run with no count); leave it out to take it from the newest owner-step of that step this session was shown"
+        "complete_step's run: the run of the step you report, as its owner-step notice names it (ownerStep's starts, 0 for a run with no count); leave it out to take it from the newest owner-step this session was shown that names that step and, when you name a task, that task"
       )
       .optional(),
     commit: z

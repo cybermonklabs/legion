@@ -35,11 +35,13 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+var notOnMainVersions = []int{stepRunsVersion, ownerStepsOfAnyRoleVersion, legacyReviewerRunsVersion}
+
 // notOnMain identifies the run-schema upgrade and its dependent migrations. The pre-upgrade
 // fixture applies every other migration first, as the comparison release did. The upgrade then
 // applies step runs, owner steps and legacy reviewer runs, in stamp order.
 func notOnMain(migration migrations.Migration) bool {
-	return migration.Version == stepRunsVersion || migration.Version == ownerStepsOfAnyRoleVersion || migration.Version == legacyReviewerRunsVersion
+	return slices.Contains(notOnMainVersions, migration.Version)
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.

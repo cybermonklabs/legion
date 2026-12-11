@@ -427,11 +427,11 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // that run's start kept it (record.Run.Kept), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment, result or commit: the start
-// and end supply them. Dispatch sets each field once, so the end and the rating merge in either order. A retro
-// whose run no stored start holds, one a run opened with its retro and no step start written, is
-// rated at the retro's place of the task's walk (retroStep, through the stepAt every writer of a
-// step's record takes) with the latest run there, if any (record.Store.LatestRun). A record key
-// that is no issue key writes nothing.
+// and end supply them. Dispatch sets each field once, so the end and the rating merge in either
+// order. A retro whose run no stored start holds, one a run opened with its retro and no step start
+// written, is rated at the retro's place of the task's walk (retroStep, through the stepAt every
+// writer of a step's record takes) with the latest run there, if any (record.Store.LatestRun). A
+// record key that is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
 	issue := s.issue
 	if !recordsSteps(issue) {
@@ -447,8 +447,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	}
 	write := latest.Kept
 	if found {
-		write.StartedAt, write.EndedAt, write.Result = nil, nil, nil
-		write.StartCommit = nil
+		write.StartedAt, write.EndedAt, write.Result, write.StartCommit = nil, nil, nil, nil
 		write.StepExperiment = drawn
 	} else {
 		step, recorded := retroStep(s.walk, issue)

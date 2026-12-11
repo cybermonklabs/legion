@@ -546,8 +546,9 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 //
 // What it lets a daemon do beyond its own session is what the shared bearer it replaces did, and
 // no more: make the clean stop of another session's registration (deleteSessionHandler), and send
-// its notices uncounted by the sender limit (senderLimit.take), since they have no sender. Each
-// route that reads it says which of the two it is.
+// its notices uncounted by the sender limit (senderLimit.take), since otherwise the daemon's whole
+// outbox would count as one agent session's sends. Each route that reads it says which of the two
+// it is.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {

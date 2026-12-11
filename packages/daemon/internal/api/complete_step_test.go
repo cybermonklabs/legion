@@ -150,12 +150,13 @@ func oneOwnerFact(t *testing.T, facts *factRecorder) intake.Fact {
 // fake for the row, but registers its close on the serial parent: httptest.Server.Close
 // closes the process-wide default transport's idle connections, so it must wait for every
 // parallel row to finish.
-func parallelOwnerReportRow(t *testing.T, name string, run func(*testing.T, *handoffGitHub)) {
+func parallelOwnerReportRow(t *testing.T, name string, run func(*testing.T, *harness, *factRecorder)) {
 	t.Helper()
 	github := newHandoffGitHub(t)
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
-		run(t, github)
+		h, facts := newHandoffHarness(t, github, nil, nil)
+		run(t, h, facts)
 	})
 }
 
@@ -191,8 +192,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		{"a fresh worker's step", "implementer reviewer", 1, false, "OWNER_STEP_NOT_RUNNING", 409},
 		{"another architect", "implementer:owner reviewer", 1, true, "NOT_THE_OWNER", 403},
 	} {
-		parallelOwnerReportRow(t, tc.name, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, tc.name, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, tc.words, record.ReportedPlace(1))
 			run := ownerRunAt(t, h, key, "a", 1)
@@ -212,8 +212,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		{"tester:owner", "test", "TESTER_VERDICT_REQUIRED", 1},
 		{"implementer reviewer:owner", "review", "STEP_VERDICT_REQUIRED", 2},
 	} {
-		parallelOwnerReportRow(t, "verdict of "+tc.words, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "verdict of "+tc.words, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, tc.words, record.ReportedPlace(tc.position))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -233,8 +232,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		})
 	}
 	for _, verdict := range []string{"pass", "fail"} {
-		parallelOwnerReportRow(t, "acceptance "+verdict, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "acceptance "+verdict, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -254,8 +252,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 				t.Fatalf("acceptance applied %T", fact)
 			}
 		})
-		parallelOwnerReportRow(t, "delayed acceptance "+verdict, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "delayed acceptance "+verdict, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -270,8 +267,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 				t.Fatalf("delayed report changed run: %+v", got)
 			}
 		})
-		parallelOwnerReportRow(t, "held acceptance "+verdict, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "held acceptance "+verdict, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -317,8 +313,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		})
 	}
 	for _, missing := range []string{"task", "run", "step"} {
-		parallelOwnerReportRow(t, "missing "+missing, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "missing "+missing, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "implementer acceptance:owner", record.ReportedPlace(2))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
@@ -333,8 +328,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		})
 	}
 	for _, commit := range []string{headSHA[:12], strings.ToUpper(headSHA)} {
-		parallelOwnerReportRow(t, "invalid commit "+commit, func(t *testing.T, github *handoffGitHub) {
-			h, facts := newHandoffHarness(t, github, nil, nil)
+		parallelOwnerReportRow(t, "invalid commit "+commit, func(t *testing.T, h *harness, facts *factRecorder) {
 			seedIssueAt(t, h, key, phase.Admitted)
 			seedOwnerPlan(t, h, key, "acceptance:owner", record.ReportedPlace(1))
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)

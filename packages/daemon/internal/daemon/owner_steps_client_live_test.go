@@ -1,13 +1,13 @@
 //go:build e2e
 
 // The live proof of the owner's plan through the plugin's own daemon client: the calls the `legion`
-// tool makes for register_plan, stop_task, read_record and handoff_complete, made by createLegionDaemonClient
-// (packages/pi-shared/src/daemon-client.ts) under bun, with grants minted by mintClaimGrant and the
-// completion sent by the phase op itself (executePhaseOp, legion-phase-ops.ts), against the whole
-// daemon booted as the owner's steps driver boots it (newOwnerStepsRig over a Dispatch this
-// checkout builds). scripts/e2e/owner-steps-client.sh builds this driver with `-tags e2e`; each
-// call is one run of scripts/e2e/owner-steps-client.ts, which prints what the client answered or
-// threw.
+// tool makes for register_plan, stop_task, read_record and handoff_complete, made by
+// createLegionDaemonClient (packages/pi-shared/src/daemon-client.ts) under bun, with grants
+// minted by mintClaimGrant and the completion sent by the phase op itself (executePhaseOp,
+// legion-phase-ops.ts), against the whole daemon booted as the owner's steps driver boots it
+// (newOwnerStepsRig over a Dispatch this checkout builds). scripts/e2e/owner-steps-client.sh builds
+// this driver with `-tags e2e`; each call is one run of scripts/e2e/owner-steps-client.ts, which
+// prints what the client answered or threw.
 //
 // A second client is the plugin of the release before, which the driver builds itself
 // (olderClient): the newest commit of main's first-parent line whose daemon API contract is below

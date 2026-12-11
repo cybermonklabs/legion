@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
-  The sender limit leaves ordinary Legion daemon notices uncounted under a bearer when their
-  trimmed source session starts with `legion-daemon:`. The notices retain their daemon sender so
-  plugins can identify owner-step cards. A broker caller still needs the daemon's own marked
-  token for exemption; a daemon-looking session alone does not exempt it. Agent sessions remain
-  counted, and a bearer caller could already omit its sender and go uncounted.
+  The sender limit leaves ordinary Legion daemon notices uncounted for a caller that presents no
+  secrets-broker token (on a bearer, or with no credential where `/v1` is open) when their trimmed
+  source session starts with `legion-daemon:`. The notices retain their daemon sender so plugins
+  can identify owner-step cards. A broker caller still needs the daemon's own marked token for
+  exemption; a daemon-looking session alone does not exempt it. Agent sessions remain counted,
+  and a caller that presents no secrets-broker token (on a bearer, or with no credential where
+  `/v1` is open) could already omit its sender and go uncounted.
 time: 2026-12-11T16:20:30Z
 custom:
   Issue: INFRA-4382
