@@ -195,8 +195,19 @@ void (async () => {
 
 let nextRequestID = 0;
 
+interface McpResponse {
+  readonly error?: { readonly message: string };
+  readonly result?: {
+    readonly isError?: boolean;
+    readonly content?: readonly { readonly type: string; readonly text?: string }[];
+  };
+}
+
+/** Only a server's protocol error can report that the channel is still starting. */
+class McpProtocolError extends Error {}
+
 /** Sends one MCP request and resolves with the server's answer to it. */
-async function request(method: string, params: unknown): Promise<unknown> {
+async function request(method: string, params: unknown, timeoutMs = 60_000): Promise<McpResponse> {
   nextRequestID += 1;
   const id = nextRequestID;
   const settled = Promise.withResolvers<void>();
@@ -205,16 +216,63 @@ async function request(method: string, params: unknown): Promise<unknown> {
   child.stdin.flush();
   const deadline = setTimeout(() => {
     settled.reject(
-      new Error(`the channel server did not answer ${method} within 60s: ${serverStderr}`)
+      new Error(
+        `the channel server did not answer ${method} within ${timeoutMs / 1000}s: ${serverStderr}`
+      )
     );
-  }, 60_000);
+  }, timeoutMs);
   try {
     await settled.promise;
   } finally {
     clearTimeout(deadline);
     waiters.delete(id);
   }
-  return answers.get(id);
+  const response = answers.get(id) as McpResponse;
+  if (response.error !== undefined) throw new McpProtocolError(response.error.message);
+  return response;
+}
+
+/** Keeps the complete successful JSON-RPC envelope the shell consumers already read. */
+async function callTool(
+  name: string | undefined,
+  args: Record<string, unknown>,
+  timeoutMs = 60_000
+): Promise<McpResponse> {
+  const response = await request("tools/call", { name, arguments: args }, timeoutMs);
+  if (response.result?.isError === true) {
+    throw new Error(
+      response.result.content
+        ?.filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n") || JSON.stringify(response.result)
+    );
+  }
+  return response;
+}
+
+async function untilStarted(deadline: number): Promise<void> {
+  let starting = "";
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(
+        `the channel session did not start within 120s: ${starting}; ${serverStderr}`
+      );
+    }
+    try {
+      await callTool("envoy_whoami", {}, Math.min(60_000, remaining));
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof McpProtocolError) ||
+        !error.message.startsWith("Envoy channel server is still starting: ")
+      ) {
+        throw error;
+      }
+      starting = error.message;
+    }
+    await Bun.sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+  }
 }
 
 /** The handoff file Claude Code's SessionStart hook writes for this process's children. */
@@ -232,7 +290,7 @@ async function run(command: Command): Promise<Record<string, unknown>> {
   switch (command.op) {
     case "tool":
       return {
-        result: await request("tools/call", { name: command.name, arguments: command.args ?? {} }),
+        result: await callTool(command.name, command.args ?? {}),
       };
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
@@ -255,6 +313,7 @@ function answer(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
 }
 
+const startupDeadline = Date.now() + 120_000;
 await request("initialize", {
   protocolVersion: "2025-06-18",
   capabilities: {},
@@ -262,6 +321,7 @@ await request("initialize", {
 });
 child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 child.stdin.flush();
+await untilStarted(startupDeadline);
 answer({ ready: true, pid: process.pid, serverPid: child.pid, session: options.session });
 
 for await (const line of console) {

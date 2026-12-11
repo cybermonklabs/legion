@@ -134,6 +134,17 @@ does, and drives them with real client processes:
   driven over MCP by `role-takeover/claude-client.ts`, which is also the parent process whose
   handoff file a `/clear` writes, so the server adopts the new session id on its own.
 
+The Claude driver writes `{"ready":true,...}` only after initialization and a successful
+`envoy_whoami` tool call.
+While starting, it retries only the channel's explicit `Envoy channel server is still starting:`
+protocol response, within the same 120-second startup bound the shell uses.
+Each request still has a 60-second timeout, shortened to the remaining startup time for a probe;
+a request timeout or any other protocol or tool error ends startup without reporting readiness.
+Role operations are sent once, never retried.
+For tool commands, either a JSON-RPC error or an MCP result with `isError:true` produces
+`{"id":"...","ok":false,"error":"<server text>"}`.
+Successful commands retain `{"id":"...","ok":true,"result":<complete JSON-RPC response>}`.
+
 Every client reaches the listener through a recording proxy of its own
 (`role-takeover/listener-proxy.ts`), so each request and the listener's answer to it is read from
 a log rather than inferred. Each proxy, like natsd and the listener, binds a port the kernel
