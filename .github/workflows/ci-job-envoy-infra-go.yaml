@@ -214,11 +214,16 @@ jobs:
           unit: envoy-infra-build
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
-      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
-      # single quote, a question mark), and keep each sample's native events. Its record goes
-      # under go-test-events/quoted-path-control/, which the next step uploads.
-      - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
+      # Temporary control, never merged: run host/heldportwrapper's
+      # TestATargetThatCannotRunLeavesTheSocketTheTestsAlone three times in fresh go tests, each
+      # beside a holder process this step starts first, outside the test's process tree, that keeps
+      # only an O_PATH descriptor of the held socket. The samples run in a worktree of the pull
+      # request's head commit, not of the merge commit this job checks out. Its record goes under
+      # go-test-events/heldport-socket-control/, which the next step uploads, on failure too.
+      - name: Prove the held-port target test beside an O_PATH holder
+        env:
+          HELDPORT_CONTROL_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/heldport-socket-control.sh
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran

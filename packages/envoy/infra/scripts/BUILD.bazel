@@ -26,6 +26,8 @@ harness_test(
 # keep
 exports_files(
     [
+        "heldport-socket-control.py",
+        "heldport-socket-control.sh",
         "quoted-path-control.jq",
         "quoted-path-control.sh",
     ],

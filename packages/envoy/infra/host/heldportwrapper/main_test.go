@@ -187,6 +187,7 @@ func requireFailedNaming(t *testing.T, process *cmdtest.Process, socket string) 
 // program may bind it as soon as the socket is closed.
 func requireTheTestsAlone(t *testing.T, held net.Listener) {
 	t.Helper()
+	pinHeldSocketForControl(t, held)
 	addr := held.Addr().String()
 	inode := listeningInode(t, held.Addr().(*net.TCPAddr).Port)
 	socket := "socket:[" + inode + "]"
