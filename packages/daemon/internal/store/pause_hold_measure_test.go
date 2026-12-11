@@ -52,7 +52,6 @@ func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasu
 	if err := json.Unmarshal(raw, &result); err != nil || len(result) != 1 { t.Fatalf("invalid plan: %s: %v", raw, err) }
 	return pauseMeasurement{q.SQL, q.Args, raw, result[0].Plan.Hit + result[0].Plan.Read, result[0].Time}
 }
-
 // The measurement captures the statement the store actually sends, including its parameters.
 func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	ctx := context.Background()
