@@ -493,6 +493,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	consumers, err := intake.OpenConsumers(r.ctx, workflowJetStream(t, workflowNATS(t)), r.pool, intake.ConsumerSpec{
 		Project: mnwProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 	})
 	if err != nil {
 		t.Fatal(err)
