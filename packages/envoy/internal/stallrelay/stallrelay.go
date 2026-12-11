@@ -186,7 +186,7 @@ func (r *Relay) AwaitParked(ctx context.Context) error {
 // relay reads. A client's byte in neither is in its own kernel's send queue, or still in its process.
 func (r *Relay) ReadByRelay() ([]byte, error) {
 	var read bytes.Buffer
-	peek := make([]byte, 1<<20)
+	var peek []byte
 	for _, c := range r.stalledConns() {
 		r.mu.Lock()
 		read.Write(c.readSince.Bytes())
@@ -200,6 +200,9 @@ func (r *Relay) ReadByRelay() ([]byte, error) {
 		raw, err := c.client.(*net.TCPConn).SyscallConn()
 		if err != nil {
 			return nil, fmt.Errorf("reach a stalled connection's socket: %w", err)
+		}
+		if peek == nil {
+			peek = make([]byte, 1<<20)
 		}
 		var n int
 		var peekErr error
