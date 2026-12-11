@@ -509,10 +509,10 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 	b.startRun(p.Message, nil, p.ID)
 }
 
-// deliver queues an Envoy delivery: between turns it starts one at once; during a turn of the
-// bridge's own it is the next step's message, and during one Claude Code started by itself it is
-// the turn the bridge starts when that one ends. It is answered once Claude Code has taken it
-// (echoed).
+// deliver queues Envoy deliveries in arrival order. Startup holds deliveries.
+// With no running turn or startup hold, sendQueued sends the oldest and starts its turn.
+// Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
+// The bridge acknowledges a delivery only when Claude Code takes it (echoed).
 func (b *bridge) deliver(d delivery) {
 	b.queue = append(b.queue, d)
 	if b.turn != "" || b.holdingStartup() {
@@ -835,12 +835,15 @@ func answerAll(deliveries []delivery, err error) {
 }
 
 // result ends a step, or the turn Claude Code started by itself. The seed's ends the seeding.
-// With no stop pending, a step's result in a turn the bridge stepped is followed by the next
-// queued Envoy delivery as the turn's next step, else by the turn's end. With a stop pending, it
-// ends that turn: the stop may withdraw a person's deliveries it captured (withdrawForStop), and
-// any delivery left in the queue starts another turn. A self-started turn ends at its result, no
-// step of the bridge's being open in it, and the next Envoy delivery then starts a turn of the
-// bridge's own. A delivery the step sent that Claude Code ended it
+// With no stop pending, a queued Envoy delivery continues a turn the bridge stepped as its next
+// step. With none queued, the turn ends. With a stop pending, the turn ends and the stop may
+// withdraw captured person deliveries (withdrawForStop).
+//
+// Remaining accepted deliveries belong to a later turn. The oldest eligible one can start it
+// and others can become its steps. A self-started turn ends at its result, with no step of the
+// bridge's open in it.
+//
+// A delivery the step sent that Claude Code ended it
 // without taking never will be. The result a command's `started` owes is that command's
 // (commandLifecycle), and ends neither the step nor the turn: the command answered no user
 // message of the bridge's, and the turn it was run in, if any, runs on. A user message the
@@ -855,19 +858,22 @@ func answerAll(deliveries []delivery, err error) {
 // refused, and a step that ran clears what an earlier failed one left, since the provider
 // answered after all.
 //
-// Which turn a delivery belongs to is decided when this result is read, by whether a stop is
-// pending and what the queue holds then. With no stop pending, in a turn the bridge stepped, a
-// delivery already queued is sent as the next step of this turn, so a refusal before it is not
-// that turn's outcome. In every other case this result ends the turn, and a refused turn is
-// reported as it ended: with a stop pending, a person's deliveries the stop captured may be
-// withdrawn, and any delivery left in the queue starts another turn; a self-started turn ends at
-// its result, and a delivery queued during it starts a turn of the bridge's own; and a delivery
-// that arrives after this result starts a later turn. A delivery in flight when this result ends
-// the turn — written to the inbox and not yet taken from the loop's channel — therefore starts a
-// later turn, deliberately: the bridge reports the turn it actually ended rather than waiting to
-// see whether something more is on its way, since such a wait would hold every refused turn open
-// for as long as the inbox might still speak, and the daemon's count of refusals is of turns
-// that ended.
+// When this result is read, a queued delivery continues a turn the bridge stepped if no stop
+// is pending. A refusal before that delivery is not yet the turn's outcome. Otherwise this
+// result ends the turn and reports its outcome. A pending stop may withdraw captured person
+// deliveries.
+//
+// Remaining accepted deliveries belong to a later turn. The oldest eligible one can start it
+// and others can become its steps. A self-started turn ends at its result.
+//
+// A delivery the loop has not taken cannot change an outcome already reported. This includes
+// one in flight: written to the inbox but not yet taken from the loop's channel. If accepted,
+// it belongs to a later turn and need not start that turn. It may join a turn a prompt already
+// began. If a self-started init arrived first, the delivery waits for that turn's result.
+//
+// The bridge reports the turn it ended rather than waiting for in-flight input.
+// Such a wait would hold every refused turn open for as long as the inbox might still speak.
+// The daemon's count of refusals is of turns that ended.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
