@@ -145,6 +145,7 @@ go_test(
         "next_change_start_head_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
+        "outbox_due_plan_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
         "outbox_step_record_test.go",
@@ -213,12 +214,16 @@ go_test(
         "waiting_line_parts_test.go",
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
+        "workspace_no_reader_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/daemon:tree",  # keep
     ],
     embed = [":record"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

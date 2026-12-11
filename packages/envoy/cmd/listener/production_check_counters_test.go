@@ -284,6 +284,9 @@ func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool)
 			t.Errorf("/metrics has no TYPE line for %s: %s", name, text)
 		}
 		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, name+"{") {
+				t.Errorf("%s has labels: %s", name, line)
+			}
 			sample, value, found := strings.Cut(line, " ")
 			if !found || sample != name && !strings.HasPrefix(sample, name+"{") {
 				continue
