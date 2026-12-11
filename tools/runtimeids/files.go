@@ -200,11 +200,11 @@ func parseLoaderList(output string) (map[string]string, error) {
 		lines++
 		body, address, ok := strings.Cut(line, " (0x")
 		if !ok || !strings.HasSuffix(address, ")") || len(address) < 2 {
-			return nil, fmt.Errorf("unrecognized dynamic-loader response")
+			return nil, fmt.Errorf("unrecognized dynamic-loader response line %q", line)
 		}
 		for _, digit := range strings.TrimSuffix(address, ")") {
 			if !strings.ContainsRune("0123456789abcdefABCDEF", digit) {
-				return nil, fmt.Errorf("invalid address in dynamic-loader response")
+				return nil, fmt.Errorf("invalid address in dynamic-loader response line %q", line)
 			}
 		}
 		if strings.HasPrefix(body, "linux-vdso.so.") || strings.HasPrefix(body, "linux-gate.so.") {
@@ -215,7 +215,7 @@ func parseLoaderList(output string) (map[string]string, error) {
 			path, name = body, filepath.Base(body)
 		}
 		if name == "" || !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("unresolved library in dynamic-loader response")
+			return nil, fmt.Errorf("unresolved library in dynamic-loader response line %q", line)
 		}
 		if previous, ok := paths[name]; ok && previous != path {
 			return nil, fmt.Errorf("ambiguous library in dynamic-loader response")
