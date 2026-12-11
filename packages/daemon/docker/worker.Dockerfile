@@ -16,7 +16,8 @@
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client and the `gh` that runs `legion gh` beside it; the
+# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
+# runs `legion gh` beside it; the
 # pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
@@ -71,8 +72,9 @@
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
 # gcloud and bq, azure-cli at /opt/azure-cli with its az, kubectl and mikefarah's yq —
-# each of these on PATH at /usr/local/bin or /usr/bin; the warm Go module cache of the two modules
-# go.work binds, at /home/legion/go/pkg/mod/cache/download, which /opt/go/go.env names first in
+# each of these on PATH at /usr/local/bin or /usr/bin; the warm Go module cache of the daemon,
+# Envoy and tools modules go.work binds, at /home/legion/go/pkg/mod/cache/download, which
+# /opt/go/go.env names first in
 # GOPROXY, and which carries no version list, so a version query falls through to the public
 # proxy (the go-modules stage and the toolchain stage say why);
 # USER=legion, the runtime user's name, in the image's environment (the runtime stage's ENV says
@@ -80,7 +82,7 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Six RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# Seven RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
@@ -103,7 +105,8 @@
 # codegraph-text-check stage, which tests the installed plugin's text against the CodeGraph CLI the
 # image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
 # the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
-# The last
+# The sixth carries a branch's edits across a file split and a rename with the image's own
+# `legion-carry` from PATH, checking its merge parents and every path's bytes. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -686,9 +689,8 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # whole image build with `unable to resolve git version: failed to execute git version: exec:
 # "git": executable file not found in $PATH` (cybermonklabs/legion#3536, run 43047193527), where
 # the same layer had built from the proxy an hour earlier. git is installed here rather than at
-# the layer that met it, because every `go` command of this stage reads that same GOPROXY. It
-# stays in this stage: the runtime base is debian:trixie-slim, whose own git is what the workers
-# run (/usr/bin/git, above), and nothing of this stage but the two static binaries is copied out.
+# the layer that met it, because every `go` command of this stage reads that same GOPROXY.
+# Workers use the runtime base's own git (/usr/bin/git, above); no runtime layer copies this git.
 # The package carries no version pin, for the reason the apt packages above carry none (DL3008,
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
@@ -729,12 +731,16 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-# go.work also uses packages/envoy/infra and tools, which no stage of this image copies or
-# compiles (.dockerignore leaves infra out of the context): the stage drops them from its go.work,
-# since a go command refuses a work file whose module it cannot read. The two still build with the
-# versions the four-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
-# fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
-RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+COPY tools/go.mod tools/go.sum tools/
+# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
+# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
+# command refuses a work file whose module it cannot read. tools stays in it, so the download
+# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
+# build with the versions the four-module workspace resolves: the test job's
+# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
+# so each go.mod holds that resolution.
+RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be
@@ -745,7 +751,7 @@ RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
 # a 404 from the file proxy and falls through to the public proxy, while the `.info`, `.mod` and
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
-# The root go.work.sum and the two modules' go.sum files hold every checksum this download needs.
+# The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
 # The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
 # asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
 # the check has not yet run on, a missing checksum can make the download fetch into that directory
@@ -762,20 +768,24 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
-# go-source: this checkout's two Go modules on go-modules, which the go and go-notices stages build
-# from, beside each other.
+# go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
+# go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
+# documentation or other tools command enters the build.
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
+COPY tools/moves/cmd tools/moves/cmd
+COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion` and `agent-secrets` compile in, with the
-# build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for); fails the
-# build when one's license cannot be determined. Each binary's notices are read in the directory
-# the go stage builds it in, `legion` in packages/daemon and `agent-secrets` in packages/envoy,
-# both under the root go.work this image copies, so each list names the module versions its binary
-# links (github.com/gorilla/websocket among them at the version that go.work's replace holds:
+# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
+# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
+# fails the build when one's license cannot be determined. Each binary's notices are read in the
+# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
+# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
+# so each list names the module versions its binary links (github.com/gorilla/websocket among them
+# at the version that go.work's replace holds:
 # .github/ci-notes/ci.md, "The gorilla/websocket hold").
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
@@ -786,19 +796,23 @@ COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
     && (cd /src/packages/envoy \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher)
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
+    && (cd /src/tools \
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
 
 # ------------------------------------------------------------------------------------------------
 # go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
-# packages/daemon under go.work, whose other module (packages/envoy) contributes its go.mod and go.sum
-# to dependency selection and its listenfd package to `legion start` — static, so it runs on any
+# packages/daemon under go.work, whose other modules (packages/envoy and tools) contribute their
+# go.mod and go.sum to dependency selection, and packages/envoy its listenfd package to
+# `legion start` — static, so it runs on any
 # base. LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
 # it, and the build refuses without it. LEGION_CONTRACT_ORDER is that commit's contract entries in
 # main's merge order, the stamp worker-image.yaml reads with scripts/daemon-contract-order.sh from
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value.
+# value. The same stage builds agent-secrets in packages/envoy and legion-carry in tools, both
+# static, under the same go.work.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION
@@ -810,7 +824,8 @@ RUN test -n "$LEGION_REVISION" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 # ------------------------------------------------------------------------------------------------
 # toolchain: what a worker needs to work a repository that is not Legion's, specific to none: uv (which
@@ -1639,6 +1654,7 @@ COPY --from=debian-packages /debian-packages /in/debian-packages
 COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENSE
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
+COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
@@ -1678,6 +1694,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
+      "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -2295,6 +2312,9 @@ COPY --from=go /out/legion /opt/legion/bin/legion
 # mainEnvironment sets in packages/daemon/internal/runtime/sandbox/manifest.go). The daemon's
 # Tools.AgentSecrets names this path.
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
+# legion-carry (tools/moves): carries a branch across structural moves with the transforms of
+# this image's own commit, so every worker can follow a repository's move maps from PATH.
+COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 # gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
 # (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
 # the repository the command names, or of its owner where the bundle holds the repository none:
@@ -2345,6 +2365,11 @@ COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG GH_STACK_TOOL
+# Run the image's own carry from PATH across a split and a rename before the final probe.
+# The bind mount ships neither the check script nor its fixture, and the script removes its
+# repository, Go build cache and user caches on every exit.
+RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
+    sh /tmp/legion-carry-check.sh
 # The final step runs `bazel --version` as a role would, from no workspace, with USE_BAZEL_VERSION
 # at ARG BAZEL_VERSION and every proxy at a closed port, so it passes only when bazelisk finds that
 # Bazel in its home through ~/.bazeliskrc and downloads nothing.
