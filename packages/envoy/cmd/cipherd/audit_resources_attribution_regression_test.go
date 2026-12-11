@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -680,9 +681,13 @@ func TestResourceAttributionBackendBoundaryRejectsStraddlingRows(t *testing.T) {
 		t.Fatal(a.Problems)
 	}
 	op := backendOperation{Serial: 1, Conn: last.Conn, PID: last.PID, DeclareOrdinal: 22, CloseOrdinal: 25, TemporaryBytes: 17}
-	kept, costs, err := resourceBackendAttribution([]backendOperation{op}, a, resourceBackendBoundary(first.Statements))
-	if err == nil || !strings.Contains(err.Error(), "both sides of the measurement boundary") || len(costs) != 0 || kept != nil || op.TemporaryBytes != 17 {
+	ops := []backendOperation{op}
+	kept, costs, err := resourceBackendAttribution(ops, a, resourceBackendBoundary(first.Statements))
+	if err == nil || !strings.Contains(err.Error(), "both sides of the measurement boundary") || len(costs) != 0 || kept != nil {
 		t.Fatalf("straddling read was published as a complete-row cost: %+v / %v", costs, err)
+	}
+	if !reflect.DeepEqual(ops, []backendOperation{op}) {
+		t.Fatalf("straddling attribution changed the passed measurement: %+v, want %+v", ops, op)
 	}
 	// Separate complete reads of the same row cannot turn a warm-up/measured mix into a full cost.
 	repeated := attributionSingle(id, 91, 1, 20)

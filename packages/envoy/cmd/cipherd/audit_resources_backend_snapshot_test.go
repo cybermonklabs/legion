@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -403,6 +404,30 @@ func (c backendSnapshotBlockedContainer) Exec(ctx context.Context, argv []string
 	}
 }
 
+// backendSnapshotHeldStatusContainer answers as backendSnapshotContainer does, but holds the one
+// read that takes the token the test puts in hold, as a sampler read still in flight at the cut.
+// That read answers what the test sends on fail, or its context's error once Cut cancels it.
+type backendSnapshotHeldStatusContainer struct {
+	backendSnapshotContainer
+	hold, entered chan struct{}
+	fail          chan error
+}
+
+func (c backendSnapshotHeldStatusContainer) Exec(ctx context.Context, argv []string, opts ...tcexec.ProcessOption) (int, io.Reader, error) {
+	select {
+	case <-c.hold:
+	default:
+		return c.backendSnapshotContainer.Exec(ctx, argv, opts...)
+	}
+	c.entered <- struct{}{}
+	select {
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	case err := <-c.fail:
+		return 0, nil, err
+	}
+}
+
 type backendSnapshotDB struct {
 	backendResourceDB
 	t             *testing.T
@@ -596,6 +621,83 @@ func TestResourceAttributionContextBound(t *testing.T) {
 			t.Fatalf("callback touched closed observations or invented completion after Cleanup: hooks=%d reads=%d closes=%d operations=%+v", r.hooks, db.reads, db.closes, r.operations)
 		}
 	})
+}
+
+func TestResourceAttributionCutCancelsSamplerRead(t *testing.T) {
+	// Not parallel: the observation capture path is a process-wide environment variable.
+	t.Setenv(auditEvidenceFileEnv, filepath.Join(t.TempDir(), "evidence.json"))
+	for _, c := range []struct {
+		name string
+		fail error
+	}{
+		{"clean drain cancels the read", nil},
+		{"read fails while observing", errors.New("container daemon refused the status read")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var order []string
+				db := &backendSnapshotDB{t: t, order: &order}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				held := backendSnapshotHeldStatusContainer{
+					backendSnapshotContainer: backendSnapshotContainer{t: t},
+					hold:                     make(chan struct{}, 1),
+					entered:                  make(chan struct{}, 1),
+					fail:                     make(chan error, 1),
+				}
+				r := &backendResources{
+					t: t, ctx: ctx, cancel: cancel, stop: func() {}, db: db, service: held,
+					current: map[uint32]int{}, done: make(chan struct{}), boundary: resourceBackendBoundary(nil),
+				}
+				defer r.Close()
+				r.steer(ctx, pgrelay.StatementStart{Conn: 3, PID: 103, Ordinal: 2, SQL: "declare " + auditFillCursor + " scroll cursor"})
+				held.hold <- struct{}{}
+				go func() {
+					defer close(r.done)
+					r.sample(ctx, 103)
+				}()
+				synctest.Wait()
+				if len(held.entered) != 1 || len(r.current) != 1 {
+					t.Fatalf("the sampler's status read of the open source is not in flight: execs=%d open=%d", len(held.entered), len(r.current))
+				}
+				if c.fail != nil {
+					held.fail <- c.fail
+					synctest.Wait()
+				}
+				r.steer(ctx, pgrelay.StatementStart{Conn: 3, PID: 103, Ordinal: 5, SQL: "close " + auditFillCursor})
+				start := time.Now()
+				deadline := start.Add(2 * time.Second)
+				r.Cut(deadline)
+				if ctx.Err() != context.Canceled || !time.Now().Before(deadline) {
+					t.Fatalf("Cut did not cancel observation and join the sampler after its drain: context=%v elapsed=%v", ctx.Err(), time.Since(start))
+				}
+				op := r.operations[0]
+				if op.End.IsZero() || op.CloseOrdinal != 5 || len(r.current) != 0 || db.reads != 1 || op.BaselineRSS != 10 || op.VmHWM != 40 || op.AnonPeak != 20 || op.SharedPeak != 5 {
+					t.Fatalf("the admitted source lost its completion or raw observations before the cut: %+v reads=%d", op, db.reads)
+				}
+				source := resourceSourceObservation{
+					Native:   resourceNativeOperation{Conn: 3, PID: 103, DeclareOrdinal: 2, CloseOrdinal: 5},
+					Selected: []resourceRowIdentity{resourceIdentity(attributionIdentity(7, 1))},
+					Kind:     "fill", Joined: true, Closed: true, Begin: op.Begin, End: op.End,
+				}
+				attribution := resourceAttribution{Sources: []resourceSourceObservation{source}}
+				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}}, r.cutAt)
+				if c.fail == nil {
+					logs := []auditPGLog{{PID: 103, At: op.Begin, Kind: "memory-contexts", Bytes: 100}}
+					report, err := resourceBackendReport(r.operations, attribution, r.boundary, logs)
+					if r.err != "" || err != nil {
+						t.Fatalf("the clean cut's cancellation of the sampler's read made a complete measurement UNKNOWN: cut_error=%q report=%+v error=%v", r.err, report, err)
+					}
+					return
+				}
+				measured := slices.Clone(r.operations)
+				report, err := r.Report(context.Background(), attribution)
+				if err == nil || err.Error() != c.fail.Error() || report["row_attribution"] != "UNKNOWN" || !reflect.DeepEqual(report["operations"], measured) {
+					t.Fatalf("a read that failed while observation was open did not keep UNKNOWN with the raw measurements: %+v / %v", report, err)
+				}
+			})
+		})
+	}
 }
 
 func TestResourceAttributionPostCutBackendLogs(t *testing.T) {

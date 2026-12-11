@@ -250,7 +250,11 @@ func (r *backendResources) capture(name string, command []string, raw string, co
 func (r *backendResources) status(ctx context.Context, pid uint32) (procStatus, bool) {
 	raw, code, command, err := r.postgresExec(ctx, "cat", "/proc/"+strconv.FormatUint(uint64(pid), 10)+"/status")
 	if err != nil {
-		r.fail(err.Error())
+		// An error after ctx ends is no lost observation of its own: Cut cancels only after its
+		// drain, or after recording why the drain did not finish, which an open source prevents.
+		if ctx.Err() == nil {
+			r.fail(err.Error())
+		}
 		return procStatus{}, false
 	}
 	if code != 0 {

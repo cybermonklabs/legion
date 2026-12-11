@@ -22,7 +22,8 @@ body: |-
     Each member retains a shared run's full cost, including prefetch and later per-row fallback.
     Missing, ambiguous or partial measurement attribution is UNKNOWN, never a count-only pass or zero cost.
     Evidence snapshots finish admitted source operations before attribution, and failed attribution
-    retains raw measurements and source-window provenance.
+    retains raw measurements and measurement-window provenance: `measurement_boundary`,
+    `measurement_boundary_through` and `measurement_cut_at`.
     Projection v1 redacts detail and facts.raw by the grant-log's per-kind rules. A grant.used
     command keeps its first 32 arguments, each clipped to 256 bytes on a UTF-8 boundary,
     redacted with the command's credential-prefix rule at the cut, NUL replaced by U+FFFD, and
