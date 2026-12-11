@@ -222,7 +222,7 @@ describe("the AskGate decision record", () => {
           answers.push(answer);
         })
     );
-    await turnsUntil(() => answers.length === 2, "both records to answer", {
+    await turnsUntil("both records to answer", () => answers.length === 2, {
       each: () => jest.advanceTimersByTime(1_000),
     });
     await Promise.all(records);

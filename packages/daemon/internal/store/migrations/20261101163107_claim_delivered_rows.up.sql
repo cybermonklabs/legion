@@ -14,6 +14,8 @@
 -- them to the delivery, which holds them until its confirmation tells them, and one whose task
 -- reached no claim hands them over to a fresh catch-up, so a release never leaves a kept decision
 -- unclaimed while its issue's tree has an architect to tell.
+--
+-- It carries no way back.
 alter table claims add column delivered_rows bigint[] not null default '{}';
 
 -- pending_task_deliveries.kept_decisions is what that task names of the decisions a person made
