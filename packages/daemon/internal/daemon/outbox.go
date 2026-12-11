@@ -3885,6 +3885,30 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 	}
+	if payload.FirstMessageStart() {
+		if r.engine == nil {
+			return fmt.Errorf("recheck the first-message start %d: no workflow engine", row.ID)
+		}
+		var valid bool
+		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			current, err := r.records.Issue(ctx, tx, row.Issue)
+			if err != nil || current == nil || current.Tree != payload.Tree ||
+				current.GenerationOf("start", payload.Role) != payload.Generation {
+				return err
+			}
+			role, agent, found, err := r.engine.FirstMessageWorker(ctx, tx, *current, token)
+			valid = found && role == payload.Role && agent == payload.Agent
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("recheck the first-message start %d: %w", row.ID, err)
+		}
+		if !valid {
+			r.log.Info("first-message start no longer names a live task role; finished without acting",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role)
+			return nil
+		}
+	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
@@ -4485,7 +4509,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
 		// says what woke it.
-		if !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
+		if !payload.FirstMessageStart() && !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
@@ -4494,6 +4518,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
+		}
+		if payload.FirstMessageStart() && !machine.Claim().LastTurnStart.After(row.CreatedAt) {
+			return routineWaiting{err: wait.Errorf("first message for %s has not started a turn", token)}
 		}
 		return nil
 	case "suspend", "step_stop":

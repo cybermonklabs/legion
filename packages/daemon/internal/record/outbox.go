@@ -1835,7 +1835,8 @@ type SuperviseRequest struct {
 // FirstMessageStart is a taskless start for a retained role message.
 func (r SuperviseRequest) FirstMessageStart() bool {
 	return r.Op == "start" && r.WakeKind == pods.WakeRoleMessage && r.WakeDetail != "" &&
-		r.Phase == "" && r.Task == "" && r.Entry == 0 && !r.News && !r.NeedsSlot
+		r.Phase == "" && r.Task == "" && r.Entry == 0 && !r.News && !r.NeedsSlot && !r.FreshSession &&
+		!r.RetroWake && !r.AfterSignOff
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in

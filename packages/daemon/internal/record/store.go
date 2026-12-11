@@ -5964,7 +5964,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
 
-// outboxInOrder is the five rules that hold a due row back behind something else of its issue. An
+// outboxInOrder holds a due row back behind the named rows of its issue. An
 // issue's Dispatch status writes run one at a time in the order they were made: a status row waits
 // while an older one for the same issue is unfinished, because each carries the status its
 // predecessor leaves, and a newer write run first would find the board short of it and finish
@@ -5986,10 +5986,11 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // it is where the cap is applied. The store repeats this last rule (its slotWaitingStart, which
 // TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this one), so the idle release
 // keeps no pod for such a start; what the start means for a backstop is the store's
-// PodRecords.WaitsForItsSlot's to say. Supervise rows need no other such rule: a stop names the
-// run it ends through the claim's own record of the newest start run against it
-// (claims.last_start_row), so ordering them here would buy nothing that survives a retry the
-// runtime delayed. And a state row ($7 is the state lane's kinds) waits while an unfinished state
+// PodRecords.WaitsForItsSlot's to say. A start carrying work also waits behind an earlier
+// taskless first-message start of that claim and generation, until that message starts a turn.
+// Other supervise rows need no ordering rule: a stop names the run it ends through the claim's
+// own record of the newest start run against it (claims.last_start_row).
+// And a state row ($7 is the state lane's kinds) waits while an unfinished state
 // row of its project has a lower sequence: every state row carries the bare project key as its
 // issue, and takes its sequence when its transaction commits (OutboxRow.StateSeq), so the
 // project's one state lane publishes its rows strictly in sequence order (OutboxLane's comment on
@@ -6027,7 +6028,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
 // committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
-// None of the five holds back any row but the ones it names. A row that is merely unclaimable
+// None of these rules holds back a row other than the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
 // worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
@@ -6045,6 +6046,26 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue))
+		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
+			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
+			and exists (select 1 from outbox first_message
+				where first_message.kind = $3 and first_message.issue = outbox.issue and first_message.id < outbox.id
+				and first_message.payload->>'op' = 'start'
+				and first_message.payload->>'wakeKind' = ` + sqlText(string(pods.WakeRoleMessage)) + `
+				and coalesce(first_message.payload->>'wakeDetail', '') <> ''
+				and coalesce(first_message.payload->>'phase', '') = ''
+				and coalesce(first_message.payload->>'task', '') = ''
+				and coalesce(first_message.payload->>'entry', '0') = '0'
+				and coalesce(first_message.payload->>'news', 'false') = 'false'
+				and coalesce(first_message.payload->>'needsSlot', 'false') = 'false'
+				and coalesce(first_message.payload->>'freshSession', 'false') = 'false'
+				and coalesce(first_message.payload->>'retroWake', 'false') = 'false'
+				and coalesce(first_message.payload->>'afterSignOff', 'false') = 'false'
+				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
+				and coalesce(nullif(first_message.payload->>'claim', ''),
+					'legion-' || lower(split_part(first_message.issue, '-', 1)) || '-' || lower(first_message.issue) || '-' || (first_message.payload->>'role'))
+					= coalesce(nullif(outbox.payload->>'claim', ''),
+					'legion-' || lower(split_part(outbox.issue, '-', 1)) || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
 
