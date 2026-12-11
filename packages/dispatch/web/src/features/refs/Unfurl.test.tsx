@@ -808,17 +808,20 @@ test("a card for a target with no title shows the reference as written and parse
   await warmMarkdownRenderer();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const parses = countEngineParses();
-  const view = renderUnfurl("dispatch://role/surveyor");
   try {
-    const card = await within(view.container).findByRole("link", {
-      name: "dispatch://role/surveyor",
-    });
-    expect(card).toHaveAttribute("href", "/agents?role=surveyor");
-    expect(parses.count()).toBe(0);
+    const view = renderUnfurl("dispatch://role/surveyor");
+    try {
+      const card = await within(view.container).findByRole("link", {
+        name: "dispatch://role/surveyor",
+      });
+      expect(card).toHaveAttribute("href", "/agents?role=surveyor");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
-    parses.restore();
-    view.unmount();
     listAgents.mockRestore();
+    parses.restore();
   }
 });
 

@@ -988,6 +988,79 @@ test("a decision whose block a fold hides stands at the hidden block without rea
   }
 });
 
+// A fold that closes over a decision's block inside a document editor places the card at the
+// fold's hidden ancestor of the block, and one that opens places it at the block again, under an
+// equal report in the same editor. The stack keeps an anchor's offset inside its editor until the
+// element that places the card changes, so the fold must change that element for the card's new
+// place to be read; and while the fold is closed the block's own box is not read, since a read
+// inside a fold lays out what the fold hides.
+test("a decision whose block a fold inside its editor hides stands at the hidden ancestor without reading the block's box, and at the block again once the fold opens", () => {
+  const editor = document.createElement("div");
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    editor.setAttribute(name, value);
+  }
+  const container = editor.appendChild(document.createElement("div"));
+  const block = container.appendChild(document.createElement("p"));
+  block.setAttribute("data-block-id", "p-plan");
+  document.body.append(editor);
+  // Each element's viewport top; the region's is 50, so a card wants its anchor's viewport top
+  // less 50: 180 beside the block, 110 beside the container a closed fold hides.
+  const tops = new Map<Element, number>([
+    [editor, 90],
+    [container, 160],
+    [block, 230],
+  ]);
+  // Each element whose box was read since the row last emptied the set.
+  const read = new Set<Element>();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    read.add(this);
+    const top = this.getAttribute("aria-label") === "Decisions" ? 50 : (tops.get(this) ?? 0);
+    return new DOMRect(0, top, 200, 0);
+  });
+  const decision = item({});
+  const draw = () => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        decisions={[decision]}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw());
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    expect(card.parentElement?.style.top).toBe("180px");
+
+    // The fold closes over the container; the next commit's pass places the card by it.
+    container.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+    container.setAttribute("hidden", "until-found");
+    read.clear();
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("110px");
+    expect({ block: read.has(block), container: read.has(container) }).toEqual({
+      block: false,
+      container: true,
+    });
+
+    // The fold opens; the next commit's pass places the card by the block again.
+    container.removeAttribute(OUTLINE_HIDDEN_ATTR);
+    container.removeAttribute("hidden");
+    view.rerender(draw());
+    expect(card.parentElement?.style.top).toBe("180px");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    editor.remove();
+  }
+});
+
 /** The two statements the cards below shaped: the address each tie names, where the card links
  *  it, and the words the names read answers for it. */
 const SHAPED = [

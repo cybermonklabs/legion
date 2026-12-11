@@ -1,4 +1,3 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useMemo } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
@@ -184,17 +183,13 @@ export function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+/** A decision's block, or null where it is not drawn. Its card is placed by that block, or,
+ *  where folds hide it, by the block's outermost ancestor-or-self that a fold hides (`foldAnchor`,
+ *  in `useCardStack`), so that no box read lays out what a fold hides. */
 function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
   return document.querySelector<HTMLElement>(
     `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
   );
-}
-
-/** The element whose box places a decision's card: its block, or the outermost block of the fold
- *  that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
-function decisionAnchorFor(item: DecisionMarginItem): HTMLElement | null {
-  const block = decisionElementFor(item);
-  return block === null ? null : (foldAnchor(block) as HTMLElement);
 }
 
 /**
@@ -236,7 +231,7 @@ export function DecisionList({
     decisions,
     decisionKey,
     placementOf,
-    decisionAnchorFor
+    decisionElementFor
   );
   if (decisions.length === 0) {
     return null;

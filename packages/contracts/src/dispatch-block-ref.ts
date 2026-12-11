@@ -549,18 +549,52 @@ export function typedBlockIdAttribute(id: string): string {
 const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
 
 /**
+ * Each typed block of `markdown` in document order, as its type and its opening line from the
+ * opener's first colon on, as pmdoc's parser reads the canonical rendering a text route serves: a
+ * line TYPED_OPENER frames, outside fenced and indented code and outside the front matter a
+ * document opens with. It reads the document's blocks with readAskBlocks
+ * (dispatch-block-reader.ts), which records only the typed blocks its `typedOpener` names `ask`.
+ * That name decides nothing else: with `bodies: false` every typed block opens the same way
+ * whatever its name. So this reading names each typed block `ask` and keeps the block's own type
+ * beside that name, and askOpenerLines reads that type, never the name: the `ask` name this
+ * reading gives every block changes none of its answers while `bodies` is false. A reading with
+ * `bodies: true` collects the lines of each block it names `ask` (AskBlockLines.body), so it must
+ * not reuse that name.
+ *
+ * `markdown` is a whole text, a version or a live text read from its start, so one byte order mark
+ * it starts with is dropped before its first line is read, as pmdoc's parse of a whole text drops
+ * it (BlockReading.wholeText): a typed block opened behind the mark opens, and front matter behind
+ * it is front matter. A second mark is the first line's text.
+ */
+export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
+  const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
+  const typedOpener = (text: string) => {
+    // Both groups are in each match, so they are undefined only where `text` does not match.
+    const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
+    return colons === undefined || type === undefined
+      ? undefined
+      : { colons: colons.length, name: "ask", type };
+  };
+  return readAskBlocks(lines, {
+    frontMatter: true,
+    wholeText: true,
+    bodies: false,
+    typedOpener,
+  }).map(({ opener, frame }) => ({ type: frame.type, opener }));
+}
+
+/**
  * Each line of `markdown` that opens an ask block, from the opener's first colon on, as pmdoc's
  * parser reads the canonical rendering a text route serves: a typed block named `ask` (three
  * colons or more, `ask{`, and a line that ends with `}`, as TYPED_OPENER frames it), outside
  * fenced and indented code and outside the front matter a document opens with. It reads the
- * document's blocks with readAskBlocks (dispatch-block-reader.ts), the one reader of a document's
- * blocks, which follows goldmark and pmdoc. packages/envoy-client's askgate-new-asks.ts reads its
- * ask blocks with the same reader.
- *
- * `markdown` is a whole text, a version or a live text read from its start, so one byte order mark
- * it starts with is dropped before its first line is read, as pmdoc's parse of a whole text drops
- * it (BlockReading.wholeText): an ask block opened behind the mark opens, and front matter behind
- * it is front matter. A second mark is the first line's text.
+ * document's typed blocks with typedBlockOpeners, which reads them with readAskBlocks
+ * (dispatch-block-reader.ts), the one reader of a document's blocks, which follows goldmark and
+ * pmdoc. packages/envoy-client's askgate-new-asks.ts reads its ask blocks with the same reader.
+ * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
+ * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
+ * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
+ * that name. Like typedBlockOpeners, it drops one byte order mark that `markdown` starts with.
  *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.
@@ -568,18 +602,9 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * recorded. Go's twin is pmdoc.QuestionBlocks.
  */
 export function askOpenerLines(markdown: string): string[] {
-  const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
-  const typedOpener = (text: string) => {
-    // Both groups are in each match, so they are undefined only where `text` does not match.
-    const [, colons, name] = TYPED_OPENER.exec(text) ?? [];
-    return colons === undefined || name === undefined ? undefined : { colons: colons.length, name };
-  };
-  return readAskBlocks(lines, {
-    frontMatter: true,
-    wholeText: true,
-    bodies: false,
-    typedOpener,
-  }).map((block) => block.opener);
+  return typedBlockOpeners(markdown)
+    .filter((block) => block.type === "ask")
+    .map((block) => block.opener);
 }
 
 /**
