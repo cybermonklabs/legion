@@ -1297,6 +1297,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
+	warnOfALoneCR(r, "label", query["label"]...)
 	labels, err := normalizeLabels(query["label"], labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

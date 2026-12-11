@@ -80,6 +80,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return model.Artifact{}, false
 	}
+	warnOfALoneCR(r, "name", input.Name)
 	if refusal := newArtifactNameRefusal(name); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false

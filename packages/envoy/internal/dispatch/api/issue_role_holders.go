@@ -20,10 +20,11 @@ import (
 
 // An issue's role holders are the sessions that hold each of its Legion roles, held by session with
 // the claim each holds its role by (issue_role_session_holders, migration
-// 20261203183106_issue_role_holders_by_session), and a fold of one session per role beside them
-// (issue_role_holders), which the v1-shaped routes answer. Two sessions can hold one role. The
-// Legion daemon is the one party that gives a session a role. It publishes the set of each issue
-// here: when a claim readies, when a claim ends and at each boot. A claim whose idle pod the daemon
+// 20261203183106_issue_role_holders_by_session). The v1-shaped routes fold that authoritative set
+// to one session per role. A stored copy of the fold (issue_role_holders) remains for older servers,
+// which still read it during a roll.
+// Two sessions can hold one role. The Legion daemon is the one party that gives a session a role.
+// It publishes the set here: when a claim readies, when a claim ends and at each boot. A claim whose idle pod the daemon
 // released, or that a project pause's stop suspended, keeps its session and its role, so its
 // session stays in the set until the claim ends (packages/daemon's supervise.HoldsRole). The
 // results route reads the set in the write transaction of a result (resultRoleOf), so the stored
@@ -309,46 +310,31 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 	return role, err
 }
 
-// issueRoleHoldersStatement reads an issue and its stored v1 set, $1 the issue's key and $2 Legion's
-// roles in the order of the default steps, which is the order the set is answered in, every other
-// role after them by name, then session, each compared by bytes (collate "C") so the read and the
-// Go order (compareRoleHolderOrder) are one. The left join answers one row with no holder for an
-// issue where no session holds a role, and no row for a key that no issue carries, so one statement
-// says both. issue_role_holders holds one session per role (the fold putIssueRoleHoldersFrom
-// writes), so the v1 set names each role once, as the release before answered it.
-const issueRoleHoldersStatement = `
-	select i.key, h.role, h.session, h.recorded_at
-	from issues i
-	left join issue_role_holders h on h.issue_key = i.key
-	where i.key = $1
-	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
-`
-
-// readIssueRoleHolders answers the stored v1 set of issueKey, and false when no issue carries the
-// key.
+// readIssueRoleHolders answers the v1 fold (foldRoleHolders) of issueKey's by-session set
+// (readIssueRoleHolderSet), and false when no issue carries the key.
 func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
-	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionclaim.Roles)
+	set, found, err := readIssueRoleHolderSet(ctx, q, issueKey)
 	if err != nil {
 		return issueRoleHolders{}, false, err
 	}
-	defer rows.Close()
-	read := issueRoleHolders{Holders: []issueRoleHolderRecord{}}
-	found := false
-	for rows.Next() {
-		var role, session *string
-		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &recordedAt); err != nil {
-			return issueRoleHolders{}, false, err
-		}
-		found = true
-		if role != nil {
-			read.Holders = append(read.Holders, issueRoleHolderRecord{Role: *role, Session: *session, RecordedAt: *recordedAt})
-		}
+	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
+}
+
+// readLegacyRoleHolders reads the stored copy of the v1 fold in issue_role_holders, in the order
+// foldRoleHolders gives (compareRoleHolderOrder): Legion's roles in workflow order, other roles by
+// name, then session, each compared by bytes. The orders must agree, because sameRoleHolders
+// compares the two by position.
+func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]issueRoleHolderRecord, error) {
+	rows, err := q.Query(ctx, `
+		select role, session, recorded_at
+		from issue_role_holders
+		where issue_key = $1
+		order by array_position($2::text[], role) nulls last, role collate "C", session collate "C"
+	`, issueKey, legionclaim.Roles)
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return issueRoleHolders{}, false, err
-	}
-	return read, found, nil
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
 }
 
 // issueRoleHolderSetStatement reads an issue and its stored by-session set for /api/v2, $1 the
@@ -494,8 +480,8 @@ func foldWins(a, b issueRoleHolderSetRecord) bool {
 
 // foldRoleHolders is the v1 fold of a by-session set: one row per role, foldWins' winner, which
 // issue_role_holders stores and the v1 routes answer, in the order the v1 set reads
-// (compareRoleHolderOrder). The write path and the no-op check both call it on the records they
-// already hold.
+// (compareRoleHolderOrder). Reads, writes and the no-op check call it on the by-session records
+// they already hold.
 func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
@@ -541,10 +527,11 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // ROLE_HOLDER_NOT_PROVEN, after those refusals.
 //
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
-// once the body has passed every check: an unchanged set answers the fold or the set it read and
-// writes nothing, once the proof the write would ask for has been asked too. The /api/v1 route
-// leaves it off and runs the write whatever the stored set is. shape.answer
-// builds the route's response from the set this write stored, the v1 fold or the by-session set.
+// once the body has passed every check. A matching by-session set whose legacy copy matches its
+// fold answers the fold or the set it read and writes nothing, once the proof the write would ask
+// for has been asked too. Otherwise the publication writes both tables, repairing any drifted copy.
+// The /api/v1 route always runs the write. shape.answer builds the route's response from the set
+// this write stored, the v1 fold or the by-session set.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,
@@ -661,8 +648,8 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	// Every read is here, before the first write, under the issue's owner lock, which a second
 	// write of the same issue waits for (store.LockOwner): the issue row, the moment a pair new to
-	// the issue takes for its recorded_at, the by-session set this write replaces and the v1 fold the
-	// event names as what it replaced. That moment is the clock read under the lock
+	// the issue takes for its recorded_at and the by-session set this write replaces, from which
+	// it derives the previous fold the event names. That moment is the clock read under the lock
 	// (clock_timestamp()), not now(), the transaction's start: the transaction begins before it
 	// waits for the lock, so two writes of one issue that overlap would otherwise record their pairs
 	// out of the order they stored them, and a pair this write replaces could read as taken after the
@@ -692,11 +679,7 @@ func putIssueRoleHoldersFrom[A any](
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	previous, _, err := readIssueRoleHolders(r.Context(), tx, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	previous := foldRoleHolders(before.Holders)
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
 
 	// The writes, the whole of the xid window. Clear both tables in one statement: the delete of
@@ -746,9 +729,9 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 	var changed []model.Event
-	if !sameRoleHolders(previous.Holders, storedV1) {
+	if !sameRoleHolders(previous, storedV1) {
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
-			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous.Holders}))
+			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

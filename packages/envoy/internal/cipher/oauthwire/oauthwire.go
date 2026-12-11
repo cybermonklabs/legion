@@ -73,6 +73,9 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
+	// word separate from ConsentableScopes lets resource servers deploy before those writers.
+	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
 	// project>, for a trade that does not ask for ScopeRead. Dispatch reads it as the proof of the
@@ -361,8 +364,9 @@ const (
 // sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
-// packages/contracts, so the broker that takes a sign-in's scopes, the verifier that reads its
-// tokens (ciphertoken's shapeOf) and the clients and page that ask for them hold one list.
+// packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
+// ask for them hold one writer list. Resource-server readers can accept a scope before this list
+// lets a sign-in grant it (ciphertoken's consentedReadScopes).
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.

@@ -62,16 +62,17 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing: the
-// body equals the stored set by session (putChangesNothing) and the stored fold equals the fold of
-// that set (sameRoleHolders(storedV1, foldRoleHolders(storedSession))). So a republication equal to
-// the whole by-session set whose fold is in step writes nothing, while one that equals the fold
-// alone but would drop a session the fold hides, or one whose stored fold drifted during a mixed
-// roll, is a change. The set by session and the fold are read in one REPEATABLE READ read-only
-// transaction that is only rolled back (readHandoffBodies reads the same way), so they answer one
-// snapshot and no commit hook runs: BeforeCommit (store/pool.go) runs inside a commit, not a
-// rollback, and a read-only transaction's mark of an idempotency key would fail. It answers with
-// shape.answer: the fold for role-holder-set, the set by session for role-holder-session-set.
+// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing.
+// The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
+// must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
+// that a publication of only the fold still removes a session the fold hides. Checking the copy
+// ensures that a republication repairs drift, since older servers still read the copy during a roll.
+//
+// Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
+// rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
+// which marks a keyed request's Idempotency-Key and fails in a read-only transaction. The answer
+// comes from the by-session set: its fold for role-holder-set, or the complete set for
+// role-holder-session-set (shape.answer).
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -83,12 +84,16 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if err != nil || !found {
 		return false, zero, err
 	}
-	storedV1, _, err := readIssueRoleHolders(ctx, tx, key)
+	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+		return false, zero, nil
+	}
+	copied, err := readLegacyRoleHolders(ctx, tx, key)
 	if err != nil {
 		return false, zero, err
 	}
 	fold := foldRoleHolders(storedSession.Holders)
-	unchanged := putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") &&
-		sameRoleHolders(storedV1.Holders, fold)
-	return unchanged, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
+	if !sameRoleHolders(copied, fold) {
+		return false, zero, nil
+	}
+	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
 }
