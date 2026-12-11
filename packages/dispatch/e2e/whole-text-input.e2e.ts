@@ -18,13 +18,15 @@
  * after a paragraph `Case <n>.`, and read the Markdown the server saves for each copy. The rows of a
  * selection across blocks put the words in, or compose `Zed`, over a selection of a document of two
  * paragraphs; the composing ones also read where the editor's selection stands before and after,
- * and who each character is by. The rows of a line break that does what Enter does also read who
- * each character an editor draws is by, which the Markdown never holds
+ * and who each character is by. The rows that compose over a selection and read each update also
+ * open the spec in a second page, which only watches, and read who each character of both
+ * editors' documents is by after each update. The rows of a line break that does what Enter does
+ * also read who each character an editor draws is by, which the Markdown never holds
  * (authored-input-rules.e2e.ts), and most of them compare the document with the one the same keys
- * leave. The two-editor rows type `Zed`, Enter or Shift+Enter, and `More` key by key, then delete
- * `Bra` in the other editor and undo once in the typing editor. They attach what each step leaves
- * rather than assert it. Both read the document's blocks, as the server saves them and as each
- * editor draws them.
+ * leave. The two-editor rows of typed keys type `Zed`, Enter or Shift+Enter, and `More` key by
+ * key, then delete `Bra` in the other editor and undo once in the typing editor. They attach
+ * what each step leaves rather than assert it. Both read the document's blocks, as the server
+ * saves them and as each editor draws them.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -34,6 +36,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
+import type {} from "../web/src/features/doc/editor";
 import { createIssue, createProject, getArtifactText } from "./api";
 import {
   authorship,
@@ -368,6 +371,37 @@ function drawnParagraphs(editor: Locator): Promise<string[]> {
 async function drawnAuthorship(page: Page): Promise<Authorship> {
   const blocks = await documentEditor(page).locator("p, h1, h2, h3, h4, h5, h6").all();
   return Promise.all(blocks.map((block) => authorship(block)));
+}
+
+/** Who each character of the paragraphs and headings of `page`'s editor's document is by, read
+ *  from the ProseMirror document the editor's handle holds, in the runs that `drawnAuthorship`
+ *  reads from what the editor draws: each run with the person its `proofAuthored` mark names
+ *  (`by`), or null where no such mark covers it. While an input method composes, the editor
+ *  draws the composing text without its authorship marks until the commit, and its document
+ *  already holds them. The page sets up the registry of editor handles before it loads
+ *  (`expectSelectionInput`). */
+function documentAuthorship(page: Page): Promise<Authorship> {
+  return documentEditor(page).evaluate((dom) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the browser check holds no handle for the editor");
+    const blocks: Authorship = [];
+    handle.view.state.doc.descendants((node) => {
+      if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+      const runs: Run[] = [];
+      node.forEach((child) => {
+        const text = child.text ?? "";
+        if (text === "") return;
+        const mark = child.marks.find((each) => each.type.name === "proofAuthored");
+        const by = (mark?.attrs.by as string | undefined) ?? null;
+        const last = runs.at(-1);
+        if (last !== undefined && last[1] === by) last[0] += text;
+        else runs.push([text, by]);
+      });
+      blocks.push(runs);
+      return false;
+    });
+    return blocks;
+  });
 }
 
 /** Waits until the paragraphs and headings `page`'s editor draws carry `expected`
@@ -1361,9 +1395,15 @@ const INSIDE_ALPHA: SelectedInputPlace = {
 /** A live read of a text put in over a selection, including the caret, live bold marks and who
  *  each character is by. Saved Markdown alone cannot say who wrote a character. */
 interface SelectionInputRead {
+  /** Who each character the typing editor draws is by (`drawnAuthorship`). */
   authored: Authorship;
   bounds: SelectionBounds;
+  /** In a composition row, who each character of each editor's document is by
+   *  (`documentAuthorship`). */
+  documents?: Record<"composer" | "peer", Authorship>;
   drawn: string[];
+  /** In a composition row, who each character the second editor draws is by. */
+  peerAuthored?: Authorship;
   strong: string[];
 }
 
@@ -1372,6 +1412,13 @@ interface SelectionInputRead {
  * composition set through the updates `how` then committed. Reads and attaches the live text,
  * blocks, bold marks, authorship and caret after each update and after the commit, and the saved
  * Markdown. One Undo after an inserted text must restore the original document and its marks.
+ *
+ * A composition row also opens the spec in a second page signed in as the typist, which only
+ * watches, and reads both editors' documents through their handles (`documentAuthorship`). After
+ * each update, both documents must hold every composed character as the typist's. The typing
+ * editor draws the composing text without its authorship marks until the commit, so the row
+ * attaches what each editor draws of authorship then and does not compare it. After the commit,
+ * both documents and what both editors draw must hold the marks.
  */
 async function expectSelectionInput(
   page: Page,
@@ -1382,48 +1429,115 @@ async function expectSelectionInput(
   const issue = await createIssue({
     project: "CORE",
     spec: place.seed,
-    title: "Text put in over a selection",
+    title: how === "keys" ? "Typed reference" : "Text put in over a selection",
   });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   const before = await saved();
   const editor = documentEditor(page);
+  // The seed's paragraphs, none of them under an authorship mark.
+  const seedAuthorship = place.seed
+    .trim()
+    .split("\n\n")
+    .map((paragraph) => [unmarked(paragraph)]);
+  const peer = typeof how === "string" ? undefined : await page.context().newPage();
   const reads: { label: string; live: SelectionInputRead }[] = [];
   let markdown = before;
   let events: [string, string][] = [];
-  const read = async (label: string, text: string, bold = false): Promise<void> => {
+  // Waits until the editors hold `text` put in over the selection, and keeps the last reading.
+  const read = async (
+    label: string,
+    text: string,
+    { bold = false, composing = false } = {}
+  ): Promise<void> => {
     const paragraph = place.left + text + place.right;
     const at = place.left.length + text.length;
+    const authored: Authorship = [
+      [
+        ...(place.left ? [unmarked(place.left)] : []),
+        typed(text),
+        ...(place.right ? [unmarked(place.right)] : []),
+      ],
+    ];
+    const expected: Partial<SelectionInputRead> = {
+      bounds: { anchor: at, head: at, text: paragraph },
+      drawn: [`paragraph 0: ${paragraph}`],
+      strong: bold ? [text] : [],
+    };
+    if (!composing) expected.authored = authored;
+    if (peer !== undefined) {
+      expected.documents = { composer: authored, peer: authored };
+      if (!composing) expected.peerAuthored = authored;
+    }
     let live: SelectionInputRead | undefined;
     try {
       await expect
         .poll(async () => {
-          live = {
+          const reading: SelectionInputRead = {
             authored: await drawnAuthorship(page),
             bounds: await selectionBounds(editor),
             drawn: await drawnParagraphs(editor),
             strong: await documentTexts(editor.locator("strong")),
           };
-          return live;
+          if (peer !== undefined) {
+            reading.documents = {
+              composer: await documentAuthorship(page),
+              peer: await documentAuthorship(peer),
+            };
+            reading.peerAuthored = await drawnAuthorship(peer);
+          }
+          live = reading;
+          // While the input method composes, the typing editor draws the composing text without
+          // its authorship marks, so the reading compares the marks of both documents and keeps
+          // what each editor draws of them for the attachment only.
+          if (!composing) return reading;
+          const { bounds, documents, drawn, strong } = reading;
+          return { bounds, documents, drawn, strong };
         }, label)
-        .toEqual({
-          authored: [
-            [
-              ...(place.left ? [unmarked(place.left)] : []),
-              typed(text),
-              ...(place.right ? [unmarked(place.right)] : []),
-            ],
-          ],
-          bounds: { anchor: at, head: at, text: paragraph },
-          drawn: [`paragraph 0: ${paragraph}`],
-          strong: bold ? [text] : [],
-        });
+        .toEqual(expected);
     } finally {
       if (live !== undefined) reads.push({ label, live });
     }
   };
   try {
     expect(before, "the saved seed").toBe(place.seed);
-    await openSpec(page, issue.key, place.seed.includes("Bravo") ? "Bravo" : "Alpha");
+    const seedText = place.seed.includes("Bravo") ? "Bravo" : "Alpha";
+    if (peer === undefined) await openSpec(page, issue.key, seedText);
+    else {
+      // ../web/src/features/doc/editor.ts files each editor's handle, through which
+      // `documentAuthorship` reads its document, only where a browser check sets the registry up
+      // before the page loads. The editor shows its text before it binds and files its handle.
+      for (const each of [page, peer]) {
+        await each.addInitScript(() => {
+          window.__dispatchEditorHandles = new WeakMap();
+        });
+      }
+      await Promise.all([openSpec(page, issue.key, seedText), openSpec(peer, issue.key, seedText)]);
+      for (const each of [page, peer]) {
+        await expect
+          .poll(
+            () =>
+              documentEditor(each).evaluate(
+                (dom) => window.__dispatchEditorHandles?.has(dom) === true
+              ),
+            "the document editor's handle"
+          )
+          .toBe(true);
+      }
+      // The second editor draws the seed, and both documents hold it with no authorship mark, so
+      // a reading of an editor or a document that misses its blocks fails here.
+      await expect
+        .poll(() => drawnParagraphs(documentEditor(peer)), "the blocks the second editor draws")
+        .toEqual(blocksOf(before));
+      await expect
+        .poll(
+          async () => ({
+            composer: await documentAuthorship(page),
+            peer: await documentAuthorship(peer),
+          }),
+          "who each character of each editor's document is by before the input"
+        )
+        .toEqual({ composer: seedAuthorship, peer: seedAuthorship });
+    }
     await expect.poll(() => drawnParagraphs(editor)).toEqual(blocksOf(before));
     await place.select(page);
     await expect
@@ -1441,12 +1555,12 @@ async function expectSelectionInput(
       const cdp = await page.context().newCDPSession(page);
       for (const step of how) {
         await compose(cdp, step);
-        await read(`after composition update ${JSON.stringify(step)}`, step);
+        await read(`after composition update ${JSON.stringify(step)}`, step, { composing: true });
       }
       await cdp.send("Input.insertText", { text: words });
       events = await compositions();
     }
-    await read("after the input commits", text, bold);
+    await read("after the input commits", text, { bold });
     const paragraph = place.left + text + place.right;
     const expected = bold ? "**Zed**\n" : `${paragraph.replace(/\*/g, "\\*")}\n`;
     await expect
@@ -1460,22 +1574,19 @@ async function expectSelectionInput(
       await expect
         .poll(() => drawnParagraphs(editor), "one Undo restores the blocks")
         .toEqual(blocksOf(before));
-      await expectAuthorship(
-        page,
-        place.seed
-          .trim()
-          .split("\n\n")
-          .map((paragraph) => [unmarked(paragraph)]),
-        "after one Undo"
-      );
+      await expectAuthorship(page, seedAuthorship, "after one Undo");
       await expect.poll(() => documentTexts(editor.locator("strong"))).toEqual([]);
       await expect.poll(saved, "one Undo restores the saved document").toBe(before);
     }
   } finally {
-    await test.info().attach("selection input.json", {
-      body: JSON.stringify({ before, events, how, markdown, reads, words }, null, 2),
-      contentType: "application/json",
-    });
+    try {
+      await test.info().attach("selection input.json", {
+        body: JSON.stringify({ before, events, how, markdown, reads, words }, null, 2),
+        contentType: "application/json",
+      });
+    } finally {
+      await peer?.close();
+    }
   }
 }
 
@@ -1520,7 +1631,11 @@ for (const [place, words] of [
     ["in one update", [words]],
     ["one character more at each update", compositionSteps(words)],
   ] as const) {
-    // SLOW(>=2s): Opens a real spec, composes natively, and reads each update, the commit and Markdown.
+    // A second page opens the spec and only watches. After each update both editors' documents
+    // hold every composed character as the typist's, while the typing editor draws the composing
+    // text without the mark; after the commit both editors draw it (`expectSelectionInput`).
+    // SLOW(>=2s): Opens a real spec in two pages, composes natively in one, reads both documents
+    // at each update, then both editors and the saved Markdown after the commit.
     test(`${words} composed ${name} ${place.name} leaves every composed character the typist's`, async ({
       page,
     }) => {
