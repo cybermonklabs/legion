@@ -14,41 +14,54 @@ import (
 	"github.com/sjawhar/legion/tools/proxyreplay"
 )
 
-// lockFixture records a successful .info response from upstream and caches Go's own
-// encoding of it, whose bytes differ, as writeDiskStat's rewrite makes them. It
-// returns the capture path, the cache root, the output path, the recorded .info
-// row and the cached bytes.
+// The fixture module is example.org/Module: Go's client sends the module path's !
+// escape as %21, so proxy-record records the first path, and the cache stores the
+// .info file at the second.
+const (
+	recordedInfo = "/example.org/%21module/@v/v1.2.3.info"
+	cachedInfo   = "/example.org/!module/@v/v1.2.3.info"
+)
+
+// writeCapture writes responses as the capture's record.json at path.
+func writeCapture(t *testing.T, path string, responses ...proxyreplay.Response) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := proxyreplay.WriteRecord(file, proxyreplay.Record{Upstream: "https://capture.example", Responses: responses})
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatal(writeErr, closeErr)
+	}
+}
+
+// lockFixture records a successful .info response from upstream at recordedInfo and
+// caches Go's own encoding of it at cachedInfo, whose bytes differ, as
+// writeDiskStat's rewrite makes them. It returns the capture path, the cache root,
+// the output path, the recorded .info row and the cached bytes.
 func lockFixture(t *testing.T) (string, string, string, proxyreplay.Response, []byte) {
 	t.Helper()
 	body := []byte(`{"Version":"v1.2.3","Time":"2026-01-02T03:04:05Z","Origin":{"VCS":"git","URL":"https://example.org/module","Hash":"exact-origin","TagSum":"t1:tag-sum","RepoSum":"r1:repo-sum"}}` + "\n")
 	cached := []byte(`{"Version":"v1.2.3","Time":"2026-01-02T03:04:05Z","Origin":{"VCS":"git","URL":"https://example.org/module","Hash":"exact-origin"}}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
-	info := proxyreplay.Response{Path: "/module/@v/v1.2.3.info", Status: 200, ContentType: "application/json", SHA256: digest, File: "responses/" + digest}
+	info := proxyreplay.Response{Path: recordedInfo, Status: 200, ContentType: "application/json", SHA256: digest, File: "responses/" + digest}
 	missing := info
 	missing.Path, missing.Status = "/absent/@v/v1.2.3.info", 404
 	module := info
-	module.Path, module.File = "/module/@v/v1.2.3.mod", ""
-	record := proxyreplay.Record{Upstream: "https://capture.example", Responses: []proxyreplay.Response{info, module, missing}}
+	module.Path, module.File = strings.TrimSuffix(recordedInfo, ".info")+".mod", ""
 	dir := t.TempDir()
 	capturePath := filepath.Join(dir, "record.json")
-	file, err := os.Create(capturePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeErr := proxyreplay.WriteRecord(file, record)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		t.Fatal(writeErr, closeErr)
-	}
+	writeCapture(t, capturePath, info, module, missing)
 	cacheRoot := filepath.Join(dir, "cache")
-	cacheFile := filepath.Join(cacheRoot, "module/@v/v1.2.3.info")
+	cacheFile := filepath.Join(cacheRoot, filepath.FromSlash(cachedInfo))
 	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cacheFile, cached, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cacheRoot, "module/@v/v1.2.3.mod"), []byte("other suffix"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cacheFile), "v1.2.3.mod"), []byte("other suffix"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	outputDir := filepath.Join(dir, "output")
@@ -75,7 +88,7 @@ func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 	}
 	record, err := proxyreplay.ReadRecord(bytes.NewReader(data))
 	want := info
-	want.File, want.SHA256 = "", fmt.Sprintf("%x", sha256.Sum256(cached))
+	want.Path, want.File, want.SHA256 = cachedInfo, "", fmt.Sprintf("%x", sha256.Sum256(cached))
 	if want.SHA256 == info.SHA256 {
 		t.Fatal("fixture: the cached bytes equal the recorded upstream body")
 	}
@@ -90,7 +103,7 @@ func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 	if !bytes.Equal(data, canonical.Bytes()) {
 		t.Fatalf("lock bytes %q, want %q", data, canonical.Bytes())
 	}
-	got, err := os.ReadFile(filepath.Join(cacheRoot, "module/@v/v1.2.3.info"))
+	got, err := os.ReadFile(filepath.Join(cacheRoot, filepath.FromSlash(cachedInfo)))
 	if err != nil || !bytes.Equal(got, cached) {
 		t.Fatalf("cached bytes changed: %q, %v", got, err)
 	}
@@ -102,7 +115,7 @@ func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 
 func TestInfoLockDoesNotReplaceOutputWhenVerificationFails(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []string{"missing", "not regular", "extra info", "malformed record"} {
+	for _, fault := range []string{"missing", "not regular", "extra info", "malformed record", "invalid escape", "collision"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			capturePath, cacheRoot, output, info, _ := lockFixture(t)
@@ -110,7 +123,7 @@ func TestInfoLockDoesNotReplaceOutputWhenVerificationFails(t *testing.T) {
 			if err := os.WriteFile(output, previous, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			cacheFile := filepath.Join(cacheRoot, "module/@v/v1.2.3.info")
+			cacheFile := filepath.Join(cacheRoot, filepath.FromSlash(cachedInfo))
 			want := info.Path
 			var err error
 			switch fault {
@@ -121,11 +134,23 @@ func TestInfoLockDoesNotReplaceOutputWhenVerificationFails(t *testing.T) {
 					err = os.Mkdir(cacheFile, 0o755)
 				}
 			case "extra info":
-				want = "/module/@v/v9.9.9.info"
-				err = os.WriteFile(filepath.Join(cacheRoot, "module/@v/v9.9.9.info"), nil, 0o644)
+				want = "/example.org/!module/@v/v9.9.9.info"
+				err = os.WriteFile(filepath.Join(filepath.Dir(cacheFile), "v9.9.9.info"), nil, 0o644)
 			case "malformed record":
 				want = capturePath
 				err = os.WriteFile(capturePath, []byte("{}"), 0o644)
+			case "invalid escape":
+				// ReadRecord refuses an invalid escape in a path's path part, so this
+				// one sits in its query.
+				invalid := info
+				invalid.Path = recordedInfo + "?%zz.info"
+				want = invalid.Path
+				writeCapture(t, capturePath, info, invalid)
+			case "collision":
+				// A literal ! unescapes to itself, the path recordedInfo unescapes to.
+				twin := info
+				twin.Path = cachedInfo
+				writeCapture(t, capturePath, info, twin)
 			}
 			if err != nil {
 				t.Fatal(err)

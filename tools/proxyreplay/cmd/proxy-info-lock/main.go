@@ -15,12 +15,14 @@
 // the temporary directory (TMPDIR). It copies those module files into a scratch
 // workspace, drops ./packages/envoy/infra from its go.work as the worker image's
 // go-modules stage does, and runs `go mod download` there through proxy-record
-// with a fresh module cache and no inherited environment but PATH. For each
-// successful .info response proxy-record recorded, it writes a lock row with the
-// SHA-256 of the file Go wrote at that path in the fresh cache's cache/download
-// tree, runs proxy-verify on that lock against the tree, which refuses a cached
-// .info file the recording does not name, and replaces the output only after
-// verification passes. Exit codes: 0 written, 1 failure, 2 invalid arguments.
+// with a fresh module cache and no inherited environment but PATH. proxy-record
+// records each request's escaped path, where Go's client sends a module path's !
+// escape as %21, and the cache stores the unescaped path. So for each successful
+// .info response it recorded, it writes a lock row at the unescaped path, the
+// path of the file Go wrote below the fresh cache's cache/download tree, with that
+// file's SHA-256. It runs proxy-verify on that lock against the tree, which
+// refuses a cached .info file the lock does not name, and replaces the output only
+// after verification passes. Exit codes: 0 written, 1 failure, 2 invalid arguments.
 package main
 
 import (
@@ -31,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -160,12 +163,14 @@ func copyFile(source, destination string) error {
 }
 
 // writeInfoLock writes a candidate lock beside output with one row for each
-// successful .info response the capture recorded: the response's path, status and
-// content type, and the SHA-256 of the file Go wrote at that path below cacheRoot,
-// since the cache holds Go's own encoding of the response rather than the proxy's
-// bytes. It runs proxy-verify on the candidate against cacheRoot, which refuses a
-// cached .info file the capture does not name, and renames the candidate over
-// output only when that passes.
+// successful .info response the capture recorded: the response's status and
+// content type, its path unescaped, which is the cache's path for that file and
+// the path proxy-verify reads the row at, and the SHA-256 of the file Go wrote at
+// that path below cacheRoot, since the cache holds Go's own encoding of the
+// response rather than the proxy's bytes. It refuses a recorded path it cannot
+// unescape and two recorded paths that unescape to one. It runs proxy-verify on
+// the candidate against cacheRoot, which refuses a cached .info file the lock
+// does not name, and renames the candidate over output only when that passes.
 func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int, error) {
 	file, err := os.Open(capturePath)
 	if err != nil {
@@ -181,15 +186,24 @@ func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int
 	}
 	defer root.Close()
 	lock := proxyreplay.Record{Upstream: upstream}
+	recordedAt := make(map[string]string)
 	for _, response := range record.Responses {
 		if response.Status != 200 || !strings.HasSuffix(response.Path, ".info") {
 			continue
 		}
-		digest, err := cachedDigest(root, strings.TrimPrefix(response.Path, "/"))
+		cachePath, err := url.PathUnescape(response.Path)
 		if err != nil {
-			return 0, fmt.Errorf("cached file for %q: %w", response.Path, err)
+			return 0, fmt.Errorf("recorded path %q: %w", response.Path, err)
 		}
-		response.File, response.SHA256 = "", digest
+		if other, ok := recordedAt[cachePath]; ok {
+			return 0, fmt.Errorf("recorded paths %q and %q both unescape to %q", other, response.Path, cachePath)
+		}
+		recordedAt[cachePath] = response.Path
+		digest, err := cachedDigest(root, strings.TrimPrefix(cachePath, "/"))
+		if err != nil {
+			return 0, fmt.Errorf("cached file %q for recorded path %q: %w", cachePath, response.Path, err)
+		}
+		response.Path, response.File, response.SHA256 = cachePath, "", digest
 		lock.Responses = append(lock.Responses, response)
 	}
 	candidate, err := os.CreateTemp(filepath.Dir(output), ".go-proxy-info-lock-")
