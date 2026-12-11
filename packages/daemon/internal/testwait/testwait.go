@@ -30,7 +30,7 @@
 // creator is no longer running and the test binary's own, up to a bound; the goroutines other
 // running tests started are counted, not printed (shared.Fail). WithinPolling and ReceiveWithin
 // fail with their own text and print none. A wait with a failure text of its own that takes its
-// bound from Bounded, Remaining or Context gets the same stacks: the watch's cleanup reads and
+// bound from Remaining or Context gets the same stacks: the watch's cleanup reads and
 // prints them when the test has failed after that bound ended by the time that cleanup runs
 // (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook that runs after
 // every cleanup, so a failure that a cleanup makes after the watch's cleanup has run gets no dump
@@ -114,9 +114,7 @@ func Context(t testing.TB) context.Context {
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // A wait with a span or a spare of its own takes those; Eventually and Receive have none. spare is
-// the caller's, not this package's margin. The bound it gives is watched (shared.Watch): where a
-// test fails after its wait gave up at that bound's end, the watch's cleanup reads and prints the
-// goroutine stacks.
+// the caller's, not this package's margin. The bound it gives is watched (shared.Watch).
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {

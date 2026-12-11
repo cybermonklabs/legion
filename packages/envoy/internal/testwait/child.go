@@ -16,8 +16,8 @@ const childWaitDelay = 10 * time.Second
 // SetUpDone is the step a child test binary takes once its setup has reported done, in a child its
 // parent runs to read how a wait of the child gives up (RunChild). From the call until t ends, the
 // waits of this binary read a clock the child moves (stepClock) that stands at the moment they give
-// up (GiveUpAt): a wait that asks, such as Until or InHelper, asks its question once and gives up,
-// and a wait that waits in received (Receive, ReceiveInHelper, UntilChanged, Returns) takes a value
+// up (GiveUpAt): a wait that asks, such as Until, UntilChanged or InHelper, asks its question once
+// and gives up, and a wait that waits in received (Receive, ReceiveInHelper, Returns) takes a value
 // already there and otherwise gives up once it is blocked on its timer. Eventually, Next, Span and
 // Quiet arm their end's timer on this clock too, but being blocked in one moves no time by itself:
 // beside a goroutine blocked in received (a fixture in Within or Pause, for example), each can reach

@@ -60,9 +60,7 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch):
-// where a test fails after its wait gave up at that bound's end, the watch's cleanup reads and
-// prints the goroutine stacks.
+// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch).
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
