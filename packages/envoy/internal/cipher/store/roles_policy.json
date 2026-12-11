@@ -80,7 +80,11 @@
           "strict": false,
           "leakproof": false,
           "parallel": "u",
-          "settings": ["TimeZone=UTC", "lock_timeout=5s", "search_path=pg_catalog, __SCHEMA__, pg_temp"],
+          "settings": [
+            "TimeZone=UTC",
+            "lock_timeout=5s",
+            "search_path=pg_catalog, __SCHEMA__, pg_temp"
+          ],
           "body_sha256": "9233646190c4ab70bd053c81270206b12f0f26bac9cb52b8e3fa7224e0a1111b"
         }
       },
