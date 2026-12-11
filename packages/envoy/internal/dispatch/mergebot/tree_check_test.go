@@ -559,14 +559,27 @@ func TestMergeBotGroupCheckBuildingIndexesEachPrefixOnce(t *testing.T) {
 }
 
 func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
-	for _, jobs := range [][]mergebot.RunJob{nil, {{Name: "ci-ok (dispatch)", Status: "in_progress"}}, {{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}} {
-		h := newTreeHarness(t)
-		h.gh.jobs = jobs
-		h.group(treeQueue())
-		h.step()
-		if h.row().Conclusion != "failure" || len(h.w.completions) != 1 || h.w.completions[0] != "failure" {
-			t.Fatalf("jobs=%+v row=%+v completions=%v", jobs, h.row(), h.w.completions)
-		}
+	for _, tc := range []struct {
+		name string
+		jobs []mergebot.RunJob
+	}{
+		{"missing", nil},
+		{"unfinished", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}},
+		{"failure", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}},
+		{"skipped", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "skipped"}}},
+		{"cancelled", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}},
+		{"neutral", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "neutral"}}},
+		{"unknown", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "future-conclusion"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTreeHarness(t)
+			h.gh.jobs = tc.jobs
+			h.group(treeQueue())
+			h.step()
+			if h.row().Conclusion != "failure" || len(h.w.completions) != 1 || h.w.completions[0] != "failure" {
+				t.Fatalf("jobs=%+v row=%+v completions=%v", tc.jobs, h.row(), h.w.completions)
+			}
+		})
 	}
 }
 

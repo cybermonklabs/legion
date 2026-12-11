@@ -130,6 +130,7 @@ func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int
 }
 
 // AdvanceTreeCheck compares the source state; sending counts and timestamps belong to this write.
+// Reopening a CI send also compares the observed send generation: the same state can recur.
 func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
 	result, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set members=$4,verdict=nullif($5,''),staging=$6,state=$7,
  check_run=least(check_run,nullif($8,0)),ci_run=coalesce(ci_run,nullif($9,0)),conclusion=coalesce(conclusion,nullif($10,'')),
@@ -141,8 +142,9 @@ func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID,
  done_at=case when $7='done' then now() else done_at end
  where repo=$1 and id=$2 and state=$3 and
  ($3<>'post_sending' or ($7<>'post_sending' and claimant=$11) or
- ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))`,
-		repo, id, from, to.Members, to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds())
+ ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))
+ and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)`,
+		repo, id, from, to.Members, to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
 	return result.RowsAffected() == 1, err
 }
 
