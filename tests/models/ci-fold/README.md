@@ -1,180 +1,496 @@
 # CI evidence fold
 
-[`ci_fold.qnt`](ci_fold.qnt) models the fold of one head's CI evidence in Envoy's listener: the evidence record keyed and ordered by each check run's source, its revisions, and each pull request's settlement derived from it.
-It models the re-keyed fold of the contract in `packages/envoy/cievidence`, not the arrival-ordered fold of `packages/envoy/internal/cistore` it replaces.
-Its order of one check run follows `cievidence.CompareRun` case by case (`compareRun`, `settledByRead`), and the name's run follows `cievidence.NewestRunOfName`: the higher check-run id is the newer run of the name.
+[`ci_fold.qnt`](ci_fold.qnt) models Envoy's fold of one head's CI evidence: source observations, read answers, imported pull-request displays, revisions, per-PR projections and settlements.
+The production paths are `packages/envoy/internal/cistore`; source ordering follows `packages/envoy/cievidence`.
+`compareRun` and `settledByRead` follow `cievidence.CompareRun`, and `namedRun` follows `cievidence.NewestRunOfName`.
 
-## What it covers
+## Concrete and finite entries
 
-One head, with two check runs of one name: run 2 is GitHub's rerun of run 1.
-Two pull requests can list the head, and both settle from its one evidence record.
+`ci_fold.qnt` has one protocol definition, `ci_fold_core`, parameterized by `NORMALIZE`.
+`ci_fold` instantiates it with `false` for scripted tests, simulation and concrete replay.
+`ci_fold_finite` instantiates it with `true` for exhaustive TLC at both manifest depths.
+Both entries declare local `init`, `step`, five hold properties and five witnesses because manifest validation reads declarations in the selected module.
+The original 51 `...Test` schedules and their shared run prefix remain once in `ci_fold`; focused diagnostic and claim-order scripts supplement them without replacing a replay schedule.
+The core retains `QUEUED_1`, `QUEUED_2`, `completed` and the three `...Of` scripted helpers; they declare no variables and are unreachable from the finite entry's protocol or properties.
 
-GitHub's side keeps each run's state and sends an observation of each change.
-The observations stay in flight for ever, so each arrives late, in any order and more than once.
-A run goes from queued to in progress to completed with `success`; its App can change the conclusion of one completed run to `failure`, once.
-For one check-run id, `failure` is therefore a later source state than `success`; this order comes from the model's GitHub truth, not from a general ranking of GitHub conclusions.
+For each PR, finite states jointly rename the three live generations: current `C = settlements[p].generation`, published `P = settlements[p].published.generation` and legacy `L = legacySettlements[p].generation`.
+Zero stays zero; distinct positive values receive their ascending ranks, so `(27,21,27)` becomes `(2,1,2)`.
+`generationRank` keeps `g == 0` at 0 and otherwise sums `(if (C > 0 and C <= g) 1 else 0) + (if (P > 0 and P <= g and P != C) 1 else 0) + (if (L > 0 and L <= g and L != C and L != P) 1 else 0)` over the original unranked tuple.
+This equals the number of distinct positive names in `(C,P,L)` at or below `g` for every integer `g`, including zero, negative values, duplicates and unordered tuples.
+Every normalized successor, I1, `K == P`, the time class and the guards are therefore unchanged.
+The maps are never normalized independently.
+Initialization is already canonical.
+`rearmProjections` retains its raw `C + 1` rule without clearing claims; native and legacy reclaim also advance `C`, as the writer table below records.
+Its class-only branch (`classRearms`) adds no second increment to a write that `rearms` already advances.
+Only `commit`, non-committing `observe`, `legacyWrite`, `legacyObserve` and the outer `summary` normalize their complete successor tuples.
+The summary visits PR 1 then PR 2 before normalization.
+There is no cap, saturation, modulo, disabled successor or smaller input domain.
+Alternating legacy success/failure writes remain possible indefinitely.
 
-The record takes each observation and each read answer by `compareRun`:
+Current generation starts at zero, only increases, and is the source of publication copies, so it is structurally the greatest live name.
+Its raw successor is therefore fresh and greater than every retained name.
+Joint ranking preserves every within-PR equality, order and zero test, including an invalid tuple with a published name ahead of current.
+There are at most three positive stored names (ranks 1..3); a raw reclaim followed by a rearming bridge can temporarily reach 5 before outer normalization.
+Dropping an unused name may lower a rank; it is not a concrete generation decrease or a publication identity.
+No model observer compares generations across PRs or accepts an arbitrary historical generation.
+Normalizing after each raw update relates the two interpretations in both directions, preserving protocol-labelled transitions, counterexamples, witnesses and action depths.
+Concrete scripts keep their literal generation assertions, including 1..6 and exact `g+1`/`g+2`; replay must never use finite ranks.
+`timeClass` is not a generation name: normalization leaves every projection's class unchanged and still ranks only `(C,P,L)` jointly, renaming a present `claim.gen` with the same ranking.
+The class-only rule moves only `C`, by one raw step and never twice in one write, so `C` stays the greatest live name and I1 and K=P below still hold.
 
-- Status first, whether either side is a read answer, so a delayed read of a queued run moves no completed run back.
+### Claims and the inductive generation argument
 
-- An observation with the same status and conclusion as the held state is equal: it commits no version and takes no sequence.
+`Settlement` stores `claim = {present, gen}`, not a `marked` bit.
+Write `K = claim.gen` while the claim is present; an absent claim has `gen = 0`.
+Both loops use the same predicate:
 
-- Two completed observations that differ make the run unresolved, and the record asks a read, unless one of them is a read answer.
+```text
+settled(s, l) =
+  !s.claim.present &&
+  ((s.published.entry.id > 0 && P == C) || legacySettled(s, l))
+```
 
-- A completed read answer settles a completed state the record took at or before the read's boundary (the run's `seq` at most the read's `boundary`), and is newer.
+This represents Go's one `SettledEmitted` flag even when a restore-only write changes a legacy record to a derived one.
+A claim may outlive a re-arm, so claim presence does not imply `K == C`.
 
-- A completed state taken after the boundary that differs from the read answer leaves the run unresolved, and the record asks another read.
+For the following induction only, let `claim.snap` mean the snapshot taken at claim creation.
+It is a mathematical history value, not a model variable or a saved projection.
+Let `H(o) = (o.id, o.status, o.conclusion, o.other.id, o.other.status, o.other.conclusion)`.
+`H` is time-free: it holds no `timeClass`, as Go's snapshot hash holds no `ObservedAt`.
+The two simultaneous inductive facts are:
 
-- An ordinary observation that differs from a read answer the record holds is stale, and makes the run unresolved again.
+- **I1:** `claim.present && K == C ==> !o.legacy && claim.snap == H(o)`.
+- **K=P:** `claim.present ==> K == P`.
 
-- Of two read answers that differ, the later read is newer.
+Neither argument assumes `neverBackward`, `settlementGroupsSafe` or any other hold.
+They follow from the writers below, also when an emitted entry violates a safety property.
+I1 applies to the repaired restore rules; the restoration mutants can intentionally break it.
+K=P depends on the action graph's fused claim/publication, not on safe groups.
 
-Where `compareRun` answers newer, the run takes the incoming state.
-Where it answers unresolved, the run keeps the state it held, is marked unresolved, and its `seq` becomes the version that marked it, because the differing state came at that version: a read must have begun after it to settle the run.
-Equal and older change nothing.
+| Transition or writer | I1 preservation | K=P and generation effect | Outer normalization |
+| --- | --- | --- | --- |
+| `init` | No claim. | `C=P=L=0`, absent `K=0`. | Already canonical. |
+| `advance`, `changeConclusion`, `rerun`, `secondApp`, `listOnSecondPullRequest` | Change GitHub only, not the claimed PR projection. | Preserve C, P, L and claim. | None. |
+| `rearmProjections` | A snapshot-changing derived write advances C, making any current claim old. A legacy-to-derived restore can leave C unchanged only when the incoming claim was already old or absent: I1 excludes a current claim on legacy input. A class-only write under a current claim advances C (`classRearms`), so that claim becomes old; with no current claim it leaves any claim as it was. Non-rearming writes of a derived record preserve H. | Increment C once exactly when `rearms` or `classRearms` holds, never twice; preserve K, P and L, including an old claim. | Raw helper; its caller normalizes. |
+| `commit` (`recreate`, committing `observe`, `answerRead`, `answerPartialRead`, `answerUnreadable`) | Named projections use `rearmProjections` and take their derived time class; bare answers name no PR, so evidence changes alone do not change a claim's H or a projection's class. | P/L/K unchanged; named projections may advance C. | Joint tuple after all named writes. |
+| Non-committing `observe` | Uses the same projection/re-arm rule even at unchanged evidence sequence. | P/L/K unchanged; C may advance. | Joint tuple. |
+| `legacyWrite` | Its guard requires a primary tuple or time-class change. A tuple change makes `rearms` advance C before setting legacy and dropping other entries. A class-only change advances C where the record is settled or its claim is current (`classRearms`); otherwise no current claim exists and C stays. Any retained claim is old. | C+1 for a tuple change; for a class-only change C+1 exactly when settled or the claim is current, else +0; preserve K, P and L. Alternating writes remain unbounded concretely. | Joint tuple. |
+| `legacyCarryMasked` | Enabled only on a masked in-progress projection. A current claim was created on completed entries; reaching this mask from it required a rearming H change. Thus any claim is already old before this metadata-only drop of Ext. | Preserve C, K, P, L and the time class. | None. |
+| `legacyObserve`, unclaimed | No claim before or after the fused old claim/mark; dropping Ext cannot falsify I1. | Copy C to L; C/P unchanged; K absent; time class kept. | Joint tuple. |
+| `legacyObserve`, claimed | Clears the claim before dropping Ext, so I1's antecedent is false. | C+1, clear K; preserve P, L and the time class; no publication. | Joint tuple after reclaim. |
+| `summarizePull`, skipped | Not ready or shared `settled` means no write, including no claim clearing. | Preserve C/P/L/K. | Outer `summary` only. |
+| `restorePull` before claim or publish | Its write triggers are time-free. Named projection changes follow `rearmProjections`; an H-changing write, or a class-only write, under a current claim therefore makes K<C. A hash-preserving derived bridge keeps I1 true, including a recreated evidence series without a guard. | Preserve P and K; may increment C once by `rearms` or `classRearms`; the written projection takes its derived time class. | Outer `summary` only. |
+| Current-claim renew | Before the bridge, I1 gives nonlegacy input and the original H. The post-bridge generation/H recheck refuses any change and retains the old claim; a class-only bridge write advances C under the current claim, so the recheck refuses it too. Otherwise the same pass emits the same snapshot. | Emission copies C to P with K=C; marking clears K, crashing retains K=P=C. Refusal moves no P/K. | Outer `summary` only. |
+| Old-claim reclaim, then pre-claim bridge | Reclaim clears K; the bridge cannot create another claim because the cached generation CAS is now stale. | C+1 and clear K, then +0 for a restore-only bridge or +1 for `rearms` or `classRearms` (+1/+2 total); preserve P/L and emit nothing. | Once after the whole summary pass. |
+| Unclaimed pre-claim bridge and `settle` | Every bridge write defers. Otherwise repaired restoration has supplied a nonlegacy record and unchanged H, so the fused claim+emission creates exactly that snapshot. Marking leaves no claim. | The only newly persistent claim is a crash publication: K=P=C. A normal publication copies C to P and clears K. | Outer `summary` only. |
+| `expire`, `startRead`, `publishRevision`, `crashBeforeRevisionMark` | Preserve the PR projection, its time class and the claim, even when evidence expires. | Preserve C/P/L/K. | None. |
+| `summary` (`publishSettlements`, `crashBeforeSettlementMark`) | Compose the cases above in PR 1, PR 2 order. Neither PR's generation feeds the other's. | No generation write beyond those cases; a P move never leaves an older claim. | Joint tuple after both raw visits and raw crash guard. |
 
-Each committed change of the record takes the next head sequence `seq`, which never restarts, also across the expiry and a new series.
-A record that an observation makes for a head the store holds no record of starts a new series and is not complete.
-It asks a read if the bridge holds a run or the observation is not a run's first state (queued).
-A read answer always commits a version and makes the record complete; where the store holds no record, it starts a new series.
+The table covers all 20 leaves, including initialization, and every internal generation writer.
+Projection re-arms move C while leaving K and P unchanged; reclaims move C and clear K without changing P.
+P moves only with no older claim; claim creation is fused with publication; and claim clearing is reclaim or `MarkSettled`.
+Induction therefore gives K=P whenever a claim is present.
+Normalization ranks C/P/L jointly as before, renames `claim.gen` with that same ranking when present, and resets it to zero when absent.
+Since K aliases P, no fourth generation name or larger stored-rank domain is needed.
+The current-maximum argument also survives both reclaim writers: they only increase C, while P and L only copy C.
+A future claim-without-publication action would invalidate the K=P argument and requires a new joint-ranking proof and bound table.
 
-Before either action orders its incoming observation or read answer, the bridge seeds the new series with each pull request settlement record's entry, by check-run id, in pull request order 1 then 2.
-Each entry becomes a held completed run with its settled conclusion, read time 0 and `seq` equal to the new version.
-The bridge asks a read and leaves an observation-created record incomplete.
-The model omits App ids and other missing fields, so it represents the hold through that read request and the seeded run's boundary, rather than a separate metadata flag.
-A differing late completion makes the held run unresolved and never ready; a read begun after that version settles it.
-A read answer that finds no record also orders against these seeds: an older answer cannot discard a settled higher id or resolve a differing conclusion taken after its boundary.
-Within a series the settlement entries already came from the one evidence record, so they need no second bridge step.
+The model stores no `claim.snap`, so it does not compare a stale claim's historical hash.
+It reclaims any eligible K<C claim without trying to renew it.
+For K=C, I1 justifies using the current projection as the claim's independent snapshot oracle; replay checks Go's `Claim.Hash` against that frozen oracle.
+This is not a claim that every Go state satisfies I1.
+The separate legacy hash-changing/no-generation-bump/current-claim row of the Go R6 tests is **Go-only**: the modeled `legacyWrite` requires a primary tuple or time-class change, bumps C for a tuple change and moves no time-free hash for a class-only change, `legacyCarryMasked` requires a mask, and claimed `legacyObserve` clears the claim.
+None represents that Go-only row, so neither the model's reachability claims nor the three-register proof cover it.
+No TLC, Go replay, seed-coverage or timing pass follows from these source-level arguments.
 
-Each committed version freezes its text, the record's projection, in an owed revision.
-The revision loop publishes the owed revisions in sequence order, the first one at a time.
-A head owes at most two revisions: a third change waits before it commits.
-A crash before the mark leaves the revision owed, and its resend carries the same sequence and text.
+The two diagnostic variables below do not enter protocol guards, properties, source ordering, generation normalization or publication decisions.
+In the finite instance every leaf writes `mbtStep = MBT_IDLE`, and every transition writes `settlementEmissions = List()`.
+Initialization establishes these constants, so each carrier has one reachable value and adds no state-space multiplier.
+All other fields keep the bounds listed below; source/reached/revision series require sequence-increasing commits, and settlement `top` is an entry rank, not a generation counter.
+Under the current-maximum invariant, each PR has at most 12 canonical C/P/L shapes and both PRs at most 144 before correlations; this is not a measured total state count.
+The primary time class adds at most three values to each PR projection, not a generation name; it and the time-aware admission may increase reachable states, and no timing improvement or 300-second fit follows.
 
-The summary loop settles each pull request that lists the head from the one record: the name's entry is the whole run of the highest check-run id.
-A settlement waits for the name's run to complete and to be resolved, since an unresolved run is projected in progress and never passes; it does not wait for the record to be complete.
-Each pull request's generation only grows, and a crash before the mark publishes the same generation and entry again.
-There is no settlement-side check-run-id guard: the bridge and the fold's highest-id projection keep the record's named id at least as high as every settlement entry it seeded.
+### Concrete replay diagnostics
 
-## What it leaves out
+`mbtStep` has exactly `leaf`, `id`, `p`, `observation` and `read`.
+Each of the 19 protocol leaves plus `init` owns one atomic assignment, starting from `MBT_IDLE` and setting only its literal leaf name and real arguments.
+`advance` and `changeConclusion` record `id`; `recreate` and `observe` record `observation`; the three answer leaves record the full selected `Read`; `legacyWrite` records `p` and `observation`; `legacyObserve` and `legacyCarryMasked` record `p`.
+Every other leaf has no arguments, and unused fields stay neutral.
+`change`, `commit`, `summary`, `step` and the three `...Of` helpers never replace the leaf label.
+The answer helpers still select a pending read and call its real answer leaf.
 
-- Apps: every run is of one App, so the key by App id is not modelled.
+`settlementEmissions` records at most two `{pull, published}` values in PR visit order for one transition, including identical unmarked resends.
+The single `settle` decision returns both the next settlement and whether that branch emits.
+`SummaryResult = {pass: SummaryPass, emissions: List[Emission]}` keeps diagnostics outside the protocol-only `SummaryPass`.
+Skipped and restoration-only branches emit nothing.
+Initialization and every nonsummary transition clear the list.
+`summary(false)` still requires raw `after.pass != before`, before normalization, regardless of emissions or the previous leaf label.
+A restoration-only pass can therefore enable a crash without emitting, while an identical unmarked resend cannot enable one merely because its emission list is nonempty.
+The two focused diagnostic scripts assert these cases without changing an existing schedule.
 
-- Times: an observation is its status and conclusion; two completions of one conclusion at different times are one observation here.
+The manifest keeps concrete CI simulation at 10000 samples by 20 steps, deep simulation at 200000 by 40, and scripted checking at 10000 samples.
+CI exhaustive search uses two TLC workers and its existing heap; deep keeps four workers and its existing heap.
+Deep timeouts are hold 1800s, witness 600s, fault 1200s and transpile 300s.
+The one combined hold, five witness and five fault searches plus six transpiles total 12600s of timeout bounds, within the existing 21000s validator ceiling.
+Concrete simulation and finite TLC use different entries, so a sampled witness cannot replace a finite exhaustive search.
+All five Quint faults target the shared core and run at `stage: "exhaustive"`.
+This representation is not an exhaustive, five-minute timing or Go replay pass.
 
-- Commit statuses, check suites and workflow runs.
+## Scope
 
-- The bridge's missing-field metadata: held runs lack App ids, times and output in the build before this one, and full revisions omit those runs until a read supplies the fields.
-  The model checks the bridge's source ordering, read request and boundary, not metadata enrichment or omission from the revision's text.
+The head has two check runs of one name and can appear on two pull requests.
+Run 2 is either run 1's rerun from the same App (`rerun`) or a second App's run of the same name (`secondApp`, `github.shared`).
+Each run advances from queued to in progress to completed success.
+One App can change one completed run's conclusion to failure, once.
+Thus failure is a later source state than success for the same id in this model, not a general ranking of GitHub conclusions.
+A higher check-run id is the newer run of the name.
+GitHub retains every observation in `inflight`, so delivery may be late, duplicated or reordered.
+GitHub stops changing after the first evidence expiry; earlier observations can still arrive.
 
-- Joining changes into an unsent revision after a failed send or while the setting is off, the setting itself, per-head activation and the hourly accounting.
+### Source state and imported displays
 
-- GitHub changes after the expiry: the record expires seven days after its last change, and the model stops GitHub's changes there; what GitHub sent before still arrives.
+A PR in-progress entry with an empty conclusion is a display, whether legacy or derived, masked or unmarked.
+Against a known run, importing it changes no status, conclusion, provenance or hold, commits no evidence version and asks no read.
+Against an unknown run, it imports only a held queued lower bound with no invented time.
+Its `provenance` is the earliest bridge version and stays there until real source input confirms it.
 
-- The read request's key: the record's `readAsked` stands for it, and a read can begin whenever no read waits for its answer, as a fold's ask, a verify request or a backfill begins one.
+Genuine sparse completed-with-conclusion and pre-start queued entries remain source facts, ordered by `compareRun` even while held for missing full fields.
+Their provenance is 0, as for full observations and read answers.
+`sourceNeverAhead` and source-order tracking count those sparse states, not just the last full revision row.
+`Run` keeps the working source fields (`status`, `conclusion`, `unresolved`, `read`, `seq`), `provenance`, `held` and a separate `full` row.
+While held by a sparse update, `full` retains the whole last full source state; without one it stays `ABSENT`.
 
-- Two reads in flight at once: a read begins once the read before it has its answer, so a later read's answer never arrives before an earlier one's.
-  `compareRun` keeps CompareRun's case for that order, which `cievidence`'s own tests hold; two reads in flight together would multiply the reachable states several times over.
+`takeRun` takes full webhook observations and read answers.
+`importRun` takes genuine sparse facts; `importDisplay` imports only an unknown display lower bound.
+For source-established sparse facts, equal webhook metadata clears no hold, changes no full row and commits no evidence version or revision; any owed read stays owed.
+An independently required guard transition keeps its existing conditions and effects.
+An accepted equal read can supply the full row even when its boundary is below the sparse commit.
+For an unconfirmed display lower bound (`provenance > 0`), the first real source observation clears the hold and commits one version; later equal source observations commit none.
+A PR-only projection write commits no evidence version.
 
-- A read that GitHub refuses, and a record over its size bound.
+Source comparison is status first, for reads and observations alike.
+Equal source observations change nothing.
+Differing completed observations leave the run unresolved and ask a read.
+A completed read settles unresolved or differing state only when its boundary covers the version that took that state.
+A completed state taken after the boundary stays unresolved.
+Of differing completed read answers, the later read wins.
+A stale observation differing from a held read answer makes the run unresolved again.
 
-## State
+An unresolved or guarded run displays `in_progress` with no conclusion.
+For a shared name, the primary entry does so while either App's newest run is unresolved or guarded.
+That primary entry may therefore be masked even though its own id is not marked.
+`bridgeProjection` treats every in-progress empty-conclusion entry as a display, including one carried by a legacy metadata write that dropped the marker.
+The same rule deliberately loses progress known only from an old writer's genuine in-progress entry until a real source observation or read confirms it.
 
-| Variable | What it is |
+### Bridge, marker and guards
+
+The bridge reads the latest persisted PR projections, not published settlement snapshots.
+It visits PR 1 before PR 2 and each primary check before its `other_runs` entry.
+These projections survive evidence expiry.
+Each contains the highest-id run of the name and, for a shared name, the other App's newest run.
+
+The per-projection `guarded` flags represent `ext.unresolved_runs`: only projected run ids that evidence held unresolved or guarded, with no saved conclusion.
+The series holds each run's guard version (`guard`, zero when no live guard) and whether a read cleared a guard (`covered`).
+A live or cleared guard, an unresolved run or an established read answer proves the run within the series.
+
+The bridge seeds a guard at its current version only if the series has no proof of the run:
+
+- For a run whose id is in the PR record's marker.
+- For every run bridged from a legacy record with no active evidence, completed runs included (Option X).
+
+Seeding a guard commits a version and asks a read.
+A stale marker within a series seeds nothing, commits nothing and asks nothing.
+Expiry removes guard records, so surviving markers and legacy records re-stamp at the next series' first version.
+A pre-expiry read cannot clear that new guard.
+Only an answer containing the run with boundary at or above the guard version clears it.
+A partial answer containing the run can clear it while the head stays incomplete.
+An unreadable answer, an answer omitting the run and a low-boundary answer clear no guard.
+A completed webhook observation of a guarded run makes it unresolved and asks a read.
+
+### Reads, revisions and publications
+
+The head sequence never restarts, including after expiry.
+Every observation-created series is incomplete and asks a whole read, including queued creation.
+A whole read answer commits a version and marks the record complete unless a run remains held.
+A partial answer commits but leaves the record incomplete.
+An unreadable answer commits without taking run state or clearing guards; it renews the read only for input its bridge took or a version newer than its boundary.
+Bare answers name no PR and update no PR projection.
+
+A revision contains full source rows, never an unconfirmed display lower bound or a guard record.
+A held run without a prior full row is omitted, represented by `ABSENT` in the bounded text map.
+If an earlier revision carried a run, a sparse source advance retains its whole last full row in later revisions of the same series while held.
+The working source state still advances and governs ordering, projection and settlement.
+Each committed version freezes its text in an owed revision.
+At most two revisions are owed; a third change waits for a slot.
+Publication takes the first owed revision only.
+A crash before the mark leaves that exact sequence and text for resend.
+`sender.published` retains the last published revision so the invariant also checks source retention after earlier revisions leave the owed queue.
+
+Settlements come from each PR's own persisted projection and wait for every projected run, including the other App's run, to finish.
+They do not wait for head completeness.
+The name's group is failed if either App's newest projected run failed, while its id remains the primary run's highest id.
+
+Before a claim or publish, the summary pass uses one restore path for legacy and derived records.
+With active evidence, `requiresRestore` always restores a legacy record, even when its check tuples already match.
+It also restores a derived projection when the primary or other-run ids, statuses or conclusions differ; a time class alone never requires a restore.
+An equal legacy-to-derived conversion commits no evidence version and advances no generation unless `rearms` or `classRearms` requires it.
+The per-run gate (`gated`) checks completed entries whose own run is unresolved or guarded.
+There is no name-wide gate.
+The refresh condition is a bridge change, the per-run gate, or a required restore.
+A refresh the evidence already accounts for writes only the projection and commits no evidence version.
+
+Each native PR pass first skips a non-ready or shared-settled record, keeping any claim.
+A current-generation claim renews and runs `bridgeBeforePublish`; authorization then rechecks H and C.
+A hash- and generation-preserving bridge permits same-pass emission; otherwise the pass refuses without emission and retains the claim, at its old generation if C advanced.
+An older-generation claim instead reclaims (+1 C, clear claim), then runs `bridgeBeforeClaim`.
+The bridge adds only the existing re-arm increment, so that pass advances C by exactly +1 or +2, emits nothing and leaves no claim.
+With no claim, any pre-claim bridge write defers, including an equal legacy conversion; with no write, claim and emission are fused.
+A successful mark clears the claim; a crash keeps it at C.
+A non-ready record is not claimed; it still needs a real named write to refresh it after a bare answer.
+
+### Legacy writes and generations
+
+`legacyWrite(p, o)` models the build before folding a webhook observation into PR `p` (`applyCheckRun`).
+A lower id changes nothing; a higher id replaces the primary entry.
+For one id, `observationMayReplace` compares `o`'s own time class with the stored class, as frozen main compares times.
+A stored entry with no time takes any time; a stored start takes a start or a completion and refuses no time; a stored completion takes only a completion.
+At an equal time main's status rank decides, a completion above the other statuses.
+A write requires a change of the primary id, status, conclusion or time class.
+So a masked in-progress entry with no time takes both an in-progress observation, which supplies its start, and a queued observation with no time.
+A write drops the marker and `other_runs`, sets `legacy`, stores `o`'s own time class and represents schema 1.
+It never writes evidence.
+`legacyObserve(p)` uses the same settled refusal as this build, so it cannot republish a generation either build already marked.
+On a completed, unsettled, unclaimed record it publishes the primary-only group on a separate channel and marks at C, dropping Ext with no increment.
+On a claimed record it instead reclaims only: C+1, clear claim, drop Ext and leave the legacy publication L unchanged.
+Both branches keep the primary entry and its time class.
+
+`rearmProjections` models both `rearm` and `sealRecord`: each snapshot-changing write of an existing record advances generation by 1, except a restoring-only write.
+Creation goes from 0 to 1.
+The build before's snapshot hash ignores `ext`.
+Restoring legacy `ext` with matching groups advances nothing; restoring different groups after the legacy publication advances once.
+Marker-only changes and repeated writes advance nothing.
+A write that changes only the primary time class follows `classRearms` (below).
+With active evidence the measured restore republishes at prior + 1.
+Without active evidence guard entry is prior + 1, repeated guarded writes and a bare answer stay there, and release and publication are prior + 2.
+The published entry remains separate from the projection; an outstanding claim retains its own generation through re-arms.
+
+`legacyCarryMasked(p)` models a metadata-only write by the build before.
+It drops `ext` while retaining the masked primary CI entry and its time class, moves no generation and adds no evidence input.
+The record stays legacy.
+
+### Primary entry time class
+
+Each PR's primary entry keeps `timeClass`: `TIME_ABSENT`, `TIME_STARTED` or `TIME_COMPLETED`.
+With the entry's run id it names exactly the replay rig's empty string, `startedAt(id)` or `completedAt(id)`; the model adds no clock, time input or time bound.
+`other`, `Record`, `Run`, held and full rows and revision text keep no class, and the bridge reads none: the class is not source evidence.
+`projectionOf` derives it from the named run's own unmasked status: absent or queued has no time, in progress has the start, and completed, also while unresolved, has the completion.
+Masking changes the entry's status and conclusion, not its class, so a guarded queued run displays in progress with no time.
+`project`, `restorePull` and the native summary's deferred write take that derived class; `legacyWrite` takes the incoming observation's own class.
+`legacyCarryMasked`, both `legacyObserve` branches, `expire` and read answers that write no PR keep the persisted class.
+
+`checkOf`, `otherCheckOf`, `requiresRestore`, the renew authorization comparison and the frozen snapshot oracle stay time-free, as Go's snapshot hash is.
+A class change takes part in re-arming but implies no generation increment by itself.
+When the primary id, status and conclusion stay and only the class changes, Go's `diffChecks` reports a re-arm, so the write loses `settlementFrom`'s restore-only exemption.
+`rearm` then bumps only a settled record or one the current generation's claim holds, and `sealRecord` bumps only where the time-free hash moved.
+`classRearms` therefore advances C once exactly where the write restores a legacy record to a derived one with another App's entry, where `settled(s, l)` holds, or where `claim.present && claim.gen == C`.
+Where `rearms` already advances C, the class adds nothing; otherwise C stays, though the PR write still happens and can defer the current summary pass.
+Other-App times are not modeled: an `OtherRuns`-only time change writes and does not re-arm.
+The build before's `legacyWrite` hashes neither side's `ext`, so its class-only write advances C only where the record is settled or its claim is current, even when it drops another App's entry.
+This rule covers the current verify-off rig only: its stores never set `WithVerify`, its claim checks refuse `Claim.Verify`, and no writer creates `Ext.Publishing`.
+The current-claim case does not cover production publishing marks without a claim; a verify-on, give-up or release extension needs its own model scope and proof.
+
+## State and actions
+
+| State | Meaning |
 | --- | --- |
-| `github` | Each run's state on GitHub (`ABSENT` before the rerun creates run 2), whether the one conclusion change happened, every observation sent, and the pull requests that list the head. |
-| `record` | The evidence record: whether the store holds one, its series, each run's `status`, `conclusion`, `unresolved`, `read` (the read time of the read answer its completed state came from, 0 for an observation) and `seq` (the version that took its completed state or marked it unresolved), `named` (the name's run), `complete` and `readAsked`. |
-| `seq` | The head sequence: the version of the last committed change. |
-| `reached` | A ghost for the property: the highest status each run reached in the current series, the ids that reached a resolved completed failure, and the highest (check-run id, status) of the name's run. |
-| `reads` | How many reads began, and the reads not yet answered, each with its read time, its boundary and GitHub's state of each run when it began. |
-| `sender` | The owed revisions in sequence order, each with its series, sequence and frozen text, and the one published before a crash and not marked. |
-| `settlements` | Each pull request's settlement record: generation, the name's entry, whether its publish is marked, the highest (check-run id, conclusion) rank it reached, and the last settlement published on its topic. `entryRank` orders by id first, then `success` before `failure` for the same id. |
-| `events` | How many expiries and crashes happened. |
+| `github` | Source run states, the one conclusion change, all observations, listed PRs and whether the name has two Apps. |
+| `record` | Current evidence series, working source fields, provenance, holds, last full rows, guards, name's run, completeness and read ask. |
+| `seq` | Last committed head version, retained across expiry. |
+| `reached` | Highest genuine source statuses and resolved failures reached in the current series, and the name's highest id/source status. |
+| `reads` | Number of reads begun and at most one pending snapshot, its time and source boundary. |
+| `sender` | Owed frozen revisions, the publication awaiting a mark and the last published revision. |
+| `projections` | Each PR's persisted primary and other-App entries, the primary entry's time class, marker flags and legacy flag. |
+| `settlements` | Each PR's generation, explicit claim `{present, gen}`, publication snapshot, highest published rank and emission-time `passSafe` observation. |
+| `legacySettlements` | The build before's separate publication channel. |
+| `events` | Expiry and crash counts. |
+| `mbtStep` | Last concrete leaf and only its explicit arguments; always `MBT_IDLE` finitely. |
+| `settlementEmissions` | This transition's actual settlement emissions, in PR order; always empty finitely. |
 
-## Actions
+`step` chooses GitHub advances or a conclusion change; `rerun` or `secondApp`; `listOnSecondPullRequest`; `recreate(o)` or `observe(o)`; `expire`; `startRead`; `answerRead(rd)`, `answerPartialRead(rd)` or `answerUnreadable(rd)`; `legacyWrite(p, o)`, `legacyObserve(p)` or `legacyCarryMasked(p)`; revision publication/crash; or settlement publication/crash.
+`recreate` and `observe` bridge before taking the webhook and update every listed PR even for an equal or older webhook.
+`answerRead`, `answerPartialRead` and `answerUnreadable` bridge but name no PR.
+A summary pass with nothing to publish changes nothing.
+The settlement crash preserves both PRs' claimed generation/snapshot identities; it models the store/claim/mark boundary, not transport durability.
+The Go replay must use real PR identities and operations, not insert a synthetic delivery or PR-free observation to conceal a mismatch.
 
-The step takes one action of each kind below.
-`modelreplay.Quint` records each action's name and nondeterministic picks, so the Go replay of the model (`packages/envoy/modelreplay/cifold`, later) maps each action to one call of the fold and compares the state variables after it.
+| Action | Replay operation |
+| --- | --- |
+| `secondApp` | A distinct `app_id` for a second App's run of the same name. |
+| `answerPartialRead` | `RecordPartialAnswer` with a nonempty cause. |
+| `legacyCarryMasked` | A frozen main-shaped `MarkVerified` metadata-only conditional KV rewrite, not head `Writer.MarkVerified`, `update` or `sealRecord`; it asserts a moved KV revision, unchanged generation and primary CI entries, schema 1, no `ext` and zero new evidence input. |
 
-| Action | What it does | The replay's call |
+## Properties and witnesses
+
+The five hold properties are:
+
+- `sourceNeverAhead`: every source-established run's status is at most GitHub's current status for that run; imported displays and unconfirmed held lower bounds do not establish source status.
+- `settlementsNeverBackward`: each PR's publications retain the highest published run/group rank, preserve generation/snapshot identity and never pass an unresolved or guarded entry.
+- `revisionsNeverBackward`: owed revision sequences and source texts move forward within a series; the last published source text is not lost from current evidence in that series; a resend retains its exact frozen text and sequence.
+- `settlementGroupsSafe`: the emission-time group check below.
+- `neverBackward`: the conjunction of `recordNeverBackward`, `revisionsNeverBackward` and `settlementsNeverBackward`.
+
+`recordNeverBackward` requires genuine source statuses, including sparse source facts, and the name's id/source status not to fall.
+A resolved source failure cannot later become resolved success within its series, including through an unresolved interval.
+`revisionsNeverBackward` has no `ABSENT` exemption.
+
+`settlementGroupsSafe` checks every authorization of a settlement emitted by this build.
+At each emission, `settle` records in `passSafe` whether a passing group would hide a failure, an unresolved run or a guarded run among any App's newest runs of the name in live evidence, including the emitted entry's own App.
+It checks the whole name, not just run IDs surviving in the PR projection.
+It does not compare an old publication against evidence received later.
+It also checks crash resends at their actual emission.
+The build before's own publications remain on the separate `legacySettlements` channel.
+
+The five witnesses remain `expiredAndMadeAgain`, `readAnswered`, `crashBetweenPublishAndMark`, `rerunOnOneSHA` and `oneSHAOnTwoPullRequests`.
+Each has its own scripted `run` test.
+The rerun witness uses one App; the shared-name tests use two.
+
+## Scripted tests
+
+The scripted suite covers witnesses, source ordering, read ordering, crashes and both bridge paths.
+The preserved replay prefixes cover seed `0x51a9` traces 2, 3, 8 and 11 and seed `0x51a7` traces 0, 6, 7 and 11.
+Their assertions distinguish working source facts from unconfirmed display lower bounds and retained full revision rows.
+An equal read that first confirms a sparse completion records read provenance and supplies its full row.
+A read omitting a held rerun keeps its genuine sparse source state, omits it from revision text without a prior full row and keeps the read ask.
+
+| Test | Required case |
+| --- | --- |
+| `aSettledFailureCannotPassAfterAnUnresolvedIntervalAndExpiryTest` | Failure, conflicting success, expiry, late success: the surviving marker guards the new series and no pass publishes. |
+| `aBuildBeforeWriteAfterExpiryIsGuardedTest` | Legacy overwrite after expiry, its separate publication, Option X and release after a qualifying read. |
+| `aBuildBeforeWriteBeforeExpiryIsGuardedAfterItTest` | Legacy overwrite before expiry without a restoring new write. |
+| `aBuildBeforeWriteBeforeExpiryIsRestoredByANewWriteTest` | Legacy overwrite before expiry followed by a new projection-only restore. |
+| `aNewWriteBetweenTwoExpiriesKeepsTheGuardTest` | Intervening new write and second expiry re-stamp above a pre-expiry boundary. |
+| `residualAAPassWaitsForAQualifyingReadTest` | Never-published failure, conflicting success, expiry and equal-time legacy success overwrite: no pass before a qualifying read. |
+| `residualBASharedNameSettlesFailedAfterAWholeReadTest` | Publish App A's lower-id failure, then observe App B's higher-id pass without marking its new generation. After expiry the old loop settles that unsettled C=2 at L=2, dropping `other_runs`; Option X and a whole read recover the shared-name failure at P=4 > L=2. |
+| `aLowBoundaryReadLeavesTheGuardTest` | An answer containing the run but below its guard does not clear it. |
+| `anUnreadableAnswerLeavesTheGuardTest` | Unreadable answer clears no guard. |
+| `aPartialAnswerHoldingTheRunClearsTheGuardTest` | A qualifying partial answer clears the guard without completing the head. |
+| `aStaleMarkerAfterABareAnswerIsInertTest` | Bare answer leaves a stale marker; explicit observation refreshes it without another commit or read ask. |
+| `thePublishGateHoldsALowBoundaryReadConflictTest` | A bare low-boundary conflict leaves a stale completed projection; authorization refreshes it without a version or pass. |
+| `twoPullRequestsKeepTheGuardTest` | One PR's legacy record and the other's marker retain the same guard. |
+| `aSharedNameIsInProgressWhileEitherAppsRunIsUnresolvedTest` | Only App A is marked, but the higher-id primary is also masked until a read. |
+| `aSharedNameFailureCannotPassAfterABuildBeforeWriteTest` | Live evidence retains App A's unresolved run when a legacy overwrite drops its entry; restore prevents a backward pass. |
+| `anUnpublishedSharedNameUnresolvedRunCannotPassAfterALegacyWriteTest` | An unresolved sibling hidden by a legacy overwrite cannot pass even without an earlier publication. |
+| `aResolvedSharedNameFailureCannotPassAfterALegacyWriteTest` | A bare read advances live evidence alone; a real legacy write then drops another App's resolved failure, which restoration recovers before a failed settlement. |
+| `aBareReadAnswerCannotHideAnotherAppsFailureInADerivedRecordTest` | A bare answer adds App A's failure while a derived PR record still contains only App B's pass; restoration precedes authorization and commits no source version. |
+| `aBareReadAnswerCannotHideASameAppRerunFailureTest` | A bare answer adds the same App's newer failing rerun while its PR record still contains the older pass. |
+| `aSameAppRerunCanPassAfterItsOlderFailureTest` | The App's newer passing rerun may settle despite its older failure. |
+| `aValidPublishedPassRemainsValidAfterLaterEvidenceTest` | Later unresolved evidence does not retroactively invalidate an earlier valid pass. |
+| `aMaskedQueuedProjectionNeverAdvancesKnownSourceProgressTest` | A queued source stays queued under a mask, including after a bare low-boundary answer; a covering queued answer ends the guard. |
+| `aLegacyProgressEntryIsNotMistakenForAMaskTest` | An unmarked legacy in-progress entry is still a display: it changes no known source or version; a genuine source observation advances it. |
+| `aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest` | A mask surviving expiry imports only a held queued lower bound, omitted from revisions until a queued read confirms it. |
+| `aLegacyCompletedEntryStillAdvancesAKnownRunTest` | A genuine sparse legacy completion still advances a known run. |
+| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | Series creation commits once with a genuine sparse queued source held and no prior full row; a metadata-only mask carry and equal webhook commit nothing, but an equal guarded completion still becomes unresolved and asks a read; expiry then imports an unconfirmed display until a qualifying read. |
+| `aSharedNameMaskImportsNoSourceProgressTest` | A primary masked by another App's marker also imports no source progress after expiry. |
+| `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A sparse legacy completion retains the published full in-progress row; equal full webhook metadata and its duplicate each commit 0 versions and 0 revisions and leave the hold/read owed, then an equal full read begun below the sparse boundary fills the row with 1 version and 1 revision. |
+| `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An actual unconfirmed display lower bound (`provenance > 0`) stays absent from revision text until the first equal source observation commits 1 version and 1 revision; duplicates commit 0 while the independent guard and read obligation remain. |
+| `optionXGenerationsMatchBothEvidenceBranchesTest` | Active restore emits FAILURE at P=3=L+1 and crashes with claim gen 3. After expiry frozen main first reclaims only to C=4/L=2, then settles in its next pass at L=4. The expired Option X branch guards at C=5=L+1 and completes/publishes FAILURE at P=6=L+2; repeats and the bare read add no generation. |
+| `identicalUnmarkedResendsDoNotEnableACrashTest` | Both PRs resend identical publications in order; raw unchanged resends cannot enable a crash, and nonsummary calls clear emissions. |
+| `aRestorationOnlyCrashPassEmitsNothingTest` | A stale derived record is restored and re-armed without emission; its raw changed pass still enables a crash, and the next pass publishes. |
+| `anEqualLegacyRestoreDefersWithoutRearmingTest` | Equal legacy-to-derived conversion defers once, with unchanged sequence/generation and no claim or emission. |
+| `aRenewedClaimPublishesAfterAHashPreservingBridgeTest` | A derived projection surviving expiry renews and emits in the same pass when the bridge preserves H/C. |
+| `aRenewedClaimRefusalRetainsItsGenerationUntilReclaimTest` | A hash-changing pre-publish bridge retains the old claim; the next pass reclaims only and a later pass emits. |
+| `aReclaimBeforeAnEqualLegacyRestoreAdvancesOnceTest` | Reclaim plus equal legacy restoration is exactly +1 C, no new claim and no emission. |
+| `aReclaimBeforeARearmingBridgeAdvancesTwiceTest` | Reclaim plus a rearming bridge is exactly +2 C, no new claim and no emission. |
+| `aClaimedLegacyObserveOnlyReclaimsTest` | Frozen main's claimed pass only reclaims; its next unclaimed pass can publish and mark at C. |
+| `aLegacyPrimaryTimestampClearsOnRecreationTest` | After expiry a legacy in-progress write leaves PR 1's run 2 with a start time at C=3; recreation bridges it as a held display, so the derived entry has no time and another App's run 1, a class-only legacy-to-derived restore that advances C once to 4. |
+
+No model-only trace establishes a production outcome.
+
+## Go replay
+
+[`packages/envoy/modelreplay/cifold`](../../../packages/envoy/modelreplay/cifold/) replays concrete `ci_fold` traces (`NORMALIZE = false`) against production `internal/cistore` on real `testnats` through unmodified `modelreplay.Quint(t).Run` and `modelreplay.Replay`.
+The manifest registers it as `go_tests` entry `replay` (`^TestTheFoldAgreesWithTheCIFoldModel$`) backing the hold property `foldAgrees`.
+All package tests run non-parallel.
+
+For the 15 deterministic schedules named in the plan, the adapter invokes the pinned `quint parse` (`--out` and `--source-map`) on the real `ci_fold.qnt`, verifies single-file closure and `ci_fold_core(NORMALIZE = false) as core`, preserves parsed argument expressions verbatim into single `val` bindings in generated `driver_<scheduleName>` modules, and writes one deterministic `tests/models/ci-fold/ci_fold_schedules.qnt` plus a copied `.github/ci-tools.yaml` inside a canonical `t.TempDir()` under a dedicated `t.Chdir` subtest so nothing is written into the checkout.
+Each schedule asserts exact trace length `executableSteps + 1`, resolves `...Of(t)` helper picks against the unique pre-state pending read of time `t`, and compares `mbtStep` against the driver's independently exported `expectedCall`.
+Outside that subtest, sampled replay runs the unchanged concrete domain (`ci_fold`, seed `0x51ae`, 12 traces, 200 samples, 20 steps), requiring all 20 leaves (`init` and all 19 protocol leaves) and an observation of run 1 while run 2 is completed.
+
+Decoding resolves exactly one qualified core instance, dispatches only on `mbtStep.leaf`, and rejects unknown fields, stray `action` keys, unexpected map keys, non-neutral unused fields and inconsistent guards or frames before a trace counts as agreement.
+Negative controls mutate leaves, arguments and `Read.boundary` across GitHub source, observation/read commit, legacy projection, revision send and settlement traversal transitions, plus unchanged-raw-pass crashes and decoder shape violations.
+
+Go execution keeps real PR identities, removes synthetic pre-summary `Store.Record` writes and the `askAfterExpiry` exception, uses a controlled virtual clock for debounce and claim freshness across separate NATS replica instances on settlement crashes, maps `secondApp` to a distinct `app_id`, `answerPartialRead` to `RecordPartialAnswer` with a nonempty cause, and `legacyWrite`, `legacyCarryMasked` and `legacyObserve` to frozen main-shaped conditional KV writes (schema 1, no `ext`, zero new evidence writes).
+`legacyWrite` copies frozen main's webhook fold (`applyCheckRun` with its time-aware admission) and its seal, whose hash holds neither side's `ext` nor any time, and writes once by conditional create or update; a current-build store without an evidence bucket would hash the dropped `ext` and add an increment frozen main never adds.
+Each step also compares every persisted primary `observed_at` with the empty string, `startedAt(id)` or `completedAt(id)` the model's run id and `timeClass` predict.
+Generations are predicted independently (`Go = model - 1` after PR creation), allowing only exact model-matched reclaim-only passes and failing any unexpected `ReclaimSettlement` or any `ReleaseClaim` effect.
+Every step compares exact claim presence and `goGeneration(claim.gen)`, and current-generation claims also compare `Claim.Hash` to the frozen snapshot oracle.
+Snapshots and dedupe keys are verified by that independent oracle rather than copied from Go output, and `settlementEmissions` are compared in PR visit order against complete summary payloads and envelopes.
+The shared source memo in `packages/envoy/modelreplay/cache.go` remembers source paths and digests rather than parser IR, so each replay process parses the real run chains within the same budget.
+No proof, replay or timing pass is claimed from this description alone.
+
+## Planted faults
+
+[`lower-id-replaces-completed`](faults/lower-id-replaces-completed.patch) lets a lower id replace the name after completion.
+It violates `recordNeverBackward`, hence `neverBackward`.
+
+[`authorization-restore-removed`](faults/authorization-restore-removed.patch) removes both full restoration (`requiresRestore`) and the per-run gate (`or gated(pass.evidence, o)`) from authorization.
+It targets `neverBackward`.
+
+[`display-counted-as-source`](faults/display-counted-as-source.patch) counts an in-progress PR display as source-established progress.
+It targets `sourceNeverAhead`.
+
+[`live-legacy-restore-removed`](faults/live-legacy-restore-removed.patch) removes full live-evidence restoration while retaining the per-run gate.
+It targets `settlementGroupsSafe`.
+
+[`legacy-only-restore`](faults/legacy-only-restore.patch) restricts restoration to legacy records while leaving the per-run gate intact.
+A derived record can then publish App B's pass after a bare answer added App A's failure.
+It targets `settlementGroupsSafe`.
+
+With full live-evidence restoration present, removing only the per-run gate is an equivalent change on every reachable schedule, including an unrestored build-before record.
+With no active evidence, the evidence holds no hidden run and Option X bridges and guards every entry before claim or publish.
+With active evidence, any completed primary or other-run entry whose run is unresolved or guarded differs from `projectionOf`, which projects it in progress with no conclusion or selects a newer run ID.
+`requiresRestore` therefore always triggers first: full restoration strictly subsumes the per-run gate.
+`gated` (`gatesPublish` in Go) stays as a zero-state, defense-in-depth local invariant guard at the authorization boundary, outside accounting, so a future projection-comparison change cannot authorize a completed entry for an unresolved or guarded run.
+With the gate-only patch planted, all 46 scripted tests passed at exit 0.
+
+Five Go faults target `foldAgrees` with no search stage:
+
+- [`go-lower-id-replaces-completed`](faults/go-lower-id-replaces-completed.patch) deletes a completed higher-id run of the same name in `foldRuns` when a lower-id observation arrives.
+- [`go-live-legacy-restore-removed`](faults/go-live-legacy-restore-removed.patch) drops `restores` from `bridgeRead` while retaining `gatesPublish`.
+- [`go-legacy-only-restore`](faults/go-legacy-only-restore.patch) restricts `restores` to legacy records (`derivedExt(st.Ext) == nil`), leaving stale derived records unrestored.
+- [`go-equal-source-metadata-clears-held`](faults/go-equal-source-metadata-clears-held.patch) lets an equal full webhook observation clear `Held` and `LastFull` in `takeRun` without bypassing guard semantics.
+- [`go-display-confirmation-noop`](faults/go-display-confirmation-noop.patch) makes an equal-status source observation against an unconfirmed display lower bound (`LowerBounds`) return `false` in `takeRun`.
+
+## Bounds and omissions
+
+| Bound | Value | Coverage |
 | --- | --- | --- |
-| `advance(id)` | A run moves from queued to in progress, or from in progress to completed with `success`. | None: GitHub's side; later observations and read answers carry it. |
-| `changeConclusion(id)` | The run's App changes a completed run's conclusion to `failure`, once. | None. |
-| `rerun` | A rerun on one SHA: GitHub makes run 2, queued, once run 1 has completed. | None. |
-| `listOnSecondPullRequest` | One SHA on two pull requests: pull request 2 lists the head. | None: later observations list pull request 2 (a webhook's `pull_requests`). |
-| `recreate(o)` | The bridge holds each settlement entry in a new series, then orders observation `o` against it. | The webhook path's fold of check run `o`, including the bridge; compare `record` and `seq`. |
-| `observe(o)` | An observation reaches the record; an equal or older one changes nothing. | The same fold; an equal or older `o` commits no version and publishes no revision. |
-| `expire` | The record's expiry: the record and its owed revisions go; `seq` and the settlement records stay. | Move the injected lifetime past seven days and run the expiry. |
-| `startRead` | A read begins, once the read before it has its answer: its boundary is `seq`, and its answer is GitHub's state now. | None: the replay keeps the boundary and the answer. |
-| `answerRead(rd)` | The answer of read `rd`, after any observations; when no record exists, the bridge seeds its new series first. | Dispatch's writer records `rd` as a read answer, including the bridge where needed, with its boundary and a read time ordered by `rd.time`. |
-| `publishRevision` | The revision loop publishes the first owed revision and marks its acknowledgement. | Let the revision loop send one revision; compare its sequence and record with the first owed revision. |
-| `crashBeforeRevisionMark` | The loop publishes the first owed revision, and the listener crashes before its mark. | Hold the mark, stop the listener after the publish, start it again. |
-| `publishSettlements` | One pass of the summary loop: a new generation for each listed pull request whose entry changed and whose record is ready, and each settlement left unmarked published again; all marked. | Let the summary loop settle the head; compare each envelope's generation and the name's entry. |
-| `crashBeforeSettlementMark` | The same pass, and a crash before its marks. | Stop the listener after the summary loop's publish and before its mark, start it again. |
+| `MAX_SEQ` | 4 | Failure, conflict, recreated guard and resolving read; the source/display tests fit the same bound. |
+| `MAX_READS` | 2 | Sequential low-boundary/unreadable answer followed by a qualifying answer. |
+| `MAX_EXPIRIES` | 2 | Guard re-stamping after an intervening new write and a second expiry. |
+| `MAX_CRASHES` | 1 | Crash before either loop's mark. |
+| Conclusion changes | 1 | One run's success changes to failure. |
+| `SLOTS` | 2 | Two frozen owed revisions, with backpressure before a third. |
+| Runs / PRs / names | 2 / 2 / 1 | Rerun or two Apps sharing one name, and one head listed by two PRs. |
+| Generations / claim | Three ranked positive names C/P/L; present K aliases P, absent K is 0 | Joint normalization after raw writers; reclaim plus bridge may temporarily reach C=5. |
 
-## The property
+The model omits exact times, individual required metadata fields, `EqualReads` bookkeeping, statuses, suites, workflow runs, size refusals, revision coalescing, activation/settings and accounting.
+Only each PR's primary entry keeps a finite time class, which with its run id names the rig's one start or one completion of that run.
+`held` and `full` abstract the required fields: full source confirmation supplies them without losing the last carried full row while held.
+An unknown held run stays omitted from revisions, even when genuine sparse source facts establish its working status.
+It also omits guard telemetry and the distinction between `AskReason` and the request key except for the unreadable-answer renewal abstraction.
+There is at most one read in flight.
+The legacy settlement hash is abstracted by its generation mark.
 
-`neverBackward` (a `hold`, checked in every reachable state) says that no action moves a check from a later source state to an earlier one.
-A source state of a check is its status (queued, then in progress, then completed), and the name's run is compared as (check-run id, status), so a rerun's queued after the old run's completed is forward.
-For a completed, resolved run of one id, `failure` is later than `success`, because the model permits only that one conclusion change.
-It is the conjunction of:
-
-- `recordNeverBackward`: within a series, each run of the record is at the highest status it reached, and the name's run at the highest (check-run id, status) it reached.
-  Once an id reaches a completed, resolved failure, the record never holds a completed, resolved success for that id later in the series, including after an unresolved interval.
-
-- `revisionsNeverBackward`: within a series, each owed revision has a higher sequence than the one before it and a text that moves no check back; and a revision published before a crash is still the first owed one, with its sequence and text, so the two published copies of that sequence carry one text.
-  Each committed version is owed until its mark and only the first owed revision is published, so two consecutive versions of a series are owed together where the loop lags.
-  A completed, resolved failure of one id never becomes a completed, resolved success in the next revision of its series.
-
-- `settlementsNeverBackward`: each pull request's settlements in generation order never move the name to a lower check-run id, or the same check-run id from `failure` back to `success`.
-  The ghost `top` retains the highest `entryRank` reached, also across expiry; the current entry must have at least that rank.
-  The last settlement published on its topic is of its generation or an earlier one, and of its generation it carries its entry; no settlement passes an unresolved run.
-
-## The witnesses
-
-Each witness is a state observation that simulation must reach at the `ci` depth.
-
-- `expiredAndMadeAgain`: the record expired, and an observation or a read answer made it again, in series 2.
-
-- `readAnswered`: a read answer made the record complete.
-
-- `crashBetweenPublishAndMark`: the revision loop published a revision and crashed before its mark; the revision is still owed.
-
-- `rerunOnOneSHA`: the one record holds both runs of the name and names the rerun.
-
-- `oneSHAOnTwoPullRequests`: both pull requests got a settlement from the one record.
-
-`quint.tests` runs `ci_fold.qnt`'s `run` tests: one walks to each witness, and others hold a read's settlement of two completions, the later read's win and a stale observation after it, a completion after a read's boundary, a settlement published again after a crash, and both bridge entry points after expiry.
-The bridge tests cover a late success against a settled failure, a stale read answer against a failure seeded after its boundary, and a read begun before the settled rerun existed.
-
-## The fault
-
-[`faults/lower-id-replaces-completed.patch`](faults/lower-id-replaces-completed.patch) changes `namedRun` so that a later observation with a lower check-run id replaces the name's run once that run has completed.
-A late observation of run 1 after run 2 completed then names run 1, and `recordNeverBackward` fails.
-
-## Bounds
-
-The constants keep the reachable states finite and few, so TLC can check the `ci` depth inside its limit.
-
-| Bound | Value | Why each case still happens |
-| --- | --- | --- |
-| `MAX_SEQ` | 3 | The head commits at most three versions. Each witness needs at most two (a record made, then made again after the expiry; a record made, then a read answer; a record made by run 1, then run 2's queued), a read's settlement of two differing completions needs three, so does a later read's win followed by a stale observation, and the fault's trace needs two (a late completion of run 2 makes the record, and a late observation of run 1 follows). |
-| `MAX_READS` | 2 | Two reads, one after the other, so a read can answer the read that the one before it asks again. |
-| `MAX_EXPIRIES` | 1 | One expiry, after which GitHub changes nothing. |
-| `MAX_CRASHES` | 1 | One crash, before the mark of either loop. |
-| Conclusion changes | 1 | One completed run changes from `success` to `failure`, which gives two differing completions of one run. |
-| `SLOTS` | 2 | Two owed revisions, so a resend can follow a newer commit. |
-| Runs and pull requests | 2 each | A run and its rerun; one SHA on two pull requests. |
-
-## Run it
+## Commands
 
 From the repository root:
 
 ```sh
 go -C tools run ./models/cmd/models validate
-go -C tools run ./models/cmd/models run ci-fold --depth ci
-go -C tools run ./models/cmd/models run ci-fold --depth sim --seed 0x51a7 --samples 10000 --steps 20
+go -C tools run ./models/cmd/models run ci-fold --depth ci --jobs 4 --enforce-limit
+go -C packages/envoy test -count=1 -timeout=180s -parallel=1 -run '^TestTheFoldAgreesWithTheCIFoldModel$' -v ./modelreplay/cifold
 ```
 
-The `exhaustive` stage runs TLC, which needs `MODELS_JAVA=1` (`tests/models/README.md`, "Tools"), so it runs in CI or a build Job.
+`tests/models/README.md` describes the pinned tools and reports.
+TLC needs `MODELS_JAVA=1` and runs in CI or a build Job, not a development pod.
