@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:ad663db04a95e4182dc70b22295dd4b3a1efedc04f9fe3fe4eeb84db30494abf
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:711d25b41bb95a8ec0afcb920e43e38d8d651e33e46fc898c5afe052fe4f5a87
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -362,7 +362,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:ad663db04a95e4182dc70b22295dd4b3a1efedc04f9fe3fe4eeb84db30494abf
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:711d25b41bb95a8ec0afcb920e43e38d8d651e33e46fc898c5afe052fe4f5a87
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 18 # 240 + 4 × 120 + 408 + 5 + 62 = 1195 s; ceiling 1080 s.
