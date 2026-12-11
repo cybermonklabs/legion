@@ -719,10 +719,13 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix, except where
-// Legion itself acts next (ciNext). The settlement reaches the task whose branch the pull request
-// is on, read on the copy of the issue for that task (pullRequestScope), and no step of another
-// task: every step of an issue of one task, of a run with no plan rows, and of an issue whose plan
-// holds no one task on that branch, as before tasks held branches of their own. The receivers
+// Legion itself acts next (ciNext). For a run that takes no fix, settlementReach selects the task
+// whose branch the pull request is on and the copy of the issue for that task, and no step of
+// another task: every step of an issue of one task, of a run with no plan rows, and of an issue
+// whose plan holds no one task on that branch, as before tasks held branches of their own. A run
+// that takes a fix requires its task scope (pullRequestScopeIn). If that scope cannot be resolved
+// because the plan holds no one merging task, an unmarked run has no next act and a marked run
+// returns the scope error. The receivers
 // (ciReceivers) are the worker of each running step of that task where its copy stands (ownSteps)
 // and, for a copy held for its stopped task, the worker of the step the stop ended, which is no
 // running step (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the
@@ -818,20 +821,34 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 	if err != nil || recorded == nil {
 		return err
 	}
-	s, err := pullRequestScope(ctx, e.store, tx, *recorded, *pr)
-	if err != nil || s.issue.Phase == phase.AwaitingChildren {
-		return err
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return err
-	}
-	issue, w := s.issue, s.walk
-	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
+	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
 	if err != nil {
 		return err
 	}
+	s, scopeErr := pullRequestScopeIn(*recorded, stored, *pr)
+	fixesCI, err := e.store.RunFixesCI(ctx, tx, recorded.Key, recorded.Generation)
+	if err != nil {
+		return err
+	}
+	// A run that takes no fix still reaches its recipients without one merging task, as its
+	// wakes do. Only the next-act detail needs that scope; a run that takes a fix requires it.
+	var issue record.Issue
 	if fixesCI {
-		return e.reportRuns(ctx, tx, issue, w, before, *pr)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		issue = s.issue
+	} else {
+		issue, _ = settlementReach(*recorded, stored, *pr)
+	}
+	if issue.Phase == phase.AwaitingChildren {
+		return nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		return err
+	}
+	if fixesCI {
+		return e.reportRuns(ctx, tx, issue, s.walk, before, *pr)
 	}
 	if settled == "" || settled == told.line() {
 		return nil
@@ -844,9 +861,13 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 	var tokens []string
 	var row record.RoleMessage
 	if err := e.eachRecipient(ctx, tx, issue.Project, recipients, func(to roleRecipient, token claim.Token) error {
-		next, err := e.ciNext(ctx, tx, issue, w, to.role)
-		if err != nil {
-			return err
+		var next ciNextOf
+		if scopeErr == nil {
+			var err error
+			next, err = e.ciNext(ctx, tx, s.issue, s.walk, to.role)
+			if err != nil {
+				return err
+			}
 		}
 		if next.Next == record.CINextNone || len(runs) == 0 && len(statuses) == 0 {
 			if slices.Contains(woken, token) {
@@ -860,7 +881,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 			next.Tested = ""
 		}
 		return e.enqueue(ctx, tx, to.row, record.CINews{Purpose: record.CINewsRuns, Role: string(token), Generation: issue.Generation,
-			Task: w.Task, Repo: pr.Repo, PullRequest: pr.Number, Head: pr.CheckedHead, Next: next.Next, Tested: next.Tested,
+			Task: s.walk.Task, Repo: pr.Repo, PullRequest: pr.Number, Head: pr.CheckedHead, Next: next.Next, Tested: next.Tested,
 			Runs: runs, Statuses: statuses, Body: runsBody(issue.Key, pr.Number, pr.CheckedHead, runs, statuses, next)})
 	}); err != nil {
 		return err

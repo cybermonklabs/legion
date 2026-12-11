@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -65,6 +68,154 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 		t.Fatalf("premise: %s reads the running steps %+v, want the implementer's and the reviewer's, each taking work", key, read.Running)
 	}
 	return *read
+}
+
+// A settlement on a run that takes no fix commits through Apply even when no task of its plan
+// merges. Its released workers get one durable wake each, and its other recipients get the same
+// settlement message as a run with no plan. A task-owned branch still reaches only that task's
+// steps, and a run whose stored fix choice is enabled still refuses an unresolved scope, whatever
+// today's default.
+//
+// The fault it catches is tellChecks requiring a merging task after wakeOnSettlement has queued
+// the wakes: Apply then fails and rolls both the settlement and those wakes back.
+func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		task         string
+		selectedOff  bool
+		enabled      bool
+		live         claim.Role
+		wantWakes    []claim.Role
+		wantMessages []claim.Role
+	}{
+		{name: "unselected run", wantWakes: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, wantMessages: []claim.Role{claim.RoleArchitect}},
+		{name: "selected off run", selectedOff: true, wantWakes: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, wantMessages: []claim.Role{claim.RoleArchitect}},
+		{name: "live implementer", selectedOff: true, live: claim.RoleImplementer, wantWakes: []claim.Role{claim.RoleReviewer}, wantMessages: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{name: "a owns the branch", task: "a", wantWakes: []claim.Role{claim.RoleImplementer}, wantMessages: []claim.Role{claim.RoleArchitect}},
+		{name: "b owns the branch", task: "b", wantWakes: []claim.Role{claim.RoleReviewer}, wantMessages: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{name: "b owns the branch and its reviewer is live", task: "b", live: claim.RoleReviewer, wantMessages: []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
+		{name: "enabled run refuses unresolved scope", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			const key = "LEGION-208"
+			twoRunningTasks(t, rig.pool, key, wakeIssueGeneration)
+			seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
+			seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+			if tc.task != "" {
+				seedTaskBranch(t, rig.pool, key, "a", "legion/LEGION-208.a")
+				seedTaskBranch(t, rig.pool, key, "b", "legion/LEGION-208.b")
+				seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+					Number: 42, Branch: "legion/LEGION-208." + tc.task, HeadSHA: "head1", Failing: []string{}})
+			}
+			if tc.live != "" {
+				tag, err := rig.pool.Exec(t.Context(), `update claims set state = 'idle', suspended_by = '' where token = $1`, string(wakeToken(t, tc.live)))
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("make the %s live: %d claims changed, %v", tc.live, tag.RowsAffected(), err)
+				}
+			}
+			if tc.enabled || tc.selectedOff {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					if tc.enabled {
+						return rig.engine.store.MarkRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+					}
+					return rig.engine.store.SettleRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+				})
+			}
+			// Consumption reads the stored choice, not the opposite current default.
+			rig.engine.cfg.FixesCI = new(!tc.enabled)
+			var before map[int]record.PullRequest
+			if tc.enabled {
+				before = pullRequestsOf(t, rig.pool, key)
+			}
+			fact := settlement("head1", "build")
+			result, err := intake.ApplyFact(t.Context(), rig.pool, "github", "settled", fact, rig.engine, admissionStub{})
+			if tc.enabled {
+				const diagnostic = "read LEGION-208 at generation 7: its plan of 3 tasks holds no one task that merges"
+				if err == nil || !strings.Contains(err.Error(), diagnostic) {
+					t.Fatalf("enabled settlement error = %v, want %q", err, diagnostic)
+				}
+				if after := pullRequestsOf(t, rig.pool, key); !reflect.DeepEqual(after, before) {
+					t.Fatalf("the refused settlement changed its pull request: before %+v, after %+v", before, after)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("apply the settlement through Engine.Apply: %v", err)
+				}
+				mustTake(t, "the settlement", result)
+				pr := pullRequestsOf(t, rig.pool, key)[42]
+				if pr.Task != tc.task || pr.CheckedHead != fact.HeadSHA || pr.Generation != fact.Generation ||
+					pr.Snapshot != fact.Snapshot || !slices.Equal(pr.Failing, fact.Failing) ||
+					len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != "build" || pr.CheckRuns[0].ID != 1 {
+					t.Fatalf("the committed settlement = %+v, want task %q at %s with snapshot %s and build failed", pr, tc.task, fact.HeadSHA, fact.Snapshot)
+				}
+			}
+			starts := superviseRowsOf(t, rig.pool, key, "start")
+			var started []claim.Role
+			var wantResumes [][2]string
+			for _, start := range starts {
+				started = append(started, start.Role)
+				if start.WakeKind != pods.WakeChecks || start.WakeDetail != "head1 failed build" ||
+					!strings.Contains(start.Task, "head1 failed build") {
+					t.Fatalf("the committed wake = %+v, want a checks-settled wake naming head1 failed build", start)
+				}
+			}
+			for _, role := range tc.wantWakes {
+				wantResumes = append(wantResumes, [2]string{string(role), pods.WakeChecks})
+			}
+			if !slices.Equal(started, tc.wantWakes) {
+				t.Fatalf("the committed wakes started %v, want %v: each released worker of the reached steps once", started, tc.wantWakes)
+			}
+			if resumes := wakeResumes(t, rig.pool); !slices.Equal(resumes, wantResumes) {
+				t.Fatalf("the committed pod resumes = %v, want %v", resumes, wantResumes)
+			}
+			var wantBodies, wantRows []record.RoleMessage
+			for _, role := range tc.wantMessages {
+				token := string(wakeToken(t, role))
+				wantBodies = append(wantBodies, record.RoleMessage{Role: token, Body: toldBody(`CI settled at head1: "build" failed`)})
+				wantRows = append(wantRows, settledHead("head1", "build=failed").to(token))
+			}
+			assertRoleMessages(t, rig.pool, key, wantBodies)
+			assertToldRows(t, rig.pool, key, wantRows)
+			if news := issueOutboxOf(t, rig.pool, key, string(record.OutboxKindCINews)); len(news) != 0 {
+				t.Fatalf("the settlement queued CI news %+v, want only the unmarked run's wake and role-message outcomes", news)
+			}
+		})
+	}
+	t.Run("a resolved scope still names the next act", func(t *testing.T) {
+		t.Parallel()
+		engine := returnEngine()
+		engine.cfg.FixesCI = new(false)
+		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
+		r.testerCompletedAt(fixHead)
+		r.engine.cfg.FixesCI = new(true)
+		r.engine.cfg.Pods = wakePods(t, r.pool)
+		r.releasedBesideTheFix(claim.RoleTester)
+		r.settles(settledAt(fixHead, 1))
+		assertStrings(t, "the committed next-act reports", r.news(record.CINewsRuns),
+			[]string{"architect next=testing-move", "implementer next=testing-move", "tester next=testing-move"})
+		for _, role := range newsRoles {
+			assertStrings(t, "the "+string(role)+"'s role messages", r.told(role), nil)
+		}
+		if resumes := wakeResumes(t, r.pool); !slices.Equal(resumes, [][2]string{{string(claim.RoleTester), pods.WakeChecks}}) {
+			t.Fatalf("the committed pod resumes = %v, want the tester's settlement wake alone", resumes)
+		}
+		var wakes int
+		for _, start := range superviseRowsOf(t, r.pool, "LEGION-208", "start") {
+			if start.WakeKind == pods.WakeChecks {
+				wakes++
+				if start.Role != claim.RoleTester || !strings.Contains(start.WakeDetail, "Legion decides the testing step of task a") ||
+					!strings.Contains(start.Task, start.WakeDetail) {
+					t.Fatalf("the committed next-act wake = %+v, want the tester's task and detail to name Legion's testing decision", start)
+				}
+			}
+		}
+		if wakes != 1 {
+			t.Fatalf("the committed next-act wakes = %d, want one", wakes)
+		}
+	})
 }
 
 // Each path that gives a claim work at a boot or a wake reaches each running step of an issue:
