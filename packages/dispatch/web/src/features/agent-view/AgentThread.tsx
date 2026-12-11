@@ -15,6 +15,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
   type ComponentProps,
   createContext,
@@ -78,6 +79,8 @@ import {
   markHostEdit,
   refusesTyping,
   replaceInTextarea,
+  replaceInTextareaOrNote,
+  spliceText,
   type TextareaEdit,
 } from "../conversation/textarea-edit";
 import { useTextareaHistory } from "../conversation/textarea-history";
@@ -607,20 +610,20 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
 /**
  * Writes `text` over `[start, end)` of the composer's box as a native edit of the browser's
  * (`replaceInTextarea`), which fires `input`, so the box's own undo history records it as one
- * step apart from what was typed before it. Only while the box holds the focus, since the
- * browser edits the box that holds it: a pick made while the focus is on another element or on
- * none moves no focus to the box, so this answers "unavailable" and the pick keeps the
- * composer's own write. A box that takes no typing refuses the pick wherever the focus is.
+ * step apart from what was typed before it, settling at `settled`. Only while the box holds the
+ * focus, since the browser edits the box that holds it: a pick made while the focus is on another
+ * element or on none moves no focus to the box, so this answers "unavailable" and the pick keeps
+ * the composer's own write. A box that takes no typing refuses the pick wherever the focus is.
  */
 function slashEdit(
-  box: HTMLTextAreaElement | null,
+  box: HTMLTextAreaElement,
   start: number,
   end: number,
-  text: string
+  text: string,
+  settled?: TextRange
 ): TextareaEdit {
-  if (box === null) return "unavailable";
   if (box.ownerDocument.activeElement !== box && !refusesTyping(box)) return "unavailable";
-  return replaceInTextarea(box, start, end, text);
+  return replaceInTextarea(box, start, end, text, settled);
 }
 
 /**
@@ -630,16 +633,17 @@ function slashEdit(
  * written by the matcher). A box that takes no typing takes neither kind of pick.
  *
  * A command row writes what the directive's formatter writes over the whole token, with a space
- * after it unless one follows already, and leaves the caret after that space, as assistant-ui's
- * own pick does. Where the browser makes no edit, that pick writes the command, noted as an edit
- * of the box's own (`writeTriggerPick`).
+ * after it unless one follows already, and leaves the caret at the end of the box, as
+ * assistant-ui's own pick does. Where the browser makes no edit, that pick writes the command,
+ * noted as an edit of the box's own (`writeTriggerPick`).
  *
  * A mode row writes nothing into the message: it is the "Send as" pick made from the list. The
  * popover takes one behaviour child, and that is the directive the session's own commands need,
  * so a mode row is this override's alone: it drops the `/name` the person typed and one space
- * after it, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
- * around it. Where the browser makes no edit, the composer's text is written instead, noted as an
- * edit of the box's own (`markHostEdit`), which the box's history takes as one step.
+ * after it, exactly as an action's `removeOnExecute` would, leaves whatever they had written
+ * around it, and leaves the caret at the end of the box, as the composer's own write does. Where
+ * the browser makes no edit, the composer's text is written instead, the same splice noted as an
+ * edit of the box's own (`replaceInTextareaOrNote`), which the box's history takes as one step.
  */
 function SlashPicks({
   formatter,
@@ -676,11 +680,12 @@ function SlashPicks({
           );
         }
         const resume = text[end] === " " ? end + 1 : end;
-        const edit = slashEdit(box, offset, resume, "");
+        const last = text.length - (resume - offset);
+        const settled = { end: last, start: last };
+        const edit = replaceInTextareaOrNote(box, offset, resume, "", settled, slashEdit);
         if (edit === "refused") return true;
         if (edit === "unavailable") {
-          markHostEdit(box, (current) => current.slice(0, offset) + current.slice(resume));
-          aui.composer.setText(text.slice(0, offset) + text.slice(resume));
+          aui.composer.setText(spliceText(text, offset, resume, ""));
           setCursorPosition(offset);
         }
         onPickMode(mode);

@@ -21,7 +21,11 @@ import {
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { markHostEdit, replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
+import {
+  replaceInTextarea,
+  replaceInTextareaOrNote,
+  type TextareaEditor,
+} from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -59,11 +63,12 @@ export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
  * Writes a trigger list's pick over `[start, end)` of `box` as assistant-ui writes it - `written`,
  * and a space after it unless one follows already (`spaced`) - as a native edit of the browser's
  * (`edit`), which fires `input`, so the box's own undo history records it as one step apart from
- * what was typed before it, and leaves the caret after that space, as assistant-ui does. Answers
- * false where the browser makes no such edit, so assistant-ui writes the pick, which is noted as an
- * edit of the box's own (`markHostEdit`) that the history takes as one step too; and true where
- * the edit was made or the box refused it. Each list hands its own `edit`, which decides whether a
- * pick may move the focus into the box.
+ * what was typed before it, and leaves the caret at the end of the box, where assistant-ui's own
+ * write of the composer's text leaves it; the step's redo puts the caret back there. Answers
+ * false where the browser makes no such edit, so assistant-ui writes the pick, which is noted as
+ * an edit of the box's own (`replaceInTextareaOrNote`) that the history takes as one step too;
+ * and true where the edit was made or the box refused it. Each list hands its own `edit`, which
+ * decides whether a pick may move the focus into the box.
  */
 export function writeTriggerPick(
   box: HTMLTextAreaElement,
@@ -71,19 +76,12 @@ export function writeTriggerPick(
   end: number,
   written: string,
   spaced: boolean,
-  edit: (box: HTMLTextAreaElement, start: number, end: number, text: string) => TextareaEdit
+  edit: TextareaEditor
 ): boolean {
   const text = spaced ? written : `${written} `;
-  const made = edit(box, start, end, text);
-  if (made === "unavailable") {
-    markHostEdit(box, (current) => current.slice(0, start) + text + current.slice(end));
-    return false;
-  }
-  if (made === "made" && spaced) {
-    const after = start + written.length + 1;
-    box.setSelectionRange(after, after);
-  }
-  return true;
+  const last = box.value.length - (end - start) + text.length;
+  const settled = { end: last, start: last };
+  return replaceInTextareaOrNote(box, start, end, text, settled, edit) !== "unavailable";
 }
 
 /** This box's row of the writing list: one box, one write - a message to this session. The
@@ -382,8 +380,8 @@ export function ReferenceTriggers({
   // and the box's own undo history records it as one step apart from what was typed before it.
   // It writes what assistant-ui writes, over the stretch assistant-ui writes over - the row's
   // text, and a space after it unless one follows already, over the trigger and the query typed
-  // up to the caret - and leaves the caret after that space, as assistant-ui does. Where the
-  // browser makes no such edit, assistant-ui writes the pick (`writeTriggerPick`).
+  // up to the caret - and leaves the caret at the end of the box, as assistant-ui's own write
+  // does. Where the browser makes no such edit, assistant-ui writes the pick (`writeTriggerPick`).
   const pick = useCallback(
     (door: RefPickerDoor, item: Unstable_TriggerItem): boolean => {
       const box = input.current;

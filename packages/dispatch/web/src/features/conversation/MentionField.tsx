@@ -36,7 +36,7 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { markHostEdit, replaceInTextarea } from "./textarea-edit";
+import { replaceInTextareaOrNote } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -325,19 +325,13 @@ export function MentionField({
    *  `input`, so the box's own undo history records it as one step, and which reaches the host as
    *  any edit does (`changed`). A party's pick writes the link that names it, which is what the
    *  body is read for; nothing is recorded beside the words. Where the browser makes no such edit,
-   *  the field writes the text itself, noted as an edit of the box's own (`markHostEdit`), which
-   *  the history takes as one step too. */
+   *  the field writes the same splice itself (`applyInsertion`), noted as an edit of the box's own
+   *  (`replaceInTextareaOrNote`), which the history takes as one step too. */
   const takePick = (insertion: RefPickerInsertion) => {
     const node = element.current;
-    if (
-      node !== null &&
-      replaceInTextarea(node, insertion.start, insertion.end, insertion.text) !== "unavailable"
-    ) {
-      return;
-    }
-    const current = node?.value ?? body;
-    const after = applyInsertion(current, insertion);
-    markHostEdit(node, (text) => applyInsertion(text, insertion).text);
+    const { end, start, text } = insertion;
+    if (replaceInTextareaOrNote(node, start, end, text) !== "unavailable") return;
+    const after = applyInsertion(node?.value ?? body, insertion);
     pendingPick.current = after;
     setCaret(after.caret);
     onChange({ body: after.text });

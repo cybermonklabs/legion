@@ -32,29 +32,39 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
     : { end, start };
 }
 
-/** The app's own native edit running now (`insertTextCommand`): the box it edits, and the
- *  selection the box held before the edit's helper moved the focus or the selection. */
-let nativeEdit: { readonly field: HTMLTextAreaElement; readonly found: TextRange } | undefined;
+/** One of the app's own native edits of a box (`insertTextCommand`): the selection the box held
+ *  before the edit's helper moved the focus or the selection (`found`), and the selection the
+ *  helper sets once the edit is made (`settled`), where it sets one. */
+export interface NativeEdit {
+  readonly found: TextRange;
+  readonly settled?: TextRange;
+}
 
-/** The selection `field` held before the app's own native edit running in it now moved it, or
- *  undefined where none runs in it: the box's undo history takes the `input` such an edit fires as
- *  a step of its own, whose undo puts that selection back (`textarea-history.ts`). */
-export function nativeEditOf(field: HTMLTextAreaElement): TextRange | undefined {
-  return nativeEdit?.field === field ? nativeEdit.found : undefined;
+/** The app's own native edit running now (`insertTextCommand`), with the box it edits. */
+let nativeEdit: (NativeEdit & { readonly field: HTMLTextAreaElement }) | undefined;
+
+/** The app's own native edit running now in `field`, or undefined where none runs in it: the
+ *  box's undo history takes the `input` such an edit fires as a step of its own, whose undo puts
+ *  back the selection the edit found and whose redo puts back the one it settles at, or the one
+ *  the `input` left where the edit names none (`textarea-history.ts`). */
+export function nativeEditOf(field: HTMLTextAreaElement): NativeEdit | undefined {
+  return nativeEdit?.field === field ? nativeEdit : undefined;
 }
 
 /** The browser's `insertText` of `text` over the selection of `field`, which holds its document's
  *  focus, run as one of the app's own native edits (`nativeEditOf`): every such edit the app makes
  *  in a textarea goes through here. `found` is the box's selection as the helper found it, read
  *  (`selectionOf`) before the helper moved the focus or selected the stretch the edit writes, a
- *  selection a script set among them. */
+ *  selection a script set among them. `settled` is the selection the helper sets once the edit is
+ *  made, where it sets another than the caret after `text` that the browser leaves. */
 export function insertTextCommand(
   field: HTMLTextAreaElement,
   found: TextRange,
-  text: string
+  text: string,
+  settled?: TextRange
 ): boolean {
   const outer = nativeEdit;
-  nativeEdit = { field, found };
+  nativeEdit = settled === undefined ? { field, found } : { field, found, settled };
   try {
     return field.ownerDocument.execCommand("insertText", false, text);
   } finally {
@@ -122,8 +132,10 @@ export function takeHostEdits(fields: Iterable<HTMLTextAreaElement>, text: strin
  * Replaces `[start, end)` of `field`'s text with `text` as a native edit of the browser's
  * (`insertText`), as the browser makes a paste: it fires `input`, and the box's own undo history
  * records it as one step, apart from the typing before it and after it (`textarea-history.ts`).
- * The caret lands after `text`. WebKit also fires `beforeinput`; Chromium and Firefox do not fire
- * it for this command.
+ * The caret lands after `text`, or the edit settles at `settled`, in its direction, where the
+ * caller names that selection: the history records it as the one the edit's redo puts back
+ * (`nativeEditOf`). WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
+ * this command.
  *
  * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's
  * own write is held to no bound: a pick can take a decline note past it, and the dialog refuses
@@ -134,7 +146,8 @@ export function replaceInTextarea(
   field: HTMLTextAreaElement,
   start: number,
   end: number,
-  text: string
+  text: string,
+  settled?: TextRange
 ): TextareaEdit {
   if (refusesTyping(field)) return "refused";
   const owner = field.ownerDocument;
@@ -152,13 +165,59 @@ export function replaceInTextarea(
   let made = false;
   try {
     field.setSelectionRange(start, end);
-    made = insertTextCommand(field, found, text);
+    made = insertTextCommand(field, found, text, settled);
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }
-  if (made) return "made";
-  field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-  return "unavailable";
+  if (!made) {
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    return "unavailable";
+  }
+  if (settled !== undefined) {
+    const direction = settled.backward === true ? "backward" : undefined;
+    field.setSelectionRange(settled.start, settled.end, direction);
+  }
+  return "made";
+}
+
+/** `text` with `[start, end)` replaced by `insert`: what a box holds once `replaceInTextarea`
+ *  has made that edit, and so what a host writes where the browser makes no such edit. */
+export function spliceText(text: string, start: number, end: number, insert: string): string {
+  return text.slice(0, start) + insert + text.slice(end);
+}
+
+/** A caller's way of making `replaceInTextarea`'s edit, under its own rule of when the edit may
+ *  move the focus into the box. */
+export type TextareaEditor = (
+  field: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  text: string,
+  settled?: TextRange
+) => TextareaEdit;
+
+/**
+ * Replaces `[start, end)` of `field`'s text with `text` as a native edit through `edit`
+ * (`replaceInTextarea` where the caller hands none), settling at `settled`. Where the browser
+ * makes no such edit, or no box is drawn, this answers "unavailable" and notes the same splice
+ * (`spliceText`) as an edit of the box's own (`markHostEdit`): the caller then writes that splice
+ * itself, and the box's undo history takes the write as one step only while it is exactly the
+ * noted splice (`textarea-history.ts`). A refused edit and a made one leave no note: the box
+ * takes no typing, or the edit's own `input` reached the history.
+ */
+export function replaceInTextareaOrNote(
+  field: HTMLTextAreaElement | null,
+  start: number,
+  end: number,
+  text: string,
+  settled?: TextRange,
+  edit: TextareaEditor = replaceInTextarea
+): TextareaEdit {
+  const made = field === null ? "unavailable" : edit(field, start, end, text, settled);
+  if (made === "unavailable") {
+    markHostEdit(field, (current) => spliceText(current, start, end, text));
+  }
+  return made;
 }
 
 /**

@@ -36,7 +36,11 @@
  *   and a paste, a cut, a drag's deletion of text that leaves the box and a spelling replacement.
  *   Its undo puts back the selection the edit found: for an edit through `insertTextCommand`, the
  *   one its helper read before it moved the focus or the selection (`nativeEditOf`), a selection
- *   a script set among them; for any other, the one its `beforeinput` found.
+ *   a script set among them; for any other, the one its `beforeinput` found. Its redo puts back
+ *   the selection the edit settled at: for an edit through `insertTextCommand` whose helper names
+ *   the selection it sets once the edit is made - a list key's selection carried through the
+ *   edit, the live composer's caret at the end of the box - that one, in its direction; for any
+ *   other, the one its `input` left.
  * - A drop is one undo step, whose undo puts back the selection the box held when the `drop`
  *   came, read in the capture phase before the browser moves the selection to the drop point.
  *   Text moved inside the box is two changes, a drag's deletion and the drop's insertion, which
@@ -507,7 +511,10 @@ class BoxHistory {
     this.before = undefined;
     const value = this.node.value;
     const text = this.host.normalize(value);
-    const after = within(selectionOf(this.node), text.length);
+    // An edit of the app's own can name the selection its helper sets once the edit is made,
+    // after this `input`: the step ends there, and its redo puts that selection back.
+    const native = nativeEditOf(this.node);
+    const after = within(native?.settled ?? selectionOf(this.node), text.length);
     if (drop !== undefined) {
       this.composition = undefined;
       this.recordDrop(drop, announced ?? this.changed, after, text);
@@ -517,7 +524,7 @@ class BoxHistory {
     const { history } = this.model;
     // An edit of the app's own selected the stretch it writes before writing it, and Chromium and
     // Firefox send it no `beforeinput`: its undo puts back the selection its helper found.
-    const found = nativeEditOf(this.node);
+    const found = native?.found;
     const before = found ?? announced ?? this.rest;
     const composes = this.composes(event);
     // Deleting a selection outside a composition ends the step, so subsequent typing undoes to

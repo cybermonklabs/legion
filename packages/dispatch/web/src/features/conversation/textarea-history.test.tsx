@@ -4,9 +4,11 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
+import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
 import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { appendUploadText, markHostEdit, replaceInTextarea } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
+import { textareaListKey } from "./textarea-list-tab";
 
 // happy-dom has no `execCommand`, so every undo here is written back through the host's own write,
 // as in a browser that makes no native edit.
@@ -47,11 +49,13 @@ const REFERENCE = "[log.txt](dispatch://CORE-1/artifact/log-txt@v1)";
 const SECOND = "[trace.txt](dispatch://CORE-1/artifact/trace-txt@v1)";
 
 /** A box as a host draws one: its text is the host's, which the box's change writes, rewritten
- *  as the host takes it (`normalize`) where the host rewrites it. */
+ *  as the host takes it (`normalize`) where the host rewrites it, and the list keys' edits
+ *  (`textareaListKey`) where the host makes them (`listKeys`), as `MentionField` does. */
 function Box({
   draft,
   field,
   label,
+  listKeys = false,
   normalize,
   onText,
   text,
@@ -59,6 +63,7 @@ function Box({
   draft?: string;
   field?: RefObject<HTMLTextAreaElement | null>;
   label: string;
+  listKeys?: boolean;
   normalize?: (text: string) => string;
   onText: (text: string) => void;
   text: string;
@@ -77,6 +82,7 @@ function Box({
       onChange={(event) =>
         onText(normalize === undefined ? event.target.value : normalize(event.target.value))
       }
+      onKeyDown={listKeys ? (event) => textareaListKey(event, event.currentTarget) : undefined}
       ref={ref}
       value={text}
     />
@@ -148,6 +154,12 @@ function OneLine({ normalize }: { normalize: (text: string) => string }): ReactN
   return <Box label="Title" normalize={normalize} onText={setText} text={text} />;
 }
 
+/** A comment's box, whose host makes the list keys' edits (`textareaListKey`). */
+function ListDraft({ initial }: { initial: string }): ReactNode {
+  const [text, setText] = useState(initial);
+  return <Box label="Draft" listKeys onText={setText} text={text} />;
+}
+
 function box(name = "Draft"): HTMLTextAreaElement {
   return screen.getByRole<HTMLTextAreaElement>("textbox", { name });
 }
@@ -159,6 +171,11 @@ function selection(field: HTMLTextAreaElement): [number, number] {
 /** `field`'s selection and the end it moves from. */
 function directedSelection(field: HTMLTextAreaElement): [number, number, string] {
   return [field.selectionStart, field.selectionEnd, field.selectionDirection];
+}
+
+/** `field`'s selection, and whether it moves from its start, as a backward selection does. */
+function selectionBackward(field: HTMLTextAreaElement): [number, number, boolean] {
+  return [field.selectionStart, field.selectionEnd, field.selectionDirection === "backward"];
 }
 
 /** One input of an input method's composition: it writes `text` over its word, which starts at
@@ -191,18 +208,27 @@ function report(field: HTMLTextAreaElement, inputType: string): void {
 }
 
 /** The browser's `insertText` command, which happy-dom lacks: it edits the box that holds the
- *  focus, writes past React's record of the value so the host hears it, fires `input` and puts
- *  the caret after the text it wrote. */
-function insertText(_command: string, _ui: boolean, text?: string): boolean {
+ *  focus, writes past React's record of the value so the host hears it, and puts the caret after
+ *  the text it wrote before it fires `input`, as the browser does. */
+function insertText(_command: string, _ui: boolean, text = ""): boolean {
   const field = document.activeElement;
   if (!(field instanceof HTMLTextAreaElement)) return false;
   const { selectionEnd, selectionStart, value } = field;
-  const next = value.slice(0, selectionStart) + (text ?? "") + value.slice(selectionEnd);
-  // The browser's insertText command, which happy-dom lacks and user-event has no form for.
-  fireEvent.input(field, { inputType: "insertText", target: { value: next } });
-  const caret = selectionStart + (text ?? "").length;
-  field.setSelectionRange(caret, caret);
+  const caret = selectionStart + text.length;
+  browserWrite(field, value.slice(0, selectionStart) + text + value.slice(selectionEnd), caret);
+  report(field, "insertText");
   return true;
+}
+
+/** Runs `row` with the page given the browser's `insertText` command (`insertText`), so that an
+ *  edit of the app's own is a native edit, as in a browser. */
+async function withInsertText(row: () => Promise<void>): Promise<void> {
+  Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+  try {
+    await row();
+  } finally {
+    Reflect.deleteProperty(document, "execCommand");
+  }
 }
 
 /** Types `keys` with the given queueing delay: each key `pressedAgo` names was pressed that many
@@ -854,8 +880,7 @@ test("notes of two boxes of one draft drawn in one commit are undo steps in the 
 // box that holds the focus and moves the focus to the box it is given, so this row gives the page
 // the browser's `insertText` command, which happy-dom lacks.
 test("the browser's Undo sent to the other box of a shared draft writes into the box the reader is in", async () => {
-  Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
-  try {
+  await withInsertText(async () => {
     const user = userEvent.setup();
     render(<SharedDraft />);
     const card = box("Card");
@@ -874,16 +899,13 @@ test("the browser's Undo sent to the other box of a shared draft writes into the
     expect([card.value, margin.value]).toEqual(["", ""]);
     expect(margin).toHaveFocus();
     expect(selection(margin)).toEqual([0, 0]);
-  } finally {
-    Reflect.deleteProperty(document, "execCommand");
-  }
+  });
 });
 
 // A script's selection fires no event the box hears, so only the edit's own helper can read the
 // selection the edit finds. The row gives the page the browser's `insertText` command.
 test("a programmatic edit after a script moved the selection takes back to the selection it found", async () => {
-  Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
-  try {
+  await withInsertText(async () => {
     const user = userEvent.setup();
     render(<Page />);
     const field = box();
@@ -897,9 +919,61 @@ test("a programmatic edit after a script moved the selection takes back to the s
     await user.keyboard(UNDO);
     expect(field.value).toBe("hello world");
     expect(directedSelection(field)).toEqual([6, 11, "backward"]);
-  } finally {
-    Reflect.deleteProperty(document, "execCommand");
-  }
+  });
+});
+
+// The list key carries the reader's selection through its edit, where the browser leaves the
+// caret after the text the edit wrote, at the end of the box: the step ends at the carried
+// selection, which its redo puts back in its direction. The row gives the page the browser's
+// `insertText` command.
+for (const backward of [false, true]) {
+  const direction = backward ? "backward" : "forward";
+  test(`a list Tab over a ${direction} selection undoes to that selection and redoes to the one it carried, ${direction}`, async () => {
+    await withInsertText(async () => {
+      const user = userEvent.setup();
+      render(<ListDraft initial={"- one\n- two"} />);
+      const field = box();
+      await user.click(field);
+      // "two" selected, in the reader's direction.
+      field.setSelectionRange(8, 11, direction);
+      await user.keyboard("{Tab}");
+      expect(field.value).toBe("- one\n  - two");
+      expect(selectionBackward(field)).toEqual([10, 13, backward]);
+
+      await user.keyboard(UNDO);
+      expect(field.value).toBe("- one\n- two");
+      expect(selectionBackward(field)).toEqual([8, 11, backward]);
+      await user.keyboard(REDO);
+      expect(field.value).toBe("- one\n  - two");
+      expect(selectionBackward(field)).toEqual([10, 13, backward]);
+    });
+  });
+}
+
+// assistant-ui writes a live composer's pick by its own write of the composer's text, which
+// leaves the caret at the end of the box; the pick's native edit leaves it there too, though text
+// follows the pick, and the step's redo puts it back there. The row gives the page the browser's
+// `insertText` command.
+test("a live composer's pick before a space leaves the caret at the end of the box, where its redo puts it back", async () => {
+  await withInsertText(async () => {
+    const user = userEvent.setup();
+    render(<Page initial=" tail" />);
+    const field = box();
+    await user.click(field);
+    await user.keyboard("{Home}@bob");
+    expect([field.value, ...selection(field)]).toEqual(["@bob tail", 4, 4]);
+    const picked = "[@bob](dispatch://person/bob) tail";
+
+    expect(
+      writeTriggerPick(field, 0, 4, "[@bob](dispatch://person/bob)", true, replaceInTextarea)
+    ).toBe(true);
+    expect([field.value, ...selection(field)]).toEqual([picked, picked.length, picked.length]);
+
+    await user.keyboard(UNDO);
+    expect([field.value, ...selection(field)]).toEqual(["@bob tail", 4, 4]);
+    await user.keyboard(REDO);
+    expect([field.value, ...selection(field)]).toEqual([picked, picked.length, picked.length]);
+  });
 });
 
 test("text dropped into the box is one undo step, back to the selection the box held before the drop", async () => {
