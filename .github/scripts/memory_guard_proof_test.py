@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Exercise the committed memory-guard-kill-retry declaration through the real stable-proof CLI.
+
+The selector, terminal BEP, provenance and JUnit files are constructed fixtures, not evidence that
+runtime tests ran. The report names every declared parent and leaf; the negative controls change
+its JUnit result while leaving the successful producer and BEP intact, so neither can mask it.
+.github/scripts/ci-unit-results.test.sh tests the evaluator's general rules; this file tests what
+this one declaration requires. --write-fixtures DIR keeps passed, skipped, failed and absent
+artifact trees for direct CLI use.
+"""
+
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.dont_write_bytecode = True
+
+SCRIPTS = Path(__file__).absolute().parent
+# The composite action invokes the CLI through a path containing parent-directory segments.
+READER = SCRIPTS / ".." / "scripts" / "ci_unit_results.py"
+MEMORY_REPORT = SCRIPTS / "testdata/ci-unit-results/memory-guard-test.xml"
+TARGET = "//packages/daemon/internal/runtime/sandbox:sandbox_test"
+PROOF = "memory-guard-kill-retry"
+# Where a refusal names the case list, so a renamed test finds its declaration.
+DECLARATION = f"stable-proofs.json proof '{PROOF}'"
+CONTROL_CASE = "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/controller_pod"
+# The identity every fixture leg records and every evaluation expects.
+HEAD, RUN_ID, RUN_ATTEMPT = "a" * 40, "1", "1"
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value) + "\n")
+
+
+def report(names):
+    root = ET.Element("testsuites")
+    suite = ET.SubElement(root, "testsuite", name="fixture", tests=str(len(names)))
+    for name in names:
+        ET.SubElement(suite, "testcase", name=name)
+    return root
+
+
+def change_case(root, name, state):
+    for suite in root.iter("testsuite"):
+        for case in list(suite):
+            if case.tag == "testcase" and case.get("name") == name:
+                if state == "absent":
+                    suite.remove(case)
+                    suite.set("tests", str(int(suite.get("tests")) - 1))
+                else:
+                    tag = "skipped" if state == "skipped" else "failure"
+                    ET.SubElement(case, tag, message="negative control")
+                    suite.set("skipped" if state == "skipped" else "failures", "1")
+                return
+    raise ValueError(f"fixture has no case {name}")
+
+
+def artifact(root, unit, leg, reports):
+    """Write every event announced by this small, complete Bazel test invocation, and the leg's
+    provenance as .github/actions/bazel-test records it."""
+    folder = root / "evidence" / ("bazel-bep-" + unit.replace("/", "-") + f"-{leg}")
+    folder.mkdir(parents=True, exist_ok=True)
+    job, name = unit.split("/")
+    write_json(folder / "provenance.json", {"schema": 1, "kind": "bazel-leg", "job": job, "unit": name,
+                                            "leg": str(leg), "head": HEAD, "run_id": RUN_ID,
+                                            "run_attempt": RUN_ATTEMPT})
+    (folder / "targets.txt").write_text("".join(label + "\n" for label in reports))
+    events = [{"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
+               "structuredCommandLine": {"commandLineLabel": "canonical", "sections": []}}]
+    for label, xml in reports.items():
+        package, target = label[2:].split(":")
+        relative = f"{package}/{target}/test.xml"
+        path = folder / "testlogs" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ET.ElementTree(xml).write(path, encoding="unicode")
+        events.extend([
+            {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+             "testResult": {"status": "PASSED", "testActionOutput": [
+                 {"name": "test.xml", "uri": "file:///fixture/testlogs/" + relative}]}},
+            {"id": {"testSummary": {"label": label}},
+             "testSummary": {"overallStatus": "PASSED", "totalRunCount": 1}},
+        ])
+    events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": 0}}, "lastMessage": True})
+    events.insert(0, {"id": {"started": {}}, "started": {"command": "test"},
+                      "children": [event["id"] for event in events]})
+    (folder / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+    return folder
+
+
+def fixture(root, reports=None, extra_leg=False):
+    root.mkdir(parents=True, exist_ok=True)
+    if reports is None:
+        reports = {TARGET: ET.parse(MEMORY_REPORT).getroot()}
+    legs = [1, 2] if extra_leg else [1]
+    write_json(root / "changes.json", {"result": "success", "outputs": {
+        "selector_failed": "false", "bazel_units": json.dumps({"daemon-go": {"legs": legs}})}})
+    reached = root / "reached" / "daemon-go"
+    reached.mkdir(parents=True, exist_ok=True)
+    (reached / "legs.1.txt").write_text("".join(label + "\n" for label in reports))
+    first = artifact(root, "daemon-go/legs", 1, reports)
+    if extra_leg:
+        other = "//fixture:other_test"
+        (reached / "legs.2.txt").write_text(other + "\n")
+        artifact(root, "daemon-go/legs", 2, {other: report(["TestOther"])})
+    return first
+
+
+def write_controls(root):
+    for state in ("passed", "skipped", "failed", "absent"):
+        xml = ET.parse(MEMORY_REPORT).getroot()
+        if state != "passed":
+            change_case(xml, CONTROL_CASE, state)
+        fixture(root / state, reports={TARGET: xml})
+
+
+class MemoryGuardProof(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(
+            dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR") or os.environ.get("RUNNER_TEMP"))
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.folder = fixture(self.root)
+
+    def judge(self, mode="evaluate", output=None):
+        args = [mode, "--proof", PROOF, "--changes", self.root / "changes.json",
+                "--reached", self.root / "reached"]
+        if mode == "evaluate":
+            args += ["--evidence", self.root / "evidence", "--result", "success",
+                     "--head", HEAD, "--run-id", RUN_ID, "--run-attempt", RUN_ATTEMPT]
+        if output is not None:
+            args += ["--github-output", output]
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env.pop("GITHUB_OUTPUT", None)
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        done = subprocess.run([sys.executable, str(READER), *map(str, args)],
+                              env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(done.stderr, "", done.stderr)
+        return done.returncode, json.loads(done.stdout)
+
+    def expect(self, observed, status, state, reason=""):
+        code, result = observed
+        self.assertEqual((code, result["state"]), (status, state), result)
+        if reason:
+            self.assertIn(reason, "\n".join(result["reasons"]))
+        return result
+
+    def change_events(self, change):
+        path = self.folder / "bep.json"
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        change(events)
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+
+    def test_complete_report_proves_the_declared_check_and_every_case(self):
+        expected = sorted(case.get("name") for case in ET.parse(MEMORY_REPORT).iter("testcase"))
+        for execution in ("executed", "reused-local", "reused-remote"):
+            with self.subTest(execution=execution):
+                self.folder = fixture(self.root)
+                def cache(events):
+                    result = next(event["testResult"] for event in events if "testResult" in event)
+                    if execution == "reused-local":
+                        result["cachedLocally"] = True
+                    elif execution == "reused-remote":
+                        result["executionInfo"] = {"cachedRemotely": True}
+                self.change_events(cache)
+                result = self.expect(self.judge(), 0, "proven")
+                self.assertEqual(result["name"], "daemon-go / unit daemon-go/memory-guard-kill-retry")
+                self.assertEqual(result["unit"], "daemon-go/legs")
+                self.assertEqual(result["assertions"], {TARGET: expected})
+                self.assertEqual(result["legs"]["1"]["results"][0]["execution"], execution)
+
+    def test_each_declared_parent_and_leaf_refuses_skipped_failed_and_absent(self):
+        original = ET.parse(MEMORY_REPORT).getroot()
+        for case in original.iter("testcase"):
+            name = case.get("name")
+            for state in ("skipped", "failed", "absent"):
+                with self.subTest(case=name, state=state):
+                    xml = copy.deepcopy(original)
+                    change_case(xml, name, state)
+                    fixture(self.root, reports={TARGET: xml})
+                    result = self.expect(self.judge(), 1, "refused", DECLARATION)
+                    self.assertIn(name, "\n".join(result["reasons"]))
+
+    def test_plan_outputs_select_the_daemon_go_leg_artifacts(self):
+        output = self.root / "output"
+        self.expect(self.judge(mode="plan", output=output), 0, "planned")
+        self.assertEqual(output.read_text(),
+                         "state=planned\nartifact-name=bazel-bep-daemon-go-legs-1\nartifact-pattern=\n")
+        fixture(self.root, extra_leg=True)
+        output.unlink()
+        result = self.expect(self.judge(mode="plan", output=output), 0, "planned")
+        self.assertEqual(result["planned_legs"], [1, 2])
+        self.assertEqual(output.read_text(),
+                         "state=planned\nartifact-name=\nartifact-pattern=bazel-bep-daemon-go-legs-*\n")
+        self.expect(self.judge(), 0, "proven")
+
+    def test_failed_selector_refuses_plan_and_evaluation(self):
+        for changes in ({"result": "failure"}, {"result": "success", "outputs": {"selector_failed": "true"}}):
+            with self.subTest(changes=changes):
+                write_json(self.root / "changes.json", changes)
+                self.expect(self.judge(mode="plan"), 1, "refused")
+                self.expect(self.judge(), 1, "refused")
+
+    def test_unselected_sandbox_target_is_absent_and_whole_patterns_cover_it(self):
+        fixture(self.root, reports={"//fixture:other_test": report(["TestOther"])})
+        self.expect(self.judge(mode="plan"), 0, "absent", TARGET)
+        self.expect(self.judge(), 1, "absent", TARGET)
+        fixture(self.root)
+        reached = self.root / "reached/daemon-go/legs.1.txt"
+        reached.write_text("whole\n//packages/daemon/...\n")
+        self.expect(self.judge(), 0, "proven")
+        reached.write_text("whole\n//packages/daemon/...\n-" + TARGET + "\n")
+        self.expect(self.judge(mode="plan"), 0, "absent", TARGET)
+
+    def test_declared_name_filter_policy_refuses_each_filter_spelling(self):
+        for name, value in (("test_filter", "TestMemoryGuard"), ("test_arg", "-test.run=TestMemoryGuard"),
+                            ("test_arg", "--test.skip=TestMemoryGuard"), ("test_env", "TESTBRIDGE_TEST_ONLY")):
+            with self.subTest(option=name, value=value):
+                self.folder = fixture(self.root)
+                def filtered(events):
+                    canonical = next(event["structuredCommandLine"] for event in events
+                                     if "structuredCommandLine" in event)
+                    canonical["sections"] = [{"optionList": {"option": [{"optionName": name, "optionValue": value}]}}]
+                self.change_events(filtered)
+                self.expect(self.judge(), 1, "refused", "test-name filter")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-fixtures":
+        write_controls(Path(sys.argv[2]))
+    else:
+        unittest.main(verbosity=2)
