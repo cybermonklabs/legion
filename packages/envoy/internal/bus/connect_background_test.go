@@ -328,22 +328,22 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 		{"another machine's server", []string{"nats://nats.example.test:4222"}, nil, bus.ErrRemoteNATS.Error()},
 		{"a proxy that is not an address", local, map[string]string{bus.SOCKS5ProxyEnvVar: "127.0.0.1", bus.AllowRemoteEnvVar: "1"}, bus.SOCKS5ProxyEnvVar},
 	}
-	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
-		"Connect": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.Connect(urls, bus.Answered(t, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())...)
+	constructors := map[string]func(urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) error{
+		"Connect": func(urls []string, _ func(string) (string, bool), options ...bus.ConnectOption) error {
+			client, err := bus.Connect(urls, options...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
-		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream(urls, bus.Answered(t, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())...)
+		"ConnectOwningStream": func(urls []string, _ func(string) (string, bool), options ...bus.ConnectOption) error {
+			client, err := bus.ConnectOwningStream(urls, options...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
-		"Dial": func(urls []string, environment func(string) (string, bool)) error {
+		"Dial": func(urls []string, environment func(string) (string, bool), _ ...bus.ConnectOption) error {
 			conn, err := bus.Dial("background-config-test", urls, environment, bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())
 			if err == nil {
 				conn.Close()
@@ -354,8 +354,10 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	for _, tc := range cases {
 		for name, construct := range constructors {
 			var err error
+			environment := lookupOf(tc.environment)
+			options := bus.Answered(t, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())
 			testwait.Returns(t, fmt.Sprintf("%s with %s to fail before any dial: one that dialled first waits on a clock the row never moves", name, tc.name), func() {
-				err = construct(tc.urls, lookupOf(tc.environment))
+				err = construct(tc.urls, environment, options...)
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("%s with %s: %v, want a refusal naming %q", name, tc.name, err, tc.want)
