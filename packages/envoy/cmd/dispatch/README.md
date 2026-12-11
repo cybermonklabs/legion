@@ -594,7 +594,6 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 Six tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
-It also stores complete historical approval evidence separately from standing opinions, with the first-approved boundary and a freshness timestamp.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
 Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
@@ -630,7 +629,7 @@ For that reader, a replacement between the statements counts as a confirmed appr
 A recorded writers-only read ends that state whether it returns or omits the approval.
 The omitted case includes an approval from an account that cannot write.
 
-A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed, or while the pull request holds an approval and an approval history an event overtook.
+A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
 The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
 A sparse record preserves failed checks it omits.
@@ -647,7 +646,7 @@ It reads paginated rules in full.
 A failed read does not refresh the stored rule facts.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
-For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, and each open pull request with an approval whose approval history is out of date (`approval_history_at` differs from `updated_at`), then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
+For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
 In a repository in check mode, a checks settlement at the head of a pull request's facts that names a run of the approval check asks a refresh for one direct read of that pull request (`approval_check_asked`, `askWindowApprovalCheckRead`) where the run's id is greater than any asked for before, and the read stored at that head holds neither a newer run nor this run, completed where the settlement says it completed; so the run counts within a refresh, not at the next complete pass.
 Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
@@ -731,18 +730,18 @@ A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
-A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, or whose approval history is incomplete or cannot be read, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
+A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
-Of the reads that leave reviews unread, only a review or history query that fails fails the pass: more pages than the bound, a null page, a page cursor that does not advance and a history that every read of it meets in the same form leave that one pull request's reviews unread and fail nothing.
+Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing.
 A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile's queries of CI rollups, which a process's first pass sends, take 10 (`cireconcile.RollupGraphQLTimePerMinute`, CI reconcile, below), and 30 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
-The live driver observed one primary point per queue query, and per list query with the selection before the approval history (`reviews`) joined it.
-On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point with that selection, and 2 with the approval history.
+The live driver observed one primary point per queue query and per list query without the approval check's selection.
+On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point, without the approval check's selection.
 The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
@@ -765,12 +764,12 @@ That assertion is not a latency guarantee for current GitHub reads.
 The list replaces the search, rather than adding a second enumeration.
 For a calculated example of 470 open pull requests, `readOpen` needs `ceil(open pull requests / 100) = ceil(470 / 100) = 5` list queries.
 This is a sizing example, not an observed repository count.
-At the dry run's price of the selection with the approval history, those five list queries cost ten primary points and five secondary points.
+At that dry run's price, those five list queries cost five primary points and five secondary points.
 With an approval check configured each list page also carries the check's selection, which the dry run priced alone at 4 points a page against 1 without it; no dry run priced the whole selection with two suites and two runs.
 The baseline adds a separate one-page queue read, with no further review pages, retained direct reads or head repairs.
 It takes six GraphQL queries and one branch-rules HTTP read.
 Further review pages, retained direct reads and attribution reads add their existing costs.
-In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub, with the selection before the approval history joined it.
+In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub, without the approval check's selection.
 Those queries cost nine primary points.
 That pass took 38.70 seconds, including 12.47 seconds in GitHub queries and 24.94 seconds of pacing waits.
 The driver read the real GitHub list, queue and rules through the role's App credential.
@@ -787,10 +786,13 @@ A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
-Outside a confirmed queue place, readiness in review mode needs a standing approval at the head, or one carried there through clean base merges alone.
-Each such merge must have two parents and the same tree as a fresh re-merge of those parents.
-Carrying an approval through a clean suffix does not waive the independent reads required at its source commit.
-A clean base merge needs no new review.
+Outside a confirmed queue place, readiness in review mode needs a standing approval at the head, or one carried there through merges of the base branch.
+The approved head must be an ancestor of the current head.
+Every commit the current head reaches that neither the approved head nor the base reaches must have exactly two parents, one of which the base branch contains, in either parent order.
+A fresh `git merge-tree --write-tree` of those parents must write the commit's tree or report a conflict.
+A merge that resolved a conflict therefore carries the approval without another review.
+An ordinary commit, a merge whose parents merge cleanly to a different tree, and a merge with three or more parents do not carry it.
+Carry requires no identity comparison, linked GitHub account for a merge's actors or read of a resolution.
 
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
@@ -805,39 +807,18 @@ A run still in progress, one that concluded otherwise, or none at the head leave
 Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
 A pull request in the merge queue stays ready by its place there in both modes.
 
-In review mode, each conflict-resolving base merge strictly after the first approved commit needs an independent read; in check mode the window reads no merge.
-The read is an approval at that merge or a later commit, from neither its author account nor its committer account.
-Both actors of each required merge must have linked GitHub accounts.
-Otherwise the pull request is not ready, and the verdict names that merge.
-These requirements do not apply to merges at or before the first approved commit.
-With complete review history, a first approval at the current head needs no conflict-worker or account proof.
+The conflict worker returns both `forward_merge_only` and `base_merges_only` for each approval-to-head range.
+The former still accepts only clean base merges with their clean trees; the latter also accepts conflict-resolving base merges.
+The window carries an approval when either field is true, so a worker built before `base_merges_only` was added still proves clean carry during a rolling release.
+The worker's `conflict_merges` list keeps its existing meaning, but review-mode carry no longer reads it.
+An unanswered pair leaves only the approvals that need it unread; an approval at the head needs no worker proof.
 
-A base merge, in the carry and in the independent read alike, is a merge of the pull request's own base branch.
+A base merge is a merge of the pull request's own base branch.
 For a layer of a stack, that branch is the head branch of the one open pull request of the repository below it, and the evaluator asks the conflict worker about the layer's merges at that pull request's head.
-So a merge of the lower layer into the layer is judged as a merge of the default branch is: one that resolved a conflict needs an independent read, and a clean one carries an approval, whose line says `approved at <sha7>, carried across merges of <its base branch>`.
+So a merge of the lower layer into the layer carries an approval whether it merges cleanly or resolves a conflict, and its line says `approved at <sha7>, carried across merges of <its base branch>`.
 Where no open pull request has that head branch, the head of the base is not known, and an approval that needs the merges since an earlier commit is not ready: the verdict says `not ready: the head of base branch <ref> is not known` until the pull request is retargeted or such a pull request opens.
-An approval at the head, where the first approval is at the head too, needs no such read and still counts.
+An approval at the head needs no such read and still counts.
 
-Standing eligibility and historical coverage are separate.
-A stale approval can still record an independent read, even when later edits prevent it from establishing readiness.
-Different reviewers can cover different merges, including each other's merges.
-No reviewer needs to be independent of every merge.
-After a conflict merge, the independent read is the review when behavior and check inputs are unchanged.
-This evidence rule does not require another testing or review round in that case.
-
-The reconcile reads the history of `APPROVED` and `DISMISSED` reviews and each review's `authorCanPushToRepository` authority, separately from the latest standing opinions.
-It excludes `COMMENTED` replies from that history so they do not exhaust its page bound.
-A dismissal revokes its named review's reads, but a later `CHANGES_REQUESTED` preserves earlier reads.
-The historical first-approved boundary never advances after a dismissal.
-A cold read reconstructs dismissed approvals from `ReviewDismissedEvent.previousReviewState`.
-
-History and dismissal reads use `windowReviewPages`, leaving reviews unread rather than truncating old evidence.
-Incomplete history, unsupported worker proof and failed account reads leave approval evidence unread.
-A successful read that finds an unlinked actor, or establishes no independent reviewer, instead makes the pull request not ready and names the merge.
-An unread candidate does not suppress another approval whose evidence is complete.
-
-The evaluator reads current commit-account links for each changed input, including a new review ID at the same commit.
-GitHub's account links can change, so the evaluator does not cache them indefinitely by commit.
 An unchanged completed input repeats no proof work.
 Immutable Git range and re-merge verdicts remain cached.
 
@@ -4942,10 +4923,8 @@ The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds ignore the columns and leave existing observations unchanged.
 
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
-The JSON stores the first-approved boundary and complete historical review evidence separately from each reviewer's latest opinion.
-The history is current only while `approval_history_at` equals the facts row's `updated_at`.
-Absent or overtaken history is unread until the reconcile completes another read.
-Older builds can serve on this additive schema, but their facts writes cannot certify historical evidence.
+The columns remain for a rolling release: the preceding release still writes them while both releases serve.
+Current builds neither read nor write them and request no approval history from GitHub.
 The columns have no defaults or constraints, so the migration changes only the catalog and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 
