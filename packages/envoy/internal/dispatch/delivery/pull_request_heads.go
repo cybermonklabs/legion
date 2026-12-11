@@ -2369,12 +2369,11 @@ func RepositoryUnreadable(err error) bool {
 // StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
 // it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
 // back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
-// readThroughPullRequests, api/results_comparison.go's readThroughHead): the answer about that
-// result stands as its stored rows leave it.
+// readThroughPullRequests): the answer about that result stands as its stored rows leave it.
 //
-// A writer's read calls this. A read-only caller's read of an issue's results stores nothing, so
-// it calls ReadCommitPulls alone and passes the answer to the rest of its own request
-// (HeadAnswers.Add).
+// Record-time repair calls this. A results read calls ReadCommitPulls and StoreCommitPulls in turn
+// for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
+// read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
 //
 // atHead is the difference between the two answers GitHub gives about a commit no pull request
 // of Dispatch's heads. GitHub naming nothing leaves the question wide open — the pull request
@@ -2412,7 +2411,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 // and whether any of them has the commit as its head (AtHead). A writer's read stores it
 // (StoreCommitPulls). A read-only caller's read passes it to the rest of its own request instead
 // (HeadAnswers.Add), whose reads of the results path lay it on the stored rows
-// (Branches.ReadCommitOnBranch among them), so both reads answer alike.
+// (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
 type CommitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool
