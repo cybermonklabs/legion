@@ -290,7 +290,7 @@ published release against this tree's compiled broker.
 It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
 `packages/envoy/scripts/build-released-scalar-client.sh` wrote.
 `TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
-later strict-reader rollout check and also needs the script's `--with-broker` output.
+strict-reader rollout check and also needs the script's `--with-broker` output.
 `packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
 negative control of each check.
 Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.

@@ -18,7 +18,7 @@ A missing run of a table package is `database_skips=UNKNOWN` and fails.
 A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
 The other units of this workflow keep their Bazel execution.
 
-The native command's anchored `--skip` leaves the following rows to the existing modelled units:
+The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
@@ -29,9 +29,11 @@ The native command's anchored `--skip` leaves the following rows to the existing
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
 
-- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
+- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads;
 
-- the two tests of `cmd/cipherd` that run an actual released scalar introspection client against this checkout's broker, `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` and `TestThePreviousScalarProducerResponse`.
+- the two released-client tests of `cmd/cipherd`.
+  `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs an actual released scalar introspection client against this checkout's broker.
+  `TestThePreviousScalarProducerResponse` runs that client against the same release's own broker and captures its answers.
   Each skips unless `BROKER_TEST_RELEASED_CLIENT` names a built release, so here each would be a skip the count fails on.
   No CI job runs them: they run against each release that production serves on a build Job, by the commands of [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh).
 

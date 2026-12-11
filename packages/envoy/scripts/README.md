@@ -1921,8 +1921,7 @@ The driver links that release's `ciphertoken.New`, `Verifier.Verify` and `Verifi
 including actual HTTP introspection, OAuth response checks and DPoP verification.
 There is no copied decoder, Dispatch build, web build or JavaScript install.
 The driver records spent proof IDs and targets in memory rather than accepting every proof.
-Its source lives under `testdata`, not in a new ordinary Go package.
-No CI job, trigger or Go-package inventory entry is added.
+Its source lives under `testdata`, not in an ordinary Go package, and no CI job runs it.
 
 Run these commands from the repository root on that runner.
 Run them once for each release that a production caller of the introspection route serves, and
