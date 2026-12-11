@@ -89,7 +89,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	git := fixturegit.Runner{TB: t, Env: w.env()}
 	git.Run(root, fixturegit.InitBare(w.remote, "main")...)
 	git.Run(seed, fixturegit.InitWorkTree(seed, "main")...)
-	writeRigFile(t, filepath.Join(seed, "README.md"), "The project the rig's issues are on.\n")
+	writeIdleRigFile(t, filepath.Join(seed, "README.md"), "The project the rig's issues are on.\n")
 	git.Run(seed, "git", "add", "-A")
 	git.Run(seed, "git", "commit", "--quiet", "-m", "The project's main")
 	git.Run(seed, "git", "remote", "add", "origin", w.remote)
@@ -98,7 +98,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	// from one on main or on another issue's branch.
 	for _, key := range keys {
 		git.Run(seed, "git", "checkout", "--quiet", "-b", "legion/"+key, "main")
-		writeRigFile(t, filepath.Join(seed, idleRigBranchFile(key)), "The branch of "+key+".\n")
+		writeIdleRigFile(t, filepath.Join(seed, idleRigBranchFile(key)), "The branch of "+key+".\n")
 		git.Run(seed, "git", "add", "-A")
 		git.Run(seed, "git", "commit", "--quiet", "-m", "The branch of "+key)
 		git.Run(seed, "git", "push", "--quiet", "origin", "legion/"+key)
@@ -112,9 +112,9 @@ func (w *idleRigWorkspaces) env() []string {
 	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"), "PUBLIC_LEAK_CHECK="+w.leakCheck)
 }
 
-// writeRigFile writes content to path, failing t when it cannot: the caller's own test, so a step
+// writeIdleRigFile writes content to path, failing t when it cannot: the caller's own test, so a step
 // that fails here fails as that step.
-func writeRigFile(t *testing.T, path, content string) {
+func writeIdleRigFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -243,11 +243,11 @@ func (w *idleRigWorkspaces) work(t *testing.T, pod string, commits []string, cha
 	t.Helper()
 	dir := w.dir(t, pod)
 	for _, name := range commits {
-		writeRigFile(t, filepath.Join(dir, name), "The work "+name+" holds.\n")
+		writeIdleRigFile(t, filepath.Join(dir, name), "The work "+name+" holds.\n")
 		w.jj(t, pod, "commit", "-m", name)
 	}
 	if change != "" {
-		writeRigFile(t, filepath.Join(dir, change), "The working copy's change "+change+".\n")
+		writeIdleRigFile(t, filepath.Join(dir, change), "The working copy's change "+change+".\n")
 	}
 }
 

@@ -1,5 +1,3 @@
-20261116165926_role_holders_publish adds `role_holders_publish` to `outbox_kind_check` and touches none of the six, so the block holds over it, and a rollback to a release before it needs no statement for it ([Rolling back the release that publishes each issue's role sessions to Dispatch](#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch)).
-
 # Rolling back the release that publishes each issue's role sessions to Dispatch
 
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
@@ -62,12 +60,10 @@ An earlier release puts the kind in no outbox lane, so it never runs such a row.
 Observed on the release before this one: its daemon booted with such a row in the outbox and worked as before, and 60 s later the row was still there with 0 attempts, and no log line named it.
 At the roll forward, this release runs the row, and it sends the set that it reads then, so the row does no harm.
 The boot of this release queues each issue with a claim that holds its role, a released claim among them, or a claim that changed in the last seven days, so a claim that the earlier release ended more than seven days before the roll forward stays listed until the next change of a claim on its issue.
-To leave no row behind, you can run this with the daemon stopped, before the earlier image is pinned:
-
-```sql
--- The publication of an issue's role sessions to Dispatch.
-delete from outbox where kind = 'role_holders_publish';
-```
+To leave no row behind, use the optional manual cleanup in the header prose of `20261116165926_role_holders_publish.up.sql`.
+That cleanup is an explicit operator choice, not a required way back returned by the printer.
+Run it with the daemon stopped, before the earlier image is pinned.
+Otherwise leave the harmless rows in place.
 
 While no Dispatch release reads `issue_role_holders` to record a result, the rollback costs nothing.
 After such a release is live, an earlier daemon publishes nothing, and each new or relaunched session records its results with no role.

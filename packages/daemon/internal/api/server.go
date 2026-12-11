@@ -359,6 +359,16 @@ type Options struct {
 	// file gives none: the bound in force while no value set while the daemon runs stands, which
 	// the P0 bound routes answer beside the bound they leave in force (p0_bound.go).
 	P0BoundConfigured *int
+	// PodReleases is the store's record of a person's confirmation that the workspace of an issue
+	// pod no path can read may go (store.Store), which the two confirmation routes record through,
+	// in a transaction on Pool that also reads the issue's records (pod_release.go). Nil, or no
+	// Pool, answers both routes 503 POD_RELEASE_UNAVAILABLE.
+	PodReleases PodReleaseConfirmer
+	// IssuePods is the runtime's read of which pod an issue's Sandbox holds now
+	// (runtime.IssuePodReader), which the confirmation routes hold the requested pod to before
+	// anything is recorded: a confirmation is for the issue's pod as it stands. Nil is a runtime that
+	// runs no issue pods, which refuses every confirmation POD_UID_MISMATCH.
+	IssuePods runtime.IssuePodReader
 }
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
@@ -494,6 +504,9 @@ type server struct {
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
 	p0BoundConfigured *int
+	// podReleases and issuePods are Options.PodReleases and Options.IssuePods.
+	podReleases PodReleaseConfirmer
+	issuePods   runtime.IssuePodReader
 	// readiness is Options.Ready: the daemon's readiness latch, which /readyz answers from. nil is
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
@@ -593,6 +606,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:               opts.Pause,
 		p0BoundConfigured:   opts.P0BoundConfigured,
+		podReleases:         opts.PodReleases,
+		issuePods:           opts.IssuePods,
 		readiness:           opts.Ready,
 		log:                 opts.Log,
 		stopping:            opts.Stopping,
@@ -719,6 +734,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
+		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
+		{"GET /legion/v1/issues/pod-release-records", s.podReleaseRecords},
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
@@ -739,6 +756,8 @@ func (s *server) routes() []route {
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
+		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
+		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 
 		// The catch-all answers every unrouted request, including a known path asked for with the
 		// wrong method: "no route" is the whole story the plugin, the operator's CLI, or a proof
@@ -894,18 +913,29 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // authenticates nobody and places its caller by its address, as the state route does.
 //
 // It builds the record through the state's own projection (StateSource.Record) and answers
-// `state.Issues[key]` out of it, because the record must equal the record of that issue inside the
-// whole-project body field for field: `waitingLine` and `slot` come from the project's admission,
-// `check` from its open production checks, `gatedSteps` from the tree's steps (record.TreeSteps:
-// the deployment's, and a criteria row its root registered beside them) and the three memory
-// fields from the tree's draw. None of the six is a fact of the issue's own row. Building the
-// answer through the projection the whole-project body is built through makes that equality hold
-// by construction, and a test holds a later change to it. What it reads of the claims is only
-// what that entry needs: the project's live claims, the issue's own and its live tree's members'.
+// `state.Issues[key]` out of it, because an unclaimed record must equal the record of that issue
+// inside the whole-project body field for field: `waitingLine` and `slot` come from the project's
+// admission, `check` from its open production checks, `gatedSteps` from the tree's steps
+// (record.TreeSteps: the deployment's, and a criteria row its root registered beside them) and the
+// three memory fields from the tree's draw. None of the six is a fact of the issue's own row.
+// Building the answer through the projection the whole-project body is built through makes that
+// equality hold by construction, and a test holds a later change to it. What it reads of the
+// claims is only what that entry needs: the project's live claims, the issue's own and its live
+// tree's members'.
 //
 // A caller that states no contract is placed by its pod, from the claims that can name the pod
 // (placingClaims), read in the record's own snapshot; one that states its contract is placed by
 // its header and reads none.
+//
+// A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
+// completion metadata (selectCompletion). completionPhase describes the stored role's completion
+// at its task standing. completionRetroReport says whether servedRetroRun identifies a no-phase
+// retro, including a rated replay after its report while the claim keeps its ServingRetro marker.
+// False is explicit for a valid claim serving none. Neither field authorizes completion. The
+// claim (StateSource.Claim), issue, phase rows, plan and newest after-close retro
+// (completionStanding) share the record's snapshot (recordState). Unknown, foreign and no-issue
+// claims add neither field. The named claim places no caller. An unclaimed record still equals the
+// issue in the whole-project body.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
@@ -923,16 +953,43 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
 		caller = &pod
 	}
-	state, claims, ok := s.recordState(w, r, key, caller)
+	issue, recorded, claims, ok := s.recordState(w, r, key, caller, claim.Token(r.URL.Query().Get("claim")))
 	if !ok {
 		return
 	}
-	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
 	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
+}
+
+// describeCompletion sets issue's completion metadata (issueRecordRoute) for the claim named,
+// read through tx, the record's own snapshot: the stored claim of named in this daemon's project
+// (StateSource.Claim), and, only where that claim is of key in this project on an issue's role,
+// key's issue record and its completion standing (completionStanding). A token the project holds
+// no claim for, a claim of another issue or project, and a claim on no issue's role set nothing
+// and are no failure. issue is the route's own copy of key's record, never the source's state.
+func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {
+	c, found, err := s.state.Claim(ctx, tx, named)
+	if err != nil || !found || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
+		return err
+	}
+	stored, err := s.records.Issue(ctx, tx, key)
+	if err != nil || stored == nil {
+		return err
+	}
+	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	if err != nil {
+		return err
+	}
+	of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
+	retroReport := run > 0
+	issue.CompletionRetroReport = &retroReport
+	if !position.noStep {
+		issue.CompletionPhase = of
+	}
+	return nil
 }
 
 // Health is the body of `GET /healthz`: that the daemon answered, and the project it serves, so

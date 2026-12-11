@@ -204,6 +204,7 @@ go_test(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",

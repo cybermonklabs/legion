@@ -121,6 +121,12 @@ func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State
 	return p.State(ctx, tx)
 }
 
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
+}
+
 // newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
 // pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
 // When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
@@ -691,6 +697,14 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound/clear": {
 			notRead: "operator P0 bound clear; returns only the bound",
 		},
+
+		// The confirmation of the release of an issue pod that no path can read, and the reads of an
+		// issue's records: each answers that issue's records alone.
+		"POST /legion/v1/issues/pod-release-confirmation":          {notRead: "records a person's confirmation of an issue pod's release and returns only that issue's pod release records, which read no claim or check"},
+		"GET /legion/v1/issues/pod-release-records":                {notRead: "returns only an issue's pod release records, which read no claim or check"},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {notRead: "operator confirmation of an issue pod's release; returns only the issue's pod release records"},
+		"GET /legion/v1/operator/issues/pod-release-records":       {notRead: "operator read of an issue's pod release records; reads no claim or check"},
+
 		"/": {notRead: "catch-all 404 handler answering a static 'no route' refusal"},
 	}
 

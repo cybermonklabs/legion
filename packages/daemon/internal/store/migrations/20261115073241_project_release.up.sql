@@ -22,6 +22,11 @@
 -- and applies this one after it. No row holds the new value yet, so there is nothing to backfill,
 -- and every row the check validates holds one of the values the old check took, 'controller'
 -- among them.
+--
+-- It carries no way back of its own: an earlier daemon leaves project_releases and the expanded
+-- suspension-source check in place and needs no SQL change. Before pinning an earlier image, follow
+-- docs/rollbacks/20261115073241_project_release.md so this release starts the claims it stopped and
+-- finishes the queued update asks that an earlier release cannot handle.
 create table project_releases (
   id bigint generated always as identity primary key,
   project text not null,
