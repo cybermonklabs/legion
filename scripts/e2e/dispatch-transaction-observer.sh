@@ -132,8 +132,10 @@ pass
 begin tests
 log=$evidence/go-test.log
 status=0
-# TMPDIR is the work directory's, so every temporary file of the test goes with it.
-env DISPATCH_TEST_DATABASE_URL="$dsn" \
+# TMPDIR is the work directory's, so every temporary file of the test goes with it. The settings
+# are assignments in front of go, which bash puts in go's environment and in no process's
+# arguments: the database URL can hold a password (scripts/e2e/docs/lib/source-scan.md).
+DISPATCH_TEST_DATABASE_URL="$dsn" \
   TRANSACTION_OBSERVER_E2E_DISPATCH_BIN="$dispatch_bin" \
   TRANSACTION_OBSERVER_E2E_EVIDENCE="$evidence" \
   TMPDIR="$work/tmp" \
