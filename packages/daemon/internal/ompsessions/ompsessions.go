@@ -15,7 +15,7 @@
 //
 // Titles, Describe and DescribeFile read session metadata from the table, content and files.
 //
-// Every statement runs in a transaction that one message opens and pins, OpenRead or OpenWrite
+// Every statement runs in a transaction that one version-selected message opens and pins
 // (open.go), which sets back for the transaction each setting of LeftSettings that another client
 // could have left on a pooled server connection, and names each statement legion-session-client in
 // the server's log (inTransaction). A transaction whose server connection the client cannot repair,
@@ -58,7 +58,7 @@ const (
 // release (buildQueries' createTable and createPartsTable), each table named public.<table> as
 // Oh My Pi names it (PG_SCHEMA, sql-session-storage.ts at the pinned tag), as every statement of
 // this package names its tables: under the search_path every transaction of the package pins
-// (OpenRead and OpenWrite) a bare name would be pg_catalog's, where no table can be made. Each is
+// (the four messages in open.go) a bare name would be pg_catalog's, where no table can be made. Each is
 // IF NOT EXISTS, so they change nothing Oh My Pi already made, which it migrates itself when it
 // starts.
 // The pinned release makes three more tables, its lease table omp_session_leases and its blob and
@@ -112,7 +112,11 @@ func (*ReadOnlyDefaultError) Error() string {
 // final, so the helper opens no new connection in its place.
 var errHolderClosed = errors.New("the session database connection was closed by its holder, and the client opens no new one in its place")
 
-// pinned is a transaction inTransaction opened with OpenRead or OpenWrite, and the only thing in
+// ErrOpeningMetadata refuses an opening when startup metadata has no leading server major version.
+// No SQL is sent on the refusing physical connection. It stays open and its capability stays unread.
+var ErrOpeningMetadata = errors.New("the session database startup metadata has no readable server version. No SQL was sent on this physical connection")
+
+// pinned is a transaction inTransaction opened with a whole message from open.go, and the only thing in
 // the package that runs a statement: inTransaction builds the one each try hands its function, and
 // every statement of the package is a call of one of its methods (TestNoStatementRunsOutsideTheHelper
 // holds the package to both).
@@ -133,8 +137,10 @@ var errHolderClosed = errors.New("the session database connection was closed by 
 // in the opening, and no startup parameter of the connection, because pods reach the database
 // through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter
 // and gives a server connection, with the session settings another client left on it, to the next
-// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL has
-// restrict_nonsystem_relation_kind from 16.4 on: an older server refuses every opening
+// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL 16.4 is the first
+// 16 release with restrict_nonsystem_relation_kind, and the opening for a server below 17 also sets
+// debug_parallel_query and enable_presorted_aggregate, which PostgreSQL 16 added, so the client
+// supports 16.4 or later in 16, or any 17 or later: an older server refuses every opening
 // (`unrecognized configuration parameter`), so each call closes its 4 connections and fails, and no
 // session is read or written.
 //
@@ -159,7 +165,7 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 }
 
 // inTransaction runs fn in one transaction on conn, read-only where readOnly, and is the one place
-// the package opens a transaction. Each try sends OpenRead or OpenWrite whole as the transaction's
+// the package opens a transaction. Each try sends its version-selected opening whole as the transaction's
 // first message, one simple-protocol Query (BeginTx with TxOptions.BeginQuery, which pgx sends
 // through Exec with no arguments), and nothing else to open it; a write then runs readOnlyCheck,
 // and where the login or the database defaults to read-only it rolls back and returns
@@ -175,6 +181,10 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 //     new connection in conn from the closed one's configuration (pgx's Config) and runs the whole
 //     transaction again from its start, and each function's fn keeps nothing from a failed try. The
 //     fourth such failure is closed and returned, naming the tries and the last SQLSTATE (bounded).
+//   - A connection whose startup server_version the client cannot read (parseOpeningVersion, once
+//     for each physical connection) makes the call return ErrOpeningMetadata before it sends any
+//     SQL; that connection is not closed and no try follows. A connection the call opens in place
+//     of one that ended starts with the version unread, so its own server chooses the opening.
 //   - Once COMMIT was sent, a connection lost then, or any error of COMMIT, closes the connection
 //     and is returned, and nothing runs again. Where the connection ended, or the server ended it
 //     with a FATAL or PANIC error, nobody knows whether the transaction committed, and a retry
@@ -197,10 +207,6 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // (pgdsn.ConnectError), ends the call, for the caller's own retry. Every driver call of the repair is
 // in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
-	opening := OpenWrite
-	if readOnly {
-		opening = OpenRead
-	}
 	// drop closes the connection with no ROLLBACK: pgx sends Terminate and closes the socket. Its
 	// context is not the caller's, which may have ended, and under which pgx would skip the Terminate.
 	drop := func() {
@@ -208,6 +214,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		defer cancel()
 		_ = conn.c.Close(closing)
 	}
+	var opening string
 	for try := 1; ; try++ {
 		start := step{at: atStart, try: try, held: conn.closed, closed: conn.c.IsClosed(), ended: ctx.Err()}
 		start.busy = !start.closed && conn.c.PgConn().TxStatus() != 'I'
@@ -236,6 +243,23 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 					pgdsn.ConnectError(dsnFileSetting, config.ConnString(), err), nil)
 			}
 			conn.c = reopened
+			conn.openingVersion = openingUnread
+		}
+		if conn.openingVersion == openingUnread {
+			version := parseOpeningVersion(conn.c.PgConn().ParameterStatus("server_version"))
+			if version == openingUnread {
+				return ErrOpeningMetadata
+			}
+			conn.openingVersion = version
+		}
+		opening = OpenWrite16
+		if conn.openingVersion == openingCapable {
+			opening = OpenWrite17
+			if readOnly {
+				opening = OpenRead17
+			}
+		} else if readOnly {
+			opening = OpenRead16
 		}
 		s := step{at: atOpening, try: try}
 		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
@@ -290,7 +314,7 @@ const (
 	atStart stage = iota
 	// atReopen is the open of a new connection in place of one pgx closed.
 	atReopen
-	// atOpening is OpenRead or OpenWrite.
+	// atOpening is the selected whole message from open.go.
 	atOpening
 	// atCheck is a write's readOnlyCheck.
 	atCheck
@@ -556,9 +580,12 @@ func ReadDSN(file string) (string, error) {
 // holds the package to this). inTransaction puts a new connection, opened from the old one's
 // configuration, in place of one that ended or that it could not repair, so a caller keeps the
 // *Conn it holds across the close. closed is its holder's Close, which is final.
+// openingVersion is the opening this physical connection selects, read once from its startup
+// server_version (openingUnread until then) and cleared when inTransaction replaces the connection.
 type Conn struct {
-	c      *pgx.Conn
-	closed bool
+	c              *pgx.Conn
+	closed         bool
+	openingVersion openingVersion
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call

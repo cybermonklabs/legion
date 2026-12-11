@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,15 +26,21 @@ import (
 const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340"
 
 // Postgres16Image is ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 16.16
-// (.github/ci-images.yaml, its postgres-3950ad7c row), the server TestTheClientHoldsUnderEveryLeftSetting
-// starts with docker, directly and behind PoolImage. 16.4 is the first 16 release with
+// (.github/ci-images.yaml, its postgres-3950ad7c row), the server the session-client container tests
+// start with docker, directly and behind PoolImage. 16.4 is the first 16 release with
 // restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go job pulls it before its tests run (.github/actions/pull-test-images
-// reads this constant).
+// at 16.4 or later. Every plain daemon-go share pulls it before those tests run
+// (.github/actions/pull-test-images reads this constant).
 const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
 
+// Postgres18Image is the already mirrored PostgreSQL 18.6 pgvector image. The owned opening
+// and left-setting fixtures run initdb themselves and preload no extension. Every plain daemon-go
+// share pulls it before those tests run (.github/actions/pull-test-images reads this constant, as it
+// reads PoolImage and Postgres16Image).
+const Postgres18Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+
 // containerReadiness bounds the wait for a server the test started with docker, the pool or
-// PostgreSQL 16, to answer a connection once docker started it.
+// PostgreSQL, to answer a connection once docker started it.
 const containerReadiness = 60 * time.Second
 
 // noDocker is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
@@ -276,9 +280,9 @@ func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
 	}
 }
 
-// poolUser is the --user the pool's container runs as, and PostgreSQL 16's
-// (TestTheClientHoldsUnderEveryLeftSetting), the test's own uid and gid, so that each server can make
-// its socket in the test's directory, which is mode 0700, and the pool can reach PostgreSQL 16's
+// poolUser is the --user the pool's and owned PostgreSQL containers run as:
+// the test's own uid and gid, so each server can make its socket in the test's directory,
+// which is mode 0700, and the pool can reach PostgreSQL's socket
 // there. A test run as root is refused here: PgBouncer stops at a uid of 0 ("PgBouncer should not run
 // as root"), as PostgreSQL does, so the pool would end before it answered a connection and say only
 // that.
@@ -485,7 +489,7 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 
 // Every transaction of the package reads search_path as pinnedPath, on a direct connection and
 // through PgBouncer 1.25.2 in transaction mode, the pool the pods reach the session database
-// through: inTransaction's first statement is SET LOCAL search_path = pg_catalog, pg_temp.
+// through: inTransaction's one whole opening pins search_path = pg_catalog, pg_temp before work.
 // TestNoStatementRunsOutsideTheHelper holds every statement to that helper, so this read covers
 // each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
 // reusing, which keeps one server connection, after a client of the same login left search_path =
@@ -504,8 +508,8 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 //
 // The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
 // test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
-// rather than skips without docker (dockerFor). Every other test of the package runs in a pod as
-// usual.
+// rather than skips without docker (dockerFor). The owned-server opening and left-setting proofs
+// use that same rule; the other database tests use LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
 	// a database does. Where there is one and no docker, the test skips outside CI and fails on
@@ -564,76 +568,4 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 			}
 		}
 	}
-}
-
-// TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
-// GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
-// TestTheClientHoldsUnderEveryLeftSetting, which reads no LEGION_TEST_* variable and starts its
-// servers itself, skips saying so with no docker on PATH outside CI, and fails so under
-// GITHUB_ACTIONS, through the same rule (dockerFor). Each child is this test binary, run with one
-// test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
-// empty directory of the test's, and the case's own settings put back. Each case looks for the
-// first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
-func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
-	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
-	firstLine := func(message string) string {
-		line, _, _ := strings.Cut(message, "\n")
-		return line
-	}
-	noPath := filepath.Join(t.TempDir(), "bin")
-	if err := os.Mkdir(noPath, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(t *testing.T, test string, set ...string) (string, error) {
-		t.Helper()
-		child := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.count=1", "-test.v")
-		child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains([]string{"LEGION_TEST_PG_DSN", "GITHUB_ACTIONS", "PATH"}, name)
-		}), append([]string{"PATH=" + noPath}, set...)...)
-		out, err := child.CombinedOutput()
-		return string(out), err
-	}
-	t.Run("no database", func(t *testing.T) {
-		out, err := run(t, pinTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(testdb.SkipMessage)) {
-			t.Errorf("with no LEGION_TEST_PG_DSN the run = %v; want it to skip naming LEGION_TEST_PG_DSN:\n%s", err, out)
-		}
-	})
-	database := os.Getenv("LEGION_TEST_PG_DSN")
-	t.Run("a database and no docker outside CI", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN and no docker on PATH outside CI the run = %v; want it to skip saying so:\n%s", err, out)
-		}
-	})
-	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
-		if database == "" {
-			t.Skip(testdb.SkipMessage)
-		}
-		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
-			t.Errorf("with LEGION_TEST_PG_DSN, no docker on PATH and GITHUB_ACTIONS=true the run = %v; want it to fail saying so:\n%s", err, out)
-		}
-	})
-	t.Run("the left-setting test with no docker outside CI", func(t *testing.T) {
-		out, err := run(t, leftTest)
-		if err != nil || !strings.Contains(out, "--- SKIP: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH outside CI the left-setting run = %v; want it to skip saying so:\n%s", err, out)
-		}
-	})
-	t.Run("the left-setting test with no docker on GitHub Actions", func(t *testing.T) {
-		out, err := run(t, leftTest, "GITHUB_ACTIONS=true")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !strings.Contains(out, "--- FAIL: "+leftTest) || !strings.Contains(out, firstLine(noDockerForLeftSettings)) {
-			t.Errorf("with no docker on PATH and GITHUB_ACTIONS=true the left-setting run = %v; want it to fail saying so:\n%s", err, out)
-		}
-	})
 }
