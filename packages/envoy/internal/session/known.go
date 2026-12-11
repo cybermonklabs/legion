@@ -1489,7 +1489,7 @@ func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID strin
 		return nil
 	}
 	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, func(stored int64) (int64, bool) {
-		return heartbeat, stored < heartbeat
+		return heartbeat, false
 	}, sent)
 	switch {
 	case err != nil:
