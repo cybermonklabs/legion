@@ -2,6 +2,9 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -170,4 +173,191 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		mustRefuse(t, "a sign-off outside accepting naming a", apply("sign-off-outside-a", outside),
 			"TASK_NOT_AT_PHASE", "task a of LEGION-208 stands at testing, not at accepting.")
 	})
+}
+
+// Acceptance alone reads its task's joined head, not a report from another task. Task a walks
+// implementer tester, then z starts acceptance:owner after its join. Its owner-step names z's
+// branch and pull request. Sign-off records no attestation and forwards no report. The existing
+// ancestry read still gates the merge: after that read, sink z starts its merger and owner retro.
+// When y needs z, sign-off passes z and starts y instead, without a merger or retro for z.
+//
+// Control in workflow/engine.go, acceptedRoleOn:
+// old: if ok && place.Position == 1 && len(w.Needs) > 0 {
+// new: if false {
+// fails at: "the owner's sign-off of z" in both subtests, with no step before its acceptance.
+func TestAnAcceptanceOnlyTaskSignsOffItsOwnJoinedHead(t *testing.T) {
+	t.Parallel()
+	for _, dependent := range []bool{false, true} {
+		name := "z merges"
+		if dependent {
+			name = "y needs z"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tasks := []planTask{
+				{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+					state: record.TaskRunning, place: stepPlace(1)},
+				{id: "z", steps: []string{"acceptance:owner"}, agents: []claim.Agent{""},
+					needs: []string{"a"}, state: record.TaskWaiting},
+			}
+			if dependent {
+				tasks = append(tasks, planTask{id: "y", steps: []string{"implementer", "tester"},
+					agents: []claim.Agent{"implementer-2", "tester-2"}, needs: []string{"z"}, state: record.TaskWaiting})
+			}
+			f := newAttestationFixture(t, tasks...)
+			key := f.issue.Key
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
+			mustTake(t, "a's implementation", f.complete("a", claim.RoleImplementer, "implementer", "", "a-implemented"))
+			deliverStart(t, f.pool, key, "a", claim.RoleTester)
+			mustTake(t, "a's passing test", f.complete("a", claim.RoleTester, "tester", "pass", "a-tested"))
+			z := tasksOf(t, f.pool, f.engine, key)["z"]
+			if z.State != record.TaskRunning || z.Place != stepPlace(1) || z.StepWait != record.StepWaitJoin {
+				t.Fatalf("after a's tester passed, z stands %+v, want its first acceptance waiting for the join", z)
+			}
+			proveTaskHead(t, f.pool, f.engine, key, "a")
+			// Deliver the existing branch executor's join result on z's own pull request.
+			pr := f.pulls["z"]
+			pr.HeadSHA = "joined-z"
+			seedPR(t, f.pool, pr)
+			var joined intake.TaskJoined
+			onTask(t, f.pool, f.engine, key, "z", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+				row, _ := s.plan.TaskOf("z")
+				inputs, ready := s.plan.JoinInputs("z")
+				if !ready {
+					t.Fatal("z's passed input is not ready to join")
+				}
+				joined = intake.TaskJoined{Issue: key, Generation: 1, Task: "z", Branch: row.BranchOf(key),
+					Needs: row.Needs, Attempt: row.JoinAttempt, Head: pr.HeadSHA, Inputs: inputs, SourceHeads: inputs}
+				return nil
+			})
+			mustTake(t, "z's joined work", apply("joined-z", joined))
+			z = tasksOf(t, f.pool, f.engine, key)["z"]
+			if z.StepWait != record.StepWaitNone || issueAt(t, f.pool, key) != phase.Accepting {
+				t.Fatalf("after the join, z stands %+v, want accepting with no wait", z)
+			}
+			told := ownerSteps(t, f.pool, key)
+			want := record.NoticeStep{Task: "z", Kind: "step", Place: 1, Starts: 1}
+			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want ||
+				told[0].Phase != phase.Accepting || told[0].Role != "acceptance" {
+				t.Fatalf("z's acceptance told %+v, want one owner-step %+v", told, want)
+			}
+			for _, data := range []string{z.BranchOf(key), fmt.Sprintf("%s#%d", pr.Repo, pr.Number), pr.HeadSHA} {
+				if !strings.Contains(told[0].Reason, data) {
+					t.Fatalf("z's owner-step omitted %q: %s", data, told[0].Reason)
+				}
+			}
+			if strings.Contains(told[0].Reason, handoffLabel+":") {
+				t.Fatalf("z's first acceptance invented an earlier report: %s", told[0].Reason)
+			}
+			before := f.evidence()
+			if tested, ok := evidenceOf(before, "a", "a", 2); !ok || tested.Verdict != "pass" {
+				t.Fatalf("a's tester left evidence %+v, want its pass before the owner's sign-off", before)
+			}
+			signOff := rootsSignOff(t, f.pool, f.engine, key)
+			signOff.Task = "z"
+			mustTake(t, "the owner's sign-off of z", apply("sign-off-z", signOff))
+			if after := f.evidence(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the owner's sign-off wrote attestation rows: before %+v, after %+v", before, after)
+			}
+			z = tasksOf(t, f.pool, f.engine, key)["z"]
+			if z.PassedHead != pr.HeadSHA || z.JoinedHead != pr.HeadSHA {
+				t.Fatalf("z accepted %+v, want its own pull request head %s", z, pr.HeadSHA)
+			}
+			if dependent {
+				assertTask(t, tasksOf(t, f.pool, f.engine, key), "z", record.TaskPassed, stepPlace(1))
+				y := tasksOf(t, f.pool, f.engine, key)["y"]
+				if y.State != record.TaskRunning || y.Place != stepPlace(1) || y.StepWait != record.StepWaitJoin {
+					t.Fatalf("z's pass left y at %+v, want its first step waiting for the join", y)
+				}
+				if starts := startsOfTask(t, f.pool, key, claim.RoleMerger, "z"); len(starts) != 0 {
+					t.Fatalf("non-final z started mergers %+v, want none", starts)
+				}
+				if retros := besideMergeRetros(t, f); retros != 0 {
+					t.Fatalf("non-final z opened %d retros, want none", retros)
+				}
+				onTask(t, f.pool, f.engine, key, "y", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+					inputs, ready := s.plan.JoinInputs("y")
+					if !ready {
+						t.Fatal("y's signed-off input is not ready to join")
+					}
+					joined = intake.TaskJoined{Issue: key, Generation: 1, Task: "y", Branch: y.BranchOf(key),
+						Needs: y.Needs, Attempt: y.JoinAttempt, Head: f.heads["y"], Inputs: inputs, SourceHeads: inputs}
+					return nil
+				})
+				mustTake(t, "y's join after z passed", apply("joined-y", joined))
+				if starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "y"); len(starts) != 1 {
+					t.Fatalf("y's joined input started %+v, want its implementer", starts)
+				}
+				return
+			}
+			// The unchanged merge gate asks the outbox to prove z's own current head.
+			proveTaskHead(t, f.pool, f.engine, key, "z")
+			z = tasksOf(t, f.pool, f.engine, key)["z"]
+			if z.Place.Kind != record.PlaceMerge || issueAt(t, f.pool, key) != phase.Merging {
+				t.Fatalf("the signed-off joined head left z at %+v, want merging", z)
+			}
+			starts := startsOfTask(t, f.pool, key, claim.RoleMerger, "z")
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, fmt.Sprintf("%s#%d", pr.Repo, pr.Number)) ||
+				strings.Contains(starts[0].Task, handoffLabel+":") {
+				t.Fatalf("z's merger starts = %+v, want its own pull request and no earlier report", starts)
+			}
+			var retros []record.SuperviseRequest
+			for _, start := range superviseRowsOf(t, f.pool, key, "start") {
+				if start.RetroRun != 0 {
+					retros = append(retros, start)
+				}
+			}
+			if len(retros) != 1 || retros[0].Role != claim.RoleImplementer || retros[0].PlanTask != "z" ||
+				startClaim(t, key, retros[0]) != claim.Token(treeRoleToken(t, key, claim.RoleArchitect)) {
+				t.Fatalf("z's retro starts = %+v, want one for its owner beside the merger", retros)
+			}
+			if after := f.evidence(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the acceptance's merge wrote attestation rows: before %+v, after %+v", before, after)
+			}
+		})
+	}
+}
+
+// The no-needs guard in acceptedRoleOn remains even for a stored walk.
+// Control in workflow/engine.go, acceptedRoleOn:
+// old: len(w.Needs) > 0
+// new: true
+// fails at: "the first acceptance without needs", which must return an error.
+func TestTheFirstAcceptanceWithoutNeedsStillHasNoAcceptedRole(t *testing.T) {
+	t.Parallel()
+	w := Walk{Stored: true, Task: "z", Steps: []record.PlanStep{{Position: 1, Role: "acceptance", AgentKey: "owner"}},
+		Line: []phase.Phase{phase.Accepting}}
+	if role, err := acceptedRoleOn(record.Issue{Key: "LEGION-208"}, w); err == nil || role != "" {
+		t.Fatalf("the first acceptance without needs = %q, %v; want no role and an error", role, err)
+	}
+	w.Needs = []string{"a"}
+	if role, err := acceptedRoleOn(record.Issue{Key: "LEGION-208"}, w); err != nil || role != "" {
+		t.Fatalf("the first acceptance with needs = %q, %v; want no earlier role or error", role, err)
+	}
+}
+
+// A first acceptance can also precede another step. It forwards no report to that step.
+// Control in workflow/engine.go, acceptedRoleOn:
+// old: if ok && place.Position == 1 && len(w.Needs) > 0 {
+// new: if false {
+// fails at: "the first acceptance before testing", with no step before its acceptance.
+func TestAFirstAcceptanceForwardsNoReportToItsNextStep(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			state: record.TaskPassed, place: stepPlace(2)},
+		planTask{id: "z", steps: []string{"acceptance:owner", "tester"}, agents: []claim.Agent{"", "tester-2"},
+			needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	signOff := rootsSignOff(t, f.pool, f.engine, f.issue.Key)
+	signOff.Task = "z"
+	mustTake(t, "the first acceptance before testing", applyFactsRaw(t, f.pool, f.engine)("first-sign-off", signOff))
+	assertTask(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "z", record.TaskRunning, stepPlace(2))
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "z")
+	if len(starts) != 1 || strings.Contains(starts[0].Task, handoffLabel+":") {
+		t.Fatalf("the next tester starts = %+v, want one with no earlier report", starts)
+	}
+	if evidence := f.evidence(); len(evidence) != 0 {
+		t.Fatalf("the first acceptance wrote attestation rows %+v, want none", evidence)
+	}
 }

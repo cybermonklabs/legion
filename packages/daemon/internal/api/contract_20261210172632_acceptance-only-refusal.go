@@ -1,15 +1,13 @@
 package api
 
-// 20261210172632 acceptance-only-refusal: register_plan refuses one more plan, in the 409
-// PLAN_REFUSED answer it already gives, with one reason in its existing reasons list: a task whose
-// only step is acceptance:owner and that needs other tasks. The reason names the task and says
-// that this release of Legion does not carry it out yet. Such a task has no step before its
-// acceptance, so the owner's sign-off has no step to accept, and the owner's sign-off on the heads
-// of the tasks it needs comes in a later release. The same reason replaces the reason of a task
-// with no implementer for such a task that needs no other task, which was already refused. The
-// route refuses a first plan before the fact, and the workflow refuses a later version under the
-// fact lock, in the same shape. No request or response field, error code, table or value set
-// changes, so clients that read PLAN_REFUSED and its reasons also read this refusal.
+// 20261210172632 acceptance-only-refusal: register_plan takes a task whose only step is
+// acceptance:owner when it needs other tasks. The owner signs off the task's own pull request
+// head, the join of the heads its needed tasks passed at. That acceptance forwards no earlier
+// report and records no per-task verdict. A task with that one step and no needs remains refused
+// in the existing 409 PLAN_REFUSED answer, with one reason naming the task and saying this release
+// does not carry it out yet. That reason replaces the no-implementer reason. The route refuses
+// a first plan before the fact, and the workflow refuses a later version under the fact lock,
+// in the same shape. No request or response field, error code, table or value set changes.
 const acceptanceOnlyRefusalContract = 20261210172632
 
 func init() {

@@ -700,6 +700,13 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	lines += stepsLine(words, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
+		if works == phase.Accepting && len(w.Needs) > 0 {
+			lines += " Accept this task's own joined head"
+			if pr != nil && pr.HeadSHA != "" {
+				lines += " at " + pr.HeadSHA
+			}
+			lines += ", from the heads its needed tasks passed at. This task has no earlier step or handoff report."
+		}
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
 		lines += pullRequestBase(told.base)

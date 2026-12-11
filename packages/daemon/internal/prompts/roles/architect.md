@@ -176,10 +176,14 @@ A decision you send a role about a task is such a reply too: write it in that ta
 first, then send its link. A role acts on no decision that has no Dispatch record, so a decision
 you send by message alone comes back to you as a request to write it there.
 
-Where this child's task holds your step `acceptance:owner`, the pass of the step before it moves
-the child to `accepting` (in the default steps, the reviewer's approval), where no worker holds the phase and
-the acceptance is yours (`skill://legion-architect`, section 6): read
-`dispatch results --issue <issue>` at the head that step passed, the tester's handoff where a
+Where this child's task holds your step `acceptance:owner`, the acceptance is yours (`skill://legion-architect`, section 6).
+When acceptance is step 1, the task starts on the joined work of its needs and sends you an `owner-step`.
+You accept that task's own branch and pull request head, not a separate head for each need.
+Read `dispatch results --issue <issue>` at that joined head and the evidence from the needed tasks.
+An acceptance-only task with no needs remains refused.
+Otherwise, the pass of the step before acceptance moves the child to `accepting`
+(in the default steps, the reviewer's approval), where no worker holds the phase.
+For that acceptance, read `dispatch results --issue <issue>` at the head that step passed, the tester's handoff where a
 tester step comes before yours, and the reviewer's approval of the head by SHA where a reviewer
 step comes before yours
 (the daemon refuses a sign-off while an issue beneath it is still in the workflow and not in

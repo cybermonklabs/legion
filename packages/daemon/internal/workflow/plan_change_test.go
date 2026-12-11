@@ -139,14 +139,17 @@ func TestAVersionTheRouteLeftToTheWorkflowIsJudgedWhole(t *testing.T) {
 	}
 }
 
-// The workflow judges a later version under the fact lock with Supported, since register_plan
-// leaves that check of a later version to it (plan.Refusals, Standing.Later). Version 1 is task a,
-// `implementer tester`, which waits at admitted; version 2 keeps a and adds z, whose only step is
-// acceptance:owner and which needs a. The workflow refuses version 2 for z with the reason that
-// this release does not carry it out yet, and the refusal changes no plan, task, issue or outbox
-// row. The control is stepReasons without its acceptance-only refusal, under which version 2 is
-// taken.
-func TestTheWorkflowRefusesALaterVersionThatAddsAnAcceptanceOnlyTask(t *testing.T) {
+// A later version adding acceptance alone is taken only with needs. Version 2 keeps a,
+// `implementer tester`, and adds z, `acceptance:owner`, needing a. Version 3 adds y with the same
+// step but no needs and is refused without changing any plan, task, issue or outbox row.
+// Controls in plan/validate.go, stepReasons:
+// old: len(t.Needs) == 0 && len(t.Steps) == 1
+// new: len(t.Steps) == 1
+// fails at: mustTake of "version 2 with needs".
+// old: len(t.Needs) == 0
+// new: false
+// fails at: assertPlanRefusal of version 3, which must refuse the no-needs task.
+func TestTheWorkflowTakesALaterAcceptanceOnlyTaskWithNeedsAndRefusesOneWithout(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -155,14 +158,23 @@ func TestTheWorkflowRefusesALaterVersionThatAddsAnAcceptanceOnlyTask(t *testing.
 	key, gen := root.Key, root.Generation
 	built := givenTask(t, "Build the widget.", "implementer", "tester")
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, built)))
-	before := planStandingOf(t, pool, engine, key, gen)
 	acceptance := givenTask(t, "Accept the widget.", "acceptance:owner")
 	acceptance.ID, acceptance.Needs = "z", []string{"a"}
-	later := ownersPlan(t, key, gen, 2, built, acceptance)
 	id := planID(key, gen, 2)
-	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, later), intake.PlanRefused([]plan.Refusal{
-		{Task: "z", Reason: "task z has acceptance:owner as its only step, so its acceptance has no step before it to accept. This release of Legion does not carry it out yet."},
-	}), before)
+	mustTake(t, "version 2 with needs", apply(id, ownersPlan(t, key, gen, 2, built, acceptance)))
+	taken := planStandingOf(t, pool, engine, key, gen)
+	if taken.plan == nil || taken.plan.Version.Version != 2 || len(taken.plan.Tasks) != 2 {
+		t.Fatalf("version 2 stored %+v, want a and z in version 2", taken.plan)
+	}
+	withoutNeeds := givenTask(t, "Accept no work.", "acceptance:owner")
+	withoutNeeds.ID = "y"
+	// z needs y too, so the no-needs refusal is not obscured by multiple final tasks.
+	acceptance.Needs = []string{"a", "y"}
+	id = planID(key, gen, 3)
+	assertPlanRefusal(t, pool, engine, key, gen, id,
+		apply(id, ownersPlan(t, key, gen, 3, built, withoutNeeds, acceptance)), intake.PlanRefused([]plan.Refusal{
+			{Task: "y", Reason: "task y has acceptance:owner as its only step and needs no task, so its acceptance has no work to accept. This release of Legion does not carry it out yet."},
+		}), taken)
 }
 
 // mustTake fails unless result, what applied what names, is taken: spent, with no refusal, and no

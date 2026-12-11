@@ -251,11 +251,15 @@ the daemon puts the issue in `verifying`. It closes only after its Verification 
 every issue beneath it has left the workflow. Where the project opens a production check, the issue
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
 and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
-Your acceptance comes before the merge where the issue's task holds your
-step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
+Your acceptance comes before the merge where the issue's task holds your step `acceptance:owner`.
+When acceptance is step 1, the task starts on the joined work of its needs and sends you an `owner-step`.
+You accept that task's own branch and pull request head, not a separate head for each need.
+Read `dispatch results --issue <issue>` at that joined head and the evidence from the needed tasks.
+An acceptance-only task with no needs remains refused.
+Otherwise, the pass of the step before acceptance moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its
-role. You then read `dispatch results --issue <issue>` at the head that step passed, the tester's
+role. For that acceptance, read `dispatch results --issue <issue>` at the head that step passed, the tester's
 handoff where a tester step comes before yours, and the reviewer's approval of the head by SHA
 where a reviewer step comes before yours (the daemon refuses a sign-off while an issue beneath it
 is still in the workflow and not in `verifying`, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes

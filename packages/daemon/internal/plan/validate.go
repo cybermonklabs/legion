@@ -199,7 +199,7 @@ var causeWords = [causes]string{
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	acceptanceOnly:         "tasks whose only step is acceptance:owner",
+	acceptanceOnly:         "tasks whose only step is acceptance:owner and that need no task",
 	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
@@ -625,8 +625,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Supported is what this release does not carry out yet: more than one task that no task needs
 // (Sinks), more than one task that merges (Merging), a role block, and, for each task, `owner`, a
 // task that is a part of another (Places), the key owner on a role but acceptance, acceptance with
-// a key but owner or with none, a task whose only step is acceptance:owner, a role named at two
-// steps, no implementer in any other task that needs no task or that has a step of the type
+// a key but owner or with none, a task whose only step is acceptance:owner and that needs no task,
+// a role named at two steps, no implementer in any other task that needs no task or has a step of the type
 // implementation, each step of a role that reads a pull request before its task's implementer
 // step, and each step after the implementer's whose role d gives the type implementation, since
 // Legion's retro of a task with an implementer is done by the implementer. A plan of several
@@ -702,9 +702,9 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: a task whose only
-// step is acceptance:owner, which has no other cause; each step that names the key owner on a role
-// but acceptance, or acceptance with a key but owner or with none, in step order; each role named
-// at two steps, at its first two; no implementer in a task that needs no task or that has a step of
+// step is acceptance:owner and that needs no task, which has no other cause; each step that names
+// the key owner on a role but acceptance, or acceptance with a key but owner or with none, in step
+// order; each role named at two steps, at its first two; no implementer in a task that needs no task or has a step of
 // the type implementation, named by its first such step; each step of a role that reads a pull
 // request before the task's implementer step, in step order, named by its word as the plan writes
 // it; and each step after the implementer's whose role d gives the type implementation, in step
@@ -713,12 +713,11 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // for it (readsPullRequest). The owner does the accepting step in this release, so a key on it but
 // owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
-	// One kind, acceptanceOnly, refuses a task whose only step is acceptance:owner whether it needs
-	// other tasks or none: the owner's sign-off refuses an acceptance with no step before it
-	// (workflow's acceptedRoleOn), and such a task gets no reason of no implementer beside this one.
-	if len(t.Steps) == 1 && t.Steps[0].Role == "acceptance" && t.Steps[0].Key == "owner" {
+	// Acceptance alone can read the joined work of needed tasks, but with no needs it has no
+	// work to accept. Keep that refusal alone, without another reason for having no implementer.
+	if len(t.Needs) == 0 && len(t.Steps) == 1 && t.Steps[0].Role == "acceptance" && t.Steps[0].Key == "owner" {
 		found.yet(acceptanceOnly, t.ID, func() string {
-			return fmt.Sprintf("task %s has acceptance:owner as its only step, so its acceptance has no step before it to accept.", t.ID)
+			return fmt.Sprintf("task %s has acceptance:owner as its only step and needs no task, so its acceptance has no work to accept.", t.ID)
 		})
 		return
 	}

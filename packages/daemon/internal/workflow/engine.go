@@ -3887,13 +3887,12 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
-// signOff is the architect's acceptance of the step before it: it moves the issue from accepting
-// to the task's next step, or to merging, with the retro beside it, where the acceptance is the task's last step (the default
-// steps), and starts that step's role told the report of the step the owner accepted: the handoff
-// on the phases row of the role of the step before accepting, with the pull request. An issue with
-// no plan rows walks today's line, where that step is the review, so its retro is told the
-// review's handoff, as the approval told it before acceptance existed. Outside accepting it
-// changes nothing and says so.
+// signOff is the architect's acceptance of the task's own pull request head. It moves the task
+// from accepting to its next step, or to merging with the retro beside it at its last step.
+// Where acceptance follows another step, the next start receives that step's report. Acceptance
+// at place 1 of a task with needs accepts their joined work and forwards no report. A run with
+// no plan rows walks today's line, where acceptance follows the review and forwards its report.
+// Outside accepting it changes nothing and says so.
 //
 // It is refused while any issue beneath the one being accepted whose work has still to happen is
 // in the workflow (record.WorkBeneath, through acceptanceHeld), with SIGNOFF_CHILD_IN_WORKFLOW
@@ -3947,9 +3946,11 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
-	if err != nil {
-		return intake.Result{}, err
+	var report record.PhaseRow
+	if accepted != "" {
+		if report, err = e.phaseRowOn(ctx, tx, *issue, w, accepted); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
@@ -3974,12 +3975,15 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
-// its run: the step before the acceptance's place on the task of w, by place and never by type, so
-// the step after the sign-off reads the report the owner read. An issue with no plan rows walks
-// today's line on today's steps (todaysWalk), where the review stands before accepting.
+// acceptedRoleOn names the step before acceptance by place, never by type, so the next start
+// receives the report the owner read. Acceptance at place 1 of a task with needs has no earlier
+// report: it accepts the task's own joined head and returns no role. With no needs that place is
+// still refused. A run with no plan rows walks today's line, where acceptance follows the review.
 func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
+	if ok && place.Position == 1 && len(w.Needs) > 0 {
+		return "", nil
+	}
 	if !ok || place.Position < 2 {
 		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
 	}

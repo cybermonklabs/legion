@@ -104,8 +104,8 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // with a cause of each kind is answered both, and none of them records anything. A plan of two
 // tasks that no task needs is refused for that reason, beside the reason of their two merges; a
 // plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A task whose
-// only step is acceptance:owner is refused, with or without needs. A plan both checks take is
-// recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
+// only step is acceptance:owner is taken with needs and refused without them.
+// A plan both checks take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
 // its tasks, each with its needs, and the tasks the version added as the store recorded them,
 // none here. No id decides whether a registration given again is the one taken (intake.ApplyFact
 // applies every PlanGiven), so each registration reaches this handler, which stores nothing, under
@@ -114,6 +114,13 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // The fault it catches is a plan of several tasks with one task that no task needs refused (its
 // control: the Supported of the release before, under which version 7 is refused for its two
 // tasks and for b's need of a, and versions 1, 3 and 6 each get the reason of their two tasks too).
+// Acceptance-only control in plan/validate.go, stepReasons:
+// old: len(t.Needs) == 0 && len(t.Steps) == 1
+// new: len(t.Steps) == 1
+// fails at: "register version 8", which wants 200 and its two tasks.
+// old: len(t.Needs) == 0
+// new: false
+// fails at: assertPlanRefused for version 9, which must refuse the no-needs task.
 func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -144,10 +151,8 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
 		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
 		PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
-	for _, version := range []int{8, 9} {
-		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, version),
-			PlanReason{Task: "z", Reason: "task z has acceptance:owner as its only step, so its acceptance has no step before it to accept. This release of Legion does not carry it out yet."})
-	}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 9),
+		PlanReason{Task: "z", Reason: "task z has acceptance:owner as its only step and needs no task, so its acceptance has no work to accept. This release of Legion does not carry it out yet."})
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
 	}
@@ -181,6 +186,18 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	if seven, ok := got[len(want)].(intake.PlanGiven); !ok || seven.Plan.Version != 7 || len(seven.Plan.Tasks) != 2 ||
 		seven.Plan.Tasks[1].ID != "b" || !slices.Equal(seven.Plan.Tasks[1].Needs, []string{"a"}) {
 		t.Fatalf("the fact of version 7 = %#v, want its tasks a and b, b needing a", got[len(want)])
+	}
+	const acceptanceOnly = `{"plan":{"version":8,"added":[],"tasks":[{"id":"a","steps":["implementer","tester"],"needs":[]},` +
+		`{"id":"z","steps":["acceptance:owner"],"needs":["a"]}]}}`
+	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 8); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != acceptanceOnly {
+		t.Fatalf("register version 8 = %d %s, want 200 with %s", taken.Code, taken.Body, acceptanceOnly)
+	}
+	got = facts.recorded()
+	eight, ok := got[len(got)-1].(intake.PlanGiven)
+	if len(got) != len(want)+2 || !ok || eight.Plan.Version != 8 || len(eight.Plan.Tasks) != 2 ||
+		eight.Plan.Tasks[1].ID != "z" || !slices.Equal(eight.Plan.Tasks[1].Needs, []string{"a"}) ||
+		!slices.Equal(eight.Plan.Tasks[1].Steps, []plan.Step{{Role: "acceptance", Key: "owner"}}) {
+		t.Fatalf("version 8's facts = %#v, want its acceptance-only task z needing a", got)
 	}
 	assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
 }

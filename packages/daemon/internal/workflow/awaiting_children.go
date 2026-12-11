@@ -671,11 +671,17 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-		if err != nil {
-			return false, err
+		var report record.PhaseRow
+		if accepted != "" {
+			if report, err = e.phaseRowOn(ctx, tx, issue, w, accepted); err != nil {
+				return false, err
+			}
 		}
-		hold.Task, hold.Cause = task(issue, at, report, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		hold.Task = task(issue, at, report, "")
+		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		if accepted == "" {
+			hold.Cause = "the task's own joined head waited in accepting for the architect's sign-off"
+		}
 	} else {
 		if hold.Task, err = e.entryWork(ctx, tx, s, entry); err != nil {
 			return false, err
