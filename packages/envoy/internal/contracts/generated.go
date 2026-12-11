@@ -814,6 +814,51 @@ const DispatchAsOfAbsentHeader = "Dispatch-As-Of-Absent"
 // the header once.
 const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = "history:v1"
+const HistoryBlockIDPrefix = "history-v1-p"
+const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+	HistoricalTreeContentMarkdown             = "markdown"
+	HistoricalTreeContentFile                 = "file"
+	HistoricalTreeContentMissing              = "missing"
+	HistoricalTreeContentNodes                = "nodes"
+	HistoricalTreeBoundaryRecordingEvent      = "recording_event"
+	HistoricalTreeBoundaryNone                = "none"
+	HistoricalTreeBoundaryCommitPosition      = "commit_position"
+	HistoricalTreeMembershipComplete          = "complete"
+	HistoricalTreeMembershipIncomplete        = "incomplete"
+	HistoricalTreePartQuery                   = "query"
+	HistoricalTreePartContext                 = "context"
+	HistoricalTreePartComments                = "comments"
+	HistoricalTreeReasonNoRecordingEvent      = "no_recording_event"
+	HistoricalTreeReasonUnrecordedWrite       = "unrecorded_write"
+	HistoricalTreeReasonOtherOwner            = "other_owner"
+	HistoricalTreeReasonRelationHistory       = "relation_history"
+	HistoricalTreeMemberRequired              = "required"
+	HistoricalTreeMemberUnknown               = "unknown"
+	HistoricalTreeMemberInapplicable          = "inapplicable"
+	HistoricalTreeMemberUnknownOrInapplicable = "unknown_or_inapplicable"
+	HistoricalTreeMemberExcluded              = "excluded"
+)
+
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three
 // heartbeats plus one whole listener call fit inside the live window, so two refreshes may fail
