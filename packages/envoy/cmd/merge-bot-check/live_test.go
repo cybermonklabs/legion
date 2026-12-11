@@ -52,7 +52,14 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
 			json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			fmt.Fprint(w, `{"artifacts":[{"id":501,"name":"shard-plan","expired":false}]}`)
+			json.NewEncoder(w).Encode(map[string]any{"artifacts": []artifact{
+				{ID: 501, Name: "shard-plan"},
+				{ID: 601, Name: "bazel-results-changes-1"},
+				{ID: 603, Name: "bazel-results-browser-report-1"},
+				{ID: 606, Name: "bazel-results-shard-x86-64-3-1"},
+				{ID: 607, Name: "bazel-results-browser-arm64-1-1"},
+				{ID: 608, Name: "bazel-results-lint-1"},
+			}})
 		case "/repos/acme/widgets/actions/artifacts/501/zip":
 			zipJSON(t, w, "shard-plan.json", fixture.Plan)
 		case "/repos/acme/widgets/contents/.github/ci/configurations.json":
@@ -68,6 +75,12 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		case "/repos/acme/widgets/actions/jobs/99/logs":
 			fmt.Fprint(w, fixture.Upload.Log)
 		default:
+			for _, id := range []string{"1", "3", "6", "7", "8"} {
+				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/60"+id+"/zip" {
+					zipCacheInvocation(t, w, fixture.JobInvocations[id][0])
+					return
+				}
+			}
 			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs") {
 				fmt.Fprint(w, cacheReadLine)
 				return
