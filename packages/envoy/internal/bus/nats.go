@@ -1626,6 +1626,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 		if !conn.IsConnected() {
 			continue
 		}
+		observeAPIPeriodic(c)
 		if c.subjectsRefused.Load() || !c.followRead(conn) {
 			return
 		}

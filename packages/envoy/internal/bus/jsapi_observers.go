@@ -73,7 +73,9 @@ func observedBy(bank *JetStreamAPIBank, opts []nats.JSOpt) []nats.JSOpt {
 			if own.RequestSent != nil {
 				own.RequestSent(subject, payload)
 			}
+			token := observeSDKRequestBeforeAccounting(bank, subject, payload)
 			bank.SDKAttempt(subject)
+			observeSDKRequestHookReturned(bank, subject, payload, token)
 		},
 		ResponseReceived: func(subject string, payload []byte, header nats.Header) {
 			if own.ResponseReceived != nil {

@@ -55,6 +55,17 @@ var Barriers = []string{
 	BarrierFloorAfterCommitBeforePublish,
 	BarrierFloorAfterPublish,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierAPIAttemptRecorded,
+	BarrierAPIAnswerBeforeAccounting,
+	BarrierAPIRawRefusalBeforeAccounting,
+	BarrierAPICutCopied,
+	BarrierAPIStartupComplete,
+	BarrierAPIPeriodicBeforeWork,
+	BarrierAPIOperationSettled,
+	BarrierAPIResetRequestParked,
+	BarrierAPIResetBeforeAccounting,
+	BarrierConsumerNamesBeforePage,
+	BarrierConsumerNamesAfterFailure,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -116,6 +127,10 @@ type Point struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	Family      string `json:"family,omitempty"`
+	Origin      string `json:"origin,omitempty"`
+	Caller      string `json:"caller,omitempty"`
+	Offset      string `json:"offset,omitempty"`
 }
 
 // Selector picks the reaches a hold catches (Point).
@@ -213,6 +228,7 @@ type Event struct {
 	Owned    *bool         `json:"owned,omitempty"`
 	Reason   string        `json:"reason,omitempty"`
 	Sessions *int          `json:"sessions,omitempty"`
+	API      *APIReport    `json:"api,omitempty"`
 }
 
 // Clock is the listener's controlled clock as the control server reads it: its present, and the

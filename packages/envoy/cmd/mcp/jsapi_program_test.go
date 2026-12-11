@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -160,6 +161,10 @@ func TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 	_, uri := testnats.Start(t)
 	recorder := testnats.RecordJSAPI(t, uri, "_INBOX_jsapi_bridge")
 	p := startRecordedBridge(t, uri)
+	startup := listenertest.MustAPICut(t, bridgeMetrics(t, p))
+	listenertest.RequireExactAPIDelta(t, "the bridge's one scripted startup stream lookup", listenertest.APIAtStart(startup), startup, map[string]uint64{
+		"A STREAM.INFO sdk none": 1, "R STREAM.INFO sdk none none": 1, "O stream_subjects api success none": 1,
+	})
 	var lifetime string
 	read := func() (int64, int64, int64, float64) {
 		t.Helper()
@@ -218,6 +223,9 @@ func TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 	p.events <- `{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"demo://one"}}`
 	p.process.WaitForOutput(t, "published to notifications.team.one")
 	a1, r1, b1, t1 := read()
+	listenertest.RequireExactAPIDelta(t, "one scripted MCP resource notification", startup, listenertest.MustAPICut(t, bridgeMetrics(t, p)), map[string]uint64{
+		"O stored_publish publish success none": 1,
+	})
 	if err := recorder.Flush(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}

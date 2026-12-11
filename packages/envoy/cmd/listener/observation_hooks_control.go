@@ -131,6 +131,7 @@ func startObservation(lookup func(string) (string, bool), logger *logging.Logger
 			return err
 		}
 	}
+	startAPIObservation()
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
@@ -242,6 +243,7 @@ func observeBindHolderRead(acquisition uint64) {
 }
 
 func observeBeforeBind(ctx context.Context) {
+	observeAPIEvent(bus.APIObservation{Boundary: barrierAPIStartupComplete})
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }
 
@@ -417,6 +419,7 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 // observationRoutes is the control server's handler over o.
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
+	apiObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
