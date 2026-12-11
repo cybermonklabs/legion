@@ -237,6 +237,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-migration-locks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: Build the migration lock check
         id: build

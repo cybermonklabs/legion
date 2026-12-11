@@ -804,17 +804,17 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 		for _, sample := range samples[:count] {
 			w.polls = append(w.polls, sample)
-			present := map[transactionKey]bool{}
-			var aliases map[int]transactionKey
-			if p != nil {
-				aliases = identities.read(sample)
-			}
-			live := liveVirtualTransactions(sample.Locks)
-			for i, row := range sample.Locks {
-				key := transactionKey{row.PID, observedTransactionID(row, live)}
-				if identity, ok := aliases[i]; ok {
-					key = identity
+			if p == nil {
+				if w.waitAt.IsZero() && slices.ContainsFunc(sample.Locks, func(row lockRow) bool { return !row.Granted }) {
+					w.waitAt = time.Now()
 				}
+				continue
+			}
+			present := map[transactionKey]bool{}
+			txIDs := sample.transactionIDs()
+			aliases := identities.readResolved(sample, txIDs)
+			for i, row := range sample.Locks {
+				key := resolvedTransactionKey(row, txIDs[i], aliases, i)
 				present[key] = true
 				// A cleared key that neither its own observation's virtualxid lock target nor an
 				// earlier observation identifies stands for no transaction, so it starts no probes
@@ -824,13 +824,13 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 					if w.waitAt.IsZero() {
 						w.waitAt = time.Now()
 					}
-					if p != nil && identified && !queuedFor[key] {
+					if identified && !queuedFor[key] {
 						queuedFor[key] = true
 						p.startQueued(key)
 					}
 					continue
 				}
-				if p == nil || !identified || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
+				if !identified || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
 					continue
 				}
 				if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {

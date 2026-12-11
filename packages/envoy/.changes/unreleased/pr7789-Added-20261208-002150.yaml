@@ -9,7 +9,7 @@ body: >-
   Each observation reads `pg_locks` once and reads a cleared `<slot>/0` row as the virtual transaction its backend's granted `virtualxid` `ExclusiveLock` target names in that same read, where the slot matches and the backend shows no other identity.
   Granted cleared-local-id cleanup rows continue an attempt only for locks it was observed holding granted, with continuous backend identity evidence.
   A sample mixing the transaction's own valid rows with its cleanup rows is read the same way.
-  Unmatched cleanup keeps its raw identity and conservative hold bounds; cleared relation ACCESS EXCLUSIVE rows and drop-target evidence are never correlated, including unknown-state readings.
+  Unmatched cleanup keeps its raw identity and conservative hold bounds; unresolved cleared relation ACCESS EXCLUSIVE rows and drop-target evidence are never correlated across observations, including unknown-state readings.
   Only the separate concurrent-index retry proof uses a one-second index bound; safety runs and ordinary restarts retain production settings.
   The job reads no production state: schema drift, a different serving build, real data and actual hold times remain rollout checks.
   The test-only statements hook replays local GET requests through the real router and records their SQL relations, including authentication and request-derived follow-ups.

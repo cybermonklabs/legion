@@ -168,7 +168,10 @@ Once either confirms the hold, the whole hold is read on the index: an observati
 An observation that finds that lock with the index live or of unknown state is followed at once by one more whole observation, never by a catalog query of its own.
 A hold that neither confirms stays on the table, even beside a confirmed hold of another transaction or backend, before it or after it.
 A drop audit record of another index, another mode or a lock not granted confirms nothing, and neither does an observation that finds the request still waiting.
-An observation whose virtual transaction is empty or ends in `/0` names no hold the drop audit can confirm; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+An observation whose virtual transaction is empty or ends in `/0` and that no granted `virtualxid` `ExclusiveLock` target of its own read resolves names no hold the drop audit can confirm; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+One residual commit-cleanup sample can still reach that state: a poll whose `pg_locks` read lands after PostgreSQL's `VirtualXactLockTableCleanup` clears the backend's `virtualxid` row and before `LockReleaseAll` finishes releasing its relation locks, while that statement's snapshot still precedes the drop's commit of the dead index.
+Without a `virtualxid` row in that same snapshot, no evidence from that read names the transaction, and confirming it from the drop audit or from a second catalog read would correlate across time and weaken the check, so the job still judges it on the table.
+That limit closes safe: in that rare case a compliant concurrent drop can be refused, while an unsafe hold still never passes.
 A live or unknown cleanup sample cannot borrow or veto the identified transaction's drop confirmation, and a dead or absent cleanup sample cannot confirm another track.
 The commit audit's records are kept apart from the drop audit's: none confirms a hold or vetoes one a drop audit record or granted dead-or-gone observation confirms.
 Every other lock on an index stays on its table: another mode on the target, any lock on another index, and every index lock of a migration that is not a marked concurrent drop.

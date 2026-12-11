@@ -70,7 +70,7 @@ migration as (
 select statement_timestamp(),
 	coalesce((select json_agg(m order by m.pid) from migration m), '[]'),
 	coalesce((select json_agg(json_build_object('pid', l.pid, 'transaction', l.virtualtransaction,
-			'virtualxid', case when l.locktype = 'virtualxid' then l.virtualxid end,
+			'virtualxid', l.virtualxid,
 			'locktype', l.locktype, 'relation', l.relation::bigint, 'mode', l.mode, 'granted', l.granted,
 			'waitstart', l.waitstart%s) order by l.pid, l.virtualtransaction, l.locktype, l.relation, l.mode, l.virtualxid)
 		from locks l join migration m on m.pid = l.pid
@@ -107,7 +107,7 @@ type lockRow struct {
 	// VirtualXID is the target of a virtualxid lock (pg_locks.virtualxid), empty on every other
 	// row: the backend's own granted ExclusiveLock on it keeps the virtual transaction's id after
 	// commit cleanup has cleared virtualtransaction to <slot>/0 (liveVirtualTransactions).
-	VirtualXID string     `json:"virtualxid,omitempty"`
+	VirtualXID string     `json:"virtualxid"`
 	LockType   string     `json:"locktype"`
 	Relation   uint32     `json:"relation"`
 	Mode       string     `json:"mode"`
@@ -365,9 +365,6 @@ func liveVirtualTransactions(locks []lockRow) map[int32]string {
 // cleared, else its backend's live virtual transaction where that is in the same backend slot as
 // row's <slot>/0, else row's raw cleared id, which keeps its raw track. It never changes row.
 func observedTransactionID(row lockRow, live map[int32]string) string {
-	if !clearedTransaction(row.Transaction) {
-		return row.Transaction
-	}
 	slot, cleared := strings.CutSuffix(row.Transaction, "/0")
 	if !cleared || slot == "" {
 		return row.Transaction
@@ -376,11 +373,35 @@ func observedTransactionID(row lockRow, live map[int32]string) string {
 	if !ok {
 		return row.Transaction
 	}
-	vxidSlot, _, hasSlash := strings.Cut(vxid, "/")
-	if !hasSlash || vxidSlot != slot {
+	vxidSlot, lxid, hasSlash := strings.Cut(vxid, "/")
+	if !hasSlash || vxidSlot != slot || lxid == "" {
 		return row.Transaction
 	}
 	return vxid
+}
+
+// transactionIDs is observedTransactionID of each of o's rows, by row index, read under one
+// liveVirtualTransactions of o's own locks.
+func (o observation) transactionIDs() []string {
+	if len(o.Locks) == 0 {
+		return nil
+	}
+	live := liveVirtualTransactions(o.Locks)
+	ids := make([]string, len(o.Locks))
+	for i, row := range o.Locks {
+		ids[i] = observedTransactionID(row, live)
+	}
+	return ids
+}
+
+// resolvedTransactionKey is the transaction row, at rowIndex of its observation, belongs to: its
+// alias from transactionIdentities.read where it has one, else its pid and txID, its
+// observation's transactionIDs entry.
+func resolvedTransactionKey(row lockRow, txID string, aliases map[int]transactionKey, rowIndex int) transactionKey {
+	if identity, ok := aliases[rowIndex]; ok {
+		return identity
+	}
+	return transactionKey{row.PID, txID}
 }
 
 type transactionIdentity struct {
@@ -403,19 +424,24 @@ type transactionIdentities map[int32]transactionIdentity
 // but a different identity or conflicting identities prevent aliases. Unmatched rows keep their
 // raw identity and evidence; observations are never rewritten.
 func (previous transactionIdentities) read(o observation) map[int]transactionKey {
+	return previous.readResolved(o, o.transactionIDs())
+}
+
+// readResolved is read with txIDs, o.transactionIDs(), already resolved, so a caller that needs
+// them for its own rows reads o's virtualxid lock targets once.
+func (previous transactionIdentities) readResolved(o observation, txIDs []string) map[int]transactionKey {
 	if len(o.Locks) == 0 {
 		clear(previous)
 		return nil
 	}
-	live := liveVirtualTransactions(o.Locks)
 	current := map[int32]transactionIdentity{}
 	for _, b := range o.Backends {
 		if b.XactStart != nil {
 			current[b.PID] = transactionIdentity{start: *b.XactStart}
 		}
 	}
-	for _, row := range o.Locks {
-		tx := observedTransactionID(row, live)
+	for i, row := range o.Locks {
+		tx := txIDs[i]
 		id, ok := current[row.PID]
 		if !ok || clearedTransaction(tx) {
 			continue
@@ -436,9 +462,9 @@ func (previous transactionIdentities) read(o observation) map[int]transactionKey
 	}
 	// Read all valid granted rows before the cleanup rows: pg_locks can mix the two identities
 	// while reading fast-path, virtualxid and main-table locks during transaction cleanup.
-	for _, row := range o.Locks {
+	for i, row := range o.Locks {
 		id := current[row.PID]
-		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(observedTransactionID(row, live)) {
+		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(txIDs[i]) {
 			continue
 		}
 		if id.held == nil {
@@ -454,7 +480,7 @@ func (previous transactionIdentities) read(o observation) map[int]transactionKey
 		if id.ambiguous || id.key.transaction == "" {
 			continue
 		}
-		if tx := observedTransactionID(row, live); clearedTransaction(tx) {
+		if tx := txIDs[i]; clearedTransaction(tx) {
 			slot, cleared := strings.CutSuffix(tx, "/0")
 			previousSlot, _, _ := strings.Cut(id.key.transaction, "/")
 			if !id.continuous || !cleared || slot != previousSlot || row.DropTargetState != "" ||
@@ -540,19 +566,18 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 	tracks := map[transactionKey]*txTrack{}
 	var order []transactionKey
 	identities := transactionIdentities{}
+	txIDsByPoll := make([][]string, len(polls))
 	for i, p := range polls {
 		backends := map[int32]backendState{}
 		for _, b := range p.Backends {
 			backends[b.PID] = b
 		}
 		seen := map[transactionKey]map[lockKey]lockRow{}
-		aliases := identities.read(p)
-		live := liveVirtualTransactions(p.Locks)
+		txIDs := p.transactionIDs()
+		txIDsByPoll[i] = txIDs
+		aliases := identities.readResolved(p, txIDs)
 		for rowIndex, row := range p.Locks {
-			key := transactionKey{row.PID, observedTransactionID(row, live)}
-			if identity, ok := aliases[rowIndex]; ok {
-				key = identity
-			}
+			key := resolvedTransactionKey(row, txIDs[rowIndex], aliases, rowIndex)
 			if seen[key] == nil {
 				seen[key] = map[lockKey]lockRow{}
 			}
@@ -628,14 +653,18 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 	// endAfter is the end of the first observation after at that no longer saw tx, or of the last
 	// observation where none did.
 	endAfter := func(key transactionKey, at time.Time) (time.Time, bool) {
-		for _, p := range polls {
+		for i, p := range polls {
 			if !p.Start.After(at) {
 				continue
 			}
-			live := liveVirtualTransactions(p.Locks)
-			if !slices.ContainsFunc(p.Locks, func(row lockRow) bool {
-				return row.PID == key.pid && observedTransactionID(row, live) == key.transaction
-			}) {
+			present := false
+			for rowIndex, row := range p.Locks {
+				if row.PID == key.pid && txIDsByPoll[i][rowIndex] == key.transaction {
+					present = true
+					break
+				}
+			}
+			if !present {
 				return p.End, true
 			}
 		}

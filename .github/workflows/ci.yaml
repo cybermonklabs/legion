@@ -784,10 +784,8 @@ jobs:
   dispatch-migration-locks:
     needs: changes
     if: needs.changes.outputs.dispatch_migration_locks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *bazel-cache
+    secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
     with:
       job: dispatch-migration-locks

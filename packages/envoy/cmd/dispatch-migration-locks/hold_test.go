@@ -1232,14 +1232,11 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 		}
 	}
 
-	t.Run("virtualxid_locktag_confirms_window1_drop", func(t *testing.T) {
+	t.Run("virtualxid_target_confirms_cleared_drop", func(t *testing.T) {
 		t.Parallel()
 		polls, audit := fixture()
-		live := liveVirtualTransactions(polls[0].Locks)
-		for i, row := range polls[0].Locks {
-			if got := observedTransactionID(row, live); got != "766/23" {
-				t.Errorf("row %d reads as transaction %q, want the virtualxid lock target 766/23", i, got)
-			}
+		if got, want := polls[0].transactionIDs(), []string{"766/23", "766/23", "766/23"}; !slices.Equal(got, want) {
+			t.Errorf("transactionIDs() = %q, want %q", got, want)
 		}
 		if aliases := (transactionIdentities{}).read(polls[0]); len(aliases) != 0 {
 			t.Errorf("rows the same read identifies were aliased: %+v", aliases)
@@ -1304,7 +1301,7 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 		})
 	}
 
-	t.Run("end_after_sees_window1_transaction", func(t *testing.T) {
+	t.Run("reduce_timeline_follows_virtualxid_target_to_end", func(t *testing.T) {
 		t.Parallel()
 		// The commit audit alone records this transaction's lock; the read after it still sees the
 		// transaction through its virtualxid lock target, so the transaction ends with the next read.
@@ -1337,7 +1334,7 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 			t.Errorf("decoded %+v; want the virtualxid row's target 766/23 and none on the relation row", o.Locks)
 		}
 		sql := observerSQL("app", []int32{99}, messagesBodyOID)
-		if !strings.Contains(sql, "with locks as materialized") || !strings.Contains(sql, "'virtualxid'") ||
+		if !strings.Contains(sql, "with locks as materialized") || !strings.Contains(sql, "'virtualxid', l.virtualxid") ||
 			strings.Count(sql, "pg_locks") != 1 {
 			t.Errorf("the observer statement does not read pg_locks once, materialized, with each virtualxid lock's target:\n%s", sql)
 		}
