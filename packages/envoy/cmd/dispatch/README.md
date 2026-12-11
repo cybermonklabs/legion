@@ -385,7 +385,7 @@ Every launcher of the test hooks starts it:
 the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
 The production build, `go build ./cmd/dispatch` with no tag, compiles neither:
-it mounts no hook, and it refuses to start when any of the 45 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
+it mounts no hook, and it refuses to start when any of the 46 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
 A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line (`cmd/dispatch/settings_testhooks.go`).
@@ -4257,7 +4257,7 @@ The three triggers of `20261206010101` and the rank's of `20261206095643` take i
 So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
 Those four triggers and `priority_members_recompute` take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
 `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
-Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
+Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; the broker's owner-key function in `internal/dispatch/events/broker.go`).
 So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
 An event of a person, or of a session whose origin carries no title, takes the lock only where it is an issue's, through `issues_priority_members_pair`.
 
