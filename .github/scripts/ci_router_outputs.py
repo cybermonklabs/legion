@@ -60,7 +60,7 @@ caller's context supplies it, as bazel/bazel-select.sh's effective verb does for
 bazel-test step, and the router's own context does not; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
-`&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
+`&&` and `||` short-circuit and yield an operand, as GitHub's do (a non-empty string such as
 'false' is truthy), `==` and `!=` compare strings without regard to case and coerce mismatched
 primitive types to numbers; arrays and objects compare by identity. `contains` of an array
 asks whether an element equals the item, and `contains` of a string whether it holds the item,
@@ -175,7 +175,9 @@ def unknown_in(value):
     return None
 
 
-def known(value):
+def known(value, active=True):
+    if not active:
+        return None
     unknown = unknown_in(value)
     if unknown is not None:
         raise Unresolved(unknown.description)
@@ -385,46 +387,54 @@ class Evaluator:
         return self.items[self.at][1] if self.at < len(self.items) else None
 
     def take(self, op=None):
+        if self.at == len(self.items):
+            raise Refused("unexpected end of expression")
         kind, value = self.items[self.at]
         if op is not None and value != op:
             raise Refused(f"expected {op!r}, read {value!r}")
         self.at += 1
         return kind, value
 
-    def either(self):
-        left = self.both()
+    def either(self, active=True):
+        left = self.both(active)
         while self.peek() == "||":
             self.take()
-            right = self.both()
-            left = left if truthy(left) else right
+            take = active and not truthy(left)
+            right = self.both(take)
+            if take:
+                left = right
         return left
 
-    def both(self):
-        left = self.compare()
+    def both(self, active=True):
+        left = self.compare(active)
         while self.peek() == "&&":
             self.take()
-            right = self.compare()
-            left = right if truthy(left) else left
+            take = active and truthy(left)
+            right = self.compare(take)
+            if take:
+                left = right
         return left
 
-    def compare(self):
-        left = self.unary()
+    def compare(self, active=True):
+        left = self.unary(active)
         while self.peek() in ("==", "!="):
             op = self.take()[1]
-            right = self.unary()
-            left = equal(left, right) if op == "==" else not equal(left, right)
+            right = self.unary(active)
+            if active:
+                left = equal(left, right) if op == "==" else not equal(left, right)
         return left
 
-    def unary(self):
+    def unary(self, active=True):
         if self.peek() == "!":
             self.take()
-            return not truthy(self.unary())
-        return self.primary()
+            value = self.unary(active)
+            return not truthy(value) if active else None
+        return self.primary(active)
 
-    def primary(self):
+    def primary(self, active=True):
         kind, value = self.take()
         if value == "(":
-            result = self.either()
+            result = self.either(active)
             self.take(")")
         elif kind == "string":
             result = value[1:-1].replace("''", "'")
@@ -436,11 +446,11 @@ class Evaluator:
             elif value == "null":
                 result = None
             elif self.peek() == "(":
-                result = self.call(value)
+                result = self.call(value, active)
             elif not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             else:
-                result = self.lookup(value)
+                result = self.lookup(value, active)
         else:
             raise Refused(f"cannot read {value!r} here")
         while self.peek() in (".", "["):
@@ -451,7 +461,7 @@ class Evaluator:
                     raise Refused(f"expected property after '.', read {attr!r}")
                 for part in attr.split("."):
                     if isinstance(result, Unknown):
-                        known(result)
+                        known(result, active)
                     if isinstance(result, dict):
                         key = next((k for k in result if str(k).lower() == part.lower()), None)
                         result = result[key] if key is not None else None
@@ -459,10 +469,10 @@ class Evaluator:
                         result = None
             else:
                 self.take("[")
-                idx = self.either()
+                idx = self.either(active)
                 self.take("]")
                 if isinstance(result, Unknown):
-                    known(result)
+                    known(result, active)
                 if isinstance(result, dict):
                     key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
                     result = result[key] if key is not None else None
@@ -471,9 +481,9 @@ class Evaluator:
                     result = result[i] if 0 <= i < len(result) else None
                 else:
                     result = None
-        return known(result)
+        return known(result, active)
 
-    def call(self, function):
+    def call(self, function, active=True):
         self.take("(")
         if self.peek() == ")":
             self.take(")")
@@ -481,31 +491,35 @@ class Evaluator:
             # run --steps and --jobs read a called workflow for.
             status = {"always": True, "success": True, "failure": False, "cancelled": False}
             if function.lower() in status:
-                return status[function.lower()]
+                return status[function.lower()] if active else None
             raise Refused(f"function {function} with no argument is not modelled")
-        args = [self.either()]
+        args = [self.either(active)]
         while self.peek() == ",":
             self.take()
-            args.append(self.either())
+            args.append(self.either(active))
         self.take(")")
         function = function.lower()
-        if function == "contains" and len(args) == 2:
+        if not ((function == "contains" and len(args) == 2)
+                or (function in ("tojson", "fromjson") and len(args) == 1)
+                or function == "format"):
+            raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        if not active:
+            return None
+        if function == "contains":
             search, item = args
             if isinstance(search, list):
                 return any(equal(element, item) for element in search)
             return str(item).lower() in str(search).lower()
-        if function == "tojson" and len(args) == 1:
+        if function == "tojson":
             return json.dumps(args[0], indent=2)
-        if function == "fromjson" and len(args) == 1:
+        if function == "fromjson":
             try:
                 return json.loads(text_of(args[0]))
             except ValueError as error:
                 raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
-        if function == "format":
-            return formatted(args[0], args[1:])
-        raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        return formatted(args[0], args[1:])
 
-    def lookup(self, path):
+    def lookup(self, path, active=True):
         parts = path.split(".")
         # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
         # unset one as empty.
@@ -514,12 +528,12 @@ class Evaluator:
         value = self.context
         for at, part in enumerate(parts):
             if isinstance(value, Unknown):
-                known(value)
+                return known(value, active)
             if part == "*":
                 if not isinstance(value, list):
                     raise Refused(f"{'.'.join(parts[:at])} is no array in {path}")
                 rest = ".".join(parts[at + 1:])
-                return [Evaluator(element).lookup(rest) if rest else element for element in value]
+                return [Evaluator(element).lookup(rest, active) if rest else element for element in value]
             if isinstance(value, Skipped):
                 return None
             if isinstance(value, Succeeded) and not any(str(k).lower() == part.lower() for k in value):
@@ -536,6 +550,8 @@ class Evaluator:
                 # GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() in ("steps", "needs") and parts[2].lower() == "outputs":
                     return ""
+                if not active and parts[0].lower() != "matrix":
+                    return None
                 refusal = Refused if parts[0].lower() == "matrix" else Unresolved
                 raise refusal(f"context {path} is outside the modelled contexts")
             value = value[key]

@@ -91,6 +91,8 @@ jobs:
         //.github/ci/jobs:lint_boundary_steps
       BAZEL_UNIT_2: lint/lint-checks
       BAZEL_TARGETS_2: //:lint_checks
+      BAZEL_UNIT_3: lint/daemon-api-contract
+      BAZEL_TARGETS_3: //.github/scripts:check_daemon_api_contract
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -401,14 +403,24 @@ jobs:
           export-go-env: 'true'
 
       - name: Run the always-run lint checks with Bazel
-        env:
-          DAEMON_API_CONTRACT_BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: lint
           changes: ${{ inputs.ci-ok-changes }}
           unit: lint-checks
+          always-whole: 'true'
+
+      - name: Run the daemon API contract check with Bazel
+        if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'
+        env:
+          DAEMON_API_CONTRACT_BASE: ${{ github.event_name == 'merge_group' && steps.base.outputs.sha || fromJSON(inputs.ci-ok-changes).outputs.base }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: daemon-api-contract
           always-whole: 'true'
 
       - name: Run the Go release notice and path checks with Bazel

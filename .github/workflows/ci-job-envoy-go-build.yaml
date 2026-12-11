@@ -41,10 +41,6 @@ name: CI job envoy-go-build
 # The README guard runs in the file's second job, readme-guard, on a runner of its own
 # (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
 #
-# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
-# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
-# bazel/prepush.sh, which runs no such step, names it as a check it did not run. The four plain
-# steps that targets of the unit port carry no mark: those targets are the checks.
 # The composite-action checks and their output-count steps remain CI-only: the repository
 # targets check the architecture-note and spec-file trees.
 #
@@ -330,7 +326,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
         env:
-          BASE: ${{ github.event_name == 'schedule' && steps.migration-base.outputs.base || fromJSON(inputs.ci-ok-changes).outputs.base }}
+          BASE: ${{ (github.event_name != 'local' && github.event_name != 'pull_request' || fromJSON(inputs.ci-ok-changes).result != 'success') && steps.migration-base.outputs.base || fromJSON(inputs.ci-ok-changes).outputs.base }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build

@@ -63,7 +63,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: formal-models
-          restore-disk-cache: 'false'
       - name: Validate the model manifest with Bazel
         uses: ./.github/actions/bazel-test
         with:

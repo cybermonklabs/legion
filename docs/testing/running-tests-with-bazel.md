@@ -14,7 +14,7 @@ bazel/test-inventory.sh                                            # check every
 ```
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+`ci.yaml`'s `lint` job runs `//:gazelle_diff` through its always-run `//:lint_checks` suite, and runs `bazel/test-inventory.sh` on every non-draft run, failing on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 
@@ -41,9 +41,9 @@ Repeating a request still runs it live and refuses changed answer bytes.
 To replay, unset `BAZEL_PATTERNS_STAGING`, set `BAZEL_PATTERNS_BACKEND=replay` and `BAZEL_PATTERNS_RECORD` to the record directory relative to the check's working directory, then run the same check.
 The replay path cannot be absolute or contain `..`.
 Replay starts no Bazel or Git process; a missing request or invalid entry is an error, never an empty answer or a native refusal.
-These records do not yet bind answers to a commit or supply CI preparation.
 
-Python callers use `query_lines(text, output="label", options=())` for stripped nonempty lines, `query_output(...)` for unstripped text lines, or `query_text(...)` for full text.
+Python callers use `query_lines(text, output="label", options=())` for stripped nonempty lines or `query_output(...)` for unstripped text lines.
+`rule_attr_options(attrs)` requests only the named rule attributes without source locations; `require_rule_attrs(rule, names)` refuses a missing attribute object while accepting one with an empty native value.
 `QueryFailed.stderr` retains raw refusal bytes; `git_ls_files()` returns Git's native quoted inventory as text.
 Shell callers use `python3 bazel/bazel_patterns.py query --output=package -- //...` or `python3 bazel/bazel_patterns.py ls-files` for exact raw stdout.
 The CLI preserves native refusal stdout, stderr and exit status; backend failures exit 70 and must not enter a native-refusal diagnostic fallback.

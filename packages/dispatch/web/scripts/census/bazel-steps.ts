@@ -20,13 +20,14 @@
  *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
  *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
  *    `bun test <bun_args...>` where `script = None`.
- *  - `harness_test`: `bash <src>`, where src is a file of the package; a src of another package
- *    (`//...`) runs no command of the two packages, so the reader takes none from it.
+ *  - `harness_test`: `bash <package>/<src>` from the repository root, where src is a file of the
+ *    package; a src of another package (`//...`) runs no command of the two packages, so the
+ *    reader takes none from it.
  *
- *  Each runs from `directory` where given (a path from the repository's root, `.` the root
- *  itself), else from the directory of its `BUILD.bazel`. */
+ *  The Bun macros run from `directory` where given (a path from the repository's root, `.` the
+ *  root itself), else from the directory of their `BUILD.bazel`. */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 /** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
@@ -168,7 +169,7 @@ function readCall(
   const tags = values.get("tags") ?? [];
   if (!isList(tags)) return refuse("its tags are no list");
   if (tags.includes("manual")) return null;
-  const directory = macro === "harness_test" ? pkg : (values.get("directory") ?? pkg);
+  const directory = macro === "harness_test" ? "" : (values.get("directory") ?? pkg);
   if (typeof directory !== "string") return refuse("its directory is no string");
   const bunArgs = values.get("bun_args") ?? [];
   if (!isList(bunArgs)) return refuse("its bun_args are no list");
@@ -189,7 +190,7 @@ function readCall(
   } else if (macro === "harness_test") {
     const src = values.get("src");
     if (typeof src !== "string" || src.startsWith("//")) return null;
-    words = ["bash", src];
+    words = ["bash", posix.join(pkg, src)];
   } else {
     if (values.has("command")) return refuse("bun_test takes no command");
     const bunScript: string | null = values.has("script") ? (script ?? null) : "test";

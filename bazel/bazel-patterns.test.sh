@@ -125,6 +125,20 @@ class Boundary(unittest.TestCase):
         request, key = identity(tool, args, text)
         return self.root / record / key, request
 
+    def test_rule_attribute_helpers(self):
+        names = ("srcs", "data", "args")
+        self.assertEqual(boundary.rule_attr_options(names),
+                         ("--noproto:locations", "--proto:output_rule_attrs=srcs,data,args"))
+        attributes = [{"name": name} for name in names]
+        rule = {"name": "//p:p_test", "attribute": attributes}
+        self.assertEqual(boundary.require_rule_attrs(rule, names), dict(zip(names, attributes)))
+        for missing in names:
+            rule["attribute"] = [attribute for attribute in attributes if attribute["name"] != missing]
+            with self.subTest(missing=missing), self.assertRaises(ValueError) as refused:
+                boundary.require_rule_attrs(rule, names)
+            self.assertEqual(str(refused.exception),
+                             f"//p:p_test: query rule is missing required attribute object {missing!r}")
+
     def test_raw_round_trip(self):
         raw = b"\n  //:a \r\n\t\r//:a\n\n//:tail\xff"
         self.answer(raw)
@@ -143,12 +157,12 @@ class Boundary(unittest.TestCase):
         for mode in ("live", "record", "replay"):
             with self.subTest(mode=mode), self.backend(mode):
                 self.assertEqual(boundary.query("//..."), ["//:a", "//:a", "//:tail"])
-                self.assertEqual(boundary.query_text("//..."), "\n //:a \n\t\n//:a\n\n//:tail")
+                self.assertEqual("".join(boundary.query_output("//...")), "\n //:a \n\t\n//:a\n\n//:tail")
         self.answer(b"")
         with self.backend("record", "empty"):
             self.assertEqual(boundary.query("//..."), [])
         with self.backend("replay", "empty"):
-            self.assertEqual(boundary.query_text("//..."), "")
+            self.assertEqual("".join(boundary.query_output("//...")), "")
 
     def test_native_refusals_and_raw_stderr(self):
         errors = b"\nINFO: setup\r\nERROR: first  \n  ERROR: indented\nERROR: last reason  \r\nnoise\n\n"
@@ -210,7 +224,7 @@ class Boundary(unittest.TestCase):
             boundary.query("//...")
 
     def test_missing_request_names_exact_identity(self):
-        options = ("--noproto:locations", "--proto:output_rule_attrs=args")
+        options = boundary.rule_attr_options(("args",))
         with self.backend("record"):
             boundary.query("//...", output="streamed_jsonproto", options=options)
         for text, output, opts in (("//...\n", "streamed_jsonproto", options), ("//...", "label", options), ("//...", "streamed_jsonproto", options[::-1]), ("//...", "streamed_jsonproto", ())):

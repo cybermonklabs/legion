@@ -1019,6 +1019,50 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
+echo "case: short-circuiting skips runtime values but still refuses unsupported expressions"
+short_circuit=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, Refused, Unknown
+
+def result(expression):
+    try:
+        return evaluator.evaluate(expression)
+    except Refused as failure:
+        return type(failure).__name__
+
+for context in ({}, {"steps": {"build": Unknown("runtime step")}},
+                {"steps": {"build": {"outputs": {"base": Unknown("runtime base")}}}}):
+    evaluator = Evaluator(context)
+    for branch in (
+        "steps.build.outputs.base", "!steps.build.outputs.base",
+        "steps.build.outputs.base == 'base'", "contains(steps.build.outputs.base, 'base')",
+        "toJSON(steps.build.outputs)", "fromJSON(steps.build.outputs.base).base",
+        "format('{0}', steps.build.outputs.base)", "fromJSON('{}')[steps.build.outputs.base]",
+        "(true && steps.build.outputs.base || 'fallback')",
+    ):
+        for prefix, expected in (("false && ", False), ("true || ", True),
+                                 ("true && ", "Unresolved"), ("false || ", "Unresolved")):
+            expression = prefix + branch
+            assert result(expression) == expected, expression
+    for branch in (
+        "(", "steps.build.outputs.base ==", "fromJSON('[]'",
+        "unmodelled()", "unmodelled(steps.build.outputs.base)",
+        "always(1)", "success(1)", "failure(1)", "cancelled(1)",
+        "contains('x')", "toJSON()", "fromJSON(1, 2)", "format()",
+        "github.actor", "matrix.missing", "github.*",
+    ):
+        for prefix in ("false && ", "true || "):
+            expression = prefix + branch
+            assert result(expression) == "Refused", expression
+    assert result("false && fromJSON('not JSON')") is False
+    assert result("true || format('{1}', 'unused')") is True
+print("true")
+PY
+)
+check "untaken branches skip unresolved values, not syntax, context or function checks" \
+  "$(is "$short_circuit" true)"
+
 echo "case: interpolation keeps whole-expression types and joins embedded expressions as text"
 interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/actions/bazel-test/action.yml" <<'PY'
 import json
@@ -1379,7 +1423,7 @@ check "  as on the pull request" \
 check "lint runs the pull request's steps" \
   "$(is "$(steps_of "$ci" lint "${args[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
 check "  which the plain dispatch does not" \
-  "$(is "$(running "$(steps_of "$ci" lint "${plain_args[@]}")" | grep -c -e '^Build the quality report$' -e '^Check the daemon API contract' -e '^Check every shell file' || true)" 0)"
+  "$(is "$(running "$(steps_of "$ci" lint "${plain_args[@]}")" | grep -c -e '^Build the quality report$' -e '^Run the daemon API contract check with Bazel$' -e '^Check every shell file' || true)" 0)"
 
 echo "case: on a pull request whose changes job wrote no pull_request, lint still runs the pull request's steps"
 # A changes job that failed before it wrote pull_request: lint runs fail-open and reads the
@@ -1389,15 +1433,14 @@ printf 'labels=[]\n' > "$work/event-labels-only"
 unwritten=(--event pull_request --changes-result failure --step-outputs "event=$work/event-labels-only")
 check "the pull request's three steps run as on a pull request whose changes job succeeded" \
   "$(is "$(steps_of "$ci" lint "${unwritten[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
-# The contract step's condition is the fetch step's too, so a copy that changes the contract
-# step's alone names the lines after it, which are the contract step's own.
-contract_env=$'\n        env:\n          JOB_STATUS'
+# The daemon API contract step's condition is shared by other pull-request steps, so match the
+# env line right after it, which is this step's own.
+contract_env=$'\n        env:\n          DAEMON_API_CONTRACT_BASE'
 broken=$(copy_with "$work/lint-no-event-term" ci-job-lint.yaml \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
-  "(github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env")
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'$contract_env" \
+  "if: github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'$contract_env")
 check "  and a step whose event term is gone skips there" \
-  "$(is "$(steps_of "$broken" lint "${unwritten[@]}" | grep -c '^Check the daemon API contract.*=false$' || true)" 1)"
-
+  "$(is "$(steps_of "$broken" lint "${unwritten[@]}" | grep -c '^Run the daemon API contract check with Bazel=false$' || true)" 1)"
 echo "case: the statement step says what decided each slow suite on such a dispatch"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
@@ -1422,8 +1465,8 @@ done
 
 echo "case: a lint gate that ignores pull-request selection misses its dispatch"
 broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
-  "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'false') }}$contract_env")
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'$contract_env" \
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'false'$contract_env")
 mapfile -t args < <(as_pr_args '[]')
 check "the altered gate still runs the ordinary pull request's steps" \
   "$(is "$(steps_of "$broken" lint --event pull_request)" "$(steps_of "$ci" lint --event pull_request)")"

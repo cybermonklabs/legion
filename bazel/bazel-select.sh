@@ -1111,6 +1111,21 @@ def changes_result(changes):
     return result
 
 
+def _whole_leg(units, job, unit, out, source, why, refusal_prefix):
+    """Write one leg's whole-unit patterns, retaining its source and refusal context."""
+    try:
+        known = read_units({}) if units is None else units
+    except Failed as error:
+        raise Failed(str(error), "::error::bazel-select units:") from error
+    entry = known.get(job, {}).get(unit)
+    if entry is None:
+        raise Failed(f"{refusal_prefix}no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
+                     "patterns to run whole", ACTION_ERROR)
+    file = Path(out) / "whole.txt"
+    file.write_text(whole_body(entry["patterns"]))
+    return {"source": source, "why": why, "legs": entry["legs"], "file": str(file)}
+
+
 def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="false", always_whole="false", units=None):
     """Which file leg <leg> of <job>/<unit> reads, as .github/actions/bazel-test decides it before
     it runs the leg verb on that file: the one place that rule is written, which the action runs as
@@ -1139,17 +1154,7 @@ def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="fals
         legs = int((Path(out) / "listed-legs.txt").read_text())
         return {"source": "list-only", "why": None, "legs": legs, "file": str(listed)}
     if always_whole == "true":
-        try:
-            known = read_units({}) if units is None else units
-        except Failed as error:
-            raise Failed(str(error), "::error::bazel-select units:") from error
-        entry = known.get(job, {}).get(unit)
-        if entry is None:
-            raise Failed(f"no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
-                         "patterns to run whole", ACTION_ERROR)
-        file = Path(out) / "whole.txt"
-        file.write_text(whole_body(entry["patterns"]))
-        return {"source": "whole", "why": None, "legs": entry["legs"], "file": str(file)}
+        return _whole_leg(units, job, unit, out, source="whole", why=None, refusal_prefix="")
     folder = Path(reached) / job
     file = folder / f"{unit}.{leg}.txt"
     whole = None
@@ -1171,17 +1176,7 @@ def resolve_leg(reached, job, unit, leg, changes, download, out, list_only="fals
         legs = sum(1 for name in os.listdir(folder) if own.fullmatch(name))
         source = "whole" if leg_lines(file)[:1] == ["whole"] else "listed"
         return {"source": source, "why": None, "legs": legs, "file": str(file)}
-    try:
-        known = read_units({}) if units is None else units
-    except Failed as error:
-        raise Failed(str(error), "::error::bazel-select units:") from error
-    entry = known.get(job, {}).get(unit)
-    if entry is None:
-        raise Failed(f"{whole}, and no BAZEL_UNIT of the workflows names {job}/{unit}, so this leg has no "
-                     "patterns to run whole", ACTION_ERROR)
-    file = Path(out) / "whole.txt"
-    file.write_text(whole_body(entry["patterns"]))
-    return {"source": "whole-unlisted", "why": whole, "legs": entry["legs"], "file": str(file)}
+    return _whole_leg(units, job, unit, out, source="whole-unlisted", why=whole, refusal_prefix=f"{whole}, and ")
 
 
 # ------------------------------------------------------------------ runtime-id
@@ -1266,7 +1261,7 @@ def event_outputs(fields):
     return dict(line.partition("=")[::2] for line in done.stdout.splitlines())
 
 
-def decision_context(fields, answer_record, document, written, runner=None):
+def decision_context(fields, answer_record, document, written, runner=None, base=""):
     """The facts CI's own expressions read on this run, as the header's effective verb says, and
     ci.yaml's changes outputs over them: (decision context, the select step's outputs, the event
     step's outputs, the changes outputs, and why they could not be read). Where the changes job's
@@ -1289,8 +1284,8 @@ def decision_context(fields, answer_record, document, written, runner=None):
              if event == "workflow_dispatch" else [])
     # The select step's outputs as the answer wrote them.
     select = {**answer_record["outputs"], **machinery_outputs(answer_record["units"], answer_record["mode"])}
-    # The local event has no payload to run the event step over, so the step's outputs are the ones
-    # event-fields writes for its fields; every other event runs the step as ci_router_outputs does.
+    # The local event has no payload to run the event or base step over, so their outputs are the
+    # ones event-fields and plan wrote; every other event runs the steps as ci_router_outputs does.
     steps = {"event": written} if event == "local" else {}
     decision = {"github": github, "inputs": {}}
     if runner is not None:
@@ -1298,7 +1293,9 @@ def decision_context(fields, answer_record, document, written, runner=None):
     try:
         context = changes_context(document, github, given, runner=runner)
         decision["inputs"] = context["inputs"]
-        run_steps(document["jobs"]["changes"], context, select, os.environ.get("BASE", ""), steps)
+        run_steps(document["jobs"]["changes"], context, select, base, steps)
+        if event == "local":
+            context["steps"]["base"] = {"outputs": {"sha": base}, "outcome": "success"}
         events = dict(context["steps"].get("event", {}).get("outputs") or {})
         values = output_values(document, context)
     except Refused as error:
@@ -1519,7 +1516,9 @@ def effective(arguments):
         raise Failed(f"plan.json cannot be read: {error}") from error
     document = load(CI)
     written = event_outputs(fields)
-    decision, select, events, values, unread = decision_context(fields, answer_record, document, written, runner=runner)
+    base_sha = (plan_record or {}).get("base") or os.environ.get("BASE", "")
+    decision, select, events, values, unread = decision_context(
+        fields, answer_record, document, written, runner=runner, base=base_sha)
     runs = {}
     units = read_units(runs, decision)
     ask = functools.cache(query)

@@ -1334,7 +1334,6 @@ test_suite(
         "//.github/scripts:check_bun_workspace_manifests",
         "//.github/scripts:check_ci_images_tree",
         "//.github/scripts:check_ci_tools",
-        "//.github/scripts:check_daemon_api_contract",
         "//.github/scripts:check_fireevent_reasons",
         "//.github/scripts:check_gh_version",
         "//.github/scripts:check_gitleaks_version",

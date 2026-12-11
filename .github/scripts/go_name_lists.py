@@ -203,13 +203,14 @@ def go_tests() -> dict:
     rules = {}
     for line in bazel_query(
         'kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto",
-        options=("--noproto:locations", "--proto:output_rule_attrs=args"),
+        options=bazel_patterns.rule_attr_options(("args",)),
     ):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
-        attributes = {a.get("name"): a for a in rule.get("attribute", [])}
-        if "args" not in attributes:
-            raise SystemExit(f"go_name_lists.py: {label}: query rule is missing required attribute object 'args'")
+        try:
+            attributes = bazel_patterns.require_rule_attrs(rule, ("args",))
+        except ValueError as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
         args = attributes["args"].get("stringListValue", [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)

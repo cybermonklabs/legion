@@ -179,14 +179,13 @@ class _RecordingReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer):
-        data = self.source.read1(len(buffer))
-        if not data:
+        count = self.source.readinto1(buffer)
+        if not count:
             self.eof = True
             return 0
-        if self.sink is not None and self.sink.write(data) != len(data):
+        if self.sink is not None and self.sink.write(memoryview(buffer)[:count]) != count:
             raise RecordingFailed("short write while recording native stdout")
-        buffer[:len(data)] = data
-        return len(data)
+        return count
 
 
 class _Answer:
@@ -276,6 +275,22 @@ def _answer(tool, args, text):
         raise
 
 
+def rule_attr_options(attrs):
+    """Query options for only the named rule attributes, without source locations."""
+    return ("--noproto:locations", "--proto:output_rule_attrs=" + ",".join(attrs))
+
+
+def require_rule_attrs(rule, names):
+    """The required attribute objects, including objects whose native values are empty."""
+    attributes = {attribute.get("name"): attribute for attribute in rule.get("attribute", [])}
+    required = {}
+    for name in names:
+        if name not in attributes:
+            raise ValueError(f"{rule.get('name', '')}: query rule is missing required attribute object {name!r}")
+        required[name] = attributes[name]
+    return required
+
+
 def _query_args(output, options):
     if isinstance(options, str):
         raise BackendUnusable("query options must be a sequence of arguments, not a string")
@@ -320,11 +335,6 @@ def query_lines(text, output="label", options=()):
 def query(text, output="label", options=()):
     """The stripped, non-empty query lines in Bazel's order, retaining duplicates."""
     return list(query_lines(text, output=output, options=options))
-
-
-def query_text(text, output="label", options=()):
-    """The full text answer, without stripping blank lines; QueryFailed retains raw stderr."""
-    return "".join(query_output(text, output=output, options=options))
 
 
 def git_ls_files():

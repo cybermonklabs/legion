@@ -64,10 +64,8 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     two-build job alone never starts them, whatever the plan wrote. Each runs under
     `continue-on-error`, so its failure reaches `answer` as the step's outcome, and the job cannot
     answer (below).
-- The graph checks are `lint`'s, not this job's: on every run `lint` runs,
-  `bazel run //:gazelle -- -mode=diff` checks that every Go package's `BUILD.bazel` matches
-  Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel
-  test target (or its explicit exclusion list). A failure fails `lint`, which `ci-ok` requires.
+- The graph checks are `lint`'s, not this job's: on every run `lint` runs, `//:gazelle_diff` through `//:lint_checks` checks that every Go package's `BUILD.bazel` matches Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel test target (or its explicit exclusion list).
+  A failure fails `lint`, which `ci-ok` requires.
   Every job but pr-title, private-names and cancel-started waits on this job, and the two checks
   would be most of its run time (100 to
   104 s of 113 to 119 s, cold); `lint` sets Bazel up with its caches for its other checks already,

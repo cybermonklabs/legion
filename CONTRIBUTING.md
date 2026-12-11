@@ -77,8 +77,8 @@ Check each commit before you push it, so that each check runs once on each pushe
 The checks in this section use these host tools.
 Each version is the one the worker image runs, and CI installs Bazel, Bun and Go from the same pins.
 
-- Bazel 8.9.0 (`.bazelversion`), started through bazelisk 1.31.0.
-  `.github/ci-tools.yaml` pins both, and `bazel/prepush.sh` installs both into its own cache.
+- Bazel 8.9.0 (`.bazelversion`), started through bazelisk 1.31.0 (`.github/ci-tools.yaml`).
+  `.github/ci-tools.yaml` also pins the verified Bazel asset, and `bazel/prepush.sh` installs both into its own cache.
 
 - Bun 1.4.4 (`.bun-version`, also pinned in `.github/ci-tools.yaml`).
 

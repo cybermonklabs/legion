@@ -667,13 +667,8 @@ job_steps_test(
     ],
 )
 
-# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the two steps
-# that run in the checkout read outside the files its targets hold: the census of the web
-# package's guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census
-# and the citing files of other packages; the clone gate reads the two packages' sources and its
-# baseline, which the targets hold, and on a merge group runs edited-migrations-base.sh, which
-# fetches through fetch-depth-if-shallow.sh, for main's commit under the group, whose baseline its
-# ratchet reads (packages/dispatch/web/scripts/clone-gate.ts).
+# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. The guides/scripts census and clone
+# gate run as targets in //packages/dispatch; this target holds the workflow and its local actions.
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
@@ -681,15 +676,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_zsh",
         ":action_setup_bazel",
-        ":action_setup_bun",
         "//:.github/workflows/ci-job-dispatch-ui.yaml",
-        "//.github/scripts:dispatch-browser-reading-rows.sh",
-        "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
-        "//:reads_dispatch_census",
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",
-        "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
-        "//packages/envoy/cmd/dispatch:README.md",
     ],
 )
 
@@ -1364,68 +1351,9 @@ job_steps_test(
 # a unit of their own in its job's env (lint/go-notices,
 # dispatch-two-builds/dispatch-two-builds-go), and the first job answers them as it answers a job.
 
-# lint's three steps go_notices gates: "Check every Go release archive's third-party notices can be
-# written and the cross-built commands compile" (go-release-notices.sh), "Check the legion
-# release's version paths cover every package the binary links" (check-legion-release-paths.sh)
-# and "Dispatch reaches Envoy through public packages" (golangci-lint over Dispatch's server),
-# each with the files it reads. The first two read the release commands each loop builds, whose
-# go_srcs targets declare their Go closures without compiling binaries Bazel never runs, the
-# scripts the two steps run and the target lists they read; the boundary step's target is below.
-# lint itself runs in every run and runs no bazel test: these targets exist so that the first job
-# can answer go_notices.
-go_srcs(
-    name = "lint_go_notices_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/infra/cmd/envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
-    ],
-)
-
-job_steps_test(
-    name = "lint_go_notices_steps",
-    data = [
-        ":lint_go_notices_go_srcs",
-        ":release_push",
-        "//:.github/agent-secrets-client-targets.json",
-        "//:.github/envoy-infra-targets.json",
-        "//:.github/go-release-targets.json",
-        "//.github/scripts:go-release-notices.sh",
-        # The step queues the script through the harness pool and its line stamper.
-        "//.github/scripts:harness-pool.sh",
-        "//.github/scripts:harness_line_times.py",
-        "//.github/scripts:release-build-legion.sh",
-        "//:go_work",
-        # go-third-party-notices.sh copies the LICENSE of internal/natschart, and each NOTICE file
-        # beside it, into the notices of pulumi-resource-envoy-infra, which links that package, and
-        # fails when the LICENSE is missing or empty; go_srcs holds only Go sources and embeds. It
-        # reads internal/dispatch/specform/ste's the same way, for a command that links that
-        # package, and none of these commands does.
-        "//packages/envoy/infra/internal/natschart:all_files",
-        "//scripts:go-third-party-notices.sh",
-    ],
-)
-
-job_steps_test(
-    name = "lint_release_paths_steps",
-    data = [
-        ":release_push",
-        "//:.github/go-release-targets.json",
-        "//:.github/workflows/release.yaml",
-        "//.github/scripts:check-legion-release-paths.sh",
-        "//.github/scripts:harness-pool.sh",
-        "//.github/scripts:harness_line_times.py",
-        "//.github/scripts:release-build-legion.sh",
-        "//:go_work",
-        "//packages/daemon:legion_go_srcs",
-    ],
-)
-
-# lint's boundary step, "Dispatch reaches Envoy through public packages": this data is the list of
-# what the step reads, with a comment on each entry whose name does not say why the step reads it.
+# lint's boundary step, "Dispatch reaches Envoy through public packages": lint_boundary_steps
+# holds the files it reads so the first job can answer go_notices through lint/go-notices.
+# Each data entry below names a boundary-step input.
 job_steps_test(
     name = "lint_boundary_steps",
     data = [

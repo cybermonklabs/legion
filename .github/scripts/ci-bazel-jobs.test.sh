@@ -41,8 +41,7 @@
 #                              it and a change to it starts no job, whatever step or test reads
 #                              it.
 #   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
-#                              through an actual native fallback command, or ALWAYS_RUN_STEPS
-#                              names the always-run step that runs it.
+#                              through an actual native fallback command.
 #                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
@@ -769,15 +768,6 @@ def pin_inputs():
     f1("go-work-go-line.txt")
 
 
-# The test targets no unit holds whose test files a step of a job that runs on every change runs
-# itself, each with that job and the file its step names: lint runs them on every change, so no
-# unit needs to.
-ALWAYS_RUN_STEPS = {
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
-    "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
-}
-
-
 def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
@@ -791,20 +781,12 @@ def every_test_target_in_a_unit():
     coverage, checkout, native_rows, native = native_declarations()
     rules = coverage.query_rules(
         "set(" + " ".join(unheld) + ")",
-        options=("--noproto:locations", "--proto:output_rule_attrs=srcs,data,args"),
+        options=bazel_patterns.rule_attr_options(("srcs", "data", "args")),
     ) if unheld else {}
     for label in sorted(unheld):
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
             continue
-        held = ALWAYS_RUN_STEPS.get(label)
-        if held is None:
-            problems.append(f"{label}: no unit of any job holds it, so no job runs it")
-            continue
-        job, path = held
-        if path not in Path(f".github/workflows/ci-job-{job}.yaml").read_text():
-            problems.append(f"{label}: no unit holds it, and {job}'s steps no longer run {path}")
-    for label in sorted(set(ALWAYS_RUN_STEPS) - set(unheld)):
-        problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")
+        problems.append(f"{label}: no unit of any job holds it, so no job runs it")
 
 
 # The directories a step of envoy-go-build reads whole, each with the step that reads it.
