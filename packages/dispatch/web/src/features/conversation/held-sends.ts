@@ -567,6 +567,9 @@ function savesHeldEdit({ request }: ComposerSend): boolean {
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
+  // A carried refusal's request can move without changing the line its press joined (`target`).
+  destination: ({ request }) =>
+    isSessionSend(request) ? `session:${request.owner.sessionId}` : undefined,
   draft: (write) => write.detail.draft.draft.body,
   keep: (send) => {
     const { draft, mutationKey, request, rowKey, stoppedSend } = send;
@@ -1185,7 +1188,8 @@ export function useHeldSendsUnder(prefix: MutationKey): readonly HeldSend[] {
 /** Every held send to session `sessionId`, from any of its composers - the live view's presses,
  *  its Agents row's - in press order, re-rendering only when one of them changes. */
 export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
-  return useWriteSelection(`session:${sessionId}`, [{ kind: composerSend.name }], (rows) =>
+  const destination = `session:${sessionId}`;
+  return useWriteSelection(destination, [{ destination }], (rows) =>
     heldIn(rows).filter(
       ({ mutationKey, request, status }) =>
         isSessionSend(request) &&

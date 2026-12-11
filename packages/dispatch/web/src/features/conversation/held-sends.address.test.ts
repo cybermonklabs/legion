@@ -1,13 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { MutationKey } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import type { HeldSend, HeldSends } from "./held-sends";
+import { writesOf } from "../writes/write-store";
+import { type HeldSend, type HeldSends, heldSends, useHeldSendsTo } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
 import { requestFor, SendMovedError, type SentRequest } from "./send-request";
 
@@ -183,6 +186,59 @@ test("a refused reply the reader carries off its comment goes from where they to
     expect(carried).not.toBe(first);
   } finally {
     createComment.mockRestore();
+  }
+});
+
+// The send's queue target stays where its press put it. Its current request, including a
+// refusal the reader carries from an issue to a session, decides which session reads it.
+test("a refused send carried from an issue to a session shows in that session's held sends, also after a reload", async () => {
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const held = heldSends(client);
+  const sent = { ...request, sendKey: "send-carried-to-session" };
+  const owner = { kind: "session", sessionId: "planner-session" } as const;
+  const createComment = spyOn(api, "createComment").mockRejectedValue(verdict);
+  const live = renderHook(() => useHeldSendsTo(owner.sessionId), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  let kept: Record<string, unknown>;
+  try {
+    await act(async () => {
+      expect(held.send(agentKey, sent)).toBe(true);
+      await settle();
+    });
+    expect(held.get(agentKey)?.status).toBe("refused");
+    expect(live.result.current).toEqual([]);
+    act(() => held.carry(agentKey, sent, { owner, replyTo: null }));
+    expect(live.result.current).toEqual([held.get(agentKey)]);
+    expect(live.result.current).toMatchObject([
+      { draft: { draft: sent.draft }, request: { owner }, status: "refused" },
+    ]);
+    expect(writes.rows()[0]?.target).toBeUndefined();
+    kept = keptWriteOf(sent.sendKey);
+  } finally {
+    live.unmount();
+    writes.clear();
+    client.clear();
+    createComment.mockRestore();
+  }
+
+  const reloaded = reloadWith(sent.sendKey, kept);
+  const after = renderHook(() => useHeldSendsTo(owner.sessionId), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: reloaded.client }, children),
+  });
+  try {
+    expect(after.result.current).toMatchObject([
+      { draft: { draft: sent.draft }, request: { owner }, restored: true, status: "refused" },
+    ]);
+    expect(after.result.current).toHaveLength(1);
+    expect(reloaded.writes.rows()[0]?.target).toBeUndefined();
+  } finally {
+    after.unmount();
+    reloaded.writes.clear();
+    reloaded.client.clear();
   }
 });
 

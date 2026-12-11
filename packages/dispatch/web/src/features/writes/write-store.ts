@@ -195,6 +195,13 @@ export interface WriteKind<D, K = D> {
    *  store holds the write by that name and under each prefix of it, which a reader picks it by
    *  (`WritePick`'s `named` and `under`). Left out, the write has no name. */
   readonly named?: (detail: D) => readonly string[];
+  /** Where a write of this kind goes now, read from its record as it stands (a composer's send
+   *  names the session its request is to): the store holds the write by it, which a reader picks
+   *  it by (`WritePick`'s `destination`), and moves it as the record changes - a refusal the
+   *  reader carries elsewhere (`Writes.amend`), a reload's take-up. Not the line the write is
+   *  ordered on (`WriteSpec.target`), which its press sets and nothing moves. Left out, or
+   *  `undefined`, the write goes nowhere a reader picks by. */
+  readonly destination?: (detail: D) => string | undefined;
   /** Whether a write of this kind that its composer shows is kept as one Pending changes shows
    *  (`indicator`): a build before this one takes it up in no composer of its own, so its
    *  Pending changes lists it after a reload of the same tab, with Retry and Discard, where kept
@@ -543,8 +550,9 @@ const NO_WRITES: readonly Write[] = Object.freeze([]);
  * Which of the store's writes a reader reads (`Writes.picked`, `useWriteSelection`): every write;
  * the write of one id; the writes of one key (`Write.key`), of one key pressed under
  * (`Write.pressedKey`), of one subject, of one target's line or of one kind; every write past its
- * deadline (`late`); or the writes their kind names (`WriteKind.named`) by one name, or by any name
- * under one prefix. A prefix holds each name whose first elements hash as the prefix does
+ * deadline (`late`); the writes their kind says go to one destination now
+ * (`WriteKind.destination`); or the writes their kind names (`WriteKind.named`) by one name, or by
+ * any name under one prefix. A prefix holds each name whose first elements hash as the prefix does
  * (`hashKey`), which is TanStack's prefix match (`partialMatchKey`) for a name of strings, as every
  * name is.
  */
@@ -557,6 +565,7 @@ export type WritePick =
   | { readonly target: string }
   | { readonly kind: string }
   | { readonly late: true }
+  | { readonly destination: string }
   | { readonly named: MutationKey }
   | { readonly under: MutationKey };
 
@@ -573,6 +582,7 @@ function groupOf(pick: WritePick): string | undefined {
   if ("target" in pick) return `target:${pick.target}`;
   if ("kind" in pick) return `kind:${pick.kind}`;
   if ("late" in pick) return "late";
+  if ("destination" in pick) return `destination:${pick.destination}`;
   if ("named" in pick) return `named:${hashKey(pick.named)}`;
   return `under:${hashKey(pick.under)}`;
 }
@@ -588,7 +598,10 @@ function groupsOf(write: Write): readonly string[] {
   if (write.subject !== undefined) groups.push(`subject:${write.subject}`);
   if (write.target !== undefined) groups.push(`target:${write.target}`);
   if (write.status === "late") groups.push("late");
-  const name = kinds.get(write.kind)?.named?.(write.detail);
+  const kind = kinds.get(write.kind);
+  const destination = kind?.destination?.(write.detail);
+  if (destination !== undefined) groups.push(`destination:${destination}`);
+  const name = kind?.named?.(write.detail);
   if (name !== undefined) {
     groups.push(`named:${hashKey(name)}`);
     for (let length = 0; length <= name.length; length += 1) {
