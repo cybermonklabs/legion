@@ -16,7 +16,7 @@ on:
       lane:
         description: >-
           Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-          and the two stubbed projects, held to the rows tagged `@pr`, and after them the
+          and the three stubbed projects, held to the rows tagged `@pr`, and after them the
           reference rows, `chromium` alone over the spec files the `references)` arm of
           .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
           for every project, the `-alone` ones and the two-process job among them, over every
@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -395,7 +395,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 18 # 240 + 4 × 120 + 408 + 5 + 62 = 1195 s; ceiling 1080 s.
