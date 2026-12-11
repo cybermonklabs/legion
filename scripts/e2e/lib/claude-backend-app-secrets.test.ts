@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { unrealReader } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 
 // claude-backend-tmux.sh's prerequisites on a box whose own `secrets` store holds no App credential
@@ -30,6 +31,14 @@ const waits = rowWaits(libRowBoundMs);
 
 const bin = join(dir, "bin");
 const scratch = join(dir, "tmp");
+// The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
+// /proc it reads every process the host has, so the host's process count sets the row's time, and
+// a process an earlier run of the proof left anywhere on the host, its driver gone, fails the row.
+// The run starts no process of its own before that walk, and no earlier run's process is the
+// row's, so the root holds one entry alone: an unreal pid whose command line only
+// refuse_leftovers reads (unrealReader), so a refuse_leftovers that walked the host's /proc again
+// fails the row rather than only slowing it.
+const proc = join(dir, "proc");
 // Where the stand-in `secrets` records that it was asked.
 const asked = join(dir, "secrets-asked");
 const keyFile = join(dir, "anthropic-key");
@@ -114,6 +123,7 @@ beforeAll(() => {
   if (host.missing) return;
   mkdirSync(bin);
   mkdirSync(scratch);
+  mkdirSync(proc);
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
   const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
   for (const name of quiet) stub(name, "exit 0");
@@ -148,11 +158,13 @@ printf '{"implement":"example-implement[bot]","review":"example-review[bot]"}'`
 host.test(
   "the prerequisites reach both Apps' credentials and never ask the box's own secrets store",
   () => {
+    const walked = unrealReader(proc);
     const run = Bun.spawnSync(["bash", script], {
       env: {
         HOME: dir,
         PATH: bin,
         TMPDIR: scratch,
+        proc_root: proc,
         LEGION_E2E_MODEL_ROUTE: "key-file",
         LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile,
         // The review App's key command, which prerequisites requires and has no default for
@@ -171,6 +183,10 @@ host.test(
       killSignal: "SIGKILL",
     });
     const output = run.stdout.toString() + run.stderr.toString();
+    expect(
+      walked(),
+      `refuse_leftovers read no entry of the proc root it was given:\n${output}`
+    ).toBe(true);
     // read_app_logins passed, so every assertion below is about a run that resolved both App
     // credentials rather than one a stand-in stopped before them.
     expect(output).toContain(
