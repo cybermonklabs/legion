@@ -181,6 +181,9 @@ func TestExecutedEnvelopeKeepsPreparedArgumentsAndToast(t *testing.T) {
 				if e.OutsideRoot.SharedBlocks() <= 0 || e.SharedBlocks() <= e.Root.SharedBlocks() || e.Mode != mode || e.Warmups != warmups {
 					t.Fatalf("lost TOAST serialization accesses: %+v", e)
 				}
+				if e.PreparedPlanUse == nil || e.PreparedPlanUse.GenericPlans+e.PreparedPlanUse.CustomPlans != int64(warmups+1) {
+					t.Fatalf("lost same-name prepared execution history: warmups=%d plan_use=%+v", warmups, e.PreparedPlanUse)
+				}
 				none := ExplainEnvelopeIn(t, ctx, tx, statement, mode, "none", warmups)
 				if none.SerializationFormat != "" || none.SharedBlocks() >= e.SharedBlocks() {
 					t.Fatalf("SERIALIZE NONE control not caught: none=%.0f %s=%.0f", none.SharedBlocks(), format, e.SharedBlocks())
@@ -229,6 +232,9 @@ func TestPreparedEnvelopeWarmupsRestoreWritesAndAllowReadOnlySnapshots(t *testin
 		if rows := Nodes(t, e.Plan)[0].Rows; rows != 1 {
 			t.Fatalf("sixth prepared execution returned %.0f rows, want the original live row; envelope=%s", rows, e.Raw)
 		}
+		if e.PreparedPlanUse == nil || e.PreparedPlanUse.GenericPlans+e.PreparedPlanUse.CustomPlans != 6 {
+			t.Fatalf("warmup savepoint rollback lost prepared UPDATE history: %+v", e.PreparedPlanUse)
+		}
 		var revoked bool
 		if err := tx.QueryRow(ctx, `select revoked from live_grant where id=1`).Scan(&revoked); err != nil || !revoked {
 			t.Fatalf("measured UPDATE did not execute: revoked=%v err=%v", revoked, err)
@@ -245,9 +251,72 @@ func TestPreparedEnvelopeWarmupsRestoreWritesAndAllowReadOnlySnapshots(t *testin
 		if rows := Nodes(t, e.Plan)[0].Rows; rows != 1 {
 			t.Fatalf("read-only sixth execution returned %.0f rows, want one; envelope=%s", rows, e.Raw)
 		}
+		if e.PreparedPlanUse == nil || *e.PreparedPlanUse != (PreparedPlanUse{GenericPlans: 1, CustomPlans: 5}) {
+			t.Fatalf("read-only sixth execution lost same-name plan use: %+v", e.PreparedPlanUse)
+		}
 		var isolation, access string
 		if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'),current_setting('transaction_read_only')`).Scan(&isolation, &access); err != nil || isolation != "repeatable read" || access != "on" {
 			t.Fatalf("snapshot changed: isolation=%q read_only=%q err=%v", isolation, access, err)
 		}
 	})
+}
+
+func TestPreparedEnvelopeReportsObservedPlanUse(t *testing.T) {
+	t.Parallel()
+	dsn := os.Getenv("BROKER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("BROKER_TEST_DATABASE_URL must name a PostgreSQL 18 server")
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var version int
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil || version/10000 != 18 {
+		t.Fatalf("PostgreSQL 18 required: version=%d err=%v", version, err)
+	}
+	for _, c := range []struct {
+		name          string
+		mode          string
+		warmups       int
+		parameterless bool
+		want          PreparedPlanUse
+	}{
+		{name: "parameterized_custom", mode: "force_custom_plan", want: PreparedPlanUse{CustomPlans: 1}},
+		{name: "parameterized_generic", mode: "force_generic_plan", want: PreparedPlanUse{GenericPlans: 1}},
+		{name: "parameterized_auto_fresh", mode: "auto", want: PreparedPlanUse{CustomPlans: 1}},
+		{name: "parameterized_custom_warmed", mode: "force_custom_plan", warmups: 5, want: PreparedPlanUse{CustomPlans: 6}},
+		{name: "parameterized_generic_warmed", mode: "force_generic_plan", warmups: 5, want: PreparedPlanUse{GenericPlans: 6}},
+		{name: "parameterized_auto_sixth", mode: "auto", warmups: 5, want: PreparedPlanUse{GenericPlans: 1, CustomPlans: 5}},
+		// With no parameters PostgreSQL chooses a generic plan even when a
+		// custom plan was requested. Inferring counters from mode is wrong.
+		{name: "parameterless_custom_requested", mode: "force_custom_plan", parameterless: true, want: PreparedPlanUse{GenericPlans: 1}},
+		{name: "parameterless_custom_requested_warmed", mode: "force_custom_plan", warmups: 5, parameterless: true, want: PreparedPlanUse{GenericPlans: 6}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			statement := Statement{SQL: `select $1::integer`, Args: []any{42}}
+			if c.parameterless {
+				statement = Statement{SQL: `select 42`}
+			}
+			e := ExplainEnvelopeIn(t, ctx, tx, statement, c.mode, "text", c.warmups)
+			if e.PreparedPlanUse == nil || *e.PreparedPlanUse != c.want {
+				t.Fatalf("requested_mode=%s warmups=%d observed=%+v want=%+v; envelope=%s", c.mode, c.warmups, e.PreparedPlanUse, c.want, e.Raw)
+			}
+			if rows := Nodes(t, e.Plan)[0].Rows; rows != 1 {
+				t.Fatalf("measured prepared execution returned %.0f rows, want one", rows)
+			}
+			if parsed := ReadEnvelope(t, e.Raw); parsed.PreparedPlanUse != nil {
+				t.Fatalf("raw EXPLAIN alone claimed observed prepared-plan use: %+v", parsed.PreparedPlanUse)
+			}
+			t.Logf("requested_mode=%s warmups=%d execution_ordinal=%d generic_plans=%d custom_plans=%d",
+				e.Mode, e.Warmups, e.Warmups+1, e.PreparedPlanUse.GenericPlans, e.PreparedPlanUse.CustomPlans)
+		})
+	}
 }

@@ -1179,14 +1179,21 @@ func replaySelection(t *testing.T, tx pgx.Tx, label string, statement tracedStat
 
 // logEnvelope reports one measured statement: its Plan-root count, what it charged outside the
 // root, the two together, its planning apart, its serialization format and its whole envelope.
+// Requested mode and cumulative observed plan-use counters describe only this replay,
+// including its warmups, not the original HTTP request's prepared-plan choice.
 func logEnvelope(t *testing.T, label, phase string, e explaintest.Envelope) {
 	t.Helper()
 	format := e.SerializationFormat
 	if format == "" {
 		format = "none"
 	}
-	t.Logf("%s %s mode=%s warmups=%d serialization=%s root=%.0f outside_root=%.0f charged=%.0f planning=%.0f envelope=%s",
-		label, phase, e.Mode, e.Warmups, format, e.Root.SharedBlocks(), e.OutsideRoot.SharedBlocks(), e.SharedBlocks(), e.Planning.SharedBlocks(), e.Raw)
+	planUse := "unobserved"
+	if e.PreparedPlanUse != nil {
+		planUse = fmt.Sprintf("generic_plans=%d custom_plans=%d execution_ordinal=%d",
+			e.PreparedPlanUse.GenericPlans, e.PreparedPlanUse.CustomPlans, e.Warmups+1)
+	}
+	t.Logf("%s %s requested_mode=%s warmups=%d plan_use=%s serialization=%s root=%.0f outside_root=%.0f charged=%.0f planning=%.0f envelope=%s",
+		label, phase, e.Mode, e.Warmups, planUse, format, e.Root.SharedBlocks(), e.OutsideRoot.SharedBlocks(), e.SharedBlocks(), e.Planning.SharedBlocks(), e.Raw)
 }
 
 // serve points the broker's Dispatch at stand until the subtest t ends, and back at p.priv then.

@@ -15,11 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// PlanCacheModes are the two plans Postgres holds a prepared statement to, as plan_cache_mode
-// names them: the custom plan, built for one execution's own values, and the generic plan a
-// cached statement settles on from its sixth execution, built without them. pgx prepares every
-// statement it sends, so a statement whose plan holds only while the planner sees its values
-// loses it in production, and either mode alone hides that.
+// PlanCacheModes request custom and generic plans through plan_cache_mode. A custom plan is
+// built for one execution's values; a generic plan is built without them. Under auto, a prepared
+// statement may use a generic plan from its sixth execution. A parameterless statement can use
+// a generic plan even under force_custom_plan; requested mode alone is not observed plan use.
 var PlanCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
 // NestedLoopsOnly is what a batch statement's plan is read under (ExplainAfter). With the two
@@ -140,17 +139,19 @@ var preparedPlans atomic.Int64
 // fails t.
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
-	raw, err := explainExecutedEnvelope(t, ctx, tx, statement, args, mode, options, format, 0)
+	raw, err := explainExecutedEnvelope(t, ctx, tx, statement, args, mode, options, format, 0, nil)
 	if err == nil && format == "json" {
 		return OnePlan(t, raw), nil
 	}
 	return raw, err
 }
 
-// explainExecutedEnvelope preserves EXPLAIN's complete answer. The older helpers
-// above still return only its Plan. Warmups use the same prepared statement and
-// bindings as the measured execution, rather than preparing a fresh auto plan.
-func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string, warmups int) ([]byte, error) {
+// explainExecutedEnvelope preserves EXPLAIN's complete answer. Warmups use the
+// same prepared statement and bindings as the measured execution. When planUse
+// is non-nil, it reads that statement's cumulative backend counters after the
+// EXPLAIN rows have closed and before deallocation. Older helpers pass nil:
+// they still return only the Plan and do not query prepared-plan counters.
+func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string, warmups int, planUse *PreparedPlanUse) ([]byte, error) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
@@ -215,6 +216,12 @@ func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx pgx.Tx, state
 	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
+	}
+	if planUse != nil {
+		if err := tx.QueryRow(ctx, `select generic_plans, custom_plans from pg_catalog.pg_prepared_statements where name=$1`, name).
+			Scan(&planUse.GenericPlans, &planUse.CustomPlans); err != nil {
+			return nil, fmt.Errorf("read the explained prepared statement's plan-use counters: %w", err)
+		}
 	}
 	answer := []byte(strings.Join(lines, "\n"))
 	return answer, nil

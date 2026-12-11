@@ -23,6 +23,15 @@ type Buffers struct {
 
 func (b Buffers) SharedBlocks() float64 { return b.SharedHitBlocks + b.SharedReadBlocks }
 
+// PreparedPlanUse holds pg_prepared_statements counters for the underlying
+// source statement, read after its measured execution and before deallocation.
+// Counts include every same-name warmup plus the measured execution, not just
+// the last execution. They describe this replay, never the original request.
+type PreparedPlanUse struct {
+	GenericPlans int64
+	CustomPlans  int64
+}
+
 // Envelope keeps the original PostgreSQL JSON as well as the separately charged
 // execution and planning counters. Serialization is the unmodified object, not
 // only its counters, so format, time and output volume survive measurement.
@@ -34,8 +43,12 @@ type Envelope struct {
 	Planning            Buffers
 	Serialization       json.RawMessage
 	SerializationFormat string
-	Mode                string
-	Warmups             int
+	// Mode is the requested plan_cache_mode, not the observed choice.
+	Mode string
+	// Warmups counts same-name executions before the measured execution.
+	Warmups int
+	// PreparedPlanUse is nil unless the backend counters were observed.
+	PreparedPlanUse *PreparedPlanUse
 }
 
 func (e Envelope) SharedBlocks() float64 { return e.Root.SharedBlocks() + e.OutsideRoot.SharedBlocks() }
@@ -49,6 +62,7 @@ func (e Envelope) SharedBlocks() float64 { return e.Root.SharedBlocks() + e.Outs
 // Objects without counters (including arrays of trigger reports) are traversed
 // to find separately reported charges. A counter is a number: an answer it
 // cannot read is an error, never an envelope that cost nothing.
+// It does not observe a prepared execution: PreparedPlanUse remains nil.
 func ParseEnvelope(raw []byte) (Envelope, error) {
 	var answers []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &answers); err != nil {
@@ -204,10 +218,12 @@ func counter(o map[string]json.RawMessage, name string) (n float64, found bool, 
 }
 
 // ExplainEnvelopeIn measures the actual prepared SQL and bindings on tx. mode is
-// force_custom_plan, force_generic_plan or auto. serialize is none, text or
+// force_custom_plan, force_generic_plan or auto; PreparedPlanUse reports the
+// backend's choice independently of that setting. serialize is none, text or
 // binary. Five warmups distinguish warmed auto behavior from a fresh preparation;
 // they materialize the full payload on the same prepared name. Each warmup is
 // rolled back to a savepoint before the measured execution, including for DML.
+// The observed counters include all warmups and the measured execution.
 func ExplainEnvelopeIn(t testing.TB, ctx context.Context, tx pgx.Tx, statement Statement, mode, serialize string, warmups int) Envelope {
 	t.Helper()
 	if mode != "force_custom_plan" && mode != "force_generic_plan" && mode != "auto" {
@@ -220,13 +236,15 @@ func ExplainEnvelopeIn(t testing.TB, ctx context.Context, tx pgx.Tx, statement S
 	if warmups < 0 {
 		t.Fatal("negative prepared warmup count")
 	}
+	planUse := &PreparedPlanUse{}
 	raw, err := explainExecutedEnvelope(t, ctx, tx, statement.SQL, statement.Args, mode,
-		"analyze, buffers, serialize "+serialize, "json", warmups)
+		"analyze, buffers, serialize "+serialize, "json", warmups, planUse)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, statement.SQL)
 	}
 	e := ReadEnvelope(t, raw)
 	e.Mode, e.Warmups = mode, warmups
+	e.PreparedPlanUse = planUse
 	if serialize != "none" && e.SerializationFormat != serialize {
 		t.Fatalf("EXPLAIN requested %s serialization but reported %q: %s", serialize, e.SerializationFormat, raw)
 	}
