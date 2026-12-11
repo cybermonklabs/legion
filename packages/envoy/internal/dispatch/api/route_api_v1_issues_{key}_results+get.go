@@ -141,9 +141,8 @@ var _ = declareRoute(routeDecl{
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
-		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
-		"an old name of a renamed repository as its new name, under which every row is stored. Each choice " +
-		"above is made among those pull requests alone: the open heads there or, with none open there, the " +
+		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. Each " +
+		"choice above is made among those pull requests alone: the open heads there or, with none open there, the " +
 		"final head of the one that merged last there. If Dispatch cannot order those merges, the check " +
 		"reads read_failed. Those heads alone are the check's bases and required heads, and Dispatch reads " +
 		"no check run of another repository for it. A check that carries no ci_repo reads the heads of every " +
