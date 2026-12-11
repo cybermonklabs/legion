@@ -1472,7 +1472,7 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 // packages/pi-envoy/extensions/envoy.ts); pi-legion's role claim makes its call again only on a
 // 503 (packages/pi-shared/src/legion-claim-core.ts). This process has no next heartbeat for a first
 // registration that failed: its refreshes begin only once one has landed. So it stands in for the
-// plugin's attempts and its heartbeat's re-registration together, with one rule the rows can name:
+// plugin's attempts and its heartbeat's re-registration together:
 // each call is made again, with no limit of attempts and no limit on any attempt, after the
 // listener's Retry-After when the answer names one (the pause the listener itself asks for) and
 // after sessiontiming.CallRetryDelay, envoy-client's own pause, when it names none. Nothing here

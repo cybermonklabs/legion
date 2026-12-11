@@ -330,8 +330,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // controller's pod update opens (`pod:<pod uid>`), as every round's ask but the release's own
 // does. The reconcile of a tree's news (design_changes), the two reads of Dispatch for a root's
 // design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed), the read of an
-// issue's checks for its close (close_read) and the read of whether a closed issue's work merged
-// (merge_read) run: each tells a role only through a start or a notice, which waits. The
+// issue's checks for its close (close_read), the read of whether a closed issue's work merged
+// (merge_read) and the read through Dispatch of whether a head seen in merging is a forward merge
+// alone (forward_merge_read) run: each tells a role only through a start or a notice, which waits,
+// and the last records its answer and queues nothing. The
 // project's three state events run too
 // (state_change, state_admission and state_boot): they publish to Dispatch
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
@@ -418,6 +420,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
+		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
 		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
