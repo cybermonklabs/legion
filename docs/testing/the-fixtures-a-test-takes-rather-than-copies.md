@@ -48,6 +48,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
+  `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.

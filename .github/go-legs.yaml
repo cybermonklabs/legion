@@ -265,6 +265,8 @@ packages/envoy:
       - internal/redact
       - natsgrant
       - cmd/dispatch-grant
+      - topology
+      - internal/topology
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -432,6 +434,7 @@ packages/envoy:
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive
+    internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build

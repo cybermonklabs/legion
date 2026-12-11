@@ -23,18 +23,31 @@ import (
 // roleDrainBoundEnv, where a row sets it, the bound of role-init's wait over the role's
 // namespace in place of roleNamespaceDrain (roleDrainBound), and roleInitOwnTemporariesEnv,
 // which useRoleLayout sets, has role-init cover the directories it carries mounts under with
-// memory filesystems of its own before it runs (coverRoleInitTemporaries).
+// memory filesystems of its own before it runs (coverRoleInitTemporaries). roleInitSetsEnv,
+// where a row sets it, is a NAME=VALUE that role-init sets in its own environment just before
+// RoleInit, so every process RoleInit starts inherits it while role-init itself was never
+// started with it: the marker of a main helper the role's setup starts as one of its tools
+// (setupGitProbeEnv), which TestMain would otherwise run in role-init's place.
+// roleInitLeftoversEnv, where a row sets it, has role-init print the role's processes it finds
+// when RoleInit returns an error, before it exits (readRoleLeftovers).
 const (
 	roleInitEnv               = "LEGION_ROLE_INIT_TEST_INIT"
 	roleProbeEnv              = "LEGION_ROLE_INIT_TEST_PROBE"
 	roleDrainBoundEnv         = "LEGION_ROLE_INIT_TEST_DRAIN_BOUND"
 	roleInitOwnTemporariesEnv = "LEGION_ROLE_INIT_TEST_OWN_TEMPORARIES"
+	roleInitSetsEnv           = "LEGION_ROLE_INIT_TEST_SETS"
+	roleInitLeftoversEnv      = "LEGION_ROLE_INIT_TEST_LEFTOVERS"
 )
 
 // coverRoleInitTemporaries is what role-init does first where roleInitOwnTemporariesEnv is set:
 // ownTemporaries, under Linux (roleinit_temporaries_linux_test.go), the one system a role-init
 // runs on.
 var coverRoleInitTemporaries func(RoleCover) error
+
+// readRoleLeftovers is the line role-init prints where roleInitLeftoversEnv is set and RoleInit
+// returned an error, given whether role-init ran as a microVM pod's: roleLeftovers, under Linux
+// (roleinit_review_test.go), the one system a role-init runs on.
+var readRoleLeftovers func(microVM bool) string
 
 // requireRoleNamespaces skips a test that cannot create the namespaces a role generation runs
 // in, or cannot mount inside them. Unprivileged user namespaces are refused on a host whose
@@ -214,7 +227,20 @@ func TestRoleInitHelper(t *testing.T) {
 			os.Exit(RoleInitSetupFailedExit)
 		}
 	}
+	if pair := os.Getenv(roleInitSetsEnv); pair != "" {
+		name, value, _ := strings.Cut(pair, "=")
+		if err := os.Setenv(name, value); err != nil {
+			fmt.Fprintf(os.Stderr, "role-init: set %s: %v\n", name, err)
+			os.Exit(2)
+		}
+	}
 	if err := RoleInit(stop, cfg); err != nil {
+		// The role's processes as RoleInit left them, read before this process exits and so
+		// before anything the launcher does once it has: printed on stdout, so the error stays
+		// the last line of stderr, the line the daemon quotes for a failed generation.
+		if os.Getenv(roleInitLeftoversEnv) != "" && readRoleLeftovers != nil {
+			fmt.Println(readRoleLeftovers(cfg.MicroVM))
+		}
 		fmt.Fprintln(os.Stderr, "role-init:", err)
 		os.Exit(RoleInitSetupFailedExit)
 	}

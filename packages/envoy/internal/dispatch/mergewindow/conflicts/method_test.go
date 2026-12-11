@@ -737,6 +737,7 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 //nolint:paralleltest // it sets the package variable maintainEvery.
 func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
+	// Each root below only reads the origin and its commits, so the roots share them.
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base1 := o.SHA("main")
@@ -752,102 +753,127 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 		}
 		return qs
 	}
-
-	gitDir := t.TempDir()
-	clone := filepath.Join(gitDir, "o", "r")
-	trashes := filepath.Join(clone, "maintenance-trash")
-	changed := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
-	changedServer := httptest.NewServer(changed)
-	t.Cleanup(changedServer.Close)
-	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
-	t.Cleanup(unchangedServer.Close)
-	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
-	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
-	ask := func(base string, qs []conflicts.Question) {
-		t.Helper()
-		if got, want := askAll(t, changedClient, base, qs...), askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
-			t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
-		}
-	}
-	moves := func() int {
-		t.Helper()
-		st, ok := conflicts.Stats(changed, "o/r")
-		if !ok {
-			t.Fatal("Stats has no o/r")
-		}
-		for _, m := range st.BaseMoves {
-			if m.Error != "" || m.HeldSeconds < 0 {
-				t.Fatalf("base move %+v, want one with no error", m)
+	for _, tc := range []struct{ name, root, sibling string }{
+		{"unmatched bracket", "r[case", ""},
+		{"backslash character", `r\case`, ""},
+		{"bracket beside sibling", "r[x]", "rx"},
+		{"backslash beside sibling", `r\case`, "rcase"},
+		{"ordinary", "root", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			gitDir := filepath.Join(parent, tc.root)
+			sibling := ""
+			if tc.sibling != "" {
+				sibling = filepath.Join(parent, tc.sibling, "o", "r", "objects", "ab", "sibling")
+				if err := os.MkdirAll(filepath.Dir(sibling), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(sibling, []byte("sibling\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		return len(st.BaseMoves)
-	}
-	landed := func(want int64) {
-		t.Helper()
-		if got := conflicts.LandingMisses(changed); got != want {
-			t.Fatalf("LandingMisses = %d, want %d", got, want)
-		}
-	}
+			clone := filepath.Join(gitDir, "o", "r")
+			trashes := filepath.Join(clone, "maintenance-trash")
+			changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+			changedServer := httptest.NewServer(changed)
+			t.Cleanup(changedServer.Close)
+			unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+			t.Cleanup(unchangedServer.Close)
+			changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+			unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+			ask := func(base string, qs []conflicts.Question) {
+				t.Helper()
+				if got, want := askAll(t, changedClient, base, qs...), askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
+					t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
+				}
+			}
+			moves := func() int {
+				t.Helper()
+				st, ok := conflicts.Stats(changed, "o/r")
+				if !ok {
+					t.Fatal("Stats has no o/r")
+				}
+				for _, m := range st.BaseMoves {
+					if m.Error != "" || m.HeldSeconds < 0 {
+						t.Fatalf("base move %+v, want one with no error", m)
+					}
+				}
+				return len(st.BaseMoves)
+			}
+			landed := func(want int64) {
+				t.Helper()
+				if got := conflicts.LandingMisses(changed); got != want {
+					t.Fatalf("LandingMisses = %d, want %d", got, want)
+				}
+			}
 
-	ask(base1, against(o.SHA("p12")))
-	if n := moves(); n != 1 {
-		t.Fatalf("%d base moves after the first request, want 1: from none to base1", n)
-	}
-	landed(perBase)
-	change, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart)
-	if !ok {
-		t.Fatal("no kept landing of m_apart at base1")
-	}
-	loose := filepath.Join(clone, "objects", change[:2], change[2:])
-	if _, err := os.Stat(loose); err != nil {
-		t.Fatalf("the change commit %s of m_apart's landing at base1 is no loose object: %v", change, err)
-	}
+			ask(base1, against(o.SHA("p12")))
+			if n := moves(); n != 1 {
+				t.Fatalf("%d base moves after the first request, want 1: from none to base1", n)
+			}
+			landed(perBase)
+			change, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart)
+			if !ok {
+				t.Fatal("no kept landing of m_apart at base1")
+			}
+			loose := filepath.Join(clone, "objects", change[:2], change[2:])
+			if _, err := os.Stat(loose); err != nil {
+				t.Fatalf("the change commit %s of m_apart's landing at base1 is no loose object: %v", change, err)
+			}
 
-	ask(base2, against(o.SHA("p12")))
-	if n := moves(); n != 2 {
-		t.Fatalf("%d base moves after a request at base2, want 2", n)
-	}
-	landed(2 * perBase)
-	if _, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart); ok {
-		t.Fatal("the landing of m_apart at base1 is still kept after the base moved to base2")
-	}
-	if _, err := os.Stat(loose); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the loose object of m_apart's landing at base1 after the base moved: %v, want it gone", err)
-	}
-	if n := count(t, trashes, filepath.Join("base-*", change[:2], change[2:])); n != 1 {
-		t.Fatalf("the base move's trash holds %d copies of the loose object of m_apart's landing at base1, want 1", n)
-	}
+			ask(base2, against(o.SHA("p12")))
+			if n := moves(); n != 2 {
+				t.Fatalf("%d base moves after a request at base2, want 2", n)
+			}
+			landed(2 * perBase)
+			if _, ok := conflicts.KeptLandingChange(t, changed, "o/r", base1, "", apart); ok {
+				t.Fatal("the landing of m_apart at base1 is still kept after the base moved to base2")
+			}
+			if _, err := os.Stat(loose); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the loose object of m_apart's landing at base1 after the base moved: %v, want it gone", err)
+			}
+			if n := count(t, trashes, filepath.Join("base-*", change[:2], change[2:])); n != 1 {
+				t.Fatalf("the base move's trash holds %d copies of the loose object of m_apart's landing at base1, want 1", n)
+			}
 
-	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
-		t.Fatal(err)
-	}
-	// A forward-merge answer counts as work and lands nothing.
-	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base2, Pairs: []conflicts.ForwardMergePair{{From: base2, To: base2}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Answers[0].Error != "" {
-		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
-	}
-	conflicts.WaitMaintenance(changed)
-	if st, ok := conflicts.Stats(changed, "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
-		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
-	}
-	if n := count(t, trashes, "base-*"); n != 0 {
-		t.Fatalf("%d base- directories after the pass, want none", n)
-	}
-	if n := count(t, trashes, "*"); n != 0 {
-		t.Fatalf("%d entries in the trash after the pass, want none", n)
-	}
+			if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+				t.Fatal(err)
+			}
+			// A forward-merge answer counts as work and lands nothing.
+			f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base2, Pairs: []conflicts.ForwardMergePair{{From: base2, To: base2}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Answers[0].Error != "" {
+				t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
+			}
+			conflicts.WaitMaintenance(changed)
+			if st, ok := conflicts.Stats(changed, "o/r"); !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+				t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
+			}
+			if n := count(t, trashes, "base-*"); n != 0 {
+				t.Fatalf("%d base- directories after the pass, want none", n)
+			}
+			if n := count(t, trashes, "*"); n != 0 {
+				t.Fatalf("%d entries in the trash after the pass, want none", n)
+			}
 
-	// base1 is older than base2: its heads land again, and base2's landings stay.
-	ask(base1, against(o.SHA("p17")))
-	landed(3 * perBase)
-	ask(base2, against(o.SHA("p17")))
-	landed(3 * perBase)
-	if n := moves(); n != 2 {
-		t.Fatalf("%d base moves after requests at base1 and base2 again, want still 2", n)
+			// base1 is older than base2: its heads land again, and base2's landings stay.
+			ask(base1, against(o.SHA("p17")))
+			landed(3 * perBase)
+			ask(base2, against(o.SHA("p17")))
+			landed(3 * perBase)
+			if n := moves(); n != 2 {
+				t.Fatalf("%d base moves after requests at base1 and base2 again, want still 2", n)
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "sibling\n" {
+					t.Errorf("the sibling's loose object = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 

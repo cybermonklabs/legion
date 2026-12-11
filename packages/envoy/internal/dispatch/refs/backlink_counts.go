@@ -95,15 +95,9 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 // source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
 // no writer reserves so among them.
 //
-// A count of one address binds that address itself and not an array of one, which is the
-// statement every page read of a single node runs (the issue read's own count). An array tells
-// the planner nothing about how many addresses it holds, so it costs the generic plan at ten
-// of them and keeps choosing a custom plan instead: measured on this pod over the read-cost
-// corpus, this child's issue count planned itself again on every execution, 4.1 ms of planning
-// against 0.7 ms of execution, and spent 10.8 ms on the sixth execution of each connection
-// building the generic plan it then threw away. With the one address bound as itself the
-// generic plan is the cheaper one, Postgres keeps it from that sixth execution on, and planning
-// falls to 0.06 ms a read.
+// One address is bound as itself rather than as an array, so the planner knows the read
+// addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
+// generic plan; the issue read forces a custom plan because its backlink counts vary widely.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)
@@ -127,9 +121,9 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
-// parameters. A test reads a route's whole answer under two statements this way - main's at
-// 16d6d3e2 and this build's, or this build's with an arm counted twice - and compares the two
-// answers.
+// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
+// 1c54deae, and use statements with a count or an arm doubled as negative controls. They also
+// use the frozen statements as slow controls for count plan checks.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 // countStatementKey is the context key WithCountStatement stores a rewrite under.
@@ -226,8 +220,7 @@ type backlinkTarget struct {
 	blocks string
 	item   string
 	// one says the count is over a single address, bound as itself rather than as an array
-	// of one (backlinkCountStatement): the shape every read of one node's page runs, and the
-	// one shape whose generic plan Postgres keeps.
+	// of one (backlinkCountStatement), as a read of one node's page does.
 	one bool
 }
 
@@ -841,6 +834,10 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	// holds is listed while that block is one of the item's current ones, and the count copies
 	// the view's answer rather than correcting it.
 	for _, item := range itemKinds {
+		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
+			arms = append(arms, issueCommentBlockArm(target, exclude))
+			continue
+		}
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
@@ -857,6 +854,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // every other arm's from_kind is a literal, or one of a list of literals (storedSQL), of a kind
 // nodeRegistry resolves, so the filter would drop nothing there. Its source's predicate is
 // VisibleEnd's over the kinds a refs row's source can be (refsSources).
+// An issue's own count takes the same rule over sets (heldIssueMentionsArm).
 //
 // The rows a block holds are left out before the visibility predicate of their source is read,
 // in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
@@ -866,6 +864,9 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // of that issue's count. Leaving a held row out first counts the same rows, since a row the count
 // keeps passes both tests in either order.
 func heldMentionsArm(target backlinkTarget, exclude string) string {
+	if target.kind == "issue" && target.blocks == "" {
+		return heldIssueMentionsArm(target, exclude)
+	}
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
