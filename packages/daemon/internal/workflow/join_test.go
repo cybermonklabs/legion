@@ -684,6 +684,7 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 // The child's completion must start the merger with the same joined evidence
 // that an immediate transition supplies, in either stored join order.
 func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
+	t.Parallel()
 	for _, reviewerFirst := range []bool{false, true} {
 		order := "tester-first"
 		if reviewerFirst {
