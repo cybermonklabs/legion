@@ -63,6 +63,9 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		{"leading ordered list marker", prose("1. a"), []fragment{spelled("1", `\.`), literal(" a"), syntax("\n")}},
 		{"hard break", document(paragraph(text("a"), hardBreak, text("b"))), []fragment{spelled("a", "\\\n", "b"), syntax("\n")}},
 		{"code block CR LF", document(code), []fragment{syntax("```\n"), literal("a\r\nb"), syntax("\n```\n")}},
+		{"code language prefix", document(&Node{
+			Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("g\no")}}, Children: []*Node{text("body")},
+		}), []fragment{syntax("```g\no\n"), literal("body"), syntax("\n```\n")}},
 		{"carriage return reference after a backslash", prose("a\\\rb"), []fragment{
 			literal("a"), spelled(`\\`, "&#13;"), literal("b"), syntax("\n"),
 		}},

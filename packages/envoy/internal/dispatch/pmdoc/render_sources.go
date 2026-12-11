@@ -49,6 +49,7 @@ func (d ValidDocument) RenderWithSources(wants []RenderSourceSegment, recordLayo
 type sourceBlock struct {
 	ordinal      int
 	written      *Node
+	skip         int   // written UTF-16 prefix with no live character
 	starts, ends []int // request indexes, sorted by From and To respectively
 }
 
@@ -114,18 +115,38 @@ func newRenderSources(wants []RenderSourceSegment) *renderSources {
 }
 
 // bindOrigins keeps live, the document's top-level blocks before asWritten, and
-// pairs requested live textblocks with written's textblocks. asWritten
-// preserves their document order and the UTF-16 position of each
-// character: merged runs still have the same text, and a hard break, LF or
-// replacement for NUL occupies one unit before and after rewriting. Empty
-// textblocks have no sources; they may be elided or added as table padding,
-// so only nonempty textblocks participate in the renderer's ordinal.
+// pairs requested live textblocks with written's textblocks. asWritten preserves
+// their document order and each character's UTF-16 position: merged runs keep
+// their text, and a hard break, LF, NUL replacement or lone-CR-to-LF rewrite
+// occupies one unit before and after rewriting. The exception is a code
+// language's later lines, which move to the front of its text; skip keeps that
+// prefix out of the live positions. Empty textblocks have no sources; they may
+// be elided or added as table padding, so only nonempty textblocks participate
+// in the renderer's ordinal.
 func (s *renderSources) bindOrigins(live []*Node, written *Node) {
 	if s == nil {
 		return
 	}
 	s.liveTop = live
-	ordinal, drawn, next := 0, 0, 0
+	ordinal, next := 0, 0
+	liveDoc := Node{Type: "doc", Children: live}
+	Walk(&liveDoc, func(n *Node) bool {
+		if next == len(s.blocks) {
+			return false
+		}
+		if !IsTextblock(n.Type) {
+			return true
+		}
+		if block := &s.blocks[next]; block.ordinal == ordinal {
+			// Keep the live node until its written counterpart is bound below.
+			block.written = n
+			next++
+		}
+		ordinal++
+		return true
+	})
+	ordinal, next = 0, 0
+	drawn := 0
 	bound := s.blocks[:0]
 	Walk(written, func(n *Node) bool {
 		if next == len(s.blocks) {
@@ -137,6 +158,10 @@ func (s *renderSources) bindOrigins(live []*Node, written *Node) {
 		nonempty := len(n.Children) != 0
 		if block := s.blocks[next]; block.ordinal == ordinal {
 			if nonempty {
+				if n.Type == "code_block" && n != block.written {
+					// Code blocks hold only text; their boundary sizes cancel.
+					block.skip = nodeSize(n) - nodeSize(block.written)
+				}
 				block.ordinal, block.written = drawn, n
 				bound = append(bound, block)
 			}
@@ -187,6 +212,7 @@ func (s *renderSources) begin(n *Node) {
 		// The ordinal also distinguishes repeated uses of the same node.
 		if block := &s.blocks[s.next]; block.written == n {
 			s.active = block
+			s.run.unit = -block.skip
 		}
 		s.next++
 	}
@@ -215,6 +241,9 @@ func (s *renderSources) finish() {
 func (s *renderSources) restartRun() {
 	if s != nil {
 		s.run = sourceRun{edges: s.run.edges[:0]}
+		if s.active != nil {
+			s.run.unit = -s.active.skip
+		}
 	}
 }
 
