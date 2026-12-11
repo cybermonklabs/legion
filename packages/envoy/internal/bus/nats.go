@@ -862,8 +862,9 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// maxPayload is the last observed server limit for diagnostics only. nats.go still decides
-	// whether a publish exceeds its limit. Reading the diagnostic must not wait for a write.
+	// maxPayload is the last observed server limit for diagnostics only. Envelope size checks
+	// read the connection's advertised limit within their publish bound instead. Reading the
+	// diagnostic must not wait for a write.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -3630,20 +3631,57 @@ func validSubject(subject string) bool {
 }
 
 // refused names nats.go's refusal of a message past the server's max payload as the ErrTooLarge it
-// is, naming its envelope of size bytes, and its refusal of a send while it reconnects the
-// connection as the ErrReconnecting it is (Reconnecting): a send can still meet that refusal after
-// its wait for the connection, when the connection drops again before the send. checkSubject has
-// already refused every subject nats.go would.
-func (c *Client) refused(err error, size int) error {
+// is, and its refusal of a send while it reconnects the connection as the ErrReconnecting it is
+// (Reconnecting): a send can still meet that refusal after its wait for the connection, when the
+// connection drops again before the send. checkSubject has already refused every subject nats.go
+// would. sent is the message the send handed nats.go, holding every header nats.go wrote into it
+// from the send's options, and the ErrTooLarge names its size against that limit (envelopeSize).
+// sent is read for that refusal alone, which comes back only once nats.go has returned from the
+// send and writes into sent no more.
+func (c *Client) refused(err error, sent *nats.Msg) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
+		size := envelopeSize(sent)
 		maxPayload := c.maxPayload.Load()
 		if maxPayload == 0 {
 			return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
 		}
-		return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
-			ErrTooLarge, size, maxPayload)
+		return envelopeTooLarge(size, maxPayload)
 	}
 	return Reconnecting(err)
+}
+
+func envelopeTooLarge(size int, maxPayload int64) error {
+	return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
+		ErrTooLarge, size, maxPayload)
+}
+
+// checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
+// can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
+// so only an answered read of the connection's advertised limit can refuse anything. readWithin
+// bounds that read even when nats.go holds its lock, and lets a free lock answer an ended ctx.
+// A missing connection, unanswered read or unknown limit leaves the send's errors intact.
+func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+	if conn == nil {
+		return nil
+	}
+	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
+	if !answered || maxPayload <= 0 {
+		return nil
+	}
+	size := envelopeSize(msg)
+	if int64(size) > maxPayload {
+		return envelopeTooLarge(size, maxPayload)
+	}
+	return nil
+}
+
+// envelopeSize is the size of msg that a send weighs against the server's max payload: the size
+// checkEnvelopePayload refuses by, and the size refused names for the message a send handed
+// nats.go, with the headers nats.go wrote into it, so an overflow the headers cause is named with
+// them.
+func envelopeSize(msg *nats.Msg) int {
+	// NATS counts the encoded headers and data, but neither address, against MaxPayload.
+	return msg.Size() - len(msg.Subject) - len(msg.Reply)
 }
 
 // publishBound bounds each publish that goes through publishStoredEnvelope, publishStoredRaw or
@@ -3783,10 +3821,14 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it: publishStoredAck by its own refusal of a subject the deployed
-// stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
-// publishAckOn (PublishAckOn and PublishAckWithinKeptFor).
+// the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). It
+// reads no transport verdict of its own (publishPathOf): its two callers decide the path before
+// it: publishStoredAck by its own refusal of a subject the deployed stream does not capture
+// (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
+// PublishAckWithinKeptFor).
+//
+// header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
+// the Nats-Msg-Id goes into a copy.
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (contracts.StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -3797,11 +3839,22 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return contracts.StoredAck{}, err
 	}
-	options := []nats.PubOpt{nats.Context(ctx)}
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if msgID != "" {
-		options = append(options, nats.MsgId(msgID))
+		msg.Header = maps.Clone(header)
+		if msg.Header == nil {
+			msg.Header = make(nats.Header, 1)
+		}
+		msg.Header.Set(nats.MsgIdHdr, msgID)
 	}
-	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
+	// The check reads the connection the connect found connected (Connection), not the flag its
+	// events keep (ConnectedConn): that flag still reads down for a connection nats.go has
+	// reconnected while the reconnect's event waits behind an earlier callback. The send's options
+	// add no header, so the check weighs every header the send writes.
+	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
+		return contracts.StoredAck{}, err
+	}
+	return c.sendStored(ctx, msg, nats.Context(ctx))
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3933,14 +3986,20 @@ func unacknowledged(err error, mayHold bool) error {
 // name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (contracts.StoredAck, error) {
 	type answer struct {
-		ack *nats.PubAck
-		err error
+		sent *nats.Msg
+		ack  *nats.PubAck
+		err  error
 	}
 	publishCtx := requestContext(options)
 	resent := false
-	// send makes one send and returns the moment it began with the first of its own answer and the
-	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
-	send := func() (time.Time, *nats.PubAck, error) {
+	// send makes one send and returns the moment it began, the message nats.go sent, and the first
+	// of its own answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	// The message is the send's own copy once nats.go has returned from the send (Bounded answered),
+	// with the headers nats.go wrote into it, so a refusal names what nats.go weighed (refused). It
+	// is nil when the refusal answered first or Bounded gave up on the send, since nats.go can still
+	// be writing into the copy then: such a send's error is the denial or ctx's, never the
+	// nats.ErrMaxPayload that refused reads the message for.
+	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		js, signal := c.JS(), c.refusalSignal()
 		if !resent && c.beforeStoredSend != nil {
 			c.beforeStoredSend(false)
@@ -3952,25 +4011,29 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
-			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			ack, returned, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
 				return js.PublishMsg(out, options...)
 			})
-			answered <- answer{ack: ack, err: err}
+			got := answer{ack: ack, err: err}
+			if returned {
+				got.sent = out
+			}
+			answered <- got
 		}()
 		for {
 			select {
 			case got := <-answered:
-				return sentAt, got.ack, got.err
+				return sentAt, got.sent, got.ack, got.err
 			case <-signal:
 				signal = c.refusalSignal()
 				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, nil, denied
+					return sentAt, nil, nil, denied
 				}
 			}
 		}
 	}
 	live := ctx.Err() == nil
-	sentAt, ack, err := send()
+	sentAt, sent, ack, err := send()
 	if errors.Is(err, ErrPublishDenied) {
 		return contracts.StoredAck{}, err
 	}
@@ -3984,7 +4047,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		}
 		resent = true
 		live = ctx.Err() == nil
-		sentAt, ack, err = send()
+		sentAt, sent, ack, err = send()
 		if errors.Is(err, ErrPublishDenied) {
 			return contracts.StoredAck{}, err
 		}
@@ -3994,7 +4057,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return contracts.StoredAck{}, denied
 		}
-		return contracts.StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(msg.Data))), mayHold)
+		return contracts.StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
 	return contracts.StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
@@ -4167,7 +4230,11 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	conn := c.Connection()
-	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if err := checkEnvelopePayload(ctx, conn, msg); err != nil {
+		return err
+	}
+	return c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey

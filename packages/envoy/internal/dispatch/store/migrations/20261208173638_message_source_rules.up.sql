@@ -35,7 +35,14 @@
 --   - dispatch_event_row_visible, events' policy: an event of no owner whose type is a message's
 --     (message.created, message.answered, message.delivery and the rest of message.*) passes the
 --     session it is addressed to and the source project of the message it names, by the key the
---     outbox reads it by (payload message_id, else id). Every other arm is 20261128165628's.
+--     outbox reads it by (payload message_id, else id).
+--     An ownerless references.published passes the document named in its payload through
+--     dispatch_artifact_visible, with dispatch_uuid_of refusing a malformed id as no document.
+--     The event keeps every owner column NULL, so it enters neither an owner's history nor its
+--     activity, and its payload carries no actor or session. Global log reads and live frames
+--     apply events' own policy, so only readers of that document learn its publication.
+--     Project, issue and document owner columns still take precedence. Every other arm is
+--     20261128165628's.
 --
 -- Each keeps its signature, language, volatility, cost, security definer and search_path, so every
 -- policy, lookup and caller calls it as before and keeps its plan: the new probe is by primary key
@@ -149,6 +156,7 @@ as $$
 		when $2 is not null then public.dispatch_issue_visible($2)
 		when $3 is not null then public.dispatch_artifact_visible($3)
 		when $4 in ('priority.updated', 'access_group.changed') then public.dispatch_viewer_open()
+		when $4 = 'references.published' then public.dispatch_artifact_visible(public.dispatch_uuid_of($5->>'artifact_id'))
 		else public.dispatch_session_content_visible(case when $5->>'target' like 'session:%' then substr($5->>'target', 9) else $5->>'session_id' end)
 			and ($4 not like 'message.%' or public.dispatch_message_source_visible(public.dispatch_uuid_of(coalesce($5->>'message_id', $5->>'id'))))
 	end, false)

@@ -167,6 +167,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"comment_create.go server.resolveCommentDeliveries Go#1":                        {apiRequestWork, "the WaitGroup's mention lookups on the request's context; they call only the listener and take no database connection"},
 	"comment_create.go server.resolveCommentDeliveries Go#2":                        {apiRequestWork, "the WaitGroup's route lookup on the same request context; it calls only the listener and takes no database connection"},
 	"results_ci.go server.readCIHeads Go#1":                                         {apiRequestWork, "the errgroup's GitHub check-run reads on the results request's bounded context"},
+	"results_comparison.go fetchSideBySide Go#1":                                    {apiRequestWork, "each speculative GitHub fetch runs beside the results request, with no shared reader-map writes or database application"},
+	"results_comparison.go fetchSideBySide ForConcurrentRead#1":                     {apiRequestWork, "each fetch's own connection hold mark over the results request's context and viewer; its stored-head and branch reads stay under that viewer"},
 	"suggestions.go server.decisionBlockChecks Go#1":                                {apiRequestWork, "each WaitGroup worker's related-item check on its own ForConcurrentRead mark over the edit's shared allowance-bounded request context; runRelatedCheck binds the shared access callback's resolved viewer before its stages read"},
 	"display_trees.go buildDisplayTrees go#1":                                       {apiRequestWork, whyRequestWorker},
 	"duplicates.go server.readDuplicateCandidates context.WithoutCancel#1":          {apiRequestWork, whyRollbackCopy},

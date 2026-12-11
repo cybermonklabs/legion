@@ -104,6 +104,10 @@
 -- refs_result_forms_owed (20261211023000), class N as the other reference queues are, take it
 -- too: a request's index of a text settles each one's row (refs.queueSettleSourceOwed), and the
 -- relays of 20261206140100 and 20261211023100, which run as their invoker, write them.
+-- pg_textsearch (20261208053027) likewise precedes these final grants. Its pinned extension
+-- script creates no table or sequence and no security-definer function. The function guards
+-- treat its pg_depend extension members as they treat vector and btree_gin; this migration
+-- changes none of the extension's own EXECUTE revokes and grants no blanket EXECUTE.
 --
 -- Every row-security migration of this release comes before it. It touches no table's rows.
 -- The release before this one never takes the

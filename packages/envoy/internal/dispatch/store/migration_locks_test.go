@@ -326,6 +326,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// relation of existingRelations. The all-table inventory still counts its ALTER's
 		// AccessExclusiveLock and its index build's ShareLock on that newly committed table.
 		"20261208152428_definition_question_owed": {},
+		// The extension creates catalog objects but no table or application index. Its
+		// installation, or an already installed copy, locks no existing application relation.
+		"20261208053027_pg_textsearch": {},
 		// Their creation migrations (20261119050006, 20261119050003 and 20261207134734)
 		// are absent from older_migrations.txt, so these four tables are absent from
 		// existingRelations. Each exists in relationsBefore its policy migration runs; the

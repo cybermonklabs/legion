@@ -38,7 +38,7 @@ const (
 	RowSecurityCommentOrMessage RowSecurityClass = "PB"
 	// RowSecurityEvents (E): the event's owner (project, issue or document), and for an event of
 	// no owner its key: agent:<session> through SessionContentClause, priority: and
-	// access_group: to an open viewer.
+	// access_group: to an open viewer, references:<artifact> through the payload's document.
 	RowSecurityEvents RowSecurityClass = "E"
 	// RowSecurityThroughEvent (EC): through the event the row names.
 	RowSecurityThroughEvent RowSecurityClass = "EC"
@@ -291,7 +291,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security"},
 
 	// E: events.
-	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer), and a message's event of no owner by the source project of the message it names as well (dispatch_message_source_visible)"},
+	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer, references:<artifact> through dispatch_artifact_visible of the payload's artifact_id), and a message's event of no owner by the source project of the message it names as well (dispatch_message_source_visible)"},
 
 	// EC: through an event.
 	"project_access_changes":        {RowSecurityThroughEvent, reasonThroughEvent},
