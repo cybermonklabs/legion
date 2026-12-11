@@ -195,7 +195,8 @@ func TestAConflictRunsAgainOnlyWhileNothingIsDurable(t *testing.T) {
 						t.Fatalf("commit: %v", err)
 					}
 				case "launch":
-					rig.server.detached.goDetached(ctx, func() {})
+					store.AttemptFrom(ctx).RecordLaunch("detached work")
+					rig.server.detached.Go(func() {})
 				case "rollback":
 					if err := store.AttemptFrom(ctx).SetConflictFault(store.ConflictFault{SQLState: "40001", Place: store.CommitConflict}); err != nil {
 						t.Fatal(err)

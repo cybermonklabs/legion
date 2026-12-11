@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -85,6 +86,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1897,19 +1899,22 @@ func TestAKilledPublisherIsReplacedWithin10Seconds(t *testing.T) {
 // healthy, to publish the events the process killed before it left unpublished.
 const restartedPublishesWithin = 10 * time.Second
 
-// The only process is killed with comment 1 in flight and comment 2 written behind it.
-// Its proxy holds the issue's comment publishes but permits other NATS traffic, including expiry reads.
-// Restarted on the same database and NATS, the process publishes both comments in order.
-// The stream and a session following the issue take comment 1 before comment 2.
-// Both comments are marked published within 10 s of the restarted process becoming healthy.
-// The killed process's held sends are dropped with its connection, as sends lost with a dead host are.
+// The only process is killed while its batch carrying comment 1 of an issue is in flight - its NATS
+// tap frozen at comment 1's own envelope, so the envelope has left the process and reached
+// nothing - with comment 2 of the same issue written behind it. Restarted on the same database and
+// NATS, the process publishes both, comment 1 first: on the issue's topic family the stream holds
+// comment 1 at a lower sequence than comment 2, a session following the issue takes comment 1
+// before comment 2, and both are marked published within 10 s of the restarted process becoming
+// healthy. What the killed process had in flight is dropped with its connection, as a dead host's
+// sends that never reached the server are, so nothing of comment 1 reaches the stream but what the
+// restarted process publishes.
 func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWithin10Seconds(t *testing.T) {
 	t.Parallel()
 	// One Dispatch process at a time: each exits before the next starts, so it reserves no slots.
 	pair := newPair(t)
-	proxy := testnats.StartProxy(t, pair.nats)
+	tap := startNATSTap(t, pair.nats)
 	killed := startDispatchProcessWith(t, pair.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SigningKey: multiprocessSigningKey})
+		dispatchOptions{NATSURL: tap.url, SigningKey: multiprocessSigningKey})
 	var restarted *dispatchProcess
 	t.Cleanup(func() {
 		if !t.Failed() {
@@ -1933,25 +1938,28 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	key, _ := killed.createIssueIn(t, project, "Killed mid-batch", "Killed mid-batch.")
 	family := "notifications.dispatch.issue." + key + "."
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
+	// The process publishes, and has nothing left to publish, before its NATS tap arms to freeze
+	// at comment 1's own envelope.
 	waitForEveryEventPublished(t, pair.database)
 
-	legacyHold := proxy.Withhold(contracts.LegacyDispatchIssueSubject(key, "comment.created"), "")
-	projectHold := proxy.Withhold(contracts.DispatchIssueSubject(project, key, "comment.created"), "")
+	tap.freezeAt(family)
 	first := rig.postComment(killed, key, "Comment 1.")
 	if first.err != nil {
 		t.Fatalf("write comment 1: %v", first.err)
 	}
 	firstEvent := commentEventID(t, pair.database, first.commentID)
-	waitUntil(t, 3*time.Second, "the proxy holding comment 1's envelope", func() bool {
-		select {
-		case <-legacyHold.Held():
-			return true
-		case <-projectHold.Held():
-			return true
-		default:
-			return false
+	firstNeedle := fmt.Sprintf(`"event_id":%q`, firstEvent)
+	withheld := testwait.Until(t, "the tap withholding comment 1's envelope", func() (bool, bool) {
+		if hasExited(killed) {
+			t.Fatalf("the process exited before the tap withheld comment 1's envelope (%s)", firstEvent)
 		}
+		sent, withheld := tap.envelopeStatus(firstNeedle)
+		// Observation ends the wait; the returned value reports withholding.
+		return withheld, sent
 	})
+	if !withheld {
+		t.Fatalf("comment 1's envelope (%s) was observed by the NATS tap without being withheld", firstEvent)
+	}
 	second := rig.postComment(killed, key, "Comment 2.")
 	if second.err != nil {
 		t.Fatalf("write comment 2: %v", second.err)
@@ -1959,10 +1967,31 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	secondEvent := commentEventID(t, pair.database, second.commentID)
 	killedAt := killed.signal(t, syscall.SIGKILL)
 	killed.WaitExit(t, "SIGKILL")
-	proxy.Cut()
-	legacyHold.Release()
-	projectHold.Release()
-	proxy.Restore()
+
+	// Before replacement starts, neither comment may have reached the database's published state,
+	// the notification stream, or the watching session.
+	for _, comment := range []struct {
+		name, event string
+	}{{"comment 1", firstEvent}, {"comment 2", secondEvent}} {
+		if at, ok := eventPublishedAt(t, pair.database, comment.event); ok {
+			t.Fatalf("%s (%s) was already marked published at %v before the replacement started", comment.name, comment.event, at)
+		}
+	}
+	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if strings.HasPrefix(message.item.Topic, family) &&
+			(message.item.EventID == firstEvent || message.item.EventID == secondEvent) {
+			t.Fatalf("the stream already holds %s on %s at sequence %d before the replacement started",
+				message.item.EventID, message.item.Topic, message.seq)
+		}
+	}
+	preTaken := watcher.takenComments()
+	for _, comment := range []struct {
+		name, id string
+	}{{"comment 1", first.commentID}, {"comment 2", second.commentID}} {
+		if frame, ok := preTaken[comment.id]; ok {
+			t.Fatalf("the watching session already received %s (%s) before the replacement started", comment.name, frame.event)
+		}
+	}
 
 	restarted = pair.startProcess(t, nil)
 	restarted.waitHealthy(t)
@@ -1970,7 +1999,10 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	t.Logf("the restarted process was healthy %v after the kill", healthy.Sub(killedAt).Round(time.Millisecond))
 
 	published := map[string]time.Time{}
-	waitUntil(t, 2*outboxDeliveryWithin, "both comments marked published and taken by the session following the issue", func() bool {
+	testwait.Until(t, "both comments marked published and taken by the session following the issue", func() (string, bool) {
+		if hasExited(restarted) {
+			t.Fatalf("the restarted process exited before both comments were published and taken")
+		}
 		for _, event := range []string{firstEvent, secondEvent} {
 			if at, ok := eventPublishedAt(t, pair.database, event); ok {
 				published[event] = at
@@ -1979,7 +2011,10 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 		taken := watcher.takenComments()
 		_, hasFirst := taken[first.commentID]
 		_, hasSecond := taken[second.commentID]
-		return len(published) == 2 && hasFirst && hasSecond
+		if len(published) == 2 && hasFirst && hasSecond {
+			return "", true
+		}
+		return fmt.Sprintf("published=%d takenFirst=%v takenSecond=%v", len(published), hasFirst, hasSecond), false
 	})
 
 	sequences := map[string]uint64{}
@@ -2047,6 +2082,289 @@ func eventPublishedAt(t *testing.T, database *store.Store, eventID string) (time
 		return time.Time{}, false
 	}
 	return *published, true
+}
+
+// tapStream holds one accepted connection's captured client-to-server bytes.
+type tapStream struct {
+	sent     []byte
+	withheld []byte
+}
+
+// natsTap relays a process's NATS connections to the NATS URL it fronts and keeps each accepted
+// connection's captured stream separately, so a row sees an envelope leave the process without
+// merging independent TCP streams.
+type natsTap struct {
+	listener net.Listener
+	target   string
+	// url is the NATS URL of the tap's address: the target's, with the host and port the tap
+	// listens on.
+	url string
+
+	mu        sync.Mutex
+	streams   []*tapStream
+	freezeOn  []byte
+	freezeGen uint64
+	frozen    bool
+}
+
+// startNATSTap relays to the NATS URL target on a loopback port and address of its own
+// (testport.LoopbackIP) until the test ends.
+func startNATSTap(t *testing.T, target string) *natsTap {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil || server.Host == "" {
+		t.Fatalf("read the NATS URL %q the tap relays to: %v", target, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the NATS tap: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	tapped := *server
+	tapped.Host = listener.Addr().String()
+	tap := &natsTap{listener: listener, target: server.Host, url: tapped.String()}
+	go tap.serve()
+	return tap
+}
+
+// freezeAt arms the tap to stop forwarding what the process sends on every connection once one
+// connection's bytes read since this call contain subject. The read that completes the match is
+// withheld too, and every connection stays open and silent while server-to-client traffic keeps
+// flowing.
+func (tap *natsTap) freezeAt(subject string) {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	tap.freezeOn = []byte(subject)
+	tap.freezeGen++
+	tap.frozen = false
+}
+
+// serve relays each connection the tap accepts until the tap's listener closes.
+func (tap *natsTap) serve() {
+	for {
+		client, err := tap.listener.Accept()
+		if err != nil {
+			return
+		}
+		go tap.relay(client)
+	}
+}
+
+// relay records the client's bytes and forwards to the target only what recordAndForward allows,
+// while the target's bytes flow back to client; when either side ends, it closes both connections.
+func (tap *natsTap) relay(client net.Conn) {
+	defer client.Close()
+	server, err := net.Dial("tcp", tap.target)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	// Match per connection over this connection's own bytes since freezeAt, keeping up to
+	// len(freezeOn)-1 trailing bytes of the previous read so a subject split across two reads is
+	// found without other connections' reads interleaving into it.
+	stream := tap.newStream()
+	buf := make([]byte, 32*1024)
+	var (
+		seenGen  uint64
+		tail     []byte
+		boundary []byte
+	)
+	for {
+		n, readErr := client.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if tap.recordAndForward(stream, chunk, &seenGen, &tail, &boundary) {
+				if _, writeErr := server.Write(chunk); writeErr != nil {
+					return
+				}
+			}
+		}
+		if readErr != nil {
+			return
+		}
+	}
+}
+
+// newStream registers and returns a separate capture stream for one accepted connection.
+func (tap *natsTap) newStream() *tapStream {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	stream := &tapStream{}
+	tap.streams = append(tap.streams, stream)
+	return stream
+}
+
+// recordAndForward keeps chunk in stream's captured bytes and reports whether relay should forward
+// it to the target. Any chunk withheld by the freeze is recorded in stream.withheld under mu.
+func (tap *natsTap) recordAndForward(stream *tapStream, chunk []byte, seenGen *uint64, tail, boundary *[]byte) bool {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	stream.sent = append(stream.sent, chunk...)
+	if tap.frozen {
+		stream.withheld = append(stream.withheld, chunk...)
+		return false
+	}
+	if len(tap.freezeOn) == 0 {
+		return true
+	}
+	if *seenGen != tap.freezeGen {
+		*seenGen = tap.freezeGen
+		*tail = (*tail)[:0]
+	}
+	keep := len(tap.freezeOn) - 1
+	matched := bytes.Contains(chunk, tap.freezeOn)
+	if !matched && len(*tail) > 0 {
+		prefix := chunk
+		if len(prefix) > keep {
+			prefix = prefix[:keep]
+		}
+		*boundary = append((*boundary)[:0], *tail...)
+		*boundary = append(*boundary, prefix...)
+		matched = bytes.Contains(*boundary, tap.freezeOn)
+	}
+	if matched {
+		tap.frozen = true
+		stream.withheld = append(stream.withheld, chunk...)
+		*tail = (*tail)[:0]
+		return false
+	}
+	if keep > 0 {
+		if len(chunk) >= keep {
+			*tail = append((*tail)[:0], chunk[len(chunk)-keep:]...)
+		} else {
+			if drop := len(*tail) + len(chunk) - keep; drop > 0 {
+				copy(*tail, (*tail)[drop:])
+				*tail = (*tail)[:len(*tail)-drop]
+			}
+			*tail = append(*tail, chunk...)
+		}
+	}
+	return true
+}
+
+// hasSent reports whether the process has sent text on any single connection's captured stream.
+func (tap *natsTap) hasSent(text string) bool {
+	sent, _ := tap.envelopeStatus(text)
+	return sent
+}
+
+// envelopeStatus reports whether any single connection's stream has captured text, and whether the
+// tap froze and withheld text on that same connection's stream.
+func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	needle := []byte(text)
+	for _, stream := range tap.streams {
+		if bytes.Contains(stream.sent, needle) {
+			sent = true
+			if tap.frozen && bytes.Contains(stream.withheld, needle) {
+				return true, true
+			}
+		}
+	}
+	return sent, false
+}
+
+// TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections verifies that natsTap keeps each accepted
+// connection's captured stream separate: bytes on a second connection neither split an envelope on
+// the first connection nor join with it to form a nonexistent envelope.
+func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
+	t.Parallel()
+	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
+		t.Helper()
+		listener, err := testport.ListenLoopback()
+		if err != nil {
+			t.Fatalf("listen for the tap backend: %v", err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		accepted := make(chan net.Conn, 4)
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- conn
+			}
+		}()
+		return "nats://" + listener.Addr().String(), accepted
+	}
+	dialTap := func(t *testing.T, tap *natsTap, accepted <-chan net.Conn) (client, server net.Conn) {
+		t.Helper()
+		addr := tap.listener.Addr().String()
+		client, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("dial the tap at %s: %v", addr, err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		server = testwait.Receive(t, "the tap dialing the backend", accepted)
+		t.Cleanup(func() { _ = server.Close() })
+		return client, server
+	}
+	sendAndDrain := func(t *testing.T, client, server net.Conn, chunk string) {
+		t.Helper()
+		if deadline, ok := testwait.GiveUpAt(t); ok {
+			if err := client.SetWriteDeadline(deadline); err != nil {
+				t.Fatalf("set client write deadline: %v", err)
+			}
+			if err := server.SetReadDeadline(deadline); err != nil {
+				t.Fatalf("set server read deadline: %v", err)
+			}
+		}
+		if _, err := io.WriteString(client, chunk); err != nil {
+			t.Fatalf("write %q to tap: %v", chunk, err)
+		}
+		got := make([]byte, len(chunk))
+		if _, err := io.ReadFull(server, got); err != nil {
+			t.Fatalf("read %q from tap backend: %v", chunk, err)
+		}
+		if string(got) != chunk {
+			t.Fatalf("backend read %q, want %q", string(got), chunk)
+		}
+	}
+
+	t.Run("A prefix B PING A suffix finds A envelope", func(t *testing.T) {
+		backendURL, accepted := startBackend(t)
+		tap := startNATSTap(t, backendURL)
+		clientA, serverA := dialTap(t, tap, accepted)
+		clientB, serverB := dialTap(t, tap, accepted)
+
+		const (
+			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
+			suffix   = `"dispatch-1"}` + "\r\n"
+			envelope = `"event_id":"dispatch-1"`
+		)
+		sendAndDrain(t, clientA, serverA, prefix)
+		sendAndDrain(t, clientB, serverB, "PING\r\n")
+		sendAndDrain(t, clientA, serverA, suffix)
+
+		if !tap.hasSent(envelope) {
+			t.Fatalf("tap.hasSent(%q) = false after A-prefix, B-PING, A-suffix; want true", envelope)
+		}
+	})
+
+	t.Run("A prefix plus B suffix does not create an envelope", func(t *testing.T) {
+		backendURL, accepted := startBackend(t)
+		tap := startNATSTap(t, backendURL)
+		clientA, serverA := dialTap(t, tap, accepted)
+		clientB, serverB := dialTap(t, tap, accepted)
+
+		const (
+			prefix   = `{"event_id":`
+			suffix   = `"dispatch-2"}`
+			envelope = `"event_id":"dispatch-2"`
+		)
+		sendAndDrain(t, clientA, serverA, prefix)
+		sendAndDrain(t, clientB, serverB, suffix)
+
+		if tap.hasSent(envelope) {
+			t.Fatalf("tap.hasSent(%q) = true across connection A prefix and connection B suffix; want false", envelope)
+		}
+	})
 }
 
 // The publisher loses NATS while comments are written through both processes at 4 a second, and
@@ -4044,11 +4362,12 @@ func waitForPassBehind(
 // (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
 // mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
 // which no other statement either process sends carries; and the block-index pass's read of the
-// documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
-// branch of its own and holds this text in both.
+// documents owed an index (docs' owedDocuments), named by the head of its branch of the documents
+// never indexed, which stands on one line of that query and which no other statement either
+// process sends carries.
 const (
 	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
-	blockIndexPassStatement       = "select artifact_id from document_block_versions"
+	blockIndexPassStatement       = "select n.artifact_id from document_block_versions n"
 )
 
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second

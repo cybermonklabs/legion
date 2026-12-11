@@ -8,6 +8,7 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/sync/errgroup"
@@ -157,4 +158,10 @@ func SometimesJoinedWorker(wait bool) error {
 		return g.Wait()
 	}
 	return nil
+}
+
+type detachedWorker struct{ detached duty.Work }
+
+func (s *detachedWorker) UnrecordedDetached() {
+	s.detached.Go(func() {})
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -41,7 +42,7 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 		}
 		return errors.New("stop before running this route's handler")
 	}
-	mux := &recordingMux{}
+	mux := &routing.RecordingMux{}
 	_, background := mount(ctx, mux)
 	cleanupRouterBackground(t, background)
 	send := func(method, path, body string, probe bool) *httptest.ResponseRecorder {
@@ -64,7 +65,8 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 	wildcard := regexp.MustCompile(`\{[^{}]+\}`)
 	methods := []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
 	checked := 0
-	for _, mount := range mux.patterns {
+	for i := range mux.Mounts {
+		mount := mux.Mounts[i].Pattern
 		method, pattern, named := strings.Cut(mount, " ")
 		if !named {
 			if mount == githubapi.Prefix {

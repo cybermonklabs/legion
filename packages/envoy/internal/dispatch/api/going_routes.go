@@ -198,7 +198,8 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.goDetached(r.Context(), func() { s.startGoingRun(answering, origin, request) })
+	store.AttemptFrom(r.Context()).RecordLaunch("detached work")
+	s.detached.Go(func() { s.startGoingRun(answering, origin, request) })
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
@@ -421,10 +422,8 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			// between this reader's last read and its ending, and they belong to the stream
 			// before the frame that ends it.
 		default:
-			select {
-			case <-ctx.Done():
+			if polls.Sleep(ctx, goingStreamPoll) != nil {
 				return
-			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}

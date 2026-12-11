@@ -46,7 +46,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.publishQueuedMessage"}:          "Publishes the already committed message using its stable event deduplication key.",
 	{"api", "server.logAgentStop"}:                  "Reads the session's plugin and version for the stop's log line; the read changes nothing at the listener, and the stop request's launch is recorded before it.",
 	{"api", "server.settleIssueBeforeClose"}:        "Settles the issue's documents aside from the attempt before the close's transaction; a second attempt settles only what is still owed, and a room the settlement failed holds the next attempt until it has recovered.",
-	{"api", "detachedFrom"}:                         "Derives the context of work the request hands off, and each caller records that work's launch on the attempt before the work starts (goDetached, goReadWorker, the agent stop request), so no second attempt starts it.",
+	{"api", "detachedFrom"}:                         "Derives the context of work the request hands off, and each caller records that work's launch on the attempt before the work starts (detached.Go, goReadWorker, the agent stop request), so no second attempt starts it.",
 	{"agentstream", "NATS.requestControl"}:          "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
 	{"architecture", "Importer.resolve"}:            "Reads the repository installation and gets its short-lived read token for the recorded sync flight.",
@@ -89,14 +89,12 @@ const goHandoff = "go statement"
 // start no Dispatch transaction. An exemption names the kind of hand-off, not every launch in its
 // function.
 var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
-	{"api", "backgroundWork.goDetached"}:          {reason: "Records the launch on the request attempt before starting counted work, even if the request never waits for it."},
 	{"api", "server.goReadWorker"}:                {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
 	{"api", "mentionSender.queueLocked"}:          {reason: "Records an accepted enqueue before exposing it to a worker, under the queue mutex; a rejected enqueue starts no work."},
 	{"api", "server.ensureSearchTermStats"}:       {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
 	{"docs", "Service.failRoomLocked"}:            {reason: "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying."},
 	{"docs", "Service.scheduleSettleAfterLocked"}: {"Replaces the room's timer and settles the current room state, never the aborted transaction's fork.", "AfterFunc"},
 	{"docs", "Service.coldRead"}:                  {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
-	{"docs", "waitGroup"}:                         {"The goroutine only waits for existing document workers and signals their completion; another wait starts no worker or write.", goHandoff},
 	{"docs", "Service.refuseClosedIssueAppend"}:   {"Closes the room for an already closed issue, not for a change made by the attempt; the instance's close mark lets only one close start.", goHandoff},
 	{guardModule + "internal/bus", "Bounded"}:     {"Runs one NATS call so that its caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
 	{guardModule + "internal/bus", "readWithin"}:  {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
@@ -118,13 +116,14 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 	s := newWriteGuardGraph(t)
 	got := s.attemptRework([]*lockFunction{
 		s.named["writeguards.ReworkHandler"], s.named["writeguards.JoinedWorker"], s.named["writeguards.SometimesJoinedWorker"],
-		s.named["writeguards.StreamTextInTransaction"],
+		s.named["writeguards.StreamTextInTransaction"], s.named["writeguards.detachedWorker.UnrecordedDetached"],
 	}, nil)
 	assertGuardFinds(t, got,
 		"writeguards.ReworkHandler: missing retry reason for HTTP client net/http.Get",
 		"writeguards.ReworkHandler: go statement neither records a launch nor is joined",
 		"writeguards.StreamTextInTransaction: missing retry reason for model client github.com/grafana/ai-sdk.StreamText",
-		"writeguards.SometimesJoinedWorker: (*golang.org/x/sync/errgroup.Group).Go neither records a launch nor is joined")
+		"writeguards.SometimesJoinedWorker: (*golang.org/x/sync/errgroup.Group).Go neither records a launch nor is joined",
+		"writeguards.detachedWorker.UnrecordedDetached: (*github.com/sjawhar/envoy/internal/dispatch/duty.Work).Go neither records a launch nor is joined")
 	for _, d := range got {
 		if d.fn.site == "writeguards.JoinedWorker" {
 			t.Errorf("joined worker was refused: %s", d.why)
@@ -197,7 +196,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			return passed
 		}
 		f := s.called(call.Fun)
-		if guardMethod(f, guardDispatch+"api.backgroundWork", "goDetached") || guardMethod(f, guardDispatch+"api.server", "goReadWorker") {
+		if guardMethod(f, guardDispatch+"api.server", "goReadWorker") {
 			return s.direct(call) // Verify the helper's record; it owns its callback's lifetime.
 		}
 		return edges(fn, call)
@@ -258,7 +257,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 				return false
 			case *ast.GoStmt:
 				if needsLaunch[fn] && !s.launchBefore(fn, n) && !s.joined(fn, n, s.doneGroup(n.Call)) &&
-					!s.countedLaunch(fn, needsLaunch) && !s.recoveryWaitBefore(fn, n) && !exemptHandoff(fn, goHandoff) {
+					!s.recoveryWaitBefore(fn, n) && !exemptHandoff(fn, goHandoff) {
 					out = append(out, guardDiagnostic{fn, n, "go statement neither records a launch nor is joined before returning" + path()})
 				}
 			}
@@ -288,7 +287,7 @@ func (s *writeGuardGraph) handoffCall(call *ast.CallExpr) *types.Func {
 	for _, f := range s.symbols(call.Fun) {
 		pkg, recv, name := guardPackage(f), guardReceiver(f), f.Name()
 		switch {
-		case (recv == "sync.WaitGroup" || recv == "golang.org/x/sync/errgroup.Group") && (name == "Go" || name == "TryGo"):
+		case (recv == "sync.WaitGroup" || recv == "golang.org/x/sync/errgroup.Group" || recv == guardDispatch+"duty.Work") && (name == "Go" || name == "TryGo"):
 			return f
 		case recv == "golang.org/x/sync/singleflight.Group" && name == "DoChan":
 			return f
@@ -372,25 +371,6 @@ func (s *writeGuardGraph) callBefore(fn *lockFunction, target ast.Node, protects
 		return false
 	}
 	return !unrecorded(s.flow(fn).Blocks[0])
-}
-
-func (s *writeGuardGraph) countedLaunch(fn *lockFunction, reached map[*lockFunction]bool) bool {
-	if fn.guardSite() != (guardSite{"api", "backgroundWork.goCounted"}) {
-		return false
-	}
-	var called bool
-	for caller := range reached {
-		for _, call := range s.calls[caller] {
-			if !guardMethod(s.called(call.Fun), guardDispatch+"api.backgroundWork", "goCounted") {
-				continue
-			}
-			called = true
-			if strings.TrimSpace(attemptHandoffs[caller.guardSite()].reason) == "" || !s.launchBefore(caller, call) {
-				return false
-			}
-		}
-	}
-	return called
 }
 
 func (s *writeGuardGraph) doneGroup(call *ast.CallExpr) *types.Var {

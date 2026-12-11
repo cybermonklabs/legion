@@ -264,7 +264,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
 	}
 	sending := detachedFrom(r.Context())
-	s.detached.goDetached(r.Context(), func() { s.deliverBroadcast(sending, sends, delivery, actor) })
+	store.AttemptFrom(r.Context()).RecordLaunch("detached work")
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
 	// The send's own answer carries the body it has just stored the tree of, so it is read where
 	// it stands rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
@@ -669,7 +670,8 @@ func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcast
 	// Detached from the request and counted in the server's background wait, as the original
 	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
 	sending := detachedFrom(ctx)
-	s.detached.goDetached(ctx, func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
 	return nil
 }
 

@@ -1,6 +1,6 @@
 {
   "delete": {
-    "description": "Delete a Delivery session group; its sessions show as themselves again.",
+    "description": "Delete a Delivery session group; its sessions show as themselves again. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
     "operationId": "deleteApiV1DeliverySessionGroupsById",
     "parameters": [
       {
@@ -51,7 +51,7 @@
     "x-write-scope": "deployment"
   },
   "patch": {
-    "description": "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty.",
+    "description": "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
     "operationId": "patchApiV1DeliverySessionGroupsById",
     "parameters": [
       {

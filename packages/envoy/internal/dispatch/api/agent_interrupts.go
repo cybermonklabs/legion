@@ -129,7 +129,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.goDetached(ctx, func() {
+		store.AttemptFrom(ctx).RecordLaunch("detached work")
+		s.detached.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -194,7 +195,8 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
-	s.detached.goDetached(ctx, func() {
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
+	s.detached.Go(func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -230,7 +232,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		}
 	})
 	// Nothing joins the transport goroutine, so the attempt records it as a launch that names
-	// the stop request. goDetached has already recorded the coordinator's launch.
+	// the stop request. The coordinator's launch was recorded before detached.Go above.
 	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)

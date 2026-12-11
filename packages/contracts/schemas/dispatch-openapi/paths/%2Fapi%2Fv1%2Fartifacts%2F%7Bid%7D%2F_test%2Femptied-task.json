@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
+    "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list, a task B under it, as a document already stored holds one, so the emptied-task browser test opens such a document.",
     "operationId": "postApiV1ArtifactsByIdTestEmptiedTask",
     "parameters": [
       {
