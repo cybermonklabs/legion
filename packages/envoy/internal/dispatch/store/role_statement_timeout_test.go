@@ -129,7 +129,7 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 // role default is 200 ms. An undeclared half-second statement applies under the runner's bound.
 // An explicit 200 ms declaration ends it with SQLSTATE 57014 and the migration's name; a
 // declaration of 2 s lets it apply. A concurrent build that waits half a second behind another
-// transaction applies under the build's bound (pgmigrate.IndexBuildStatementTimeout).
+// transaction applies, since a build runs with no statement bound (pgmigrate's indexBuildSettings).
 // After each row every connection of the store's pool of four answers 200ms: the runner leaves
 // no bound of its own on a pooled connection. The real half-second waits make this test serial.
 func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
@@ -165,7 +165,7 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 			set:  fstest.MapFS{"migrations/0001_sleep.up.sql": {Data: []byte("-- pgmigrate:statement-timeout 2s\nselect pg_sleep(0.5)")}},
 		},
 		{
-			name: "a concurrent build runs under the build's bound",
+			name: "a concurrent build runs past the role's default",
 			set: fstest.MapFS{
 				"migrations/0001_things.up.sql":    things,
 				"migrations/0002_things_id.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_id on things (id)")},

@@ -50,9 +50,10 @@ type Migration struct {
 	// StatementTimeout is the statement bound the file declares on a line of its own before its
 	// first statement, -- pgmigrate:statement-timeout <Go duration>, read by Load and LoadBuilt
 	// (statementTimeoutDeclaration): Exec sets it for the migration's own statements alone, and
-	// ExecNonTransactional for its concurrent index statement's session, in place of IndexBuildStatementTimeout.
-	// Zero where the file declares none: a transactional migration then runs under
-	// MigrationStatementTimeout, and a concurrent build or drop under IndexBuildStatementTimeout.
+	// ExecNonTransactional for a concurrent index drop's session, in place of
+	// IndexBuildStatementTimeout. Zero where the file declares none: a transactional migration then
+	// runs under MigrationStatementTimeout, and a concurrent drop under IndexBuildStatementTimeout. A
+	// concurrent build runs with no statement bound whatever it declares (indexBuildSettings).
 	StatementTimeout time.Duration
 }
 

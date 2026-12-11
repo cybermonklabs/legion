@@ -391,19 +391,23 @@
 // bound off); a second declaration.
 // A migration can also set SET LOCAL statement_timeout in its SQL, where lint and review see it.
 //
-// A non-transactional migration's concurrent index build or drop, and the drop of a build's
-// leftover, use the same statement bound: the migration's declared bound, else
+// A non-transactional migration's concurrent index drop uses the migration's declared bound, else
 // pgmigrate.IndexBuildStatementTimeout, twice pgmigrate.IndexBuildLockTimeout (ten minutes).
-// buildStatementTimeout in internal/pgmigrate/nontransactional.go selects this bound. Either bound
-// is set session-local beside lock_timeout and restored on return. A statement that outlasts its
-// bound fails with SQLSTATE 57014, prefixed with the migration's file name.
+// buildStatementTimeout in internal/pgmigrate/nontransactional.go selects this bound. It is set
+// session-local beside lock_timeout and restored on return. A drop that outlasts it fails with
+// SQLSTATE 57014, prefixed with the migration's file name. A concurrent index build, and the drop
+// of a build's leftover before it, run with statement_timeout and transaction_timeout at 0
+// (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
+// leaves the index INVALID, so neither the role's default nor a declared bound ends it, and
+// lock_timeout still bounds each of its waits.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
-// apply reports a roll whose build or drop runs past it as failed, but the build or drop continues
-// until its statement_timeout. If that bound is longer than what is left of the app container's
-// 30-minute startup probe (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// infra/gcp/dispatch_kube.go), the probe may end the container first. The backend then runs the
-// statement on to its bound, since pgx closes the connection and sends no cancel.
+// apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
+// statement_timeout, and a build until it ends. Where that is longer than what is left of the app
+// container's 30-minute startup probe (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
+// first. The backend then runs the statement on, since pgx closes the connection and sends no
+// cancel.
 //
 // # Statements with bounds of their own
 //
