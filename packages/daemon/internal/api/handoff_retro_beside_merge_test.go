@@ -41,6 +41,15 @@ func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRet
 // working that retro's task, a task of no phase carrying the run (worksRetro), and the run.
 func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
+	implementer, run := seedRetroBesideMergeClaim(t, h)
+	implementer.worksRetro(t, run)
+	return implementer, run
+}
+
+// seedRetroBesideMergeClaim is newRetroBesideMergeClaim's setup before the claim takes the retro's
+// task, so a test can first give it the implementation entry that a task of no phase preserves.
+func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
+	t.Helper()
 	const key = "LEGION-208"
 	seedIssueAt(t, h, key, phase.Merging)
 	seedTaskPlan(t, h, key, taskStanding{task: "a"})
@@ -54,7 +63,6 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	if retro := runRetroRow(t, h, key, run); !retro.Open() || !retro.RetroBesideMerge {
 		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
 	}
-	implementer.worksRetro(t, run)
 	return implementer, run
 }
 
