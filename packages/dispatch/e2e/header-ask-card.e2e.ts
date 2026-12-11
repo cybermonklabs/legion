@@ -156,13 +156,13 @@ import {
 } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { issueSidebar, sidebarFold } from "./issue-page";
+import { issueSidebar, marginShell, sidebarFold } from "./issue-page";
 import {
-  expectOpeningLanded,
   focusRow,
   focusThePage,
   nodeRow,
   nodeRows,
+  openBlockDocument,
   rowAct,
 } from "./issue-page-g";
 import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
@@ -14018,6 +14018,65 @@ test("a gate chip's advertised press square opens Reviews at every sampled point
   }
 });
 
+/** Opens the document-comment drawer and reads the header at the 516 px page frame it leaves. */
+async function openHeaderCommentDrawer(
+  page: Page,
+  documentComment: {
+    readonly commentId: string;
+    readonly markId: string;
+    readonly nodeId: string;
+  },
+  {
+    address,
+    named,
+    touch,
+    width,
+  }: { address: string; named: string; touch: boolean; width: number }
+): Promise<void> {
+  // The document is drawn by editing its task, as in the layout routes' anchored-comment
+  // case. Press its persisted mark, not the property sidebar's fold, to open the drawer.
+  const drawn = await openBlockDocument(
+    page,
+    documentComment.nodeId,
+    `${named}: editing the task draws its document`
+  );
+  const mark = drawn.locator(`[data-id="${documentComment.markId}"]`).first();
+  await expect(mark, `${named}: the comment's persisted mark is drawn`).toBeVisible();
+  if (touch) await mark.tap();
+  else await mark.click();
+  const drawer = marginShell(page);
+  await expect(drawer, `${named}: the document mark opens the comment drawer`).toBeVisible();
+  await expect(
+    drawer.locator(`[data-margin-item="${documentComment.commentId}"]`),
+    `${named}: the drawer holds the anchored comment`
+  ).toBeVisible();
+  await page
+    .locator("[data-issue-header]")
+    .getByRole("heading", { level: 1 })
+    .scrollIntoViewIfNeeded();
+  await nextFrames(page);
+  const drawerBox = await boxOf(drawer, `${named}: the comment drawer`);
+  expect(drawerBox.width, `${named}: the drawer keeps its default 384 px width`).toBe(384);
+  const frame = await boxOf(page.locator("[data-page-frame]"), `${named}: page frame P`);
+  expect(frame.width, `${named}: the drawer leaves a 516 px page frame P`).toBe(516);
+  // The layout rows' broad header reading (`judgeHeaderFrame`) at this same P. It is soft,
+  // so a failed reading still leaves this row's native geometry and press checks to run.
+  const broad = judgeHeaderFrame(
+    {
+      route: address,
+      state: touch ? "comment-drawer-open-touch" : "comment-drawer-open-mouse",
+      width,
+    },
+    await page.evaluate(measureHeaderFrame)
+  );
+  expect
+    .soft(
+      broad.map(({ message }) => message),
+      `${named}: the header's labels, icons, tree, heights, padding and gap follow P`
+    )
+    .toEqual([]);
+}
+
 // The PR link keeps its native anchor and destination; only that destination's HTTP response
 // is supplied locally. Its top two pixels are the strip a 36 px Edit title covered below a
 // one-line title in the narrow layout. At 761 px the state controls precede the PR, so the same
@@ -14066,51 +14125,7 @@ test("title editing and its pull request keep separate press targets", async ({
         const openPage = async () => {
           await gotoIssuePage(page, address);
           if (width !== 900) return;
-          // The document is drawn by editing its task, as in the layout routes' anchored-comment
-          // case. Press its persisted mark, not the property sidebar's fold, to open the drawer.
-          await expectOpeningLanded(page);
-          const row = await focusRow(page, documentComment.nodeId);
-          await page.keyboard.press("Enter");
-          const drawn = row.locator("[data-editor-box] [data-document-drawn]");
-          await expect(drawn, `${named}: editing the task draws its document`).toBeVisible();
-          const mark = drawn.locator(`[data-id="${documentComment.markId}"]`).first();
-          await expect(mark, `${named}: the comment's persisted mark is drawn`).toBeVisible();
-          if (touch) await mark.tap();
-          else await mark.click();
-          const drawer = page.getByTestId("desktop-margin-shell");
-          await expect(
-            drawer,
-            `${named}: the document mark opens the comment drawer`
-          ).toBeVisible();
-          await expect(
-            drawer.locator(`[data-margin-item="${documentComment.commentId}"]`),
-            `${named}: the drawer holds the anchored comment`
-          ).toBeVisible();
-          await page
-            .locator("[data-issue-header]")
-            .getByRole("heading", { level: 1 })
-            .scrollIntoViewIfNeeded();
-          await nextFrames(page);
-          const drawerBox = await boxOf(drawer, `${named}: the comment drawer`);
-          expect(drawerBox.width, `${named}: the drawer keeps its default 384 px width`).toBe(384);
-          const frame = await boxOf(page.locator("[data-page-frame]"), `${named}: page frame P`);
-          expect(frame.width, `${named}: the drawer leaves a 516 px page frame P`).toBe(516);
-          // The layout rows' broad header reading (`judgeHeaderFrame`) at this same P. It is soft,
-          // so a failed reading still leaves this row's native geometry and press checks to run.
-          const broad = judgeHeaderFrame(
-            {
-              route: address,
-              state: touch ? "comment-drawer-open-touch" : "comment-drawer-open-mouse",
-              width,
-            },
-            await page.evaluate(measureHeaderFrame)
-          );
-          expect
-            .soft(
-              broad.map(({ message }) => message),
-              `${named}: the header's labels, icons, tree, heights, padding and gap follow P`
-            )
-            .toEqual([]);
+          await openHeaderCommentDrawer(page, documentComment, { address, named, touch, width });
         };
         await at(page, width);
         await openPage();

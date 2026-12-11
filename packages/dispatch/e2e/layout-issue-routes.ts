@@ -11,7 +11,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import { expectTimeout } from "./expect-timeout";
 import { marginResizeHandle, marginShell } from "./issue-page";
-import { expectOpeningLanded, focusRow } from "./issue-page-g";
+import { openBlockDocument } from "./issue-page-g";
 import type { LayoutSeed, LayoutState } from "./layout-routes";
 import { settledValue } from "./settled";
 
@@ -52,21 +52,7 @@ async function expectClassicScrollbar(page: Page): Promise<void> {
   );
 }
 
-/** Opens the anchored block's row for editing, the one way this source draws a document on the
- *  new issue page (`StagedDocument`), and answers that drawn document. It waits for the page's
- *  own opening to land first, since that opening moves the focus (`expectOpeningLanded`), then
- *  puts the focus on the row and presses Enter, which edits it. The route holds the page to no
- *  write meanwhile (`armWrites`): the editor sends presence, and nothing it stores. */
-async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
-  await expectOpeningLanded(page);
-  const row = await focusRow(page, seed.documentCommentNode);
-  await page.keyboard.press("Enter");
-  const drawn = row.locator("[data-editor-box] [data-document-drawn]");
-  await expect(drawn, "Enter draws the anchored block's document").toBeVisible(STATE_WAIT);
-  return drawn;
-}
-
-/** Draws the anchored block's document by editing its row (`openAnchoredBlock`), then presses
+/** Draws the anchored block's document by editing its row (`openBlockDocument`), then presses
  *  the first anchored thread's mark in it, as a reader does, which opens the retained comment
  *  drawer (a modal sheet through 761 px) with the document's cards. A body-only load stops at
  *  the drawn document and leaves the drawer closed. */
@@ -75,7 +61,12 @@ export async function openAnchoredComment(
   seed: LayoutSeed,
   { bodyOnly }: { readonly bodyOnly: boolean }
 ): Promise<void> {
-  const drawn = await openAnchoredBlock(page, seed);
+  const drawn = await openBlockDocument(
+    page,
+    seed.documentCommentNode,
+    "Enter draws the anchored block's document",
+    STATE_WAIT
+  );
   if (bodyOnly) return;
   await drawn
     .locator(`[data-id=${JSON.stringify(seed.documentMark)}]`)

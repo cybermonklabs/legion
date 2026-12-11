@@ -179,6 +179,22 @@ export async function focusRow(page: Page, id: string): Promise<Locator> {
   return row;
 }
 
+/** Opens a block's document by editing its row after the page's own opening has landed, so the
+ *  opening cannot move the focus away before Enter. Answers the document drawn inside that row. */
+export async function openBlockDocument(
+  page: Page,
+  nodeId: string,
+  message: string,
+  options?: { readonly timeout?: number }
+): Promise<Locator> {
+  await expectOpeningLanded(page);
+  const row = await focusRow(page, nodeId);
+  await page.keyboard.press("Enter");
+  const drawn = row.locator("[data-editor-box] [data-document-drawn]");
+  await expect(drawn, message).toBeVisible(options);
+  return drawn;
+}
+
 /**
  * Waits until the page has put the focus on a row of its own after a load: the outline's opening
  * (`IssueTree.tsx`'s `opening`) puts it on the first open question that waits on the reader, else
