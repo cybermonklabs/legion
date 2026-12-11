@@ -167,6 +167,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "going_plan.updated":
       return "Command-bar plan updated";
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":
