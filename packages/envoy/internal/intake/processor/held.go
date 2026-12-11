@@ -39,8 +39,8 @@ func (p *Processor) openHeld() error {
 	return nil
 }
 
-// HeldRecords is the admin adapter's complete listing, through the same
-// consumer-free, leader-answered reader the timer uses.
+// HeldRecords is the admin adapter's complete consumer-free, leader-answered
+// listing. It does not populate or hold the scheduler index's refresh lock.
 func (p *Processor) HeldRecords(ctx context.Context) ([]held.Record, error) {
 	return p.heldStore.List(ctx)
 }
@@ -105,12 +105,12 @@ func (p *Processor) heldBucketFull(route delivery.Route, err error, newDelivery 
 func heldReason(err error) string {
 	switch {
 	case errors.Is(err, bus.ErrPublishDenied):
-		return "publish_denied"
+		return held.ReasonPublishDenied
 	case errors.Is(err, bus.ErrTooLarge):
-		return "too_large"
+		return held.ReasonTooLarge
 	case errors.Is(err, bus.ErrInvalidSubject):
-		return "invalid_subject"
+		return held.ReasonInvalidSubject
 	default:
-		return "refused"
+		return held.ReasonRefused
 	}
 }

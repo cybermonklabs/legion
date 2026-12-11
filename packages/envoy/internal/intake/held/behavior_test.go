@@ -299,12 +299,22 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 	calls, err := rig.Conn.SubscribeSync("$JS.API.>")
 	require.NoError(t, err)
 	defer calls.Unsubscribe()
-	timer := timerFor(t, rig.Rig, store, clk, func(context.Context, delivery.Delivery) error { return bus.ErrRefused })
+	var publishedMu sync.Mutex
+	published := map[delivery.Route]int{}
+	timer := timerFor(t, rig.Rig, store, clk, func(_ context.Context, d delivery.Delivery) error {
+		publishedMu.Lock()
+		published[d.Route]++
+		publishedMu.Unlock()
+		require.Equal(t, string(d.Route), d.SenderID, "the publisher received a different durable record")
+		return bus.ErrRefused
+	})
 	for range 2 {
-		_, err = timer.Pass(t.Context())
+		clear(published)
+		report, err := timer.Pass(t.Context())
 		require.NoError(t, err)
 		require.NoError(t, rig.Conn.Flush())
-		var listed, read int
+		listed := map[string]int{}
+		read := map[string]int{}
 		pending, _, err := calls.Pending()
 		require.NoError(t, err)
 		for range pending {
@@ -314,17 +324,31 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 				t.Fatalf("direct get: %s", msg.Subject)
 			}
 			if msg.Subject == "$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket {
-				read++
-				require.NotContains(t, string(msg.Data), ".fence")
+				var request struct { Subject string `json:"last_by_subj"` }
+				require.NoError(t, json.Unmarshal(msg.Data, &request))
+				require.Contains(t, []string{
+					"$KV."+bus.IntakeHeldBucket+"."+held.Key(delivery.GitHub, string(delivery.GitHub)),
+					"$KV."+bus.IntakeHeldBucket+"."+held.Key(delivery.Slack, string(delivery.Slack)),
+				}, request.Subject, "every get names exactly one held record, never the reclaim fence")
+				read[request.Subject]++
 			}
 			if msg.Subject == "$JS.API.STREAM.INFO.KV_"+bus.IntakeHeldBucket && strings.Contains(string(msg.Data), "subjects_filter") {
-				listed++
+				var request struct { Filter string `json:"subjects_filter"` }
+				require.NoError(t, json.Unmarshal(msg.Data, &request))
+				require.Contains(t, []string{"$KV."+bus.IntakeHeldBucket+".github.>", "$KV."+bus.IntakeHeldBucket+".slack.>"}, request.Filter)
+				listed[request.Filter]++
 			}
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeHeldBucket)
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeStateBucket)
 		}
-		require.Positive(t, listed)
-		require.Equal(t, 2, read)
+		actualTries := 0
+		for _, route := range delivery.Routes() {
+			require.Positive(t, listed["$KV."+bus.IntakeHeldBucket+"."+string(route)+".>"])
+			subject := "$KV."+bus.IntakeHeldBucket+"."+held.Key(route, string(route))
+			require.Equal(t, 1+published[route], read[subject], "one leader scan read plus a fresh leader read before each actual publication")
+			actualTries += published[route]
+		}
+		require.Equal(t, actualTries, report.Tried)
 		clk.Advance(time.Minute)
 	}
 }
@@ -648,7 +672,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		lateLines := func() []map[string]any { return intaketest.LinesOf(t, rig.Logs, held.RetryLateLine) }
 		waits := func(id string) bool {
 			for _, r := range timer.Waiting(delivery.GitHub) {
-				if r.Delivery.SenderID == id {
+				if r.Key == held.Key(delivery.GitHub, id) {
 					return true
 				}
 			}
@@ -781,9 +805,9 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		// is now added-by-other, due at base+2s, 62 seconds ago.
 		clk.Set(base.Add(64 * time.Second))
 		clk.AwaitArmedCountAt(t, "wave 7's tries", base.Add(73*time.Second), wave)
-		testwait.Until(t, "added-by-other at the head of the waiting records", func() ([]held.Record, bool) {
+		testwait.Until(t, "added-by-other at the head of the waiting records", func() ([]held.WaitingRecord, bool) {
 			waiting := timer.Waiting(delivery.GitHub)
-			return waiting, len(waiting) > 0 && waiting[0].Delivery.SenderID == "added-by-other"
+			return waiting, len(waiting) > 0 && waiting[0].Key == held.Key(delivery.GitHub, "added-by-other")
 		})
 		require.Equal(t, int64(62), lag(delivery.GitHub), "the gauge is not the oldest waiting record's lag")
 		require.Zero(t, lag(delivery.Slack))
@@ -1017,7 +1041,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		deadline := slackDue.Add(time.Minute)
 		for {
 			pub.settle(t, timer)
-			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.Record) bool { return r.Delivery.SenderID == slack }) {
+			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.WaitingRecord) bool { return r.Key == held.Key(delivery.Slack, slack) }) {
 				// Due and no longer waiting: the timer started it, so its try begins.
 				testwait.Until(t, "the Slack record's try to begin", func() (bool, bool) {
 					_, ok := pub.started(slack)

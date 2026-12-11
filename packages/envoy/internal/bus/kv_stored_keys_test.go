@@ -594,8 +594,8 @@ func TestStoredKeysTakesThePageOfTheLeaderAlone(t *testing.T) {
 		}
 	}
 	leader, member := read("stream-info-leader.json"), read("stream-info-member.json")
-	leaderSubjects := slices.Sorted(maps.Keys(leader.State.Subjects))
-	memberSubjects := slices.Sorted(maps.Keys(member.State.Subjects))
+	leaderSubjects := leader.sortedSubjects()
+	memberSubjects := member.sortedSubjects()
 	if !slices.Equal(memberSubjects, leaderSubjects) || member.State.LastSeq != leader.State.LastSeq {
 		t.Fatalf("the captured member lists %v through %d, want the leader's %v through %d: the capture shows no member as whole as the leader",
 			memberSubjects, member.State.LastSeq, leaderSubjects, leader.State.LastSeq)

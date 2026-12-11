@@ -26,6 +26,10 @@ body: |-
   the targets of still-listed grants without judging a newer grant against an older snapshot.
   Unusable grants keep the retry backoff, removed read groups cancel together without blocking
   coverage lookups, and early pending replies use the CLI's capped backoff.
+  Held scheduling keeps a single pointer-free metadata index instead of complete deliveries.
+  Route-isolated leader rereads capture each attempt's exact revision before publication;
+  conditional retry/delete preserves successors, and failed scans discard unverifiable hints
+  without retaining lifetime change journals. Admin listings keep their complete durable fields.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:

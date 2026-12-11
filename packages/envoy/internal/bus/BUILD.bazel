@@ -138,6 +138,7 @@ go_test(
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
         "kv_stored_keys_test.go",
+        "kv_stored_keys_visit_test.go",
         "kv_unanswered_test.go",
         "kv_value_size_test.go",
         "kv_watch_refusal_test.go",

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/require"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // The delivery the rows hold: a GitHub delivery whose body maps to two envelopes.
 const (
@@ -345,11 +343,13 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		waiting := testwait.Until(t, "the records the workers did not start waiting", func() ([]string, bool) {
 			var waiting []string
 			for _, r := range timer.Waiting(delivery.GitHub) {
-				waiting = append(waiting, r.Delivery.SenderID)
+				waiting = append(waiting, r.Key)
 			}
 			return waiting, len(waiting) == 3
 		})
-		require.Equal(t, ids[held.ConcurrentTriesPerRoute:], waiting, "the records waiting are other than the newest due, in due order")
+		var newestKeys []string
+		for _, id := range ids[held.ConcurrentTriesPerRoute:] { newestKeys = append(newestKeys, held.Key(delivery.GitHub, id)) }
+		require.Equal(t, newestKeys, waiting, "the records waiting are other than the newest due, in due order")
 		for _, id := range ids[:held.ConcurrentTriesPerRoute] {
 			_, started := pub.started(id)
 			require.True(t, started, "the older due record %s waits while a newer one runs", id)

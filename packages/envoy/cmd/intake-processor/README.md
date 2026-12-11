@@ -87,6 +87,74 @@ The processor checks their settings, logs and counts each difference, and refuse
 It creates no stream, bucket or durable consumer.
 Its only consumers are the ephemeral ordered ones of a key-value watch and of either body store's listing.
 
+## Held retries and index calibration
+
+The held bucket's gob records remain the source of the complete delivery, original reason and sender-id bytes.
+The scheduler retains one pointer-free index of binary sender tokens, exact due times, revisions, closed reason classes and claim/scan state.
+Due times retain nanosecond ordering, including zero and dates outside UnixNano's range.
+Lookup slots and the two heaps of slot handles belong to that same index.
+Hash shards grow individually, deleted slots close their probe chains, and sparse shards/heaps shrink; no deleted-key journal or whole-population scheduling snapshot is kept.
+The four production reason labels are `refused`, `publish_denied`, `too_large` and `invalid_subject`.
+An arbitrary older reason stays exact in storage, logs and admin records, and uses `refused` for the bounded in-memory reason class.
+
+Each route has one due-ordered start dispatcher, eight publication workers and an independent refresh.
+A claimed leader read is still not started for waiting/lag reporting until it reaches publication.
+Every attempt rereads the complete record from the KV leader, validates its key, and honors a removed record or a postponed next try.
+The revision from that read, captured before publication, fences the retry update or delete.
+A failed compare-and-swap keeps the successor and does not delete its object.
+An ended lease joins its reads, refreshers and workers before releasing claims.
+Failed or cancelled scans discard unverifiable metadata, not durable retry data.
+Admin `List` walks retain their complete result for now, but do not populate the index or hold its refresh lock.
+This is not streamed admin output or a full-process memory-fit claim.
+
+`internal/intake/held/memory.go` supplies the shared layout derivation.
+It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
+Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.
+The page decoder streams subject names instead of retaining a second `Subjects` map; that map term is zero.
+The lower population denominator comes from shortest permitted required gob fields, including a bodyless object-backed record, not a corpus mean or a 36-byte-id assumption.
+Runtime, stack, context, client/cache and non-heap accounting must still be combined with measured decode peaks and compiled-processor cgroup readings for the resident proof.
+No resource default, accepted body size, receiver rule or durable key changes here.
+
+Run calibration from an immutable source copy on the builds/CI executor, not alongside an issue pod's other work:
+
+```sh
+cd packages/envoy
+go test -p=1 ./internal/intake/held -run '^(TestTheCompactHeldIndexPreservesSchedulingAndFences|TestTheHeldIndexBoundsFailedScanChurn)$' -count=1 -timeout=60m -v
+```
+
+The calibration server and generator run in a separate process.
+At both 1,024 and 2,048 live records, the minimal, 512-KiB-inline, object-backed and long-sender shapes use the identical populated bucket and warmed leader/client state for their no-held baseline.
+No held store, index, timer or queues exist in that baseline.
+The object-backed calibration also stores each complete matching body externally, just above the inline boundary.
+The later resident workload supplies each route's maximum accepted object size.
+The aggregate post-GC held-state delta must be covered by the actual-layout sum within 32 bytes per record.
+Derived/observed growth and equal-population shape comparisons use that same allowance.
+The refresh row pauses after every decode of an already populated index and measures both the complete live peak and its excess over the same-population no-held decode peak.
+The churn row uses ten rounds of 1,000 writes, an external lease holder's removals, failed scans and durable recovery.
+Its only retention threshold is the derived upper bound at independently observed live records plus this round's 1,000 changes; zero live records does not require zero cache allocation.
+
+Plant controls only in disposable immutable copies, run the same named tests and retain their output:
+
+- Retain each callback key as a prefix slice of a string containing that key followed by its complete encoded record.
+  The aggregate/equal-population comparison must fail, even though the visible key is short.
+
+- Keep a deep copy of all shard slot arrays and both heap arrays alive throughout refresh.
+  The paused-decode single-index bound must fail.
+  A slice-header copy alone is not this fault.
+
+- Disable both failed-scan discard paths (`refreshRoute` and the complete test-support refresh), retaining deleted entries across the ten rounds.
+  `TestTheHeldIndexBoundsFailedScanChurn` must fail its live-plus-current-round upper bound.
+
+- Retain an omitted pointer-free sorted snapshot of at least 96 bytes per record.
+  Both aggregate calibration and its growth comparison must fail, even though that snapshot has no named derivation term.
+
+- Delete at a revision reread after publication instead of the captured pre-publication revision.
+  The concurrent successor rows must fail.
+
+Keep `TestAProcessStartedAsAHeldHelperStartsNoCopy` and `TestACopyStartedAsAHeldHelperRunsAsTheHelper` untagged.
+They test the copy refusal itself and a marked `-h` copy, respectively.
+The untagged `TestMain` routes every helper role before the testing package can run tests.
+
 ## Hooks and the sweep
 
 The processor refuses to start on a hook list that names a kind of hook it has no sweep for, which at this head is every kind but an App's webhook, or more than one App, naming the extra entry (`sweep.Plan`).
