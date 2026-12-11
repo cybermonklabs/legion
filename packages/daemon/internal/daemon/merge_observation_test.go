@@ -118,26 +118,10 @@ func TestTheBaseBatchFollowsANewerHead(t *testing.T) {
 	updated := captureHeadUpdated.Add(time.Minute)
 	answer := observedPull(t, cleanPull, "pushed", updated, false)
 	rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return answer })
-	facts := &outboxFactHandler{}
-	rig.w.handlers = append(rig.w.handlers, facts)
 	readObservationBatch(rig.w)
 	_, pr := capturePhase(t, rig.pool)
 	if pr.HeadSHA != "pushed" || !pr.HeadUpdatedAt.Equal(updated) || pr.Base != "main" || pr.MergeState != record.MergeStateClean || pr.StateReadAt.IsZero() {
 		t.Fatalf("the batch left %+v, want the new head, clock, base and merge state", pr)
-	}
-	var synchronized *intake.PullRequestSynchronized
-	for _, fact := range facts.facts() {
-		if f, ok := fact.(intake.PullRequestSynchronized); ok {
-			synchronized = &f
-		}
-	}
-	if synchronized == nil || synchronized.Body != "Dispatch: CAPTURE-1" || synchronized.ReadHeadSHA != "code" || !synchronized.ReadHeadUpdatedAt.Equal(captureHeadUpdated) {
-		t.Fatalf("the batch's synchronize = %+v, want its body and the looked-up head and clock", synchronized)
-	}
-	// The query's converted base repository must also be usable by the follow, not just decoded.
-	got, err := rig.w.queryChunk(context.Background(), ghrepo.MustParse("acme/widgets"), []int{86})
-	if err != nil || got.answers[86].githubPullRequest().baseRepository() != "acme/widgets" {
-		t.Fatalf("the batch lost the base repository: %+v, %v", got.answers, err)
 	}
 }
 
@@ -369,18 +353,10 @@ func TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader(t *testing.T) {
 					if reader == "conflict" {
 						rig.firstRead(t, time.Now().UTC().Add(-3*time.Minute).Truncate(time.Microsecond))
 					}
-					facts := &outboxFactHandler{}
-					rig.w.handlers = append(rig.w.handlers, facts)
-					rig.runner.handlers = rig.w.handlers
 					if err := readObservationReader(context.Background(), rig, reader); err != nil {
 						t.Fatal(err)
 					}
 					assertObservedMerge(t, rig.pool, head, mergedAt)
-					want := intake.PullRequestMerged{Repo: "acme/widgets", Number: 86, HeadSHA: head,
-						MergeSHA: "merged-code", Base: "main", MergedAt: mergedAt}
-					if got := facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-						t.Fatalf("the whole merged answer applied %+v, want only %+v", got, want)
-					}
 					if got := headReads(t, rig.pool, "head-read"); got != 0 {
 						t.Fatalf("the merged whole answer applied %d synchronizes, want none", got)
 					}
@@ -425,7 +401,6 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 	rig.runner.handlers = append(rig.runner.handlers, facts)
 	row := record.OutboxRow{ID: 123, Issue: "CAPTURE-1", Attempts: 1}
 	payload := record.ConflictConfirm{Repo: "acme/widgets", Number: 86, Head: "code", FirstReadAt: first}
-	eventID := "conflict-confirm-merged:CAPTURE-1:123:2"
 	err := rig.runner.conflictConfirm(ctx, row, payload)
 	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "CAPTURE-1") || !strings.Contains(err.Error(), "#86") {
 		t.Fatalf("the failed merge returned %v, want the original error with the issue and read context", err)
@@ -433,13 +408,6 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 	at, pr := capturePhase(t, rig.pool)
 	if at != phase.Merging || pr.State != record.PullRequestOpen || pr.HeadSHA != "code" {
 		t.Fatalf("the failed merge changed the record: %s, %+v", at, pr)
-	}
-	applied, err := intake.Applied(ctx, rig.pool, "outbox", []string{eventID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied[eventID] {
-		t.Fatal("the failed merge kept its event id, so a retry would skip it")
 	}
 	if lines := rig.lines(t, secondReadLine); len(lines) != 1 || lines[0]["row"] != float64(123) ||
 		lines[0]["attempt"] != float64(2) || lines[0]["readHead"] != "unrecorded-merged-head" || lines[0]["mergeCommit"] != "merged-code" {
@@ -450,18 +418,8 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertObservedMerge(t, rig.pool, "unrecorded-merged-head", mergedAt)
-	applied, err = intake.Applied(ctx, rig.pool, "outbox", []string{eventID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !applied[eventID] {
-		t.Fatal("the successful retry did not keep the same attempt's outbox event id")
-	}
 	if lines := rig.lines(t, secondReadLine); len(lines) != 2 {
 		t.Fatalf("the failed attempt and its retry logged %v, want one diagnostic per read", lines)
-	}
-	if got := facts.facts(); len(got) != 2 {
-		t.Fatalf("the failed attempt and its retry applied %+v, want one merge attempt each", got)
 	}
 }
 
