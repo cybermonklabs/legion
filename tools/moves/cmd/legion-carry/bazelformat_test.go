@@ -54,7 +54,7 @@ func newNative(t *testing.T) *nativeCheckout {
 		t.Skipf("%s: this test carries the whole tree of cybermonklabs/legion#6877 (%s) with native Bazel; put bazel, buildozer and buildifier on PATH and set %s to a git repository or URL that holds that commit, as tools/moves/README.md, \"Test bazel_format\", says",
 			strings.Join(missing, "; "), bazelGraph, bazelGraphSource)
 	}
-	bin := buildCarry(t)
+	bin := buildLegionCarry(t)
 	dropPodEnvironment(t)
 	testrepo.Isolate(t)
 	parent := t.TempDir()
@@ -362,8 +362,12 @@ func TestBazelFormatRename(t *testing.T) {
 	if got := testrepo.Read(t, c.dir, "packages/envoy/BUILD.bazel"); !strings.Contains(got, `deps = ["//`+moved+`"],`) {
 		t.Errorf("packages/envoy/BUILD.bazel does not name the renamed binary by its package")
 	}
-	if out, err := testrepo.Try(c.dir, "git", "grep", "-n", "-E", `//packages/envoy/cmd/listener\b|cmd/stream:listener(_lib|_test)?["']`, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl"); err == nil {
-		t.Errorf("a Bazel file still names an old target:\n%s", out)
+	switch code, stdout, stderr := nativeRun(c.dir, "git", "grep", "-n", "-E", `//packages/envoy/cmd/listener\b|cmd/stream:listener(_lib|_test)?["']`, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl"); code {
+	case 1: // git grep matched no line
+	case 0:
+		t.Errorf("a Bazel file still names an old target:\n%s", stdout)
+	default:
+		t.Errorf("git grep for an old target: exit %d\n%s", code, stderr)
 	}
 	c.requireGazelleClean(t)
 }

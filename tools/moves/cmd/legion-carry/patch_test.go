@@ -30,26 +30,13 @@ var patchSource = "package client\n\nimport \"example.com/patch/old/lib\"\n\nvar
 	strings.Repeat("// spacer\n", 6) + "// side-token: BASEONLY\n"
 
 type patchFixture struct {
-	dir, bin, base, first, preimage, diff string
-	m                                     manifest.Manifest
-}
-
-// buildCarry builds this package's legion-carry into a temporary directory, from the caller's
-// module cache alone, and returns its path.
-func buildCarry(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build legion-carry: %v\n%s", err, out)
-	}
-	return bin
+	dir, base, first, preimage, diff string
+	m                                manifest.Manifest
 }
 
 func patchBinary(t *testing.T) string {
 	t.Helper()
-	bin := buildCarry(t)
+	bin := buildLegionCarry(t)
 	dropPodEnvironment(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -139,7 +126,7 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: diff}, nil, "full patch map")
 	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
 	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
-	return patchFixture{dir: dir, bin: bin, base: base, first: first, preimage: preimage, diff: diff, m: m}
+	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, m: m}
 }
 
 func (f patchFixture) branch(t *testing.T, conflict bool) {
@@ -477,8 +464,8 @@ func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 }
 
 func TestPatchConflictJJ(t *testing.T) {
-	bin := patchBinary(t)
 	testrepo.RequireJJ(t)
+	bin := patchBinary(t)
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
 			c.check(t, c.carryJJ(t, bin))
@@ -547,7 +534,12 @@ type patchOccupant struct {
 // target) with no trailing newline, and its object where it is known. A missing side has no mode.
 type patchSide struct{ mode, oid, content string }
 
-func same(a, b patchSide) bool { return a.mode == b.mode && a.content == b.content }
+// same reports whether a and b are one version: the same mode and content and, where both know
+// their object, the same object, which also tells apart contents that differ only in trailing
+// newlines.
+func same(a, b patchSide) bool {
+	return a.mode == b.mode && a.content == b.content && (a.oid == "" || b.oid == "" || a.oid == b.oid)
+}
 
 // patchCases are the cases of tools/moves/README.md's patch-conflict text: a repaired path, a
 // kept path, each unresolved shape, each entry that takes the first companion name, and the

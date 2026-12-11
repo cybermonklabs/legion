@@ -72,7 +72,7 @@ type moduleMergeFixture struct {
 func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	t.Helper()
 	// Build before replacing the caller's populated module cache with the fixture's empty one.
-	bin := buildCarry(t)
+	bin := buildLegionCarry(t)
 	testrepo.Isolate(t)
 	proxy := moduleMergeProxy(t)
 	for name, value := range map[string]string{

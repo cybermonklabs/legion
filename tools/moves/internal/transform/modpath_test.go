@@ -4,14 +4,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/mod/modfile"
 )
 
-// The repo corpus holds every tracked go.mod at the recorded base. The .txt suffix keeps a
-// copied module from becoming a module root when the carry reads this tree. Expected values
-// are the reference modulePath answers for these bytes.
+// The files under repo/ are byte copies of every go.mod tracked at commit
+// 60bb598af71ecac915c7eefcfc01cb997814a031, the base this corpus was recorded at. They are frozen
+// inputs: they keep those bytes as main's go.mod files change, so they cover that base, not every
+// go.mod at main's head. The .txt suffix keeps a copied module from becoming a module root when
+// the carry reads this tree. Expected values are the reference modulePath answers for these bytes.
 func TestModulePathModfile(t *testing.T) {
 	cases := []struct{ file, old string }{
 		{"repo/docs/research/temporal-evaluation-2026-11/prototype/go.mod.txt", "github.com/cybermonklabs/legion/docs/research/temporal-evaluation-2026-11/prototype"},
@@ -32,8 +35,11 @@ func TestModulePathModfile(t *testing.T) {
 		{"malformed/empty.txt", ""},
 	}
 	seen := map[string]bool{}
+	counts := map[string]int{}
 	for _, tc := range cases {
 		seen[tc.file] = true
+		dir, _, _ := strings.Cut(tc.file, "/")
+		counts[dir]++
 		t.Run(tc.file, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata/modpath", filepath.FromSlash(tc.file)))
 			if err != nil {
@@ -52,5 +58,5 @@ func TestModulePathModfile(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("checked 9 repository go.mod files and 7 malformed inputs")
+	t.Logf("checked %d repository go.mod files and %d malformed inputs", counts["repo"], counts["malformed"])
 }
