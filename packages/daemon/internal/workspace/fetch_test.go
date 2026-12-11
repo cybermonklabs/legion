@@ -1423,60 +1423,77 @@ func appendConfig(t *testing.T, gitDir, text string) {
 // it already held is kept.
 func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	req := fetchRequest(t)
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the first Fetch: %v", err)
-	}
-	cache := filepath.Join(req.Root, "acme", "widgets.git")
-	objects := strings.Fields(runSetup(t, cache, "git", "--git-dir="+cache, "rev-list", "--objects", "--no-object-names", "--all"))
-	locks := []string{"refs/heads/main.lock", "packed-refs.lock", "HEAD.lock", "shallow.lock"}
-	for _, lock := range locks {
-		if err := os.WriteFile(filepath.Join(cache, lock), []byte("interrupted\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partial := filepath.Join(cache, "objects", "pack", "tmp_pack_Ab12Cd")
-	if err := os.WriteFile(partial, []byte("PACK half a pack\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	moved := pushRemoteBranch(t, run.remote, "main", "after-the-interruption.txt")
-	var logged []string
-	req.Log = func(line string) { logged = append(logged, line) }
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := fetchRequest(t)
+			root, siblingRoot := literalRootDirs(t, tc.root, tc.sibling)
+			req.Root = root
+			sibling := ""
+			if siblingRoot != "" {
+				sibling = filepath.Join(siblingRoot, "acme", "widgets.git", "objects", "pack", "tmp_pack_sibling")
+				writeFiles(t, filepath.Dir(sibling), map[string]string{filepath.Base(sibling): "sibling's partial pack\n"})
+			}
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the first Fetch: %v", err)
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			objects := strings.Fields(runSetup(t, cache, "git", "--git-dir="+cache, "rev-list", "--objects", "--no-object-names", "--all"))
+			locks := []string{"refs/heads/main.lock", "packed-refs.lock", "HEAD.lock", "shallow.lock"}
+			for _, lock := range locks {
+				if err := os.WriteFile(filepath.Join(cache, lock), []byte("interrupted\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			partial := filepath.Join(cache, "objects", "pack", "tmp_pack_Ab12Cd")
+			if err := os.WriteFile(partial, []byte("PACK half a pack\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			moved := pushRemoteBranch(t, run.remote, "main", "after-the-interruption.txt")
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
 
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the Fetch after an interrupted one: %v", err)
-	}
-	if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != moved {
-		t.Errorf("the cache's main is %s, want the remote's %s", got, moved)
-	}
-	for _, lock := range locks {
-		if _, err := os.Stat(filepath.Join(cache, lock)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s is still in the cache (%v)", lock, err)
-		}
-		if !slices.ContainsFunc(logged, func(line string) bool {
-			return strings.HasPrefix(line, "removed the stale git lock "+filepath.Join(cache, lock)+", last written ")
-		}) {
-			t.Errorf("the removal of %s was not logged: %q", lock, logged)
-		}
-	}
-	if _, err := os.Stat(partial); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the partial pack is still in the cache (%v)", err)
-	}
-	if !slices.ContainsFunc(logged, func(line string) bool {
-		return strings.HasPrefix(line, "removed the partial pack "+partial+", last written ")
-	}) {
-		t.Errorf("the partial pack's removal was not logged: %q", logged)
-	}
-	for _, object := range objects {
-		// The probe reads the cache the fetch left, under the package's fixture environment, so
-		// the home it reads is the one the code under test and every other fixture read.
-		held := exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)
-		held.Dir = cache
-		held.Env = setupEnvironment()
-		if err := held.Run(); err != nil {
-			t.Errorf("the cache lost %s, an object it held", object)
-		}
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the Fetch after an interrupted one: %v", err)
+			}
+			if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != moved {
+				t.Errorf("the cache's main is %s, want the remote's %s", got, moved)
+			}
+			for _, lock := range locks {
+				if _, err := os.Stat(filepath.Join(cache, lock)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s is still in the cache (%v)", lock, err)
+				}
+				if !slices.ContainsFunc(logged, func(line string) bool {
+					return strings.HasPrefix(line, "removed the stale git lock "+filepath.Join(cache, lock)+", last written ")
+				}) {
+					t.Errorf("the removal of %s was not logged: %q", lock, logged)
+				}
+			}
+			if _, err := os.Stat(partial); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the partial pack is still in the cache (%v)", err)
+			}
+			if !slices.ContainsFunc(logged, func(line string) bool {
+				return strings.HasPrefix(line, "removed the partial pack "+partial+", last written ")
+			}) {
+				t.Errorf("the partial pack's removal was not logged: %q", logged)
+			}
+			for _, object := range objects {
+				// The probe reads the cache the fetch left, under the package's fixture environment, so
+				// the home it reads is the one the code under test and every other fixture read.
+				held := exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)
+				held.Dir = cache
+				held.Env = setupEnvironment()
+				if err := held.Run(); err != nil {
+					t.Errorf("the cache lost %s, an object it held", object)
+				}
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "sibling's partial pack\n" {
+					t.Errorf("the sibling's partial pack = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1484,45 +1501,74 @@ func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 // temporary sibling renamed into place once git finished, so a volume that outlives the process
 // never holds a half-filled repository the next Fetch would take for a whole one and fetch into. A
 // sibling a Fetch killed outright left (no defer ran) is removed by the next one, which fills the
-// cache whole. An issue pod's fill stages its clone the same way (stageBeside).
+// cache whole and leaves every other name beside it. An issue pod's fill stages its clone the same
+// way (stageBeside).
 func TestFetchLeavesNoHalfFilledRepositoryAtTheCache(t *testing.T) {
 	t.Parallel()
-	req := fetchRequest(t)
-	run := newLocalRunner(t)
-	killed := killedFetch{Runner: run}
-	if err := Fetch(context.Background(), &killed, req); err == nil || !strings.Contains(err.Error(), "killed mid-transfer") {
-		t.Fatalf("Fetch = %v, want the killed fetch's failure", err)
-	}
-	if killed.gitDir == "" {
-		t.Fatal("the stand-in saw no fetch")
-	}
-	cache := filepath.Join(req.Root, "acme", "widgets.git")
-	if killed.gitDir == cache {
-		t.Fatalf("Fetch filled %s in place", cache)
-	}
-	for _, path := range []string{cache, killed.gitDir} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the killed fetch left %s behind (%v)", path, err)
-		}
-	}
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := fetchRequest(t)
+			root, siblingRoot := literalRootDirs(t, tc.root, tc.sibling)
+			req.Root = root
+			sibling := ""
+			if siblingRoot != "" {
+				sibling = filepath.Join(siblingRoot, "acme", "widgets.git"+cloneSuffix+"12345", "keep")
+				writeFiles(t, filepath.Dir(sibling), map[string]string{"keep": "the sibling's\n"})
+			}
+			run := newLocalRunner(t)
+			killed := killedFetch{Runner: run}
+			if err := Fetch(context.Background(), &killed, req); err == nil || !strings.Contains(err.Error(), "killed mid-transfer") {
+				t.Fatalf("Fetch = %v, want the killed fetch's failure", err)
+			}
+			if killed.gitDir == "" {
+				t.Fatal("the stand-in saw no fetch")
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			if killed.gitDir == cache {
+				t.Fatalf("Fetch filled %s in place", cache)
+			}
+			for _, path := range []string{cache, killed.gitDir} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the killed fetch left %s behind (%v)", path, err)
+				}
+			}
 
-	stale := cache + cloneSuffix + "12345"
-	if err := os.MkdirAll(filepath.Join(stale, "objects"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var logged []string
-	req.Log = func(line string) { logged = append(logged, line) }
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the next Fetch: %v", err)
-	}
-	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the next Fetch left the killed one's %s (%v)", stale, err)
-	}
-	if want := []string{"removed the clone an earlier fetch left at " + stale}; !slices.Equal(logged, want) {
-		t.Errorf("the next Fetch logged %q, want %q", logged, want)
-	}
-	if main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); main != strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+run.remote, "rev-parse", "main")) {
-		t.Errorf("the cache's main is %s, not the remote's", main)
+			stale := cache + cloneSuffix + "12345"
+			if err := os.MkdirAll(filepath.Join(stale, "objects"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Beside it, another repository's staging directory and a name with no separator after
+			// the staging suffix: neither is a clone this cache's fetch left.
+			others := []string{filepath.Join(filepath.Dir(cache), "gadgets.git"+cloneSuffix+"777"), cache + ".clone"}
+			for _, other := range others {
+				writeFiles(t, other, map[string]string{"keep": "not this cache's\n"})
+			}
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the next Fetch: %v", err)
+			}
+			if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the next Fetch left the killed one's %s (%v)", stale, err)
+			}
+			if want := []string{"removed the clone an earlier fetch left at " + stale}; !slices.Equal(logged, want) {
+				t.Errorf("the next Fetch logged %q, want %q", logged, want)
+			}
+			if main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); main != strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+run.remote, "rev-parse", "main")) {
+				t.Errorf("the cache's main is %s, not the remote's", main)
+			}
+			for _, other := range others {
+				if body, err := os.ReadFile(filepath.Join(other, "keep")); err != nil || string(body) != "not this cache's\n" {
+					t.Errorf("the next Fetch changed %s, whose file = %q (%v), want it unchanged", other, body, err)
+				}
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "the sibling's\n" {
+					t.Errorf("the sibling's staging file = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1681,9 +1727,19 @@ func cacheOf(t *testing.T, remote string) string {
 // packOf is the one pack of the bare repository dir.
 func packOf(t *testing.T, dir string) string {
 	t.Helper()
-	packs, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "pack-*.pack"))
-	if err != nil || len(packs) != 1 {
-		t.Fatalf("%s holds packs %v (%v), want one", dir, packs, err)
+	packDir := filepath.Join(dir, "objects", "pack")
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packs []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, "pack-") && strings.HasSuffix(name, ".pack") {
+			packs = append(packs, filepath.Join(packDir, name))
+		}
+	}
+	if len(packs) != 1 {
+		t.Fatalf("%s holds packs %v, want one", dir, packs)
 	}
 	return packs[0]
 }
@@ -2149,29 +2205,75 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 }
 
+// Stream verification checks the packs in the directory it was given, not a sibling
+// that the directory's spelling would match as a pattern.
+func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
+	t.Parallel()
+	for _, rootCase := range literalRootCases {
+		t.Run(rootCase.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name string
+				body func(*testing.T, string) []byte
+				says string
+			}{
+				{"damaged pack", func(t *testing.T, remote string) []byte { return cacheTar(t, corruptCacheOf(t, remote)) }, "which does not verify"},
+				{"damaged index", func(t *testing.T, remote string) []byte { return cacheTar(t, damagedIndexOf(t, remote)) }, "which does not verify"},
+				{"no packs but a missing history", func(t *testing.T, remote string) []byte {
+					head := strings.TrimSpace(runSetup(t, remote, "git", "--git-dir="+remote, "rev-parse", "main"))
+					return tarOf(t, [2]string{"HEAD", "ref: refs/heads/main\n"}, [2]string{"refs/heads/main", head + "\n"})
+				}, "the repository cache's history is not whole"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					run := newLocalRunner(t)
+					root, sibling := literalRootDirs(t, rootCase.root, rootCase.sibling)
+					if sibling != "" {
+						runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
+					}
+					body := tc.body(t, run.remote)
+					gitDir := filepath.Join(root, "widgets.git")
+					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}), gitDir)
+					if err == nil || !strings.Contains(err.Error(), tc.says) {
+						t.Fatalf("StreamCache = %v, want %q", err, tc.says)
+					}
+				})
+			}
+		})
+	}
+}
+
 // A pack the cache streamed without its index — a cache on a release that never streamed one — is
 // indexed in the pod, as every pack was before, and the history is whole.
 func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	cache := cacheOf(t, run.remote)
-	if err := os.Remove(strings.TrimSuffix(packOf(t, cache), ".pack") + ".idx"); err != nil {
-		t.Fatal(err)
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			cache := cacheOf(t, run.remote)
+			if err := os.Remove(strings.TrimSuffix(packOf(t, cache), ".pack") + ".idx"); err != nil {
+				t.Fatal(err)
+			}
+			root, sibling := literalRootDirs(t, tc.root, tc.sibling)
+			if sibling != "" {
+				runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
+			}
+			gitDir := filepath.Join(root, "widgets.git")
+			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
+				t.Fatalf("StreamCache: %v", err)
+			}
+			indexed := 0
+			for _, call := range run.Calls() {
+				if slices.Contains(call.Argv, "index-pack") {
+					indexed++
+				}
+			}
+			if indexed != 1 {
+				t.Errorf("StreamCache indexed %d packs, want the one the cache streamed without its index", indexed)
+			}
+			runSetup(t, gitDir, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
+		})
 	}
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
-	if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
-		t.Fatalf("StreamCache: %v", err)
-	}
-	indexed := 0
-	for _, call := range run.Calls() {
-		if slices.Contains(call.Argv, "index-pack") {
-			indexed++
-		}
-	}
-	if indexed != 1 {
-		t.Errorf("StreamCache indexed %d packs, want the one the cache streamed without its index", indexed)
-	}
-	runSetup(t, gitDir, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
 }
 
 // An issue pod's fill gives the verification of what the cache streamed one FetchTimeout, counted
