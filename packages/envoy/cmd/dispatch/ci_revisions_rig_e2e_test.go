@@ -38,11 +38,14 @@ const revisionsRebindAfter = time.Second
 // (dispatchGrant, testnats.HostGrant), its admin's JetStream context, which makes the stream and the
 // durables, publishes and reads them, a Postgres database of its own, and, once started
 // (startDispatch), the envoy-dispatch process and the file that names the durable its reader binds.
+// binary is the envoy-dispatch build startDispatch runs, and empty runs the command's own unstamped
+// build (dispatchOptions.Binary).
 type revisionsRig struct {
 	nats                   *testnats.Granted
 	admin                  natsgo.JetStreamContext
 	database               *store.Store
 	dispatchSeed, hostSeed string
+	binary                 string
 	lookup                 string
 	process                *dispatchProcess
 }
@@ -107,7 +110,7 @@ func (rig *revisionsRig) startDispatch(t *testing.T, selected string, settings m
 		"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER": revisionsRebindAfter.String(),
 	}
 	maps.Copy(env, settings)
-	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: rig.nats.URL(), Env: env})
+	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{Binary: rig.binary, NATSURL: rig.nats.URL(), Env: env})
 	process := rig.process
 	t.Cleanup(func() {
 		if t.Failed() {

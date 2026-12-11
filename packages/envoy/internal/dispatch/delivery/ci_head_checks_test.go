@@ -1,11 +1,14 @@
 package delivery
 
 import (
+	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -188,7 +191,9 @@ func TestARedeliveredRevisionWritesNothingNew(t *testing.T) {
 
 // TestTheCopyKeepsTheSuitesOfItsNewestRevision exercises suite-only revisions through the
 // durable: the newest revision replaces the whole set, even with an empty set, while repeated,
-// older and invalid revisions leave the stored rows unchanged.
+// older and invalid revisions leave the stored rows unchanged. Each invalid revision is the
+// contract's own text of a revision whose one suite breaks a suite rule, and the reader's line of
+// it names that rule.
 func TestTheCopyKeepsTheSuitesOfItsNewestRevision(t *testing.T) {
 	t.Parallel()
 	rig := newCIRevisionsRig(t)
@@ -260,7 +265,7 @@ func TestTheCopyKeepsTheSuitesOfItsNewestRevision(t *testing.T) {
 	reader.next(t, ciRevisionApplied, "revision 1 with two suites and no checks or statuses")
 	wantHeadAt(t, rig.copied(t, head), 1, true, true)
 	wantSuites(first.Record.CheckSuites, 1)
-	if got := readCIHeadRows(t, rig.ctx, rig.pool, key); got != (ciHeadRows{heads: 1}) {
+	if got := readCIHeadRows(t, rig.ctx, rig.pool, key); got != (ciHeadRows{heads: 1, suites: 2}) {
 		t.Fatalf("a suite-only revision wrote rows %+v, want only the head and its suites", got)
 	}
 
@@ -285,21 +290,30 @@ func TestTheCopyKeepsTheSuitesOfItsNewestRevision(t *testing.T) {
 	}
 
 	counted := reader.notRevisions(t)
-	for _, suite := range []cievidence.CheckSuite{
-		{ID: 1, WorkflowPath: ".github/workflows/\x00ci.yaml"},
-		{ID: 0},
+	for _, breach := range []struct {
+		suite  cievidence.CheckSuite
+		reason string
+	}{
+		{cievidence.CheckSuite{ID: 1, WorkflowPath: ".github/workflows/\x00ci.yaml"}, "workflow path holds U+0000"},
+		{cievidence.CheckSuite{ID: 0}, "a check suite has the id 0"},
 	} {
 		invalid := ciTestRevision(head, 3, nil)
-		invalid.Record.CheckSuites = []cievidence.CheckSuite{suite}
-		// Marshal directly so invalid metadata reaches DecodeRevision rather than EncodeRevision.
-		data, err := json.Marshal(invalid)
-		if err != nil {
-			t.Fatalf("encode an invalid suite for the reader: %v", err)
-		}
-		sequence := rig.publishOn(t, cievidence.HeadSubject(head), data)
-		handled := reader.next(t, ciNotARevision, "invalid suite metadata")
+		invalid.Record.CheckSuites = []cievidence.CheckSuite{breach.suite}
+		sequence := rig.publishOn(t, cievidence.HeadSubject(head), uncheckedRevisionText(t, invalid))
+		handled := reader.next(t, ciNotARevision, "invalid suite metadata: "+breach.reason)
 		if handled.streamSeq != sequence {
 			t.Errorf("the reader skipped stream sequence %d, want %d", handled.streamSeq, sequence)
+		}
+		// The reader logs the refusal before it reports the message done, so its line is there.
+		named := false
+		for _, line := range reader.lines(t, ciNotARevisionLine) {
+			if refusal, _ := line["error"].(string); line["stream_seq"] == float64(sequence) && strings.Contains(refusal, breach.reason) {
+				named = true
+			}
+		}
+		if !named {
+			t.Errorf("the reader logged no line %q at stream sequence %d naming %q: %s",
+				ciNotARevisionLine, sequence, breach.reason, reader.logs.Lines(ciNotARevisionLine))
 		}
 		rig.awaitDurableSettled(t, cievidence.DispatchDurable)
 		if got := readSuites(); !reflect.DeepEqual(got, written) {
@@ -316,6 +330,33 @@ func TestTheCopyKeepsTheSuitesOfItsNewestRevision(t *testing.T) {
 	rig.awaitDurableSettled(t, cievidence.DispatchDurable)
 	wantHeadAt(t, rig.copied(t, head), 3, true, true)
 	wantSuites(nil, 3)
+}
+
+// uncheckedRevisionText is revision's text as EncodeRevision writes it, its JSON under the kind
+// ci-revision compressed with deflate at EncodeRevision's level, written with none of
+// EncodeRevision's rules: the text a writer that bypasses EncodeRevision publishes, which only the
+// rules DecodeRevision applies to the revision it holds refuse.
+func uncheckedRevisionText(t *testing.T, revision cievidence.Revision) []byte {
+	t.Helper()
+	plain, err := json.Marshal(struct {
+		Kind string `json:"kind"`
+		cievidence.Revision
+	}{Kind: "ci-revision", Revision: revision})
+	if err != nil {
+		t.Fatalf("encode revision %d of %s: %v", revision.Seq, revision.Head(), err)
+	}
+	var compressed bytes.Buffer
+	writer, err := flate.NewWriter(&compressed, 6)
+	if err != nil {
+		t.Fatalf("make the deflater of revision %d of %s: %v", revision.Seq, revision.Head(), err)
+	}
+	if _, err := writer.Write(plain); err != nil {
+		t.Fatalf("deflate revision %d of %s: %v", revision.Seq, revision.Head(), err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("end the deflate stream of revision %d of %s: %v", revision.Seq, revision.Head(), err)
+	}
+	return compressed.Bytes()
 }
 
 // rowVersions is the transaction id that last wrote each row of head in the copy (xmin), the head's

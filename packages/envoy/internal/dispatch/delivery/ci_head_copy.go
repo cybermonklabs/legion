@@ -320,6 +320,10 @@ const writeCIStatusesStatement = `
 		created_at = excluded.created_at, status_id = excluded.status_id, creator_login = excluded.creator_login,
 		creator_id = excluded.creator_id, revision = excluded.revision`
 
+// deleteCISuitesStatement deletes every suite of the head $1, $2, so writeCISuitesStatement then
+// writes its exact set.
+const deleteCISuitesStatement = `delete from ci_head_suites where repo = $1 and head_sha = $2`
+
 // writeCISuitesStatement writes the head's exact set of suites after its previous set is deleted.
 // An unknown workflow path or run id is "" or 0, and unknown attempts are the JSON array [].
 const writeCISuitesStatement = `
@@ -419,8 +423,7 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 	if len(statuses) > 0 {
 		queueCIStatusesWrite(writes, rev, statuses)
 	}
-	store.QueueExec(writes, "delete the head's previous suites",
-		`delete from ci_head_suites where repo = $1 and head_sha = $2`, head.Repo, head.HeadSHA)
+	store.QueueExec(writes, "delete the head's previous suites", deleteCISuitesStatement, head.Repo, head.HeadSHA)
 	if len(rev.CheckSuites) > 0 {
 		if err := queueCISuitesWrite(writes, rev); err != nil {
 			return CIHeadApplied{}, fmt.Errorf("apply revision %d of CI head %s@%s: %w", rev.Revision, head.Repo, head.HeadSHA, err)

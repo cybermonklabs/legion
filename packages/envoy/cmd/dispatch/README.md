@@ -168,7 +168,6 @@ A head the copy already has a row of is not enrolled again.
 The enrollment runs detached on the server's background work, which shutdown waits for, bounded at 5 seconds (`githubapp.LimitRecordTimeout`).
 The request does not wait for it, and a failure logs a warning naming how many heads it held and changes no answer.
 A read-only results read does not enroll heads or start background enrollment work.
-It makes no shadow CI comparison or mismatch record, writes no saved batch, and takes no new recorder lock.
 A merged head of any age is answered from the copy.
 No read of this build answers the case `github_unreadable`; clients still accept it, since a process of the release before answers it during a roll.
 A read at a cut derives no CI answer and writes nothing here.
@@ -2958,7 +2957,7 @@ Each message is decoded by the contract's revision type (`cievidence.DecodeRevis
 A revision at or below the head's stored revision writes nothing; a revision is acknowledged only once its transaction commits.
 Each newer revision replaces the head's suite set with exactly its `CheckSuites`, deleting suites it leaves out and clearing the set when it holds none, in the same transaction as the head, checks and statuses.
 An omitted workflow path or run id is stored as `""` or `0`, and omitted or empty attempts as the JSON array `[]`, never SQL null or JSON `null`.
-The results read does not read `ci_head_suites`, and this release adds no listener producer of suite metadata.
+The results read does not read `ci_head_suites`.
 A write that waits on the database tells NATS each minute that the revision is still in hand, and a write that fails gives the revision back for a minute (`NakWithDelay`), logged with its head and age at WARN, and at ERROR once the revision is older than an hour.
 A message that is no revision is acknowledged, writes nothing, counts on `envoy_dispatch_ci_not_a_revision_total` and is logged at ERROR with its subject and stream sequence.
 Each process logs `ci_revisions_hour` at INFO at the end of each hour, with the counts of revisions applied, revisions not newer, messages that were no revision and failed writes; the first revision of a head the backfill asked intake for logs `ci_head_backfilled` with its repository, head, revision number, `complete` flag and the time since the ask.
@@ -4553,7 +4552,7 @@ Migration `20261211050658_ci_head_suites` adds the fourth copy table, bringing t
 Its foreign key to `ci_heads` uses `on delete cascade`, so retention deletes suites with the head, checks and statuses, while a head the results read can read keeps all four tables' rows at any age.
 The migration scans and rewrites no existing row; its foreign key takes `SHARE ROW EXCLUSIVE` on `ci_heads` for the catalog write.
 The previous release neither reads nor writes the new table, and an application rollback leaves the table and its migration version in place.
-Results selection still reads only the head, checks and statuses; listener production of suite metadata is a later change.
+Results selection reads only the head, checks and statuses.
 
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).

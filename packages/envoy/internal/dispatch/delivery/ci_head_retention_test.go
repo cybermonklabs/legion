@@ -60,7 +60,7 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 
 // TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision: No pull request
 // has any head of the copy. The newest revision of one head is 8 days old, and the retention
-// deletes its rows in all three tables together; the newest revision of another is 6 days old, and
+// deletes its rows in all four tables together; the newest revision of another is 6 days old, and
 // its rows stay. A head a results read enrolled 30 days ago, which no revision has reached, holds
 // no revision to age by, and stays for the backfill to ask intake for.
 func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t *testing.T) {
@@ -100,15 +100,6 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 	}
 	old := CIHeadOf("acme/widgets", ciEightDaysOldHead)
 	kept := CIHeadOf("acme/widgets", ciKeptOpenHead)
-	suiteCount := func(head CIHead) int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(ctx, `select count(*) from ci_head_suites where repo = $1 and head_sha = $2`,
-			head.Repo, head.HeadSHA).Scan(&count); err != nil {
-			t.Fatalf("count the suites of %s@%s: %v", head.Repo, head.HeadSHA, err)
-		}
-		return count
-	}
 	for _, head := range []CIHead{old, kept} {
 		revision := ciTestRevision(cievidence.Head{Owner: "acme", Repo: "widgets", SHA: head.HeadSHA}, 1,
 			[]cievidence.CheckRun{ciTestRun(1, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)},
@@ -118,10 +109,7 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 				Attempts: []cievidence.WorkflowAttempt{{Number: 1, StartedAt: ciTestStart}}},
 		}
 		seedCIRevision(t, ctx, pool, revision)
-		wantCIHeadRows(t, ctx, pool, head, ciHeadRows{heads: 1, checks: 1, statuses: 1}, "the revision has been applied")
-		if count := suiteCount(head); count != 1 {
-			t.Fatalf("the revision stored %d suites of %s@%s, want 1", count, head.Repo, head.HeadSHA)
-		}
+		wantCIHeadRows(t, ctx, pool, head, ciHeadRows{heads: 1, checks: 1, statuses: 1, suites: 1}, "the revision has been applied")
 	}
 	if _, err := pool.Exec(ctx, `update ci_heads set revision_at = $1 where repo = $2 and head_sha = any($3::text[])`,
 		ciRetentionNow.Add(-CIHeadRetainedFor-time.Hour), old.Repo, []string{old.HeadSHA, kept.HeadSHA}); err != nil {
@@ -136,11 +124,5 @@ func TestTheCopysRetentionDeletesAHeadsSuites(t *testing.T) {
 		t.Errorf("the retention deleted %d heads, want only the unreferenced head", deleted)
 	}
 	wantCIHeadRows(t, ctx, pool, old, ciHeadRows{}, "the unreferenced head is past its retention period")
-	wantCIHeadRows(t, ctx, pool, kept, ciHeadRows{heads: 1, checks: 1, statuses: 1}, "the results read can read this head at any age")
-	if count := suiteCount(old); count != 0 {
-		t.Errorf("the retention left %d suites of the deleted head, want none", count)
-	}
-	if count := suiteCount(kept); count != 1 {
-		t.Errorf("the retention left %d suites of the referenced head, want 1", count)
-	}
+	wantCIHeadRows(t, ctx, pool, kept, ciHeadRows{heads: 1, checks: 1, statuses: 1, suites: 1}, "the results read can read this head at any age")
 }

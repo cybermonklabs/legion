@@ -2,10 +2,9 @@
 
 package main
 
-// The real consumer's suite-copy and pre-suite-reader compatibility proof (INFRA-7401,
-// plan v18 / spec v27 / Verification v25, steps 1–8). Step 9 joins once #8560 (INFRA-8376)
-// merges into main and the shared listener store holds evidenceValue.Record. Until then this
-// test implements no alternative listener store.
+// The real consumer replaces copied suites, rejects malformed wire revisions, preserves revision
+// ordering and deletes suites with their retained head. A pre-suite reader accepts revisions with
+// no suites and rejects suite-bearing revisions without changing its copy.
 
 import (
 	"bytes"
@@ -13,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,11 +24,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,7 +45,12 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 	rig.addDurable(t, cievidence.DispatchDurable, 0)
 	makeCIStore(t, rig)
 	releaseBackfillLease := holdLease(t, rig.database, ciHeadBackfillLease)
+	headCommit := defectsCheckoutCommit(t)
+	rig.binary = cmdtest.BuildStamped(t, "envoy-dispatch", headCommit)
 	rig.startDispatch(t, cievidence.DispatchDurable, nil)
+	if got := defectsServerCommit(t, rig.process); got != headCommit {
+		t.Fatalf("head process reports build SHA %q, want %s", got, headCommit)
+	}
 	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
 	refusals := testwait.Until(t, "the CI head backfill to find its lease held before publishing", func() (withOutput[[]string], bool) {
 		rig.requireRunning(t)
@@ -55,7 +58,7 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 		return readWith(lines, rig.process.Output), len(lines) > 0
 	}).read
 	t.Logf("the CI head backfill found its lease held: %s", refusals[0])
-	t.Logf("head checkout build SHA=%s; running head reports commit=%q", defectsCheckoutCommit(t), defectsServerCommit(t, rig.process))
+	t.Logf("head checkout build SHA=%s; running head reports commit=%q", headCommit, headCommit)
 
 	headA, headB, headC := revisionHead(740101), revisionHead(740102), revisionHead(740103)
 	start := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
@@ -63,14 +66,6 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 		return cievidence.Revision{
 			Seq: seq, LowestSeq: seq, Settled: true, Complete: true,
 			Record: cievidence.Record{Head: head, CheckSuites: suites},
-		}
-	}
-	stopServer := func() {
-		t.Helper()
-		rig.process.Terminate(t)
-		rig.process.WaitExit(t, "SIGTERM")
-		if code := rig.process.Cmd.ProcessState.ExitCode(); code != 0 {
-			t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, rig.process.Output.String())
 		}
 	}
 
@@ -158,8 +153,8 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 		}
 		t.Logf("step 4: %s, revision %d at stream sequence %d acknowledged, copy unchanged", breach.name, invalid.Seq, ack.Sequence)
 	}
-	if got := suiteNotRevisions(t, rig.process) - counted; got != 11 {
-		t.Fatalf("step 4 counted %d messages that are not revisions, want 11", got)
+	if got := suiteNotRevisions(t, rig.process) - counted; got != uint64(len(breaches)) {
+		t.Fatalf("step 4 counted %d messages that are not revisions, want %d", got, len(breaches))
 	}
 
 	// Step 5: the new reader still accepts the old no-suites shape and copies its check run.
@@ -170,7 +165,7 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 	wantSuiteCompatibilityCheck(t, copiedB, oldStyle.Record.CheckRuns[0], 1)
 	wantCopiedSuites(t, rig, headB, nil, 1)
 
-	// Step 6: sequence 100 is strictly above all eleven rejected revisions (3 through 13).
+	// Step 6: sequence 100 is strictly above the rejected revisions (3 through len(breaches)+2).
 	empty := revision(headA, 100)
 	sequence = rig.publish(t, empty)
 	rig.awaitHeadAt(t, headA, 100)
@@ -192,7 +187,7 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age head C's revision: changed %d rows, want 1: %v", tag.RowsAffected(), err)
 	}
-	stopServer()
+	rig.process.stopCleanly(t)
 	releaseBackfillLease()
 	testwait.Until(t, "the backfill lease to be released before restart", func() (bool, bool) {
 		held, err := duty.LeaseHeld(t.Context(), rig.database.Pool, ciHeadBackfillLease)
@@ -202,6 +197,9 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 		return held, !held
 	})
 	rig.startDispatch(t, cievidence.DispatchDurable, nil)
+	if got := defectsServerCommit(t, rig.process); got != headCommit {
+		t.Fatalf("restarted head process reports build SHA %q, want %s", got, headCommit)
+	}
 	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
 	rig.process.awaitLog(t, ciHeadBackfillPassLine)
 	var heads, suites int
@@ -215,19 +213,20 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 		t.Fatalf("retention left head C in %d ci_heads rows and %d ci_head_suites rows, want 0 and 0", heads, suites)
 	}
 	t.Logf("step 7: normal shutdown, lease released, restarted backfill deleted head C and its suites: heads=%d suites=%d", heads, suites)
-	stopServer()
+	rig.process.stopCleanly(t)
 
 	// Step 8: the frozen pre-member binary gets its own stream, durable and initially empty DB.
+	// A prebuilt DISPATCH_PRE_SUITE_BINARY must be stamped with preSuiteDispatchCommit.
 	binary := strings.TrimSpace(os.Getenv("DISPATCH_PRE_SUITE_BINARY"))
 	if binary == "" {
-		binary = baseBuildOf(t, preSuiteDispatchCommit, "preSuiteDispatchCommit")
+		binary = baseBuildOf(t, preSuiteDispatchCommit, "DISPATCH_PRE_SUITE_BINARY")
 	}
 	// The process starts in its own home, so a prebuilt relative path must be resolved here.
 	binary, err = filepath.Abs(binary)
 	if err != nil {
 		t.Fatalf("resolve the pre-suite binary path: %v", err)
 	}
-	older := startPreSuiteRevisionsRig(t, rig, binary)
+	older := startPreSuiteRevisionsRig(t, binary)
 	if got := defectsServerCommit(t, older.process); got != preSuiteDispatchCommit {
 		t.Fatalf("pre-suite process reports build SHA %q, want %s", got, preSuiteDispatchCommit)
 	}
@@ -255,11 +254,10 @@ func TestTheCopyKeepsEachCheckSuiteOfARevision(t *testing.T) {
 }
 
 // copiedSuiteRow retains the SQL representation of attempts as well as their decoded values.
-// Reading both distinguishes SQL NULL, JSON null, an array and the exact empty array [].
+// Reading both distinguishes JSON null, an array and the exact empty array [].
 type copiedSuiteRow struct {
 	cievidence.CheckSuite
 	revision     int64
-	attemptsNull bool
 	attemptsType string
 	attemptsJSON string
 }
@@ -267,8 +265,8 @@ type copiedSuiteRow struct {
 func wantCopiedSuites(t *testing.T, rig *revisionsRig, head cievidence.Head, want []cievidence.CheckSuite, revision int64) {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(t.Context(), `
-		select check_suite_id, workflow_path, workflow_run_id, revision, attempts is null,
-		       coalesce(jsonb_typeof(attempts), ''), coalesce(attempts::text, '')
+		select check_suite_id, workflow_path, workflow_run_id, revision,
+		       jsonb_typeof(attempts), attempts::text
 		from ci_head_suites where repo = $1 and head_sha = $2 order by check_suite_id`, head.Owner+"/"+head.Repo, head.SHA)
 	if err != nil {
 		t.Fatalf("read the copied suites of %s: %v", head, err)
@@ -278,12 +276,12 @@ func wantCopiedSuites(t *testing.T, rig *revisionsRig, head cievidence.Head, wan
 	for rows.Next() {
 		var suite copiedSuiteRow
 		if err := rows.Scan(&suite.ID, &suite.WorkflowPath, &suite.WorkflowRunID, &suite.revision,
-			&suite.attemptsNull, &suite.attemptsType, &suite.attemptsJSON); err != nil {
+			&suite.attemptsType, &suite.attemptsJSON); err != nil {
 			t.Fatalf("read a copied suite of %s: %v", head, err)
 		}
-		if suite.attemptsNull || suite.attemptsType != "array" {
-			t.Fatalf("suite %d of %s has attempts SQL NULL=%t, JSON type=%q, value=%q; want a non-NULL array",
-				suite.ID, head, suite.attemptsNull, suite.attemptsType, suite.attemptsJSON)
+		if suite.attemptsType != "array" {
+			t.Fatalf("suite %d of %s has attempts JSON type=%q, value=%q; want an array",
+				suite.ID, head, suite.attemptsType, suite.attemptsJSON)
 		}
 		if err := json.Unmarshal([]byte(suite.attemptsJSON), &suite.Attempts); err != nil {
 			t.Fatalf("decode suite %d's copied attempts: %v", suite.ID, err)
@@ -430,16 +428,12 @@ func requireSuiteRejection(t *testing.T, rig *revisionsRig, head cievidence.Head
 	}
 }
 
-// startPreSuiteRevisionsRig never clones storetest's migrated template. DatabaseOn with an empty
-// template argument creates an empty database; store.Open only connects, and the old binary runs
-// its own migrations. NATS, the stream, the durable, credentials and process home are separate too.
-func startPreSuiteRevisionsRig(t *testing.T, headRig *revisionsRig, binary string) *revisionsRig {
+// startPreSuiteRevisionsRig starts with defectsDatabase's empty database, not a clone of the
+// migrated template. store.Open only connects, and the old binary runs its own migrations.
+// NATS, the stream, the durable, credentials and process home are separate too.
+func startPreSuiteRevisionsRig(t *testing.T, binary string) *revisionsRig {
 	t.Helper()
-	server, err := url.Parse(headRig.database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatal("parse the test Postgres server's URL") // A URL parse error can contain its credential.
-	}
-	databaseURL := testdb.DatabaseOn(t, testdb.DatabaseURL(*server, "postgres"), "", "dispatch_pre_suite")
+	databaseURL := defectsDatabase(t)
 	database, err := store.Open(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the pre-suite binary's empty database: %v", err)

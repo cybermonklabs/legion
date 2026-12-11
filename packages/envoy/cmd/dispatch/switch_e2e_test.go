@@ -294,11 +294,7 @@ func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 		t.Logf("read %d of dispatch results --issue %s: exit 0 in %s, %d bytes", read+1, key, answer.took.Round(time.Millisecond), len(answer.stdout))
 		server.readUnknownHead(t, "/api/v1/issues/"+key+"/results", head, asUser(dispatchTestLogin))
 	}
-	process.Terminate(t)
-	process.WaitExit(t, "SIGTERM")
-	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
-		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, process.Output.String())
-	}
+	process.stopCleanly(t)
 
 	rows, err := rig.database.Pool.Query(t.Context(),
 		`select repo, head_sha, revision is not null, enrolled_at is not null, asked_at is not null from ci_heads`)
@@ -325,13 +321,7 @@ func TestTheBuiltServerSendsNoReadRequestFromTheResultsRead(t *testing.T) {
 	if asks := readRequestKeys(t, rig); len(asks) > 0 {
 		t.Errorf("the CI store holds the read requests %q (the head's is %s), and the CI head backfill made no pass: the results read asked intake", asks, cievidence.AskKey(head))
 	}
-	if passes := process.logLines(ciHeadBackfillPassLine); len(passes) > 0 {
-		t.Errorf("the server logged %d CI head backfill passes while the test held their lease: %v", len(passes), passes)
-	}
-	if ran := process.logLines(`msg="dispatch duty: leased pass ran"`, "lease="+ciHeadBackfillLease+" "); len(ran) > 0 {
-		t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
-	}
-	t.Logf("the CI head backfill found its lease held %d times and made no pass", len(backfillLeaseRefusals(process)))
+	requireBackfillNeverRan(t, process)
 }
 
 // TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults gives each results route a fresh
@@ -356,30 +346,22 @@ func TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults(t *testing.T) {
 			key := server.storeGatedIssue(t, head, switchPullRequest, switchVerification)
 			// call authenticates as dispatchTestLogin through asUser's X-Dispatch-User header.
 			// startDispatchProcessWith enables this identity and explicitly trusts that header.
-			mintPersonal := func() string {
-				body := process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
-					`{"name":"read-only results proof","scopes":["read"]}`, http.StatusCreated)
-				var minted struct {
-					Token  string   `json:"token"`
-					Scopes []string `json:"scopes"`
-				}
-				if err := json.Unmarshal(body, &minted); err != nil {
-					t.Fatalf("decode the personal token mint: %v", err)
-				}
-				if minted.Token == "" || !slices.Equal(minted.Scopes, []string{"read"}) {
-					t.Fatalf("the personal token mint returned an empty token or scopes %v, want a token holding only read", minted.Scopes)
-				}
-				return minted.Token
+			body := process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+				`{"name":"read-only results proof","scopes":["read"]}`, http.StatusCreated)
+			var minted struct {
+				Token  string   `json:"token"`
+				Scopes []string `json:"scopes"`
 			}
-			token := mintPersonal()
+			if err := json.Unmarshal(body, &minted); err != nil {
+				t.Fatalf("decode the personal token mint: %v", err)
+			}
+			if minted.Token == "" || !slices.Equal(minted.Scopes, []string{"read"}) {
+				t.Fatalf("the personal token mint returned an empty token or scopes %v, want a token holding only read", minted.Scopes)
+			}
 			awaitReconcilePassAfter(t, process, len(process.logLines(deliveryReconcileRan...)))
-			server.readUnknownHead(t, fmt.Sprintf(route, key), head, http.Header{"Authorization": {"Bearer " + token}})
+			server.readUnknownHead(t, fmt.Sprintf(route, key), head, http.Header{"Authorization": {"Bearer " + minted.Token}})
 
-			process.Terminate(t)
-			process.WaitExit(t, "SIGTERM")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
-				t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, process.Output.String())
-			}
+			process.stopCleanly(t)
 			var heads, matching int
 			if err := rig.database.Pool.QueryRow(t.Context(), `
 				select count(*), count(*) filter (where repo = $1 and head_sha = $2) from ci_heads
@@ -393,14 +375,31 @@ func TestTheBuiltServerDoesNotEnrollAHeadForReadOnlyResults(t *testing.T) {
 			if asks := readRequestKeys(t, rig); len(asks) > 0 {
 				t.Errorf("the read-only results read left CI read requests %q, want none", asks)
 			}
-			if passes := process.logLines(ciHeadBackfillPassLine); len(passes) > 0 {
-				t.Errorf("the server logged %d CI head backfill passes while the test held their lease: %v", len(passes), passes)
-			}
-			if ran := process.logLines(`msg="dispatch duty: leased pass ran"`, "lease="+ciHeadBackfillLease+" "); len(ran) > 0 {
-				t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
-			}
+			requireBackfillNeverRan(t, process)
 		})
 	}
+}
+
+// stopCleanly waits for SIGTERM shutdown to drain the process's work and requires a successful exit.
+func (p *dispatchProcess) stopCleanly(t *testing.T) {
+	t.Helper()
+	p.Terminate(t)
+	p.WaitExit(t, "SIGTERM")
+	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, p.Output.String())
+	}
+}
+
+// requireBackfillNeverRan checks both the backfill's pass log and its lease holder's run log.
+func requireBackfillNeverRan(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	if passes := process.logLines(ciHeadBackfillPassLine); len(passes) > 0 {
+		t.Errorf("the server logged %d CI head backfill passes while the test held their lease: %v", len(passes), passes)
+	}
+	if ran := process.logLines(`msg="dispatch duty: leased pass ran"`, "lease="+ciHeadBackfillLease+" "); len(ran) > 0 {
+		t.Errorf("the CI head backfill ran under its lease while the test held it: %v", ran)
+	}
+	t.Logf("the CI head backfill found its lease held %d times and made no pass", len(backfillLeaseRefusals(process)))
 }
 
 // readUnknownHead requires the route to answer gate unread/read_failed at head, with no result
