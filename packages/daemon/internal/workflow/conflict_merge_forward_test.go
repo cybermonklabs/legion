@@ -66,12 +66,15 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 	if pr.Failing == nil {
 		pr.Failing = []string{}
 	}
-	seedIssue(t, pool, standingRoot(at, status))
-	seedPR(t, pool, pr)
 	if ownPlan == nil {
+		seedIssue(t, pool, standingRoot(at, status))
+		seedPR(t, pool, pr)
 		standsIn(t, pool, at, status)
 	} else {
-		standsInOn(t, pool, at, status, func() { ownPlan(pool) })
+		standsInOn(t, pool, at, status, func() {
+			seedPR(t, pool, pr)
+			ownPlan(pool)
+		})
 	}
 	if at == phase.Admitted || at == phase.Done {
 		return pool

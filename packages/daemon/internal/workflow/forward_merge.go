@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -85,13 +84,13 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, err
 	}
 	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool {
-		return pr.Number == row.Number && strings.EqualFold(pr.Repo, row.Repo)
+		return pr.Number == row.Number && pr.Repo == row.Repo
 	})
 	if at < 0 {
 		return nil, nil
 	}
 	pr := &prs[at]
-	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Repo != row.Repo || pr.Base != row.BaseBranch ||
+	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Base != row.BaseBranch ||
 		pr.HeadSHA != row.Head || pr.ForwardRead == nil {
 		return nil, nil
 	}

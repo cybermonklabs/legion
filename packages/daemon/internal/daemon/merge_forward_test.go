@@ -29,9 +29,9 @@ const (
 )
 
 // mergeForwardRunner is an outbox runner over an isolated database holding LEGION-208 in testing
-// (runnerIn), its pull request #86 open at head sha-1 on main with asked as the merge forward the
-// record holds, and a supervisor with no claim on it yet. It drains on the caller's goroutine
-// (RunOnce), as hookRunner's does, and logs to the buffer it answers.
+// (mergeForwardRunnerAt), its pull request #86 open at head sha-1 on main with asked as the merge
+// forward the record holds, and a supervisor with no claim on it yet. It drains on the caller's
+// goroutine (RunOnce), as hookRunner's does, and logs to the buffer it answers.
 func mergeForwardRunner(t *testing.T, publisher outboxNotices, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return mergeForwardRunnerIn(t, publisher, record.PullRequestOpen, asked)
@@ -53,21 +53,15 @@ func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase,
 	logs := &syncBuffer{}
 	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
+		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}); err != nil {
-			return err
-		}
-		issue, err := runner.records.Issue(ctx, tx, "LEGION-208")
-		if err != nil || issue == nil {
-			return fmt.Errorf("read LEGION-208 to move it into %s: %+v, %w", at, issue, err)
-		}
-		issue.Phase, issue.Status = at, status
-		_, err = seedIssueAt(ctx, tx, runner.records, *issue, at)
-		return err
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
 	}); err != nil {
 		t.Fatalf("seed the pull request and LEGION-208 in %s: %v", at, err)
 	}
+	issue := readIssue(t, pool, "LEGION-208")
+	issue.Phase, issue.Status = at, status
+	putOutboxIssue(t, pool, runner.records, *issue)
 	return runner, sup, pool, logs
 }
 
