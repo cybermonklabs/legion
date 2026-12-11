@@ -5,4 +5,4 @@ body: |-
     ends boot, and a TLS refusal joined with that deadline still refuses it.
 time: 2026-12-11T07:55:04Z
 custom:
-    Issue: catch-up-attempt-bound-retries
+    Issue: pr8867
