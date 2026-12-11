@@ -12,76 +12,119 @@ import (
 
 // staleTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
 // closed member names the issue's own next change's todo write, which ended before the close, and
-// the record keeps its close (keepStaleTodo).
+// the record keeps its close (keepClosedReadings).
 const staleTodoKeptLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
 
 // consumedTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
 // closed member carries no status change past the record's applied sequence, and the record keeps
-// its close (keepStaleTodo).
+// its close (keepClosedReadings).
 const consumedTodoKeptLine = "workflow: a controller turn's todo of a closed member carries no status change past its record; the record keeps its close"
 
 // unprovenTodoLine is the line the workflow logs when a controller turn's todo reading of a closed
-// member proves nothing, so the mirror's todo holds the member's parent (keepStaleTodo).
+// member proves nothing, so the mirror's todo holds the member's parent (keepClosedReadings).
 const unprovenTodoLine = "workflow: a controller turn's todo of a closed member proves no stale write; the mirror's todo holds its parent"
 
-// keepStaleTodo records, with the committed done kept, each of observed, the controller turn's
-// readings, whose source (intake.IssueStatus.Source) proves its todo no reopen of the closed member
-// it shows (keepStaleTodoReading). The mirror wrote every reading before this handler, so a reading
-// left unrecorded stays newer than its record and holds the member's parent (record.ChildOpen,
-// record.ClosedMemberTodo) at this pass and at every later one, until a later reading or event
-// settles it. A reading with no source is left as it is.
-func (e *Engine) keepStaleTodo(ctx context.Context, tx pgx.Tx, observed []intake.IssueStatus) error {
+// staleReadingLine reports a reading that the current mirror has already passed.
+const staleReadingLine = "workflow: a controller turn's reading of a closed member is older than its mirror. The reading is not recorded"
+
+// unprovenReadingLine reports a reading whose bounded log proves no actual status change.
+const unprovenReadingLine = "workflow: a controller turn's reading of a closed member has inconclusive status proof. The reading is not recorded"
+
+// consumedReadingKeptLine reports a non-todo reading whose status change the record already took.
+const consumedReadingKeptLine = "workflow: a controller turn's reading of a closed member carries no status change past its record. The record keeps its close"
+
+// phaseEchoReadingKeptLine reports a non-todo reading of the daemon's own phase echo.
+const phaseEchoReadingKeptLine = "workflow: a controller turn's reading of a closed member is the daemon's own phase echo. The record keeps its close"
+
+// reopenedReadingLine reports a newer non-todo status that the record must leave open.
+const reopenedReadingLine = "workflow: a controller turn's newer status of a closed member is a reopen that holds its parent"
+
+// keepClosedReadings records each of observed whose source proves no reopen of the closed member
+// it shows, with committed done kept (keepClosedReading). The mirror wrote every reading first.
+// A reading left unrecorded stays newer than its record and holds the parent (record.ChildOpen,
+// record.ClosedMemberReading) until a later reading or event settles it. A reading with no source
+// is left as it is.
+func (e *Engine) keepClosedReadings(ctx context.Context, tx pgx.Tx, observed []intake.IssueStatus) error {
 	for _, status := range observed {
 		if status.Source == nil {
 			continue
 		}
-		if err := e.keepStaleTodoReading(ctx, tx, status.Key, *status.Source); err != nil {
+		if err := e.keepClosedReading(ctx, tx, status.Key, *status.Source); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// keepStaleTodoReading judges source, a todo reading of key and the newest status change of key's
-// event log at or below it, against the record read in this transaction. The reading's sequence is
-// V and the change's S. The record must still be a closed member that the reading is newer than
-// (record.ClosedMemberTodo). The preparation read the whole log from sequence 0. Then, in this order:
+// keepClosedReading judges source against the record and mirror read in this transaction.
+// The reading stands at V and its newest status change at S. The record must still be a closed
+// member behind V (record.ClosedMemberReading), with no gap in prepared link coverage.
+// A mirror past V makes the reading stale. An absent, unchanged, zero or future change is
+// inconclusive. Neither case records anything.
 //
-//   - S at or below the record's applied sequence (consumedTodoSource): the reading carries no status
-//     change the record has not decided on, and the record keeps its close;
-//   - S above it: only the identity of the issue's own next change's todo write proves the change
-//     stale (markedTodoWitness), and the record keeps its close;
-//   - no change at all, a change past V, or no proof: nothing is recorded, and the mirror's todo
-//     holds the member's parent.
+// A consumed source (S at or below the record's sequence) keeps committed done (consumedSource).
+// Above that sequence, todo needs the exact next-change witness (markedTodoWitness).
+// A non-todo status keeps done only for the daemon's own phase echo (echoUnderClose).
+// Every other newer non-todo status is a reopen that holds the parent.
 //
 // Keeping the close records the original reading (recordOwnWrite): its title, rank, priority,
-// parent, labels' hand-over, sequence and the todo Dispatch shows, with committed status kept.
+// parent, labels' hand-over, sequence and the status Dispatch shows, with committed status kept.
 // For a listing, preparation also recovers the newest known links in the fetched events between
 // its record's sequence and V. No such event means the links did not change and remain unknown on
 // this reading. An unreadable links event makes the read inconclusive; a single-issue reading
 // keeps its own links. recordOwnWrite takes known links before advancing the observation fence,
-// so unseen link edits are not lost. The record then stands at V and later passes read the child
-// closed, including after the marked event finds that fence (ownNextChangeWrite). A witnessed
-// identity is matched at S, never V. Nothing here moves a status, re-admits the issue, or grants
-// person-confirmation authority: the log proves only a consumed decision or the daemon's own write.
-func (e *Engine) keepStaleTodoReading(ctx context.Context, tx pgx.Tx, key string, source intake.TodoSource) error {
+// so unseen link edits are not lost. The record then stands at V. Later passes read the child
+// closed and need no source read for it, including after a marked event finds that fence
+// (ownNextChangeWrite). A witnessed identity is matched at S, never V. Nothing here moves a status,
+// re-admits the issue, or grants person-confirmation authority.
+func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, source intake.ReadingSource) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
 	reading, change := source.Reading, source.Change
-	if reading.Key != key || !record.ClosedMemberTodo(*issue, reading.Status, reading.Seq) || source.LinksAfter > issue.LastDispatchSeq {
+	if reading.Key != key || !record.ClosedMemberReading(*issue, reading.Status, reading.Seq) || source.LinksAfter > issue.LastDispatchSeq {
 		return nil
+	}
+	mirrors, err := e.store.DispatchIssuesOf(ctx, tx, []string{key})
+	if err != nil {
+		return err
+	}
+	for _, mirror := range mirrors {
+		if mirror.Key == key && mirror.Seq > reading.Seq {
+			e.warnOnCommit(ctx, staleReadingLine, "issue", key, "seq", reading.Seq, "mirror_seq", mirror.Seq)
+			return nil
+		}
 	}
 	if change == nil || !change.Changed || change.Seq <= 0 || change.Seq > reading.Seq {
-		e.logOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
+		line := unprovenReadingLine
+		if reading.Status == "todo" {
+			line = unprovenTodoLine
+		}
+		e.warnOnCommit(ctx, line, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
 		return nil
 	}
-	if consumedTodoSource(*issue, *change) {
+	if consumedSource(*issue, *change) {
 		if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, consumedTodoKeptLine, "issue", key, "seq", reading.Seq, "source_seq", change.Seq, "recorded", issue.LastDispatchSeq)
+		line := consumedReadingKeptLine
+		if reading.Status == "todo" {
+			line = consumedTodoKeptLine
+		}
+		e.logOnCommit(ctx, line, "issue", key, "seq", reading.Seq, "source_seq", change.Seq, "recorded", issue.LastDispatchSeq)
+		return nil
+	}
+	if reading.Status != "todo" {
+		// The source identifies the author of the status, not a movement proof for the reading.
+		if echoUnderClose(issue, intake.DispatchIssue{Status: reading.Status, DaemonActor: change.DaemonActor}) {
+			if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
+				return err
+			}
+			e.logOnCommit(ctx, phaseEchoReadingKeptLine, "issue", key, "seq", reading.Seq, "source_seq", change.Seq)
+			return nil
+		}
+		e.logOnCommit(ctx, reopenedReadingLine, "issue", key, "status", reading.Status, "seq", reading.Seq, "source_seq", change.Seq)
 		return nil
 	}
 	id, err := e.markedTodoWitness(ctx, tx, *issue, *change)
@@ -106,7 +149,7 @@ func (e *Engine) keepStaleTodoReading(ctx context.Context, tx pgx.Tx, key string
 	return nil
 }
 
-// consumedTodoSource says whether change, the newest status change at or below a todo reading of
+// consumedSource says whether change, the newest status change at or below a reading of
 // issue, is one the record has applied: its sequence is above zero and at or below the record's
 // applied sequence, read in the transaction that decides (record.Issue.Outdates as of an event, the
 // fence statusMoved spends a listing's proof by). The reading then shows the status the record took
@@ -115,7 +158,7 @@ func (e *Engine) keepStaleTodoReading(ctx context.Context, tx pgx.Tx, key string
 // its record already made. No identity is asked for here: the status repair retires a next change's
 // identity once the record passed its write (record.Store.SweepStatusWrites), and the change it
 // named is spent all the same.
-func consumedTodoSource(issue record.Issue, change intake.StatusChange) bool {
+func consumedSource(issue record.Issue, change intake.StatusChange) bool {
 	return issue.Outdates(record.EventSeq, change.Seq) && issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
 
@@ -136,7 +179,7 @@ func consumedTodoSource(issue record.Issue, change intake.StatusChange) bool {
 // generation replaced it through a write that clears the field and the status (enterChild, by
 // ReenterChild or by adoption's todo), so the done is that later generation's. Re-admission clears
 // the field too, but it makes the issue the root of a tree of its own with HandedOverFrom set, which
-// record.ClosedMemberTodo refuses. Adoption of a member whose status is not todo, and a person's or
+// record.ClosedMemberReading refuses. Adoption of a member whose status is not todo, and a person's or
 // the owning architect's done during an open change, leave the field set, and that reading holds.
 func (e *Engine) markedTodoWitness(ctx context.Context, tx pgx.Tx, issue record.Issue, change intake.StatusChange) (*record.StatusWriteID, error) {
 	if change.WriteID == "" || issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.NextChange != 0 {

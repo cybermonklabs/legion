@@ -6,39 +6,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The close is committed before its Dispatch echo, and the record's last applied Dispatch status
-// is still testing. Until the record applies Dispatch's close, no newer mirrored phase status, and
-// no status that is not newer, proves a reopen: a newer status can be the echo of a status the
-// daemon wrote before the close. A newer todo is no such echo
-// (TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt).
-func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
+// A closed member's newer in-workflow or unknown reading holds its parent before the close echo.
+// Older or same-sequence readings, done and parked statuses hold nothing. A child that is its
+// own tree's root still takes its own record's close.
+func TestAClosedMembersNewerReadingHoldsItsParentBeforeTheCloseEcho(t *testing.T) {
 	const parent, child = "LEGION-720", "LEGION-721"
 	for _, tree := range []string{parent, child} {
 		for _, tc := range []struct {
 			name   string
 			status string
 			seq    int64
+			open   bool
 		}{
 			{name: "older todo before the close echo", status: "todo", seq: 39},
 			{name: "same-sequence todo before the close echo", status: "todo", seq: 40},
 			{name: "same-sequence testing before the close echo", status: "testing", seq: 40},
 			{name: "mirrored done before the record applies the close echo", status: "done", seq: 41},
-			{name: "newer testing before the close echo", status: "testing", seq: 42},
+			{name: "newer testing before the close echo", status: "testing", seq: 42, open: true},
 			{name: "newer backlog before the close echo", status: "backlog", seq: 42},
-			{name: "newer unknown status before the close echo", status: "future_status", seq: 42},
+			{name: "newer unknown status before the close echo", status: "future_status", seq: 42, open: true},
 			{name: "newer icebox before the close echo", status: "icebox", seq: 42},
 		} {
 			t.Run(tree+"/"+tc.name, func(t *testing.T) {
 				recorded := Issue{Key: child, Tree: tree, Parent: ParentOf(parent), Phase: phase.Done,
 					Status: DoneStatus, DispatchStatus: "testing", LastDispatchSeq: 40}
 				row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: tc.seq}
-				if ChildOpen(row, &recorded) {
-					t.Errorf("ChildOpen(%+v, %+v) = true, want false before the record applies Dispatch's close", row, recorded)
+				want := tree == parent && tc.open
+				if got := ChildOpen(row, &recorded); got != want {
+					t.Errorf("ChildOpen(%+v, %+v) = %t, want %t before the close echo", row, recorded, got, want)
 				}
 				pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
 				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
-				if _, held := waits[parent]; held {
-					t.Errorf("childWaits = %+v, want %s held on no child", waits, parent)
+				if _, held := waits[parent]; held != want {
+					t.Errorf("childWaits = %+v, want %s held %t", waits, parent, want)
 				}
 			})
 		}
@@ -46,7 +46,7 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 }
 
 // A newer mirrored todo is no phase echo. The controller uses the issue's event log to distinguish
-// a stale marked next-change todo from a genuine newer todo (workflow's keepStaleTodo).
+// a stale marked next-change todo from a genuine newer todo (workflow's keepClosedReadings).
 // A consumed source or an exact write identity proving the next change ended before the close
 // lets it record the reading with committed done kept, so the row is no longer newer than the record.
 // A daemon actor alone proves nothing: rerun_child also writes an unmarked todo.

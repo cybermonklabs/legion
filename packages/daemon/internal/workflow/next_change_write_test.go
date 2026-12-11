@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -901,38 +902,66 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 	})
 }
 
-// The current transaction, not preparation's closed snapshot, decides whether a todo source can
-// keep a close. These cases need no identity: consumed sources retain the record's decision,
-// while a fresh source with no exact kept identity grants no observation or action.
-func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
+// The current transaction, not preparation's closed snapshot, decides whether a reading's source
+// can keep a close. Consumed sources retain the record's decision. A newer non-todo status needs
+// the daemon's own phase echo, while todo still needs its exact next-change witness.
+func TestAReadingSourceRechecksTheCurrentCommittedClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		current func(*record.Issue)
-		source  func(*intake.TodoSource)
-		kept    bool
+		name      string
+		current   func(*record.Issue)
+		source    func(*intake.ReadingSource)
+		mirrorSeq int64
+		kept      bool
 	}{
 		{name: "a consumed source needs no retired identity", kept: true},
 		{name: "a source made current before application is consumed", current: func(issue *record.Issue) {
 			issue.LastDispatchSeq = 2
-		}, source: func(source *intake.TodoSource) { source.Change.Seq = 2 }, kept: true},
-		{name: "a fresh no-ID person's or route's todo holds", source: func(source *intake.TodoSource) { source.Change.Seq = 2 }},
-		{name: "a fresh daemon actor alone is not a witness", source: func(source *intake.TodoSource) {
+		}, source: func(source *intake.ReadingSource) { source.Change.Seq = 2 }, kept: true},
+		{name: "a fresh no-ID person's or route's todo holds", source: func(source *intake.ReadingSource) { source.Change.Seq = 2 }},
+		{name: "a fresh daemon actor alone is not a witness", source: func(source *intake.ReadingSource) {
 			source.Change.Seq, source.Change.DaemonActor = 2, true
 		}},
-		{name: "a fresh missing identity holds", source: func(source *intake.TodoSource) {
+		{name: "a fresh missing identity holds", source: func(source *intake.ReadingSource) {
 			source.Change.Seq, source.Change.WriteID = 2, uuid.NewString()
 		}},
-		{name: "no change is inconclusive", source: func(source *intake.TodoSource) { source.Change = nil }},
-		{name: "sequence zero is never consumed", source: func(source *intake.TodoSource) { source.Change.Seq = 0 }},
-		{name: "a future source is not this reading's proof", source: func(source *intake.TodoSource) { source.Change.Seq = 4 }},
-		{name: "an edit is no actual change", source: func(source *intake.TodoSource) { source.Change.Changed = false }},
+		{name: "no change is inconclusive", source: func(source *intake.ReadingSource) { source.Change = nil }},
+		{name: "sequence zero is never consumed", source: func(source *intake.ReadingSource) { source.Change.Seq = 0 }},
+		{name: "a future source is not this reading's proof", source: func(source *intake.ReadingSource) { source.Change.Seq = 4 }},
+		{name: "an edit is no actual change", source: func(source *intake.ReadingSource) { source.Change.Changed = false }},
 		{name: "the current status reopened after preparation", current: func(issue *record.Issue) { issue.Status = "in_progress" }},
 		{name: "the current phase is no close", current: func(issue *record.Issue) { issue.Phase = phase.Verifying }},
 		{name: "the child now runs as its own root", current: func(issue *record.Issue) { issue.Tree = issue.Key }},
 		{name: "the child was handed over", current: func(issue *record.Issue) { issue.HandedOverFrom = waitRoot }},
 		{name: "the record already passed this whole reading", current: func(issue *record.Issue) { issue.LastDispatchSeq = 4 }},
-		{name: "link coverage prepared past the deciding record is inconclusive", source: func(source *intake.TodoSource) { source.LinksAfter = 2 }},
+		{name: "link coverage prepared past the deciding record is inconclusive", source: func(source *intake.ReadingSource) { source.LinksAfter = 2 }},
+		{name: "a newer daemon phase echo keeps done", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+			source.Change.Seq, source.Change.DaemonActor = 2, true
+		}, kept: true},
+		{name: "a non-todo phase echo needs no next-change identity check", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+			source.Change.Seq, source.Change.DaemonActor, source.Change.WriteID = 2, true, uuid.NewString()
+		}, kept: true},
+		{name: "a person's newer in_progress holds", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "in_progress"
+			source.Change.Seq, source.Change.Actor = 2, dispatch.Actor{Kind: "user", ID: "a-person"}
+		}},
+		{name: "another session's newer testing holds", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+			source.Change.Seq, source.Change.Actor = 2, dispatch.Actor{Kind: "session", ID: "another-session"}
+		}},
+		{name: "a consumed non-todo source keeps done", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+		}, kept: true},
+		{name: "a mirror past a consumed non-todo reading refuses it", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+		}, mirrorSeq: 4},
+		{name: "a mirror past a non-todo phase echo refuses it", source: func(source *intake.ReadingSource) {
+			source.Reading.Status = "testing"
+			source.Change.Seq, source.Change.DaemonActor = 2, true
+		}, mirrorSeq: 4},
+		{name: "a mirror past a consumed todo reading refuses it", mirrorSeq: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, "")
@@ -941,7 +970,7 @@ func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
 			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)
 			current := rig.issue(waitChild)
-			source := intake.TodoSource{Reading: intake.DispatchIssue{Key: waitChild, Seq: 3, Status: "todo",
+			source := intake.ReadingSource{Reading: intake.DispatchIssue{Key: waitChild, Seq: 3, Status: "todo",
 				Title: "the actual reading's title", Rank: "new-rank", Parent: waitRoot, Priority: record.P2,
 				Resolved: record.Resolved{Known: true, Priority: record.P2, From: waitChild}},
 				LinksAfter: current.LastDispatchSeq, Change: &intake.StatusChange{Seq: 1, Changed: true}}
@@ -952,24 +981,32 @@ func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
 			if tc.source != nil {
 				tc.source(&source)
 			}
+			mirrorSeq := source.Reading.Seq
+			if tc.mirrorSeq != 0 {
+				mirrorSeq = tc.mirrorSeq
+			}
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				return rig.engine.store.PutDispatchIssue(t.Context(), tx, record.DispatchReading{
+					Key: waitChild, Project: "LEGION", Seq: mirrorSeq, Status: record.Carry(source.Reading.Status), Parent: record.Carry(waitRoot)})
+			})
 			before := rig.standing(waitChild)
 			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				return rig.engine.keepStaleTodo(ctx, tx, []intake.IssueStatus{{Key: waitChild, Status: "todo", Seq: 3, Source: &source}})
+				return rig.engine.keepClosedReadings(ctx, tx, []intake.IssueStatus{{Key: waitChild, Status: source.Reading.Status, Seq: source.Reading.Seq, Source: &source}})
 			})
 			after := rig.issue(waitChild)
 			if after.Generation != current.Generation || after.Phase != current.Phase || after.Status != current.Status || after.NextChange != current.NextChange {
-				t.Fatalf("a mirror-only todo gained workflow authority: before %+v, after %+v", current, after)
+				t.Fatalf("a mirror-only reading gained workflow authority: before %+v, after %+v", current, after)
 			}
 			if tc.kept {
-				if after.LastDispatchSeq != 3 || after.DispatchStatus != "todo" || after.Title != source.Reading.Title ||
+				if after.LastDispatchSeq != 3 || after.DispatchStatus != source.Reading.Status || after.Title != source.Reading.Title ||
 					after.Rank != source.Reading.Rank || after.Priority != record.P2 || after.Resolved != source.Reading.Resolved {
-					t.Fatalf("the consumed source lost the committed decision or full observation: %+v", after)
+					t.Fatalf("the proven source lost the committed decision or full observation: %+v", after)
 				}
 			} else if after.LastDispatchSeq != current.LastDispatchSeq || after.DispatchStatus != current.DispatchStatus || after.Title != current.Title {
-				t.Fatalf("a failed todo witness advanced an observation: before %+v, after %+v", current, after)
+				t.Fatalf("an unproven reading advanced an observation: before %+v, after %+v", current, after)
 			}
 			if got := rig.standing(waitChild); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the todo reading moved standing or queued an effect: got %+v, want %+v", got, before)
+				t.Fatalf("the reading moved standing or queued an effect: got %+v, want %+v", got, before)
 			}
 		})
 	}

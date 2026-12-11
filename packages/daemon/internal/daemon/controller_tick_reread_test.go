@@ -551,7 +551,7 @@ func tickNotices(t *testing.T, pool *store.Pool) int {
 
 // Source recovery selects the newest actual status change, not the newest author or event, and
 // recovers links through the native decoder before the observation can advance the shared fence.
-func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
+func TestAReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, by, status, changed string, fields map[string]any) json.RawMessage {
 		raw := liveChildStatusEvent(seq, by, status, changed)
@@ -577,8 +577,14 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 	edit := event(5, "person", "todo", "title", nil)
 	away := event(3, "person", "in_progress", "status", nil)
 	back := event(4, "person", "todo", "status", nil)
+	phaseEcho := event(2, "daemon", "testing", "status", map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/acme/old/pull/11"}}})
+	testingLinks := event(4, "person", "testing", "external_links", map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/acme/new/pull/12"}}})
+	testingEdit := event(5, "person", "testing", "title", nil)
 	for _, tc := range []struct {
 		name       string
+		status     string
 		after      int64
 		events     []json.RawMessage
 		detail     bool
@@ -601,22 +607,34 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 			json.RawMessage(`{"seq":6,"type":"issue.updated","payload":false}`)}, seq: 2, write: write, linksKnown: true, link: 11},
 		{name: "history that ends before the reading is inconclusive", after: 1, events: []json.RawMessage{marked}, fails: true},
 		{name: "an edit proves no status change", after: 1, events: []json.RawMessage{edit}},
+		{name: "a testing reading recovers its newest links", status: "testing", after: 1,
+			events: []json.RawMessage{phaseEcho, testingLinks, testingEdit}, seq: 2, linksKnown: true, link: 12},
+		{name: "a testing source below the applied fence is recovered", status: "testing", after: 4,
+			events: []json.RawMessage{phaseEcho, testingLinks, testingEdit}, seq: 2},
+		{name: "a mismatched bounded status is inconclusive", status: "testing", after: 1,
+			events: []json.RawMessage{marked, edit}, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reading := intake.DispatchIssue{Key: writeChild, Status: "todo", Seq: 5}
+			if tc.status != "" {
+				reading.Status = tc.status
+			}
 			if tc.detail {
 				reading.LinksKnown, reading.Links = true, []intake.PullRequestLink{{Repo: "acme/detail", Number: 99}}
 			}
 			w := &workflowRuntime{dispatchProject: "CAPTURE"}
-			source, err := w.todoReadingSource(reading, tc.after, tc.events)
+			source, err := w.readingSource(reading, tc.after, tc.events)
 			if tc.fails {
 				if err == nil {
-					t.Fatal("an inconclusive history supplied a todo preservation proof")
+					t.Fatal("an inconclusive history supplied a preservation proof")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if source.Reading.Key != reading.Key || source.Reading.Seq != reading.Seq || source.Reading.Status != reading.Status {
+				t.Fatalf("the source changed its reading: got %+v, want %+v", source.Reading, reading)
 			}
 			if tc.seq == 0 {
 				if source.Change != nil {
@@ -634,18 +652,20 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 	}
 }
 
-// This recovery is a todo-only read, not a widening of every controller observation into a
-// workflow action. The current phase, open change and DispatchStatus do not narrow eligibility.
-func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
+// The controller reads history only for a closed member's newer in-workflow or unknown reading.
+// The current phase, open change and DispatchStatus do not narrow eligibility.
+func TestTheControllerReadsHistoryOnlyForAClosedMembersNewerReading(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	client := &countedTodoLog{Client: &eventLogDispatch{}}
+	rows := &eventLogDispatch{chainDispatch: chainDispatch{issues: map[string]dispatch.Issue{}}}
+	client := &countedTodoLog{Client: rows}
 	w := tickRuntime(t, pool, client)
 	var observed []intake.IssueStatus
 	readings := map[string]intake.DispatchIssue{}
 	for i, tc := range []struct {
 		name, status, reading, dispatch string
 		root, handed                    bool
+		unrecorded, single              bool
 		seq                             int64
 		next                            uint64
 		phase                           phase.Phase
@@ -655,13 +675,21 @@ func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
 		{name: "same endpoint still needs recovery", status: "done", reading: "todo", dispatch: "todo", seq: 4, phase: phase.Done, read: true},
 		{name: "an open change does not skip source recovery", status: "done", reading: "todo", seq: 4, next: 1, phase: phase.Done, read: true},
 		{name: "phase is checked again by the deciding handler", status: "done", reading: "todo", seq: 4, phase: phase.Verifying, read: true},
-		{name: "a phase echo", status: "done", reading: "testing", seq: 4, phase: phase.Done},
+		{name: "a phase echo", status: "done", reading: "testing", seq: 4, phase: phase.Done, read: true},
+		{name: "a phase echo read singly", status: "done", reading: "testing", seq: 4, phase: phase.Done, single: true, read: true},
+		{name: "an unknown newer status", status: "done", reading: "future_status", seq: 4, phase: phase.Done, read: true},
+		{name: "a done reading", status: "done", reading: "done", seq: 4, phase: phase.Done},
+		{name: "a done reading read singly", status: "done", reading: "done", seq: 4, phase: phase.Done, single: true},
+		{name: "a backlog reading", status: "done", reading: "backlog", seq: 4, phase: phase.Done},
 		{name: "an active member", status: "testing", reading: "todo", seq: 4, phase: phase.Testing},
 		{name: "an own root", status: "done", reading: "todo", root: true, seq: 4, phase: phase.Done},
 		{name: "a handed-over child", status: "done", reading: "todo", handed: true, seq: 4, phase: phase.Done},
 		{name: "equal sequence", status: "done", reading: "todo", seq: 3, phase: phase.Done},
 		{name: "older sequence", status: "done", reading: "todo", seq: 2, phase: phase.Done},
 		{name: "unsequenced", status: "done", reading: "todo", phase: phase.Done},
+		{name: "an equal testing reading", status: "done", reading: "testing", seq: 3, phase: phase.Done},
+		{name: "an older testing reading", status: "done", reading: "testing", seq: 2, phase: phase.Done},
+		{name: "an unrecorded issue", reading: "testing", seq: 4, unrecorded: true},
 	} {
 		key := fmt.Sprintf("CAPTURE-%d", i+700)
 		issue := record.Issue{Key: key, Project: "CAPTURE", Tree: "CAPTURE-699", Parent: record.ParentOf("CAPTURE-699"),
@@ -673,22 +701,35 @@ func TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember(t *testing.T) {
 		if tc.handed {
 			issue.HandedOverFrom = "CAPTURE-698"
 		}
-		seedTickIssue(t, pool, issue)
-		observed = append(observed, intake.IssueStatus{Key: key, Project: "CAPTURE", Status: tc.reading, Seq: tc.seq})
-		readings[key] = intake.DispatchIssue{Key: key, Status: tc.reading, Seq: tc.seq}
+		if !tc.unrecorded {
+			seedTickIssue(t, pool, issue)
+		}
+		if tc.single {
+			rows.issues[key] = dispatch.Issue{Key: key, Project: "CAPTURE", Status: tc.reading, LastSeq: tc.seq}
+			status, ok := w.readBlocker(t.Context(), key, readings)
+			if !ok {
+				t.Fatalf("%s was not read singly", tc.name)
+			}
+			observed = append(observed, status)
+		} else {
+			observed = append(observed, w.observedSummary(dispatch.IssueSummary{Key: key, Status: tc.reading, LastSeq: tc.seq}, readings))
+		}
+		if _, kept := readings[key]; kept != (tc.reading != record.DoneStatus) {
+			t.Fatalf("%s kept its whole reading %t, want %t", tc.name, kept, tc.reading != record.DoneStatus)
+		}
 		if tc.read {
 			client.want = append(client.want, key)
 		}
 	}
 	// A repeated mention of one issue on the turn must not make a second network read.
 	observed = append(observed, observed[0])
-	w.sourceTodoReadings(context.Background(), observed, readings)
+	w.sourceClosedReadings(context.Background(), observed, readings)
 	if !slices.Equal(client.keys, client.want) {
-		t.Fatalf("todo source reads = %v, want only %v", client.keys, client.want)
+		t.Fatalf("closed-member source reads = %v, want only %v", client.keys, client.want)
 	}
 	for _, after := range client.afters {
 		if after != 0 {
-			t.Fatalf("todo recovery started after %d, hiding a consumed source at or below the record", after)
+			t.Fatalf("reading recovery started after %d, hiding a consumed source at or below the record", after)
 		}
 	}
 	for _, status := range observed {
@@ -706,7 +747,7 @@ type countedTodoLog struct {
 
 func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	if store.CommitScoped(ctx) {
-		return nil, errors.New("the todo history read ran inside an intake transaction")
+		return nil, errors.New("the closed-member history read ran inside an intake transaction")
 	}
 	d.keys = append(d.keys, key)
 	d.afters = append(d.afters, after)

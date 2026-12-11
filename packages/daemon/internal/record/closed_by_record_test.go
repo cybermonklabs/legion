@@ -11,10 +11,10 @@ import (
 // the workflow, because the daemon's own close changes neither the record's Dispatch status nor
 // its sequence, and the mirror can still show the child active. A mirror row that is ahead of the
 // record with a status other than the one the record last took from Dispatch can be a reopen that
-// intake has not applied yet, so the record does not close that child. A row ahead of the record
-// with the same status shows no newer status, so the record still closes the child, but for a
-// newer todo of a closed member (ClosedMemberTodo): a person can move the member away and back to
-// the todo its record last applied, so ChildOpen judges that row. A root's own record closes it.
+// intake has not applied yet, so the record does not close that child. A closed member's newer
+// in-workflow or unknown reading also needs ChildOpen when it matches the last applied status
+// (ClosedMemberReading). The event log must distinguish a consumed change or daemon echo from a
+// person's move away and back. A root's own record still closes it.
 // The row of a record ahead of the mirror fails if closedByRecord drops its child.Behind(row.Seq)
 // term. There, the record has applied a later Dispatch status (done at sequence 2) than the mirror
 // row shows (testing at sequence 1). The row is not ahead of the record, so the record closes the
@@ -37,6 +37,8 @@ func TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnothe
 	todoRoot.DispatchStatus = "todo"
 	todoMember := todoRoot
 	todoMember.Tree = "LEGION-200"
+	testingMember := closed
+	testingMember.Tree = "LEGION-200"
 	for _, tc := range []struct {
 		name   string
 		row    DispatchIssueRow
@@ -59,6 +61,12 @@ func TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnothe
 			row: DispatchIssueRow{Key: child, Status: "testing", Seq: 1}, record: &applied, want: true},
 		{name: "a closed member whose record applied todo, the mirror ahead with todo: a reopen the record cannot tell from its own todo",
 			row: DispatchIssueRow{Key: child, Status: "todo", Seq: 2}, record: &todoMember, want: false},
+		{name: "a closed member whose record applied testing, the mirror ahead with testing: the reading needs its source",
+			row: DispatchIssueRow{Key: child, Status: "testing", Seq: 2}, record: &testingMember, want: false},
+		{name: "a closed member whose record applied testing, the mirror ahead with an unknown status",
+			row: DispatchIssueRow{Key: child, Status: "future_status", Seq: 2}, record: &testingMember, want: false},
+		{name: "a closed member whose record applied testing, the mirror at the record's own sequence",
+			row: DispatchIssueRow{Key: child, Status: "testing", Seq: 1}, record: &testingMember, want: true},
 		{name: "a closed member whose record applied todo, the mirror at the record's own sequence with todo",
 			row: DispatchIssueRow{Key: child, Status: "todo", Seq: 1}, record: &todoMember, want: true},
 		{name: "a closed root whose record applied todo, the mirror ahead with todo: the root's own record closes it",
