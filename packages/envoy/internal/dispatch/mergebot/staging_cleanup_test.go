@@ -137,3 +137,30 @@ func TestStagingCleanupContinuesAfterOneFailedNotice(t *testing.T) {
 		t.Fatalf("one failed issue blocked later cleanup: told=%d refs_deleted=%v", told, cleaned)
 	}
 }
+
+func TestStagingCleanupDeletesAPushWhoseSendAcknowledgementWasLost(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.builder.stopAfterSend = true
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || len(r.builder.sent) != 1 {
+		t.Fatalf("lost-acknowledgement control did not push: %+v", s)
+	}
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 1, 0, mergebot.StagingBuildChanged, nil, nil, mergebot.ModeStage); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=now()-interval '7 hours' where id=$1`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.group.Members = nil
+	r.recordGroup(t)
+	r.step(t)
+	if len(r.builder.deleted) != 1 || r.builder.deleted[0] != s.Pushes[0].Ref {
+		t.Fatalf("unacknowledged pushed ref leaked: deleted=%v want=%s", r.builder.deleted, s.Pushes[0].Ref)
+	}
+	if got := r.first(t); got.RefsDeletedAt.IsZero() {
+		t.Fatalf("cleanup did not record its successful deletion: %+v", got)
+	}
+}

@@ -121,7 +121,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		if left.Run > 0 {
+			body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		} else {
+			body += "Run: none (no staging run was selected)\n"
+		}
 		if !left.RetryAfter.IsZero() {
 			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 		}

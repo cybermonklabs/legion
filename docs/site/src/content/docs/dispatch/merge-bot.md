@@ -29,8 +29,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
   An omitted repository is off. A blank setting leaves every repository off.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
-  N is a whole number from 1 through 2147483647, both included. A blank setting is valid only when
-  every repository is off. The bot takes at most N compatible ready heads in delivery-rank order.
+  N is a whole number from 1 through 2147483647, both included; stage and land require N at most
+  64, matching the staging worker. An oversized stage or land setting refuses startup without
+  echoing its value. A blank setting is valid only when every repository is off. The bot takes
+  at most N compatible ready heads in delivery-rank order.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -123,8 +125,9 @@ Its create-only push accepts a retry only when the remote ref already points at 
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
-database time. Only sent refs of those recorded stagings are deleted. A ref already absent counts
-as deleted; a failed deletion remains pending for another pass.
+database time. Every intended ref of those recorded stagings is checked for deletion, including
+a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
+deletion remains pending for another pass.
 
 These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
@@ -220,8 +223,10 @@ once for that push; counts survive new runs, attempts and process restarts. The 
 observation for any work ends `cancelled_three_times` and records the affected work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
 If no matching run appears more than **10 database-time minutes** after a sent push, the same
-counter is advanced for the work `start`. Production staging claims are paced at **2 minutes**;
-the same-SHA recovery is designed to occur within the 15-minute recovery bound.
+counter is advanced for the work `start`. A selected run that disappears from a successfully
+read listing on its ref after that grace takes the same path, retaining its selected run id.
+An unreadable listing is not evidence that the run disappeared. Production staging claims
+are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -322,6 +327,9 @@ Departure/comment records preserve their reporting outcome. Stored endings and c
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
 Tree-check records preserve the subject, member binding, write claims, visible checks and
 dispatched run. Migrations document their own tables and columns in SQL headers.
+The loop reads the staging it just advanced by repository and staging id, not by sorting
+completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
+ordered by repository, ending time and id.
 
 All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated

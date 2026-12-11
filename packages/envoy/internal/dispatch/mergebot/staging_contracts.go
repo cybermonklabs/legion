@@ -44,7 +44,7 @@ type StagingStore interface {
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
 	RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []StagingPullFact) (bool, error)
 	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error)
-	LastEndedStaging(ctx context.Context, repo string) (Staging, bool, error)
+	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)

@@ -284,8 +284,8 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 	})
 }
 
-func (s *Store) LastEndedStaging(ctx context.Context, repo string) (mergebot.Staging, bool, error) {
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at is not null order by s.ended_at desc,s.id desc limit 1`, repo)
+func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {
+	rows, err := s.stagings(ctx, `where s.repo=$1 and s.id=$2`, repo, id)
 	if err != nil || len(rows) == 0 {
 		return mergebot.Staging{}, false, err
 	}
