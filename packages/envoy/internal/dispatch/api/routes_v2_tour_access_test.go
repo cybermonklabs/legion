@@ -76,11 +76,11 @@ func accessTourSteps() []tourStep {
 				tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
 				return tourRequest{As: alice, Path: map[string]string{"email": email}}
 			}},
-		{Method: http.MethodPost, Pattern: "/members/{email}/passkey-link", Status: http.StatusCreated,
+		{Method: http.MethodPost, Pattern: "/members/{email}/passkey-links", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
 			}},
-		{Method: http.MethodDelete, Pattern: "/members/{email}/passkeys", Status: http.StatusNoContent,
+		{Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
 			}},

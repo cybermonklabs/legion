@@ -399,7 +399,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 
 // passkeysPath is the admin's route that deletes email's passkeys.
 func passkeysPath(email string) string {
-	return "/api/v2/members/" + url.PathEscape(email) + "/passkeys"
+	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-set"
 }
 
 // requireEnded requires email's passkey sign-in to have ended once: no passkey, no confirmation,

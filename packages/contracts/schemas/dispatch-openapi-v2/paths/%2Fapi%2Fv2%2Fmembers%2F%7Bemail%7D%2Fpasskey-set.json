@@ -1,7 +1,7 @@
 {
   "delete": {
     "description": "Delete an email's passkeys as an administrator and clear its passkey confirmation. When either existed, end every browser session of the person in the same transaction. Answers 204 even when the email holds none. Needs the person and approve scopes.",
-    "operationId": "deleteApiV2MembersByEmailPasskeys",
+    "operationId": "deleteApiV2MembersByEmailPasskeySet",
     "parameters": [
       {
         "name": "email",

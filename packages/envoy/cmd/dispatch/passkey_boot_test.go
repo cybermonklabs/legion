@@ -170,8 +170,8 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 				}
 			}
 			for _, route := range []struct{ method, path string }{
-				{http.MethodPost, "/api/v2/members/" + email + "/passkey-link"},
-				{http.MethodDelete, "/api/v2/members/" + email + "/passkeys"},
+				{http.MethodPost, "/api/v2/members/" + email + "/passkey-links"},
+				{http.MethodDelete, "/api/v2/members/" + email + "/passkey-set"},
 			} {
 				answer := passkeyRequest(t, process, origin, route.method, route.path, "{}", nil, "", uuid.NewString())
 				if answer.status != http.StatusUnauthorized || answer.code() != "NO_IDENTITY" {

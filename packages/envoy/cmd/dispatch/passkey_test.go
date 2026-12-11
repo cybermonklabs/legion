@@ -823,7 +823,7 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 
 // passkeyLinkPath is the admin's route that makes a link for email.
 func passkeyLinkPath(email string) string {
-	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-link"
+	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-links"
 }
 
 // credentials is the credential id of each passkey email holds.

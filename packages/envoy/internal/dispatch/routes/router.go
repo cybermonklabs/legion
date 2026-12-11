@@ -480,7 +480,7 @@ func registrationKind(rule identity.SignInRule) func(email string) model.MemberK
 	return func(string) model.MemberKind { return model.MemberFull }
 }
 
-// workspaceAddress is the domain rule's Workspace test for the admin passkey-link route.
+// workspaceAddress is the domain rule's Workspace test for the admin route that makes passkey links.
 func workspaceAddress(rule identity.SignInRule) func(email string) bool {
 	return func(email string) bool { return identity.WorkspaceAddress(rule, email) }
 }

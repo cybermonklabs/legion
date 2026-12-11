@@ -293,7 +293,7 @@ type passkeyLink struct {
 
 func (h *passkeyHarness) makeLink(t *testing.T, email, origin string) passkeyLink {
 	t.Helper()
-	answer := passkeyRequest(t, h.process, origin, http.MethodPost, "/api/v2/members/"+url.PathEscape(email)+"/passkey-link", "{}", h.admin, "", uuid.NewString())
+	answer := passkeyRequest(t, h.process, origin, http.MethodPost, "/api/v2/members/"+url.PathEscape(email)+"/passkey-links", "{}", h.admin, "", uuid.NewString())
 	requirePasskeyStatus(t, answer, http.StatusCreated, "")
 	var link passkeyLink
 	if err := json.Unmarshal(answer.body, &link); err != nil || link.ExpiresAt.IsZero() {

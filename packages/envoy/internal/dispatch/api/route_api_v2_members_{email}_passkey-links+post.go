@@ -14,7 +14,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/members/{email}/passkey-link", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/members/{email}/passkey-links", Auth: authAny, Versions: onlyV2,
 		Description: "Make an invited email's single-use passkey enrollment link as an administrator. " +
 			"An access list, a listed group or an administrator's registration must invite the email, " +
 			"and a Workspace address signs in through Google alone. The link uses the canonical address, " +
@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, " +
 			"with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
 		Handler:  s.createPasskeyLink,
-		Resource: "passkey-link", Kind: kindSingleton,
+		Resource: "passkey-links", Kind: kindCollection,
 		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
 		CreatesCredential: true, AnswerHoldsSecret: true,
 		Shape: routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},

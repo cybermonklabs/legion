@@ -256,7 +256,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
-	"POST /api/v2/members/{email}/passkey-link":       nil,
+	"POST /api/v2/members/{email}/passkey-links":      nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
@@ -335,7 +335,7 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 					// The link route reads no body, so it gets none: the browser control then
 					// reaches the handler past the box-approve gate.
 					var payload any = body
-					if strings.HasSuffix(target, "/passkey-link") {
+					if strings.HasSuffix(target, "/passkey-links") {
 						payload = nil
 					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"

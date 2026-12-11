@@ -1911,7 +1911,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   The sessions, refresh token and confirmation stay, so the next request checks again.
 
 - An invited email outside the Workspace can also sign in with a discoverable passkey, without a Google account.
-  An admin makes a single-use link at `POST /api/v2/members/{email}/passkey-link`, and gives it to the person.
+  An admin makes a single-use link at `POST /api/v2/members/{email}/passkey-links`, and gives it to the person.
   It is `<DISPATCH_SERVER_URL>/enroll#<token>`, from the canonical address even when made at a served address.
   The fragment holds 32 random bytes in unpadded base64url, and only their SHA-256 is stored.
   The link lapses seven days after it is made, works once, and a new link ends every unused link of that email.
@@ -1938,7 +1938,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   The maintenance pass also rechecks accounts that still hold a passkey and whose confirmation is absent or at least an hour old, so a person with no session loses their passkeys too.
   It renews an account still invited and outside the Workspace, and logs a failed read without ending or renewing that account.
   An account with no passkeys is not swept again.
-  `DELETE /api/v2/members/{email}/passkeys` lets an admin delete the keys and clear the confirmation immediately, with `204` even when neither exists.
+  `DELETE /api/v2/members/{email}/passkey-set` lets an admin delete the keys and clear the confirmation immediately, with `204` even when neither exists.
   A deletion or an end advances the person's session generation only when it deleted a key or cleared a confirmation, in that same transaction, ending every browser session of the email, a Google one included.
   Each finish signs only the generation it captured in its write transaction, and confirms that generation and its account still stand before issuing the cookie.
   A later enrollment cannot revive that old generation.
@@ -8776,7 +8776,7 @@ Their refusal bodies are the ordinary `{code, error}`:
 
 `400 FORWARDED_FOR_INVALID` is the outer router's refusal of a trusted proxy header that names no trustworthy caller address, as on every route.
 
-- `/api/v2/members/{email}/passkey-link` (POST; admin, person and approve scopes, deployment scope)
+- `/api/v2/members/{email}/passkey-links` (POST; admin, person and approve scopes, deployment scope)
 
   Answer `201 {link, expires_at}` for an invited email outside the Workspace; replace its unused links in one system-pool transaction.
   The answer holds a credential and no Idempotency-Key keeps it: a repeat answers `409 KEY_COMMITTED` with no link.
@@ -8784,7 +8784,7 @@ Their refusal bodies are the ordinary `{code, error}`:
   No credential is `401 NO_IDENTITY`; a non-admin, a project's owner included, is `403 ADMIN_REQUIRED`; a token without the scopes is `403 OAUTH_SCOPE_REQUIRED`.
   A project-scoped token is refused, and a box sign-in's approve token is `403 BROWSER_SIGN_IN_REQUIRED`.
 
-- `/api/v2/members/{email}/passkeys` (DELETE; admin, person and approve scopes, deployment scope)
+- `/api/v2/members/{email}/passkey-set` (DELETE; admin, person and approve scopes, deployment scope)
 
   Delete the email's passkeys, clear its confirmation and end its browser sessions in one transaction when either existed.
   Answer `204`, also when nothing exists.

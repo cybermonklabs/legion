@@ -12,12 +12,12 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/members/{email}/passkeys", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Auth: authAny, Versions: onlyV2,
 		Description: "Delete an email's passkeys as an administrator and clear its passkey confirmation. " +
 			"When either existed, end every browser session of the person in the same transaction. " +
 			"Answers 204 even when the email holds none. Needs the person and approve scopes.",
 		Handler:  s.deletePasskeys,
-		Resource: "passkeys", Kind: kindCollection,
+		Resource: "passkey-set", Kind: kindSingleton,
 		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
 		Shape: routeShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, databaseUnavailableRefusal,
