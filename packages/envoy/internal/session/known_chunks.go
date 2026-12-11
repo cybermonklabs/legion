@@ -149,7 +149,8 @@ func (s *KnownSessions) purgeChunkMarkers(ctx context.Context) (int, error) {
 // deleted: the chunks a write that stopped part way left behind, which no write deletes. It judges
 // nothing while the store's bucket is not open, nor in a pass kvchunk.CollectionReady skips (a
 // cache that does not follow the bucket, or that stays behind the bucket stream's last sequence).
-// Each delete waits no longer than ctx.
+// Each delete waits no longer than ctx, and moves the store's ChunksCollected counter
+// (WithKnownSessionCounters) as it is sent.
 // The cache, not the bucket stream's leader, decides these deletes, which
 // internal/bus/kv_leader_read.go names among the deletes a copy decides, with why each is safe.
 func (s *KnownSessions) collectChunks(ctx context.Context) (int, error) {
@@ -171,5 +172,5 @@ func (s *KnownSessions) collectChunks(ctx context.Context) (int, error) {
 	unnamed := s.chunks.Unnamed(func(generation string) bool { return named[generation] }, cutoff)
 	s.mu.RUnlock()
 	kv, _ := watcher.Handle()
-	return kvchunk.Collect(ctx, kv, unnamed)
+	return kvchunk.Collect(ctx, kv, unnamed, s.counters.ChunksCollected)
 }
