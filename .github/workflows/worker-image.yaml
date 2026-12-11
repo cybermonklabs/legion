@@ -128,12 +128,8 @@ jobs:
       # on main only; sha-<short> otherwise), so a released image carries it as before: a deployment
       # that builds its own image FROM this one reads that label as the Legion release it carries.
       # release_version is that version where the label carries it, on a release build, and empty
-      # on every other run; the kept step reads it. If publish then fails to release that version,
-      # this image keeps the label but gets no version tag and no release names it; the rerun that
-      # releases the version tags and names the image that rerun's worker_image gave: this one
-      # after a rerun of the failed jobs, which reuses it, and after a whole-run rerun that decides
-      # the same version, this one where the first attempt's worker_image_attest attested it, which
-      # the kept step keeps, and else a new build.
+      # on every other run; the kept step reads it.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Compute tags
         id: meta
         env:

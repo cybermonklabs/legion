@@ -533,7 +533,8 @@ branch) publish skips and an image this run built and pushed is attested; on a
 branch named `Main` or `MAIN`, which that `github.ref` comparison takes for main, publish skips
 and the image is not attested.
 The call also sets `skip_attest` when worker_image's `kept` output is `true`: it attests nothing when the build call kept an image.
-The call still runs, so worker_image_release can run after it succeeds and name the kept image after its own existing verify.
+When the build call kept an image, the attest-only call's build and attest jobs both skip, so the call reports `skipped`.
+worker_image_release admits that result only together with worker_image's `kept=true`, then verifies the kept digest before tagging or naming it.
 The rule is in .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
 This call needs the same scopes as worker_image.
@@ -544,7 +545,7 @@ The grant must cover every permissions block in worker-image.yaml, including the
 The image repository the attestation names. worker-image.yaml derives it from
 $GITHUB_REPOSITORY in its build job, which this call skips (attest_digest), and its attest
 job holds id-token and attestations: write, so it runs no script to derive it for itself.
-The build-only call, the worker_image job, reported the repository it pushed to as its `image` output, so
+The build-only call, the worker_image job, reported the pushed or kept image's repository as its `image` output, so
 this call hands that value back: both calls name one image, whatever the repository is
 called.
 
@@ -553,13 +554,15 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed, and only once worker_image_attest succeeded: its `if:` is on
-`always()`, so a job skipped upstream does not skip it, and it tests the result of each job it
-needs. So a run whose worker_image_attest call fails or is skipped names no version.
+package in publish failed, and only when worker_image succeeded and worker_image_attest either
+succeeded or reported `skipped` together with worker_image's `kept=true`.
+Its `if:` uses `always()`, so a job skipped upstream does not skip it, and tests the allowed results of each job it needs.
+A failed or cancelled worker_image_attest call names no version, even with `kept=true`.
+A skipped call without `kept=true` also names no version.
 
-A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
-attest job skips and attests nothing, and the call's own result need not show it. The job's
-"Verify the image's attestation" step refuses a digest without a passing attestation, whether the call attested nothing because it kept the image or because its plugin pair did not publish.
+An admitted call is no proof that an attestation exists: a `skipped` call admitted with `kept=true`
+ran no attest job, since `skip_attest` skipped it.
+The job's "Verify the image's attestation" step refuses a digest without a passing attestation, whether the call attested nothing because it kept the image or because its plugin pair did not publish.
 After the registry login and before the steps that tag and name the image, it runs the consumers' `gh attestation verify`
 (docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image gave: the
 attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as

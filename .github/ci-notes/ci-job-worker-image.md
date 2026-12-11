@@ -106,7 +106,9 @@ Its build-only call sets `skip_attest`, builds the image and pushes its `sha-` t
 Its attest-only call sets `attest_digest` to that digest and skips the build.
 It attests after the caller's own publish job, only when the build-only call built and pushed the image.
 The attest-only call also sets `skip_attest` when the plugin pair did not publish or the build-only call's `kept` output is `true`.
-The call still runs when it kept an image, so `worker_image_release` can verify and name that digest without requiring a new attestation.
+When the build-only call kept an image, both jobs in the attest-only call skip, so that call reports `skipped`.
+`worker_image_release` admits a skipped call only together with the build-only call's `kept=true`, then verifies that digest before tagging or naming it.
+A failed or cancelled attest-only call remains refused even with `kept=true`, as does a skipped call without it.
 
 `ci.yaml`'s merge-group call and a `workflow_dispatch` run leave both inputs unset and build in one run.
 A dispatch attests only an image it built and pushed; when it keeps an existing image it attests nothing, while a merge group pushes and attests nothing.
@@ -246,16 +248,10 @@ That build decides whether the group merges, and pushes nothing ([its section](#
 The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
 Two runs of one commit therefore never read the tag at once: the later run reads what the earlier one pushed.
 The concurrency group ends with the build job, not with the attestation after `publish`.
-The Actions API records this interval on 2026-12-10:
+A release pushes its image before the attest-only call after `publish`.
+A non-release run can therefore find that image before its attestation exists.
+It keeps the image and attests nothing, so it cannot replace the image the release will name.
 
-- Release run [48631120051](https://github.com/cybermonklabs/legion/actions/runs/48631120051), a push on main at `b7563a82`, built and pushed `sha-b7563a8277b6` in `worker_image / build`, step "Build and push", from 20:50:58Z to 21:02:55Z.
-  Its `publish` job ran from 21:07:03Z to 21:11:13Z, its `worker_image_attest / attest` job ran at 21:22:18Z, and `worker_image_release` named the image from 21:40:38Z to 21:41:04Z.
-
-- Run [48644803840](https://github.com/cybermonklabs/legion/actions/runs/48644803840) ran worker-image.yaml with event `workflow_dispatch` from branch `infra-6469/infra-8439-base-b7563a8` at the same commit, and was created at 20:51:55Z.
-  Its "Build and push" step pushed its own build under the same tag from 21:15:13Z to 21:26:12Z, after the release's push and before the release named its image.
-
-Under this rule the dispatch would have found the release's image under the tag at 21:15Z, kept it and attested nothing.
-It does not need the release's attestation to exist yet.
 A dispatch on main also keeps an existing tag without attesting it, so the image has main's attestation only where a run on main built it.
 If another run pushed a non-release commit's tag first, a later main run keeps that image without adding main's attestation.
 Agent-infra's legion-pins check refuses a hand pin of that image.

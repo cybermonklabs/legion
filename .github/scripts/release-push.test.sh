@@ -1342,7 +1342,7 @@ check "with the checkout: the body keeps its notes and gets the digest under ## 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
-# worker_image pushed has an attestation that verifies. Its verify step runs the consumers'
+# worker_image reported has an attestation that verifies. Its verify step runs the consumers'
 # `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
 # refuses a digest with no attestation whatever result worker_image_attest reports, as when that
 # call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
@@ -1361,10 +1361,13 @@ print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""), end=
 ' "$workflow" "$1")
   cond=${cond%.}
 }
-# attest_gate <condition>: "held" where the condition has no || at its top level and
-# needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
-# whenever that call did not succeed; else why not. The split is workflow_conditions.py's,
+# attest_gate <condition>: "held" where the condition has no || at its top level and the exact
+# success-or-skipped-and-kept gate is one of its top-level conjuncts; else why not. No other
+# result or skipped call without kept=true may pass. The split is workflow_conditions.py's,
 # the one check-release-credentials.sh reads an if: with.
+skipped_term="needs.worker_image_attest.result == 'skipped'"
+kept_term="needs.worker_image.outputs.kept == 'true'"
+attest_term="needs.worker_image_attest.result == 'success' || ($skipped_term && $kept_term)"
 attest_gate() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import sys
@@ -1381,11 +1384,27 @@ elif term not in conjuncts:
     print("no top-level conjunct " + term)
 else:
     print("held")
-' "$1" "needs.worker_image_attest.result == 'success'"
+' "$1" "$attest_term"
 }
 job_if worker_image_release
 release_if=$cond
-check "its if: runs it only when worker_image_attest succeeded" "$(is "$(attest_gate "$release_if")" held)"
+check "its if: requires worker_image_attest success or skipped together with kept=true" "$(is "$(attest_gate "$release_if")" held)"
+check "  the former success-only gate would not admit a kept image after a skipped call" \
+  "$(is "$(attest_gate "always() && needs.worker_image_attest.result == 'success'")" "no top-level conjunct $attest_term")"
+check "  the skipped alternative without the kept requirement is refused" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || $skipped_term)")" "no top-level conjunct $attest_term")"
+check "  kept=true alone cannot admit a failed or cancelled call" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || $kept_term)")" "no top-level conjunct $attest_term")"
+for result in failure cancelled; do
+  unsafe_gate=${attest_term/"$skipped_term"/"needs.worker_image_attest.result == '$result'"}
+  check "  an alternative admitting $result even with kept=true is refused" \
+    "$(is "$(attest_gate "always() && ($unsafe_gate)")" "no top-level conjunct $attest_term")"
+done
+for kept in false ''; do
+  unsafe_gate=${attest_term/"$kept_term"/"needs.worker_image.outputs.kept == '$kept'"}
+  check "  an alternative admitting skipped with kept='$kept' is refused" \
+    "$(is "$(attest_gate "always() && ($unsafe_gate)")" "no top-level conjunct $attest_term")"
+done
 check "  and an || after its last term, admitting a dispatch whatever that call's result, would not" \
   "$(is "$(attest_gate "$release_if || github.event_name == 'workflow_dispatch'")" "an || at its top level")"
 first_term='always() &&'
@@ -1395,39 +1414,39 @@ check "  nor an || true in an earlier term" \
   "$(is "$([ "$true_bypass" != "$release_if" ] && attest_gate "$true_bypass")" "an || at its top level")"
 check "  nor worker_image_attest's success grouped with an || true" \
   "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || true)")" \
-    "no top-level conjunct needs.worker_image_attest.result == 'success'")"
+    "no top-level conjunct $attest_term")"
 check "  while an || inside parentheses, as publish's success-or-failure is, leaves it held" \
-  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.worker_image_attest.result == 'success'")" held)"
+  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && ($attest_term)")" held)"
 check "  parentheses around the whole condition leave it held" \
   "$(is "$(attest_gate "($release_if)")" held)"
 check "  and nested whole parentheses leave it held" \
   "$(is "$(attest_gate "(($release_if))")" held)"
 check "  whole parentheses do not hide an || bypass" \
-  "$(is "$(attest_gate "((always() && needs.worker_image_attest.result == 'success') || true)")" "an || at its top level")"
-split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && needs.worker_image_attest.result == 'success' }}"
+  "$(is "$(attest_gate "((always() && ($attest_term)) || true)")" "an || at its top level")"
+split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && ($attest_term) }}"
 one_expression="invalid condition: template text that is not exactly one complete \${{ }} expression with no text outside it"
 check "  separate template expressions are refused with the one-expression diagnostic, not a traceback" \
   "$(is "$(attest_gate "$split_expressions" 2>&1)" "$one_expression")"
 check "  an unquoted \${{ in a condition written whole is refused with the one-expression diagnostic" \
-  "$(is "$(attest_gate "always() \${{ && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+  "$(is "$(attest_gate "always() \${{ && ($attest_term)")" "$one_expression")"
 check "  an unquoted }} is refused with the template-delimiter diagnostic" \
-  "$(is "$(attest_gate "always() }} && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+  "$(is "$(attest_gate "always() }} && ($attest_term)")" "invalid condition: template delimiters outside a single-quoted literal")"
 check "  an unquoted \${{ inside one \${{ }} is refused with the template-delimiter diagnostic" \
-  "$(is "$(attest_gate "\${{ always() \${{ && needs.worker_image_attest.result == 'success' }}")" "invalid condition: template delimiters outside a single-quoted literal")"
+  "$(is "$(attest_gate "\${{ always() \${{ && ($attest_term) }}")" "invalid condition: template delimiters outside a single-quoted literal")"
 for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
   check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
-    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
+    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && ($attest_term)) }}")" held)"
 done
 for literal in '||' '&&' '(' ')' ') && (' '}}'; do
   check "  quoted $literal is literal text in a condition written whole too" \
-    "$(is "$(attest_gate "always() && '$literal' != '' && needs.worker_image_attest.result == 'success'")" held)"
+    "$(is "$(attest_gate "always() && '$literal' != '' && ($attest_term)")" held)"
 done
 # GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
 # condition written whole, and the whole becomes a string, true whatever it says, or no
 # expression at all.
 for template in "\${{" "\${{ true }}"; do
   check "  but a quoted $template in a condition written whole is refused with the one-expression diagnostic" \
-    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+    "$(is "$(attest_gate "always() && '$template' != '' && ($attest_term)")" "$one_expression")"
 done
 # One ${{ }} is the expression only where it is the whole raw text: GitHub formats the expression
 # into a space or a newline outside it, and the string it makes is true whatever it says.
@@ -1488,7 +1507,7 @@ run_verify_step() {
   calls=$(<"$work/calls")
 }
 run_verify_step ok
-check "an attestation that verifies: the step exits 0, having verified the digest worker_image pushed, once" \
+check "an attestation that verifies: the step exits 0, having verified the digest worker_image reported, once" \
   "$(is "$rc|$(wc -l <<<"$calls")|$([[ $calls == "[attestation][verify][oci://$verify_image@$verify_digest]"* ]] && echo true || echo false)" "0|1|true")"
 for flag in "[--repo][example/repo]" "[--source-digest][$verify_sha]" \
   "[--cert-identity][https://github.com/example/repo/.github/workflows/worker-image.yaml@refs/heads/main]" \

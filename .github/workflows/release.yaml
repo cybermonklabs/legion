@@ -1250,7 +1250,7 @@ jobs:
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
-      needs.worker_image_attest.result == 'success' &&
+      (needs.worker_image_attest.result == 'success' || (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04

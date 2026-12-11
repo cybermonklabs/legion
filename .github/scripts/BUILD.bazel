@@ -912,6 +912,8 @@ harness_test(
     data = ["//:.github/workflows/worker-image.yaml"],
 )
 
+# Job test: the worker image's kept step, which keeps or replaces the image its commit's tag names
+# (a stand-in docker and gh).
 harness_test(
     name = "worker_image_keep_tag_test",
     src = "worker-image-keep-tag.test.sh",

@@ -1027,15 +1027,16 @@ Only a release's own build may move an existing tag.
 It keeps the image only when `main`'s attestation for that commit verifies under the command below and its `org.opencontainers.image.version` label equals the release's version; otherwise it builds, pushes and moves the tag.
 With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
 Registry and attestation read failures other than not found fail the job instead of causing a rebuild (`.github/ci-notes/ci-job-worker-image.md`, "Why the build keeps the image its commit's tag already names").
-A non-release run keeps the image even before its builder attests it, closing the interval between push and attestation.
-On 2026-12-10, release run 48631120051 at `b7563a82` finished pushing `sha-b7563a8277b6` at 21:02:55Z, attested it at 21:22:18Z and named it from 21:40:38Z to 21:41:04Z.
-Branch dispatch 48644803840 pushed another build under that tag from 21:15:13Z to 21:26:12Z; under this rule it would have kept the release's image at 21:15Z and attested nothing.
-The linked CI notes give the Actions API timeline.
+A release pushes its image before it attests it.
+A non-release run keeps that image even before its attestation exists, so it cannot replace the image in that interval.
 A merge group's build publishes no tag.
 
 Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
 It tags the exact digest that the run's `worker_image` job pushed or kept.
 The `publish` job must release that version in the same run.
+The attest-only call must succeed, or report `skipped` together with the build call's `kept=true`.
+When the build call kept an image, both jobs of the attest-only call skip, so the call reports `skipped`.
+A failed or cancelled call remains refused even with `kept=true`, as does a skipped call without it.
 The digest's attestation must verify against the command's policy below before the version tag is added.
 A run from another ref publishes only the `sha-` worker-image tag and changes no release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
