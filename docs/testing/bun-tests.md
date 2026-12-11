@@ -43,6 +43,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Passing `{ from: import.meta.dir }` adds the caller's package's `.cache/test-tmp` fallback before `/tmp`.
   It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
   `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
+  Move only module paths to this root.
+  Keep non-module paths such as `HOME`, `TMPDIR` and configuration files under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
 
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;
