@@ -86,17 +86,6 @@ func ControllerRoleToken(project string) string {
 	return "legion-" + project + "-controller"
 }
 
-// UncapturedTopicRefusal is what a caller that named topic, a notification topic no stream
-// subject captures and no role lane (bus.ReachesNoSession), is told: nothing would ever be
-// delivered to sessionID on it. POST /v1/interests/subscribe leaves such a topic out of the
-// registration and names it in this warning (splitUncapturedTopics in cmd/listener), and either
-// plugin's explicit subscribe refuses such a topic in the same words. Generated from
-// uncapturedTopicRefusal in packages/contracts, which both plugins build their refusal from, so
-// the listener and the hosts cannot word it apart.
-func UncapturedTopicRefusal(topic, sessionID string) string {
-	return topic + " was not registered: no stream subject captures it, so nothing would be delivered to " + sessionID + " on it; follow a notifications.team.<name> topic instead"
-}
-
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
 // /v1/messages/publish answer for a message the bus refused before it sent anything, because the
 // deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
@@ -159,6 +148,10 @@ const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for th
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
 const MaxBroadcastRecipients = 100
+
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = 10
 
 // KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
 // KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
@@ -290,12 +283,25 @@ const GoingModelCallMax = 4
 // apart.
 const GoingWordsMax = 2000
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it, and
-// GoingRequestTTL how long a run's rows are kept, so a reader that reconnects still finds its
-// answer. Generated from GOING_RUN_MS and GOING_REQUEST_TTL_MS in packages/contracts so the
-// server's windows and the page's account of them cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it. Generated
+// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
+// cannot drift apart.
 const GoingRunWindow = 30000 * time.Millisecond
+
+// GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
+// created_at: then the sweep states the run's node gone and removes its rows, and the node, its
+// words and its frames stay in the store. Generated from GOING_REQUEST_TTL_MS in packages/contracts.
 const GoingRequestTTL = 3600000 * time.Millisecond
+
+// GoingRunHeader is the request header a write made for a run names the run in: its uuid. The
+// server holds the run to the caller's whole credential and to its window before the write runs,
+// and the nodes a write it accepts creates or changes each carry a changed_by_run tuple to the
+// run's interaction. A write sent again under the Idempotency-Key of a write already committed is
+// answered that committed answer, even after the run has ended, and nothing runs again. The key's
+// comparison of the two requests includes this header, so the key reused with another run, or
+// with none, is 422 KEY_REUSED. Generated from GOING_RUN_HEADER in packages/contracts so the
+// server's check and every caller that sends the header name it once.
+const GoingRunHeader = "Dispatch-Going-Run"
 
 // MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
 // MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
@@ -343,6 +349,13 @@ const SpecCheckObservedEnd = 1381
 // packages/contracts, so a Go program that runs the command reads the command's own bound from the
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = 60000 * time.Millisecond
+
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the `dispatch` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = 100
 
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
@@ -409,6 +422,8 @@ var DispatchEventTypes = []string{
 	"ask.handed_back",
 	"ask.opened",
 	"ask.resolved",
+	"ask.rewrite_failed",
+	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
 	"child.added",
@@ -424,6 +439,7 @@ var DispatchEventTypes = []string{
 	"comment.resolved",
 	"decision.kept",
 	"deploy.recorded",
+	"document.retired",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",
@@ -440,6 +456,7 @@ var DispatchEventTypes = []string{
 	"message.deleted",
 	"message.delivery",
 	"message.edited",
+	"message.withdrawn",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -673,6 +690,36 @@ const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
 
+// DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
+// returns the fresh ID the request's access-log line names as request_id.
+const DispatchTimingHeader = "Dispatch-Timing"
+const DispatchTimingIDHeader = "Dispatch-Timing-Id"
+
+// AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
+func AllowsDispatchTiming(method, route string) bool {
+	switch method {
+	case "GET":
+		switch route {
+		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+			return true
+		}
+	case "POST":
+		switch route {
+		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+			return true
+		}
+	}
+	return false
+}
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = "Dispatch-Message-Source"
+const DispatchLiveViewMessageSource = "live-view"
+const DispatchUploadSourceField = "upload_source"
+const DispatchFilePickerUploadSource = "file-picker"
+
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
 // replayed from the first request under the key rather than run again. Generated from
@@ -705,6 +752,11 @@ const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
 // the clients' account of them cannot drift apart.
 const IdempotencyKeyTTL = 86400000 * time.Millisecond
 const IdempotencyLease = 60000 * time.Millisecond
+
+// IdempotencyRunLimit bounds a keyed handler after its client's cancellation is taken off.
+// Generated from IDEMPOTENCY_RUN_LIMIT_MS in packages/contracts so clients wait for the same run
+// limit the server enforces, plus IdempotencyLease for the last renewal to lapse.
+const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
 // that holds no history answers only the present, and it refuses every as_of with this code. A
@@ -746,6 +798,51 @@ const DispatchAsOfAbsentHeader = "Dispatch-As-Of-Absent"
 // the header once.
 const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = "history:v1"
+const HistoryBlockIDPrefix = "history-v1-p"
+const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+	HistoricalTreeContentMarkdown             = "markdown"
+	HistoricalTreeContentFile                 = "file"
+	HistoricalTreeContentMissing              = "missing"
+	HistoricalTreeContentNodes                = "nodes"
+	HistoricalTreeBoundaryRecordingEvent      = "recording_event"
+	HistoricalTreeBoundaryNone                = "none"
+	HistoricalTreeBoundaryCommitPosition      = "commit_position"
+	HistoricalTreeMembershipComplete          = "complete"
+	HistoricalTreeMembershipIncomplete        = "incomplete"
+	HistoricalTreePartQuery                   = "query"
+	HistoricalTreePartContext                 = "context"
+	HistoricalTreePartComments                = "comments"
+	HistoricalTreeReasonNoRecordingEvent      = "no_recording_event"
+	HistoricalTreeReasonUnrecordedWrite       = "unrecorded_write"
+	HistoricalTreeReasonOtherOwner            = "other_owner"
+	HistoricalTreeReasonRelationHistory       = "relation_history"
+	HistoricalTreeMemberRequired              = "required"
+	HistoricalTreeMemberUnknown               = "unknown"
+	HistoricalTreeMemberInapplicable          = "inapplicable"
+	HistoricalTreeMemberUnknownOrInapplicable = "unknown_or_inapplicable"
+	HistoricalTreeMemberExcluded              = "excluded"
+)
+
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three
 // heartbeats plus one whole listener call fit inside the live window, so two refreshes may fail
@@ -755,10 +852,10 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
-// SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
-// the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
-// Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the
-// Legion daemon's copy of it, which times its last re-hold of a notice, are one number.
+// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
+// freshness uses the session registry's live/gone windows instead. Generated from
+// SESSION_CLAIM_STALE_MS in packages/contracts.
 const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
@@ -790,6 +887,17 @@ const DispatchLoginChanged = "LOGIN_CHANGED"
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = "Dispatch-Asks"
 
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = "Dispatch-Document-Retired"
+const DispatchDocumentRetiredValue = "?1"
+
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
 // on a route that takes an id in its path; the refusal's candidates list the items it names.
@@ -806,24 +914,26 @@ const IDAmbiguous = "ID_AMBIGUOUS"
 const DispatchSignInRequired = "SIGN_IN_REQUIRED"
 
 // DispatchReadOnlyToken is the code of the 403 for a request by a read-only token (any token that
-// holds read, a broker's or a personal one) to a route outside the read class: the route ran
-// nothing, and the request wrote only the record of the token's use. Generated from
-// DISPATCH_READ_ONLY_TOKEN in packages/contracts so the server's refusal and every client's
-// reading of it cannot drift apart.
+// holds read, a broker's or a personal one) to a route outside the read class and the
+// caller-introspection routes: the route ran nothing, and the request wrote only the record of
+// the token's use. Generated from DISPATCH_READ_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
-// to a route the approve list does not name, or for its answer of an ask that is not an approval
-// request: nothing ran and nothing was recorded. Generated from DISPATCH_APPROVE_ONLY_TOKEN in
-// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+// to a route outside the approve list and the caller-introspection routes, or for its answer
+// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
+// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
+// client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a read that holds no past answer: GET /ws/live, and each read route
-// that does not answer as_of except GET /api/v1/whoami and GET /api/v2/me. A route that answers
-// as_of answers such a token as of its cut, and GET /api/v1/whoami and GET /api/v2/me name the cut.
-// No /api/v2 route answers as_of. The route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
+// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
+// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
+// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
+// The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
@@ -969,6 +1079,23 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
+
+const (
+	AgentStreamProtocol           = 1
+	AgentStreamHistoryCursorBytes = 256
+	AgentStreamHistoryMessages    = 200
+	AgentStreamHistoryBytes       = 524288
+)
+
+// The live stream's stop timeout and limits, shared with the session and the viewer.
+// Turn IDs and reasons are counted as Unicode code points.
+const (
+	AgentStreamInterruptAnswerMS     = 5000
+	AgentStreamInterruptLateAnswerMS = 60000
+	AgentStreamTurnIDChars           = 200
+	AgentStreamStopReasonChars       = 200
+	AgentStreamWithdrawnMessages     = 100
+)
 
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"

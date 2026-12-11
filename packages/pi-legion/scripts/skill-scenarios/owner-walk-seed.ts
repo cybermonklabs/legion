@@ -2,15 +2,16 @@
 // of seed.ts that owner-walk runs, which seed.ts's main dispatches to.
 //
 //   seed.ts owner-walk <file> <kind> <answer>   (ownerWalkIssues)
-//     owner-walk's world under LWEVAL, for an owner of <kind> (root or child), from
+//     owner-walk's world under WORLD_PROJECT.key, for an owner of <kind> (root or child), from
 //     worlds/owner-walk/ (owner-walk.ts names each file). <answer> is the run's plans-answer.json,
 //     the recorded plans answer the proxy serves, and plans-answer.source beside it is its source
 //     ({commit, sha256, keyMap}); the answer is held to its source as readRecordedPlans
 //     (scored-runs-contracts.ts) holds it, so an answer whose sha256 is not the source's is refused,
-//     as is a key map that does not map the answer's project to LWEVAL and each of its issues to a
-//     key of LWEVAL, and nothing else. It files, in this order: each recorded issue, closed, with
-//     its title from the answer, as the key map names it (the map's LWEVAL keys must be the first
-//     ones the run's Dispatch gives, in their number order; another key is refused, naming both);
+//     as is a key map that does not map the answer's project to WORLD_PROJECT.key and each of its
+//     issues to a key in that project, and nothing else. It files, in this order: each recorded
+//     issue, closed, with its title from the answer, as the key map names it (the map's issue
+//     keys must be the first ones the run's Dispatch gives, in their number order; another key
+//     is refused, naming both);
 //     R (root.md), its spec approved by the person, `todo` for a root owner and `in_progress` for a
 //     child owner; for a child owner, C (child.md), a child of R, approved, `in_progress`; E1
 //     (earlier-issue.md) with its implement record (earlier-implement.json, under the session
@@ -24,62 +25,31 @@
 //     (Captured), the fixture beside them.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { z } from "zod";
 import {
-  answerAsk,
   createHandoff,
   createIssue,
   getArtifact,
   getArtifactVersion,
   getIssue,
   patchIssue,
-  requestApproval,
-  withOpenedAsk,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import { z } from "zod";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
+import { WORLD_PROJECT } from "./rig-world";
 import {
   Captured,
   OWNER_WALK_KINDS,
-  OWNER_WALK_PROJECT,
   OwnerWalkFixture,
   type RecordedPlan,
   readRecordedPlans,
 } from "./scored-runs-contracts";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
 /** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
  * run's. */
 export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
-/** How long the seed waits for Dispatch to settle a spec filed with its issue into its first
- * version, which an approval request needs (a request before it is refused `NO_VERSION`), and how
- * often it looks. */
-const SPEC_SETTLE_WAIT_MS = 30_000;
-const SPEC_SETTLE_POLL_MS = 250;
-
-/** The person approves the newest version of a spec: an approval request opened as
- * OWNER_WALK_SEEDER once the spec has a settled version, answered Approve as the person. Answers
- * the approved version. */
-async function approveSpec(artifact: string): Promise<number> {
-  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
-    if (Date.now() > deadline)
-      throw new Error(
-        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
-      );
-    await Bun.sleep(SPEC_SETTLE_POLL_MS);
-  }
-  const requested = withOpenedAsk(
-    await requestApproval(artifact, {}, { as: "agent", actor: OWNER_WALK_SEEDER })
-  );
-  await answerAsk(
-    requested.ask.id,
-    { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
-    { login: PERSON }
-  );
-  return requested.version;
-}
 
 /** `owner-walk <file> <kind> <answer>`: owner-walk's world (the header says each issue and its
  * order). Every check of the inputs runs before the first write. */
@@ -92,7 +62,7 @@ export async function ownerWalkIssues(
     throw new Error(`${kind} is no kind of owner; the kinds are ${OWNER_WALK_KINDS.join(" and ")}`);
   let plans: RecordedPlan[];
   try {
-    plans = readRecordedPlans(answerFile, OWNER_WALK_PROJECT).held.plans;
+    plans = readRecordedPlans(answerFile, WORLD_PROJECT.key).held.plans;
   } catch (error) {
     throw new Error(
       `the seed takes the answer the capture recorded, no other: ${error instanceof Error ? error.message : String(error)}`
@@ -113,12 +83,12 @@ export async function ownerWalkIssues(
   // First, so that Dispatch gives them the keys the map names, which the owner reads in the answer.
   for (const plan of plans) {
     const created = await createIssue(
-      { project: OWNER_WALK_PROJECT, force: true, title: plan.title },
+      { project: WORLD_PROJECT.key, force: true, title: plan.title },
       person
     );
     if (created.key !== plan.key)
       throw new Error(
-        `Dispatch gave the recorded issue ${plan.recorded} the key ${created.key}, and the key map names ${plan.key}: the map's keys must be the first keys of ${OWNER_WALK_PROJECT}, in their number order`
+        `Dispatch gave the recorded issue ${plan.recorded} the key ${created.key}, and the key map names ${plan.key}: the map's keys must be the first keys of ${WORLD_PROJECT.key}, in their number order`
       );
     await patchIssue(created.key, { status: "done" }, person);
   }
@@ -131,19 +101,13 @@ export async function ownerWalkIssues(
     parent: string | null,
     approve: boolean
   ) => {
-    const created = await createIssue(
-      { project: OWNER_WALK_PROJECT, force: true, title: text.title, spec: text.spec, parent },
-      person
-    );
-    const approvedVersion = approve ? await approveSpec(created.primary_artifact_id) : null;
-    const issue = {
-      key: created.key,
+    const issue = await fileWorldIssue(
+      WORLD_PROJECT.key,
       part,
-      title: text.title,
+      text,
       parent,
-      status: "",
-      spec: { artifact: created.primary_artifact_id, approvedVersion },
-    };
+      approve ? OWNER_WALK_SEEDER : null
+    );
     issues.push(issue);
     return issue;
   };
@@ -176,7 +140,7 @@ export async function ownerWalkIssues(
   const fixture = OwnerWalkFixture.parse({
     scenario: "owner-walk",
     kind,
-    project: OWNER_WALK_PROJECT,
+    project: WORLD_PROJECT.key,
     owner: owner.key,
     planned: g.key,
     issues,

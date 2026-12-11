@@ -1,3 +1,6 @@
+/** @stack real hands an ask on and re-reads the write on every surface that draws it; whose Inbox
+ *  the row sits in is the server's own expression, and each move arrives over the live socket with
+ *  no reload */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,11 +51,10 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's hand-on control, wherever that card is drawn. It is a native `<select>`, which
- *  is also what the Inbox's own filters are built from, so every query for it is scoped to the
- *  card's own ask rather than to a bare role. */
-function handOnControl(scope: Locator | Page, askId: string): Locator {
-  return scope.locator(`select[data-ask-hand-on="${askId}"]`);
+/** The ask card's split button, whose menu holds Hand this question to…: the
+ *  card draws it wherever it draws an open ask, and nothing of it once the ask is closed. */
+function handOnControl(card: Locator): Locator {
+  return card.locator("[data-ask-menu-button]");
 }
 
 /** Every band heading the Inbox list is drawing, with its count. */
@@ -87,7 +89,8 @@ async function conversationCard(page: Page, issueKey: string, askId: string): Pr
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
 // issue pages, two Replies lists and a document - each of which must follow the move with no
 // reload, so the row pays for every one of those pages and the four hand-ons it drives.
-test("a person hands an ask to another person and it moves between the two Inboxes", async ({
+// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
+test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -158,7 +161,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
-    await expect(alicePage.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
     ).toBeVisible();
@@ -166,31 +169,31 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
-    await expect(bobPage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens, which names her as the person it waits on until she does. The hand-on is her own
-    // write, so the view then reads her next question, as the column does, and she goes back to
-    // the list from there.
+    // opens, which names nobody's turn while it waits on her: a question of the reader's own is
+    // hers to answer. The hand-on is her own write, so the view then reads her
+    // next question, as the column does, and she goes back to the list from there.
     await selectRow(alicePage, moved.id);
-    const rowControl = handOnControl(inboxPane(alicePage), moved.id);
-    await expect(rowControl).toHaveCount(1);
-    await expect(rowControl).toHaveValue("alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
-    await handTo(rowControl, "bob");
+    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
+    await expect(handOnControl(rowCard)).toHaveCount(1);
+    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await handTo(rowCard, "bob");
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
 
     // 3. Without a reload, the row leaves her list and enters his, and every count beside it
-    // follows: the band's own, the banner's, and the per-person number on the Agents page.
+    // follows: the band's own, the Blocked on you control's, and the per-person number on the
+    // Agents page.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
-    await expect(alicePage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
@@ -198,7 +201,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
-    await expect(bobPage.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
     ).toBeVisible();
@@ -222,36 +225,36 @@ test("a person hands an ask to another person and it moves between the two Inbox
     expect(handedOn.asked_of_by).toBe("alice");
     expect(handedOn.waiting_on_person).toBe("bob");
     await expect(aliceCard).toBeVisible();
-    await expect(aliceCard).toContainText("Asked of bob");
+    await expect(aliceCard.getByTestId(`turn-${moved.id}`)).toContainText("Waiting on bob");
     await expect(aliceCard).toContainText("handed on by alice");
     await expect(aliceCard.locator(`time[datetime="${handedOn.asked_of_at}"]`)).toHaveCount(1);
 
     const bobIssue = await bob.newPage();
     const bobIssueCard = await conversationCard(bobIssue, hers.key, moved.id);
     await expect(bobIssueCard).toBeVisible();
-    await expect(bobIssueCard).toContainText("Asked of bob");
-    await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
+    await expect(bobIssueCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await expect(handOnControl(bobIssueCard)).toHaveCount(1);
     await bobIssue.close();
 
     // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
     // below the column's width (pressed above), on the reading column's card, on the issue page,
     // on a document's margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
-    const paneControl = handOnControl(inboxPane(bobPage), moved.id);
-    await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveValue("bob");
-    await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
+    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
+    await expect(handOnControl(paneCard)).toHaveCount(1);
+    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await expect(handOnControl(aliceCard)).toHaveCount(1);
 
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
     await expect(marginCard).toBeVisible();
-    await expect(handOnControl(marginCard, docAsk.id)).toHaveCount(1);
+    await expect(handOnControl(marginCard)).toHaveCount(1);
     await docPage.goto(`/issues/${blocked.key}`);
     const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
     const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
     await expect(blockCard).toBeVisible();
-    await expect(handOnControl(blockCard, blockAsk.id)).toHaveCount(1);
+    await expect(handOnControl(blockCard)).toHaveCount(1);
     await docPage.close();
 
     // 6. Each person's Replies list follows the same expression: the thread of a question the
@@ -279,7 +282,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // follows the same move, with no reload either: the hand-on event names the person it moved
     // from and the one it moved to in its `thread_logins`, which is what tells each of those two
     // readers their thread rows have moved (`movesInboxThreads`, `web/src/api/event-refresh.ts`).
-    await handTo(paneControl, "alice");
+    await handTo(paneCard, "alice");
     await handsOff(bobPage);
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -293,11 +296,10 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await bobReplies.close();
 
     // 8. The control on the issue page hands it on and hands it back the same way.
-    const issueControl = handOnControl(aliceCard, moved.id);
-    await handTo(issueControl, "bob");
+    await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
-    await handTo(issueControl, "alice");
+    await handTo(aliceCard, "alice");
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
       .toBeNull();
@@ -306,7 +308,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 9. Bob answers it, which a person who is not the issue's assignee may do, and the control
     // is gone from the card the moment the question is no longer open.
-    await handTo(issueControl, "bob");
+    await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await selectRow(bobPage, moved.id);
     const bobCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
@@ -317,7 +319,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       .poll(async () => (await getAsk(moved.id, { login: "bob" })).ask.state)
       .toBe("answered");
     await expect(aliceCard).toContainText("Answered by bob");
-    await expect(handOnControl(aliceCard, moved.id)).toHaveCount(0);
+    await expect(handOnControl(aliceCard)).toHaveCount(0);
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
   } finally {
@@ -351,20 +353,20 @@ test("an agent sets and clears the issue assignee from the command", async ({
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     const assignee = page.getByLabel(`Assignee of ${issue.key}`);
-    await expect(assignee).toHaveValue("carol");
+    await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} carol`);
 
     const bobPage = await bob.newPage();
     await bobPage.goto("/?group=waiting-on");
     await expect(bobPage.getByText("Nothing needs you")).toBeVisible();
 
     // 1. The command names a person who has signed in: the page shows the new assignee with no
-    // reload, and the question nobody handed on moves to that person's Inbox with it.
+    // reload, and the question without an explicit recipient moves to that person's Inbox with it.
     const assigned = await runDispatch(
       ["issue-update", "--issue", issue.key, "--assignee", "bob"],
       home
     );
     expect(assigned.code, `${assigned.stdout}${assigned.stderr}`).toBe(0);
-    await expect(assignee).toHaveValue("bob");
+    await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
     await expect(inboxRow(bobPage, ask.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
 
@@ -375,9 +377,9 @@ test("an agent sets and clears the issue assignee from the command", async ({
       home
     );
     expect(cleared.code, `${cleared.stdout}${cleared.stderr}`).toBe(0);
-    await expect(assignee).toHaveValue("");
+    await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} Unassigned`);
     await expect(
-      page.getByTestId("issue-header").locator("span", { hasText: /^Unassigned$/ })
+      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
     ).toBeVisible();
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
 
@@ -389,7 +391,7 @@ test("an agent sets and clears the issue assignee from the command", async ({
     expect(stranger.code).not.toBe(0);
     expect(`${stranger.stdout}${stranger.stderr}`).toContain("ASSIGNEE_NOT_ALLOWED");
     expect((await getIssue(issue.key)).assignee).toBeNull();
-    await expect(assignee).toHaveValue("");
+    await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} Unassigned`);
 
     // 4. The same call on a closed issue is refused too: a closed issue takes no assignee until
     // somebody reopens it.

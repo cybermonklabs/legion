@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -2291,6 +2292,7 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 const outboxTestParallelism = 8
 
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -2341,7 +2343,7 @@ func TestRunRoutesChangedDocumentAskAnswerToFollower(t *testing.T) {
 		Type:       "ask.answered",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			PreviousAnswer:  &previous,
 		},
 	})

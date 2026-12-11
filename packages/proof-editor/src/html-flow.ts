@@ -56,65 +56,54 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-import type {
-  Code,
-  Construct,
-  Effects,
-  Event,
-  State,
-  TokenizeContext
-} from 'micromark-util-types'
-
-import {ok as assert} from 'devlop'
+import { ok as assert } from "devlop";
+import { blankLine } from "micromark-core-commonmark";
 import {
-  asciiAlphanumeric,
   asciiAlpha,
-  markdownLineEndingOrSpace,
+  asciiAlphanumeric,
   markdownLineEnding,
-  markdownSpace
-} from 'micromark-util-character'
-import {htmlBlockNames, htmlRawNames} from 'micromark-util-html-tag-name'
-import {codes, constants, types} from 'micromark-util-symbol'
-import {blankLine} from 'micromark-core-commonmark'
+  markdownLineEndingOrSpace,
+  markdownSpace,
+} from "micromark-util-character";
+import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+import { codes, constants, types } from "micromark-util-symbol";
+import type { Code, Construct, Effects, Event, State, TokenizeContext } from "micromark-util-types";
 
 /** @type {Construct} */
 export const htmlFlowStrict: Construct = {
   concrete: true,
-  name: 'htmlFlowStrict',
+  name: "htmlFlowStrict",
   resolveTo: resolveToHtmlFlow,
-  tokenize: tokenizeHtmlFlow
-}
+  tokenize: tokenizeHtmlFlow,
+};
 
 /** @type {Construct} */
-const blankLineBefore: Construct = {partial: true, tokenize: tokenizeBlankLineBefore}
+const blankLineBefore: Construct = { partial: true, tokenize: tokenizeBlankLineBefore };
 const nonLazyContinuationStart: Construct = {
   partial: true,
-  tokenize: tokenizeNonLazyContinuationStart
-}
+  tokenize: tokenizeNonLazyContinuationStart,
+};
 
 /** @type {Resolver} */
 function resolveToHtmlFlow(events: Event[]): Event[] {
-  let index = events.length
+  let index = events.length;
 
   while (index--) {
-    if (
-      events[index][0] === 'enter' &&
-      events[index][1].type === types.htmlFlow
-    ) {
-      break
+    if (events[index][0] === "enter" && events[index][1].type === types.htmlFlow) {
+      break;
     }
   }
 
   if (index > 1 && events[index - 2][1].type === types.linePrefix) {
     // Add the prefix start to the HTML token.
-    events[index][1].start = events[index - 2][1].start
+    events[index][1].start = events[index - 2][1].start;
     // Add the prefix start to the HTML line token.
-    events[index + 1][1].start = events[index - 2][1].start
+    events[index + 1][1].start = events[index - 2][1].start;
     // Remove the line prefix.
-    events.splice(index - 2, 2)
+    events.splice(index - 2, 2);
   }
 
-  return events
+  return events;
 }
 
 /**
@@ -123,19 +112,19 @@ function resolveToHtmlFlow(events: Event[]): Event[] {
  * @type {Tokenizer}
  */
 function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
-  const self = this
+  const self = this;
   /** @type {number} */
-  let marker: number
+  let marker: number;
   /** @type {boolean} */
-  let closingTag: boolean
+  let closingTag: boolean;
   /** @type {string} */
-  let buffer: string
+  let buffer: string;
   /** @type {number} */
-  let index: number
+  let index: number;
   /** @type {Code} */
-  let markerB: Code
+  let markerB: Code;
 
-  return start
+  return start;
 
   /**
    * Start of HTML (flow).
@@ -149,7 +138,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function start(code: Code): State | undefined {
     // To do: parse indent like `markdown-rs`.
-    return before(code)
+    return before(code);
   }
 
   /**
@@ -163,11 +152,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function before(code: Code): State | undefined {
-    assert(code === codes.lessThan, 'expected `<`')
-    effects.enter(types.htmlFlow)
-    effects.enter(types.htmlFlowData)
-    effects.consume(code)
-    return open
+    assert(code === codes.lessThan, "expected `<`");
+    effects.enter(types.htmlFlow);
+    effects.enter(types.htmlFlowData);
+    effects.consume(code);
+    return open;
   }
 
   /**
@@ -186,36 +175,36 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function open(code: Code): State | undefined {
     if (code === codes.exclamationMark) {
-      effects.consume(code)
-      return declarationOpen
+      effects.consume(code);
+      return declarationOpen;
     }
 
     if (code === codes.slash) {
-      effects.consume(code)
-      closingTag = true
-      return tagCloseStart
+      effects.consume(code);
+      closingTag = true;
+      return tagCloseStart;
     }
 
     if (code === codes.questionMark) {
-      effects.consume(code)
-      marker = constants.htmlInstruction
+      effects.consume(code);
+      marker = constants.htmlInstruction;
       // To do:
       // tokenizer.concrete = true
       // To do: use `markdown-rs` style interrupt.
       // While we’re in an instruction instead of a declaration, we’re on a `?`
       // right now, so we do need to search for `>`, similar to declarations.
-      return self.interrupt ? ok : continuationDeclarationInside
+      return self.interrupt ? ok : continuationDeclarationInside;
     }
 
     // ASCII alphabetical.
     if (asciiAlpha(code)) {
-      assert(code !== null)
-      effects.consume(code)
-      buffer = String.fromCharCode(code)
-      return tagName
+      assert(code !== null); // Always the case.
+      effects.consume(code);
+      buffer = String.fromCharCode(code);
+      return tagName;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -234,28 +223,28 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function declarationOpen(code: Code): State | undefined {
     if (code === codes.dash) {
-      effects.consume(code)
-      marker = constants.htmlComment
-      return commentOpenInside
+      effects.consume(code);
+      marker = constants.htmlComment;
+      return commentOpenInside;
     }
 
     if (code === codes.leftSquareBracket) {
-      effects.consume(code)
-      marker = constants.htmlCdata
-      index = 0
-      return cdataOpenInside
+      effects.consume(code);
+      marker = constants.htmlCdata;
+      index = 0;
+      return cdataOpenInside;
     }
 
     // ASCII alphabetical.
     if (asciiAlpha(code)) {
-      effects.consume(code)
-      marker = constants.htmlDeclaration
+      effects.consume(code);
+      marker = constants.htmlDeclaration;
       // // Do not form containers.
       // tokenizer.concrete = true
-      return self.interrupt ? ok : continuationDeclarationInside
+      return self.interrupt ? ok : continuationDeclarationInside;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -270,13 +259,13 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function commentOpenInside(code: Code): State | undefined {
     if (code === codes.dash) {
-      effects.consume(code)
+      effects.consume(code);
       // // Do not form containers.
       // tokenizer.concrete = true
-      return self.interrupt ? ok : continuationDeclarationInside
+      return self.interrupt ? ok : continuationDeclarationInside;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -290,21 +279,21 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function cdataOpenInside(code: Code): State | undefined {
-    const value = constants.cdataOpeningString
+    const value = constants.cdataOpeningString;
 
     if (code === value.charCodeAt(index++)) {
-      effects.consume(code)
+      effects.consume(code);
 
       if (index === value.length) {
         // // Do not form containers.
         // tokenizer.concrete = true
-        return self.interrupt ? ok : continuation
+        return self.interrupt ? ok : continuation;
       }
 
-      return cdataOpenInside
+      return cdataOpenInside;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -319,13 +308,13 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function tagCloseStart(code: Code): State | undefined {
     if (asciiAlpha(code)) {
-      assert(code !== null)
-      effects.consume(code)
-      buffer = String.fromCharCode(code)
-      return tagName
+      assert(code !== null); // Always the case.
+      effects.consume(code);
+      buffer = String.fromCharCode(code);
+      return tagName;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -347,47 +336,47 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       code === codes.greaterThan ||
       markdownLineEndingOrSpace(code)
     ) {
-      const slash = code === codes.slash
-      const name = buffer.toLowerCase()
+      const slash = code === codes.slash;
+      const name = buffer.toLowerCase();
 
       if (!slash && !closingTag && htmlRawNames.includes(name)) {
-        marker = constants.htmlRaw
+        marker = constants.htmlRaw;
         // // Do not form containers.
         // tokenizer.concrete = true
-        return self.interrupt ? ok(code) : continuation(code)
+        return self.interrupt ? ok(code) : continuation(code);
       }
 
       if (htmlBlockNames.includes(buffer.toLowerCase())) {
-        marker = constants.htmlBasic
+        marker = constants.htmlBasic;
 
         if (slash) {
-          effects.consume(code)
-          return basicSelfClosing
+          effects.consume(code);
+          return basicSelfClosing;
         }
 
         // // Do not form containers.
         // tokenizer.concrete = true
-        return self.interrupt ? ok(code) : continuation(code)
+        return self.interrupt ? ok(code) : continuation(code);
       }
 
-      marker = constants.htmlComplete
+      marker = constants.htmlComplete;
       // Do not support complete HTML when interrupting, on a lazy line as on any other: the
       // upstream line is `self.interrupt && !self.parser.lazy[self.now().line]`.
       return self.interrupt
         ? nok(code)
         : closingTag
           ? completeClosingTagAfter(code)
-          : completeAttributeNameBefore(code)
+          : completeAttributeNameBefore(code);
     }
 
     // ASCII alphanumerical and `-`.
     if (code === codes.dash || asciiAlphanumeric(code)) {
-      effects.consume(code)
-      buffer += String.fromCharCode(code)
-      return tagName
+      effects.consume(code);
+      buffer += String.fromCharCode(code);
+      return tagName;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -402,13 +391,13 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function basicSelfClosing(code: Code): State | undefined {
     if (code === codes.greaterThan) {
-      effects.consume(code)
+      effects.consume(code);
       // // Do not form containers.
       // tokenizer.concrete = true
-      return self.interrupt ? ok : continuation
+      return self.interrupt ? ok : continuation;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -423,11 +412,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function completeClosingTagAfter(code: Code): State | undefined {
     if (markdownSpace(code)) {
-      effects.consume(code)
-      return completeClosingTagAfter
+      effects.consume(code);
+      return completeClosingTagAfter;
     }
 
-    return completeEnd(code)
+    return completeEnd(code);
   }
 
   /**
@@ -455,22 +444,22 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function completeAttributeNameBefore(code: Code): State | undefined {
     if (code === codes.slash) {
-      effects.consume(code)
-      return completeEnd
+      effects.consume(code);
+      return completeEnd;
     }
 
     // ASCII alphanumerical and `:` and `_`.
     if (code === codes.colon || code === codes.underscore || asciiAlpha(code)) {
-      effects.consume(code)
-      return completeAttributeName
+      effects.consume(code);
+      return completeAttributeName;
     }
 
     if (markdownSpace(code)) {
-      effects.consume(code)
-      return completeAttributeNameBefore
+      effects.consume(code);
+      return completeAttributeNameBefore;
     }
 
-    return completeEnd(code)
+    return completeEnd(code);
   }
 
   /**
@@ -496,11 +485,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       code === codes.underscore ||
       asciiAlphanumeric(code)
     ) {
-      effects.consume(code)
-      return completeAttributeName
+      effects.consume(code);
+      return completeAttributeName;
     }
 
-    return completeAttributeNameAfter(code)
+    return completeAttributeNameAfter(code);
   }
 
   /**
@@ -518,16 +507,16 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function completeAttributeNameAfter(code: Code): State | undefined {
     if (code === codes.equalsTo) {
-      effects.consume(code)
-      return completeAttributeValueBefore
+      effects.consume(code);
+      return completeAttributeValueBefore;
     }
 
     if (markdownSpace(code)) {
-      effects.consume(code)
-      return completeAttributeNameAfter
+      effects.consume(code);
+      return completeAttributeNameAfter;
     }
 
-    return completeAttributeNameBefore(code)
+    return completeAttributeNameBefore(code);
   }
 
   /**
@@ -551,21 +540,21 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       code === codes.greaterThan ||
       code === codes.graveAccent
     ) {
-      return nok(code)
+      return nok(code);
     }
 
     if (code === codes.quotationMark || code === codes.apostrophe) {
-      effects.consume(code)
-      markerB = code
-      return completeAttributeValueQuoted
+      effects.consume(code);
+      markerB = code;
+      return completeAttributeValueQuoted;
     }
 
     if (markdownSpace(code)) {
-      effects.consume(code)
-      return completeAttributeValueBefore
+      effects.consume(code);
+      return completeAttributeValueBefore;
     }
 
-    return completeAttributeValueUnquoted(code)
+    return completeAttributeValueUnquoted(code);
   }
 
   /**
@@ -582,17 +571,17 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function completeAttributeValueQuoted(code: Code): State | undefined {
     if (code === markerB) {
-      effects.consume(code)
-      markerB = null
-      return completeAttributeValueQuotedAfter
+      effects.consume(code);
+      markerB = null;
+      return completeAttributeValueQuotedAfter;
     }
 
     if (code === codes.eof || markdownLineEnding(code)) {
-      return nok(code)
+      return nok(code);
     }
 
-    effects.consume(code)
-    return completeAttributeValueQuoted
+    effects.consume(code);
+    return completeAttributeValueQuoted;
   }
 
   /**
@@ -617,11 +606,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       code === codes.graveAccent ||
       markdownLineEndingOrSpace(code)
     ) {
-      return completeAttributeNameAfter(code)
+      return completeAttributeNameAfter(code);
     }
 
-    effects.consume(code)
-    return completeAttributeValueUnquoted
+    effects.consume(code);
+    return completeAttributeValueUnquoted;
   }
 
   /**
@@ -636,15 +625,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function completeAttributeValueQuotedAfter(code: Code): State | undefined {
-    if (
-      code === codes.slash ||
-      code === codes.greaterThan ||
-      markdownSpace(code)
-    ) {
-      return completeAttributeNameBefore(code)
+    if (code === codes.slash || code === codes.greaterThan || markdownSpace(code)) {
+      return completeAttributeNameBefore(code);
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -659,11 +644,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function completeEnd(code: Code): State | undefined {
     if (code === codes.greaterThan) {
-      effects.consume(code)
-      return completeAfter
+      effects.consume(code);
+      return completeAfter;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -680,15 +665,15 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     if (code === codes.eof || markdownLineEnding(code)) {
       // // Do not form containers.
       // tokenizer.concrete = true
-      return continuation(code)
+      return continuation(code);
     }
 
     if (markdownSpace(code)) {
-      effects.consume(code)
-      return completeAfter
+      effects.consume(code);
+      return completeAfter;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -703,49 +688,45 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuation(code: Code): State | undefined {
     if (code === codes.dash && marker === constants.htmlComment) {
-      effects.consume(code)
-      return continuationCommentInside
+      effects.consume(code);
+      return continuationCommentInside;
     }
 
     if (code === codes.lessThan && marker === constants.htmlRaw) {
-      effects.consume(code)
-      return continuationRawTagOpen
+      effects.consume(code);
+      return continuationRawTagOpen;
     }
 
     if (code === codes.greaterThan && marker === constants.htmlDeclaration) {
-      effects.consume(code)
-      return continuationClose
+      effects.consume(code);
+      return continuationClose;
     }
 
     if (code === codes.questionMark && marker === constants.htmlInstruction) {
-      effects.consume(code)
-      return continuationDeclarationInside
+      effects.consume(code);
+      return continuationDeclarationInside;
     }
 
     if (code === codes.rightSquareBracket && marker === constants.htmlCdata) {
-      effects.consume(code)
-      return continuationCdataInside
+      effects.consume(code);
+      return continuationCdataInside;
     }
 
     if (
       markdownLineEnding(code) &&
       (marker === constants.htmlBasic || marker === constants.htmlComplete)
     ) {
-      effects.exit(types.htmlFlowData)
-      return effects.check(
-        blankLineBefore,
-        continuationAfter,
-        continuationStart
-      )(code)
+      effects.exit(types.htmlFlowData);
+      return effects.check(blankLineBefore, continuationAfter, continuationStart)(code);
     }
 
     if (code === codes.eof || markdownLineEnding(code)) {
-      effects.exit(types.htmlFlowData)
-      return continuationStart(code)
+      effects.exit(types.htmlFlowData);
+      return continuationStart(code);
     }
 
-    effects.consume(code)
-    return continuation
+    effects.consume(code);
+    return continuation;
   }
 
   /**
@@ -764,7 +745,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       nonLazyContinuationStart,
       continuationStartNonLazy,
       continuationAfter
-    )(code)
+    )(code);
   }
 
   /**
@@ -779,11 +760,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function continuationStartNonLazy(code: Code): State | undefined {
-    assert(markdownLineEnding(code))
-    effects.enter(types.lineEnding)
-    effects.consume(code)
-    effects.exit(types.lineEnding)
-    return continuationBefore
+    assert(markdownLineEnding(code));
+    effects.enter(types.lineEnding);
+    effects.consume(code);
+    effects.exit(types.lineEnding);
+    return continuationBefore;
   }
 
   /**
@@ -799,11 +780,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationBefore(code: Code): State | undefined {
     if (code === codes.eof || markdownLineEnding(code)) {
-      return continuationStart(code)
+      return continuationStart(code);
     }
 
-    effects.enter(types.htmlFlowData)
-    return continuation(code)
+    effects.enter(types.htmlFlowData);
+    return continuation(code);
   }
 
   /**
@@ -818,11 +799,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationCommentInside(code: Code): State | undefined {
     if (code === codes.dash) {
-      effects.consume(code)
-      return continuationDeclarationInside
+      effects.consume(code);
+      return continuationDeclarationInside;
     }
 
-    return continuation(code)
+    return continuation(code);
   }
 
   /**
@@ -837,12 +818,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationRawTagOpen(code: Code): State | undefined {
     if (code === codes.slash) {
-      effects.consume(code)
-      buffer = ''
-      return continuationRawEndTag
+      effects.consume(code);
+      buffer = "";
+      return continuationRawEndTag;
     }
 
-    return continuation(code)
+    return continuation(code);
   }
 
   /**
@@ -857,24 +838,24 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationRawEndTag(code: Code): State | undefined {
     if (code === codes.greaterThan) {
-      const name = buffer.toLowerCase()
+      const name = buffer.toLowerCase();
 
       if (htmlRawNames.includes(name)) {
-        effects.consume(code)
-        return continuationClose
+        effects.consume(code);
+        return continuationClose;
       }
 
-      return continuation(code)
+      return continuation(code);
     }
 
     if (asciiAlpha(code) && buffer.length < constants.htmlRawSizeMax) {
-      assert(code !== null)
-      effects.consume(code)
-      buffer += String.fromCharCode(code)
-      return continuationRawEndTag
+      assert(code !== null); // Always the case.
+      effects.consume(code);
+      buffer += String.fromCharCode(code);
+      return continuationRawEndTag;
     }
 
-    return continuation(code)
+    return continuation(code);
   }
 
   /**
@@ -889,11 +870,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationCdataInside(code: Code): State | undefined {
     if (code === codes.rightSquareBracket) {
-      effects.consume(code)
-      return continuationDeclarationInside
+      effects.consume(code);
+      return continuationDeclarationInside;
     }
 
-    return continuation(code)
+    return continuation(code);
   }
 
   /**
@@ -916,17 +897,17 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationDeclarationInside(code: Code): State | undefined {
     if (code === codes.greaterThan) {
-      effects.consume(code)
-      return continuationClose
+      effects.consume(code);
+      return continuationClose;
     }
 
     // More dashes.
     if (code === codes.dash && marker === constants.htmlComment) {
-      effects.consume(code)
-      return continuationDeclarationInside
+      effects.consume(code);
+      return continuationDeclarationInside;
     }
 
-    return continuation(code)
+    return continuation(code);
   }
 
   /**
@@ -941,12 +922,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    */
   function continuationClose(code: Code): State | undefined {
     if (code === codes.eof || markdownLineEnding(code)) {
-      effects.exit(types.htmlFlowData)
-      return continuationAfter(code)
+      effects.exit(types.htmlFlowData);
+      return continuationAfter(code);
     }
 
-    effects.consume(code)
-    return continuationClose
+    effects.consume(code);
+    return continuationClose;
   }
 
   /**
@@ -960,12 +941,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function continuationAfter(code: Code): State | undefined {
-    effects.exit(types.htmlFlow)
+    effects.exit(types.htmlFlow);
     // // Feel free to interrupt.
     // tokenizer.interrupt = false
     // // No longer concrete.
     // tokenizer.concrete = false
-    return ok(code)
+    return ok(code);
   }
 }
 
@@ -974,10 +955,15 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
  *   Context.
  * @type {Tokenizer}
  */
-function tokenizeNonLazyContinuationStart(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
-  const self = this
+function tokenizeNonLazyContinuationStart(
+  this: TokenizeContext,
+  effects: Effects,
+  ok: State,
+  nok: State
+): State {
+  const self = this;
 
-  return start
+  return start;
 
   /**
    * At eol, before continuation.
@@ -992,13 +978,13 @@ function tokenizeNonLazyContinuationStart(this: TokenizeContext, effects: Effect
    */
   function start(code: Code): State | undefined {
     if (markdownLineEnding(code)) {
-      effects.enter(types.lineEnding)
-      effects.consume(code)
-      effects.exit(types.lineEnding)
-      return after
+      effects.enter(types.lineEnding);
+      effects.consume(code);
+      effects.exit(types.lineEnding);
+      return after;
     }
 
-    return nok(code)
+    return nok(code);
   }
 
   /**
@@ -1013,7 +999,7 @@ function tokenizeNonLazyContinuationStart(this: TokenizeContext, effects: Effect
    * @type {State}
    */
   function after(code: Code): State | undefined {
-    return self.parser.lazy[self.now().line] ? nok(code) : ok(code)
+    return self.parser.lazy[self.now().line] ? nok(code) : ok(code);
   }
 }
 
@@ -1023,7 +1009,7 @@ function tokenizeNonLazyContinuationStart(this: TokenizeContext, effects: Effect
  * @type {Tokenizer}
  */
 function tokenizeBlankLineBefore(effects: Effects, ok: State, nok: State): State {
-  return start
+  return start;
 
   /**
    * Before eol, expecting blank line.
@@ -1037,10 +1023,10 @@ function tokenizeBlankLineBefore(effects: Effects, ok: State, nok: State): State
    * @type {State}
    */
   function start(code: Code): State | undefined {
-    assert(markdownLineEnding(code), 'expected a line ending')
-    effects.enter(types.lineEnding)
-    effects.consume(code)
-    effects.exit(types.lineEnding)
-    return effects.attempt(blankLine, ok, nok)
+    assert(markdownLineEnding(code), "expected a line ending");
+    effects.enter(types.lineEnding);
+    effects.consume(code);
+    effects.exit(types.lineEnding);
+    return effects.attempt(blankLine, ok, nok);
   }
 }

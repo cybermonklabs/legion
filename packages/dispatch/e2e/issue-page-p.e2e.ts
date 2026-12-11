@@ -1,6 +1,10 @@
+/** @stack real each row writes the header's issue, its questions and its approval requests through
+ *  the server and reads back what the header's controls write: the title, the status, the priority,
+ *  the pin and an approval */
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
 import {
   createAsk,
   createIssue,
@@ -11,21 +15,24 @@ import {
   getArtifactVersion,
   getAsk,
   getIssue,
+  getIssueDecisions,
   patchIssue,
   requestApproval,
   reviewArtifact,
   setGatedSteps,
 } from "./api";
-import { nextFrames } from "./frames";
-import { closeDetails, gotoIssue, phase } from "./issue-page";
+import { pickFromList } from "./filters";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsMenuDrop,
   approvalChip,
   approvalEntry,
   asAgent,
-  badgeValue,
+  assigneeTrigger,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -43,16 +50,15 @@ import {
   holdReviewReads,
   IPHONE_13,
   identityBand,
-  issueDecisions,
   issueHeader,
-  LABELS_READING,
-  type LabelsAgainstTheCount,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
+  priorityTrigger,
   propertiesLine,
   seedHeader,
   shortControls,
@@ -68,8 +74,11 @@ import {
   waitingCount,
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
+import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
+import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -204,9 +213,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // An approval request that waits on the reader.
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     // The header's list, each part of the header by what it is: nothing else may be drawn there.
-    // Its one link is the parent's, named exactly. The words it draws outside a control are in it:
-    // the project, the crumbs' separators, the key, the priority and the assignee each drawn under
-    // its select, and the one chip's "Not requested". The status's shape is an svg with no words.
+    // Its one link is the parent's, named exactly. The priority and the assignee are each the
+    // shared list's single pick, a button named for its list and then the value it draws. The
+    // words it draws outside a control are in it: the project, the crumbs' separators, the key,
+    // and the one chip's "Not requested". The status's shape is an svg with no words.
     const named = [
       new RegExp(`^a ${seeded.parentKey}$`),
       /^button Open navigation$/,
@@ -216,8 +226,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^h1 /,
       exactly(`button ${CONTROL_LABELS.edit_title}`),
       /^select Status$/,
-      new RegExp(`^select Priority of ${seeded.key}$`),
-      new RegExp(`^select Assignee of ${seeded.key}$`),
+      new RegExp(`^button Priority of ${seeded.key} P1$`),
+      new RegExp(`^button Assignee of ${seeded.key} alice$`),
       /^issue-header$/,
       /^issue-details-control$/,
       /^issue-state-actions$/,
@@ -232,8 +242,6 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       exactly(`text ${HEADER_PROJECT}`),
       exactly("text ›"),
       exactly(`text ${seeded.key}`),
-      exactly("text P1"),
-      exactly("text alice"),
       exactly(`text ${CONTROL_LABELS.not_requested}`),
     ];
 
@@ -259,8 +267,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ],
         ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
-        ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
-        ["the assignee", badgeValue(page, `Assignee of ${seeded.key}`), "alice"],
+        ["the priority", priorityTrigger(page, seeded.key), "P1"],
+        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -359,8 +367,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       ).toEqual([]);
       const order = [
         "select Status",
-        `select Priority of ${seeded.key}`,
-        `select Assignee of ${seeded.key}`,
+        `button Priority of ${seeded.key} P1`,
+        `button Assignee of ${seeded.key} alice`,
         "issue-progress-children",
         "issue-whose-turn",
         "issue-header-labels",
@@ -626,17 +634,12 @@ test("the approval entries stay in the header and read the document each step ap
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page) => {
     await createProject({ key: "GATED", name: "Gated" });
-    await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+    await setGatedSteps("GATED", ["criteria", "spec"]);
     await createProject({ key: "PLAIN", name: "Plain" });
 
     // A root of a project that gates steps: one entry per step, in the project's order, each
     // reading its own document.
     const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
-    const decisions = await createIssueArtifact(root.key, {
-      content: "# Decisions\n\nHTTP it is.\n",
-      name: "decisions.md",
-    });
-    await reviewArtifact(decisions.artifact.id, { state: "approved" });
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
@@ -649,10 +652,7 @@ test("the approval entries stay in the header and read the document each step ap
             entries.map((entry) => entry.getAttribute("data-approval-step"))
           )
       )
-      .toEqual(["decisions", "criteria", "spec"]);
-    await expect(
-      approvalEntry(page, "decisions").getByRole("button", { name: "Approved v1" })
-    ).toBeVisible();
+      .toEqual(["criteria", "spec"]);
     await expect(approvalEntry(page, "criteria")).toContainText(CONTROL_LABELS.not_requested);
     await expect(
       approvalEntry(page, "spec").getByRole("button", { name: "Awaiting approval" })
@@ -722,7 +722,7 @@ test("the approval entries stay in the header and read the document each step ap
     // issues it opens next it opens within the app, as a link does: so each draws what its gate
     // makes of it, not what a read of the projects still pending would. A root of a project that
     // gates nothing carries the one chip, "Not requested".
-    await expect(steps.locator("[data-approval-step]")).toHaveCount(3);
+    await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const openInApp = async (key: string) => {
       await navigateInApp(page, `/issues/${key}`);
       await expect(
@@ -1012,8 +1012,8 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       })
       .toMatch(/^dashboard-item-approval-/);
 
-    // A decision on the review list is all that waits: the issue's decisions document holds an
-    // agent's decision that names the requirement its spec holds, which the server reads as
+    // A decision on the review list is all that waits: the issue's spec holds an agent's
+    // `decision` block that names the requirement the spec holds, which the server reads as
     // waiting for review, and no ask of the issue is open. The count counts it, and its press
     // opens Dashboard on that decision's item.
     const decided = await createIssue({
@@ -1022,15 +1022,29 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       spec: ":::requirement{#r1}\nThe header counts a decision that waits.\n:::\n",
       title: "Decided",
     });
-    await createIssueArtifact(decided.key, {
-      content: `## The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes dispatch://${decided.key}/spec#b-r1.\n`,
-      name: "decisions.md",
-    });
+    const requirement = `dispatch://${decided.key}/spec#b-r1`;
+    await editArtifact(
+      decided.primary_artifact_id ?? "",
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `## Decisions\n\n:::decision{#d1 shaped="${requirement}"}\n### The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes ${requirement}.\n:::\n`,
+            op: "insert",
+          },
+        ],
+      },
+      asAgent
+    );
+    // The read's entries for the issue's `decision` blocks - an entry that names no document is
+    // an ask's - each with the blocks its `shaped` attribute names.
     expect(
-      ((await issueDecisions(decided.key)).decisions ?? []).map((decision) => ({
-        names: (decision.links ?? []).map((link) => link.to.block_id),
-        waiting: decision.waiting_review,
-      })),
+      ((await getIssueDecisions(decided.key)).entries ?? [])
+        .filter((entry) => entry.document !== null)
+        .map((decision) => ({
+          names: (decision.shaped ?? []).map((link) => link.to.block_id),
+          waiting: decision.waiting_review,
+        })),
       "the server does not read the agent's decision as waiting for review"
     ).toEqual([{ names: ["r1"], waiting: true }]);
     expect((await getIssue(decided.key)).open_asks ?? [], "an ask of the issue is open").toEqual(
@@ -1080,7 +1094,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "a question waiting on alice counts for bob").toHaveCount(0);
 
       // Bob's own question waits on alice too: it raises her count and not his.
@@ -1092,7 +1106,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       expect(await waitingOnPersonOf(bobsQuestion.id)).toBe("alice");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
@@ -1104,7 +1118,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(badgeValue(alice, `Assignee of ${issue.key}`)).toHaveText("bob");
+      await expect(assigneeTrigger(alice, issue.key)).toHaveText("bob");
       await expect(
         waitingCount(alice),
         "the count stayed with alice after the issue went to bob"
@@ -1399,7 +1413,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expectOpeningLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
-    const priority = header.getByRole("combobox", { name: `Priority of ${key}` });
+    const priority = priorityTrigger(page, key);
     const status = header.getByRole("combobox", { name: "Status" });
     const patched: string[] = [];
     page.on("request", (request) => {
@@ -1445,7 +1459,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
         response.status() === 400
     );
-    await priority.selectOption("3");
+    await pickFromList(priority, "P3");
     await pickerRefused;
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
@@ -1464,7 +1478,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
     const pinned = page.waitForResponse(
@@ -1480,7 +1494,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -1544,7 +1558,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     ).toBe("The header's issue");
 
     // The palette offers Close issue and Set priority P2, and not Reopen issue.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -1572,7 +1586,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(
       actions.getByRole("option", { name: "Set priority P2" }),
       "the palette hides Set priority while the priority takes input"
@@ -1592,14 +1606,14 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // gives the issue back to the backlog. The rows are taken when the palette opens, so it
     // opens once the page has taken in the close and has no write in flight.
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await actions.getByRole("option", { name: "Close issue" }).click();
     await expect(palette, "Close issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
     await expect(priority, "the closed issue's priority takes input").toBeDisabled();
     await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
@@ -1872,22 +1886,20 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
   );
 });
 
-// R3 at 1440 px on a project that gates two or three steps, where the header draws one approval
-// entry for each step (R6): at most 4 lines and 130 px, with no request waiting and with one on
-// every gated document, so each entry carries Approve and Request changes (decision 213). The
-// root has the large root's shape above - the measured title, 20 labels, 24 children with 3 done
-// and the 16-character login as its assignee - so the properties line is as long as R3's cases.
-// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa): two
-// roots written with 24 children and their gated documents each, a second context signed in as
-// the long login, and four loads, the header's limit measured after each.
-test("the header holds its 1440 px limit on a root whose project gates two or three steps", async ({
+// R3 at 1440 px on a project that gates two steps, where the header draws one approval entry for
+// each step (R6): at most 4 lines and 130 px, with no request waiting and with one on every gated
+// document, so each entry carries Approve and Request changes (decision 213). The root has the
+// large root's shape above - the measured title, 20 labels, 24 children with 3 done and the
+// 16-character login as its assignee - so the properties line is as long as R3's cases.
+// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa), when the
+// row also wrote a root whose project gated three steps, and 8.1 s on one worker in a pod with the
+// one root: a root written with 24 children and its gated documents, a second context signed in
+// as the long login, and two loads, the header's limit measured after each.
+test("the header holds its 1440 px limit on a root whose project gates two steps", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const projects = [
-    { key: "TWO", steps: ["criteria", "spec"] },
-    { key: "THREE", steps: ["decisions", "criteria", "spec"] },
-  ] as const;
+  const projects = [{ key: "TWO", steps: ["criteria", "spec"] }] as const;
   await phase(
     browser,
     async () => {
@@ -1901,12 +1913,15 @@ test("the header holds its 1440 px limit on a root whose project gates two or th
           spec: "The plan.",
           title: MEASURED_TITLE,
         });
-        // The spec is the root's own document; each other gated step gets the document it gates.
+        // The spec is the root's own document; the criteria step gets the Verification document it
+        // gates.
         const documents = [root.primary_artifact_id ?? ""];
         for (const step of steps) {
           if (step === "spec") continue;
-          const name = step === "criteria" ? "verification.md" : "decisions.md";
-          const made = await createIssueArtifact(root.key, { content: `# ${name}\n`, name });
+          const made = await createIssueArtifact(root.key, {
+            content: "# verification.md\n",
+            name: "verification.md",
+          });
           documents.push(made.artifact.id);
         }
         for (let at = 0; at < 24; at += 1) {
@@ -2006,12 +2021,11 @@ test("the labels' count names every label the line leaves out, at every width of
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
       // the row's: each width is set, drawn and read in the page, with the reading
-      // `labelsAgainstTheCount` makes (`LABELS_READING`), and only what is wrong comes back.
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
       const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, reading }) => {
-          const read = new Function(`return ${reading}`)() as (
-            line: Element
-          ) => LabelsAgainstTheCount;
+        async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           for (let by = 0; by <= 260; by += 1) {
@@ -2033,7 +2047,7 @@ test("the labels' count names every label the line leaves out, at every width of
           line.style.maxWidth = "";
           return wrong;
         },
-        { labels: TWENTY_LABELS.length, reading: LABELS_READING }
+        { labels: TWENTY_LABELS.length, read }
       );
       expect
         .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
@@ -2688,7 +2702,7 @@ test("Details closed after a write removed the labels' count while the palette w
     await page.keyboard.press("Enter");
     await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
     await expectFocusInDetails(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const palette = page.getByRole("dialog", { name: "Search" });
     await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
     await expect
@@ -2914,7 +2928,7 @@ test("an approval entry's a approves that entry's document and no other", async 
     browser,
     async () => {
       await createProject({ key: "GATED", name: "Gated" });
-      await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("GATED", ["criteria", "spec"]);
       const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",
@@ -3040,7 +3054,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     const palette = page.getByRole("dialog", { name: "Search" });
     const actions = palette.getByRole("group", { name: "Actions" });
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(palette, "Control+k did not open the palette").toBeVisible();
     for (const [label] of lines) {
       await expect(
@@ -3052,7 +3066,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await chip.focus();
     await expect(chip).toBeFocused();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     for (const [label] of lines) {
       await expect(
         actions.getByRole("option", { name: label }),
@@ -3106,8 +3120,8 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
     const header = issueHeader(page);
     for (const [name, control] of [
       ["the status", header.getByRole("combobox", { name: "Status" })],
-      ["the priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
-      ["the assignee", header.getByRole("combobox", { name: `Assignee of ${key}` })],
+      ["the priority", priorityTrigger(page, key)],
+      ["the assignee", assigneeTrigger(page, key)],
     ] as const) {
       await patchIssue(key, { status: "in_progress" });
       await gotoIssue(page, `/issues/${key}/conversation`);
@@ -3115,7 +3129,7 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
       await expectHeaderDrawn(page);
       await control.focus();
       await expect(control).toBeFocused();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
       const palette = page.getByRole("dialog", { name: "Search" });
       await expect(palette, "Control+k did not open the palette").toBeVisible();
       await palette
@@ -3313,6 +3327,55 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
       chip,
       `Approve by Enter left the focus on ${focus.what}, not on the spec's chip`
     ).toBeFocused();
+  });
+});
+
+// Approve by Enter keeps the focus on Approve while its review is written, and once the approval
+// is read the header draws no Approve, and the chip takes a focus that fell to the body with it
+// (the row above). A focus on the body then says only that a control went, not who took it. Here
+// the reader moves to the parent's link in Details while the review is written, and the parent is
+// then cleared in Dispatch: the page reads the issue again through its live feed, the link goes,
+// and the focus falls to the body, where the approval landing leaves it, scrolling nothing. A
+// chip that took any focus on the body as Approve went for the approval's own (`ApprovalChip`)
+// would move it to the chip. Details is opened before the press, by its key from the page's body,
+// so the header's keeper watches no Details for the press.
+// SLOW(>=2s): one load after an approval request, Details opened, the review's post held by a
+// route across a write made in Dispatch, which the page reads through its live feed, then the post
+// let go and polled until Dispatch records the approval, and two frames before the focus is read
+// again.
+test("an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
+
+    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    await approve.focus();
+    await expect(approve).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => review.posts(), { message: "Approve by Enter sent no review" }).toBe(1);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    review.release();
+    await expect
+      .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
+        message: "Approve by Enter recorded no approval",
+      })
+      .toBe("approved");
+    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "the approval landed");
   });
 });
 
@@ -3676,6 +3739,197 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
   });
 });
 
+// Copy issue key keeps the focus on its button while its write is out (the row above), and gives
+// a focus back only once `copyText`'s fallback, the temporary text box the copy focuses and
+// removes, has taken it and left the page (`CopyButton`): to Copy issue key where the reader has
+// not moved since the press and the box took the focus from the body or from an element that
+// holds the button, as after Safari's press, and otherwise to the element the box took it from,
+// where it took it from one still on the page. This clipboard takes the write, so no box ever
+// runs. Here the reader moves to the parent's link in Details while the write is held, and the
+// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
+// link goes, and the focus falls to the body, where the write landing leaves it, scrolling
+// nothing. A copy that took any focus on the body as its write landed for the copy's own would
+// move it back to Copy issue key, the one control the focus was on during the copy that is still
+// on the page. `@webkit` for Safari's press, which the `webkit` project lists, as the row of Copy
+// issue key pressed as Safari presses it below: the copy gives the focus back to Copy issue key
+// after that press, and this row shows, in WebKit too, that a copy whose box never ran moves none
+// a live update left on the body.
+// Details is opened before the press, by its key from the page's body, so the header's keeper
+// watches no Details for the press.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// let land across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await clipboard.land();
+    await expect(copied, "Copy issue key drew no Copied once its write landed").toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the copy's write landed");
+  });
+});
+
+// The row above, with a clipboard that refuses the held write rather than taking it. The refusal
+// comes once the live update has taken the parent's link away and the focus has fallen to the
+// body, so `copyText` copies through its fallback, whose text box takes the focus from the body
+// and leaves the page. The reader's move to the parent's link ended the press's watch, so a box
+// that took the focus from the body gives none back: the focus stays on the body, and nothing
+// scrolls. A copy that took that body for its press's own would move the focus to Copy issue key,
+// the one control the focus was on during the copy that is still on the page. A headless engine's
+// `document.execCommand("copy")` may copy or refuse, so the row waits for whichever line the
+// button draws, Copied or Copy failed. `@webkit` for Safari's press, which the `webkit` project
+// lists, as the row below: a box that took the focus from the body, or from the element that
+// press walks to, gives it back to Copy issue key until the reader moves, and this row shows, in
+// WebKit too, that it gives none back once they have.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    // What each focus the fallback's text box takes was taken from. A box that takes no focus,
+    // or takes it from a control, would leave this row nothing to prove, so it fails here.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: string[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        const taken = event.relatedTarget;
+        from.push(taken instanceof Element ? taken.outerHTML : "the body");
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await boxTookFrom.evaluate((from) => [...from]),
+      "the fallback's text box took the focus from a control, or took none"
+    ).toEqual(["the body"]);
+    await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
+  });
+});
+
+// The reader's own copy keeps its hand-back in every browser. Safari focuses no button a pointer
+// press lands on: its press of Copy issue key walks up to the nearest element above it with a
+// `tabindex`, such as the page's main element, and focuses that. Where the clipboard then
+// refuses, `copyText`'s fallback box takes the focus from that element, which holds Copy issue
+// key, and leaves the page. The reader has not moved since the press, so the loss is the copy's
+// own, and the copy gives the focus to Copy issue key, as it does after a keyboard press. Each
+// press is made as Safari makes it (`safariPress`), since Playwright's WebKit on Linux focuses a
+// pressed button; the row above is the case the reader moved the focus and a live update took it
+// away, where the body keeps it.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused, with the fallback box's focus read.
+test("a pointer press of Copy issue key, as Safari makes it, whose clipboard refuses gives the focus back to Copy issue key @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    // Each element the fallback's text box takes the focus from, or null for the body. A box that
+    // takes no focus, or takes it from anything but an element that holds Copy issue key, where
+    // Safari's press puts it, would leave this row nothing to prove, so it fails below.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: (Element | null)[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        from.push(event.relatedTarget instanceof Element ? event.relatedTarget : null);
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await safariPress(copy);
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "a pointer press of Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await copy.evaluate(
+        (button, from) =>
+          from.map((taken) => {
+            if (taken === null) return "the body";
+            if (taken === button) return "Copy issue key";
+            return taken.contains(button)
+              ? "an element that holds Copy issue key"
+              : taken.outerHTML;
+          }),
+        boxTookFrom
+      ),
+      "the fallback's text box took the focus from no element that holds Copy issue key, or took none"
+    ).toEqual(["an element that holds Copy issue key"]);
+    await expect(
+      copy,
+      "the reader's own copy, pressed as Safari presses, left the focus off Copy issue key"
+    ).toBeFocused();
+  });
+});
+
 // A write the server refuses draws its line under the header with Retry: the pin's, from the
 // menu, and the issue's, from the title. Retry by Enter keeps the focus on that Retry while the
 // write runs again, so a disabled Retry whose focus a fallback took is a failure here too; once
@@ -3820,7 +4074,7 @@ test("an approval entry's a approves its own document when an earlier entry also
     browser,
     async () => {
       await createProject({ key: "LAST", name: "Last entry" });
-      await setGatedSteps("LAST", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("LAST", ["criteria", "spec"]);
       const root = await createIssue({ project: "LAST", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",

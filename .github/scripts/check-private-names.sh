@@ -106,11 +106,14 @@
 # PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
 # pull request's head and runs the base's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
-# named directory or file instead,
-# tracked or not (find -print0); docs-site.yaml's private-names job passes it the built site
-# (docs/site/dist), whose generated reference pages and copied media captions exist only after
-# the build, and check-pr-text.sh a pull request's title, body, branch name, commits (each one's
-# message, author and committer), issue comments, reviews and review comments. The first two
+# named directory or file instead, tracked or not (find -print0), and runs no git, so its root
+# need be no repository: .github/actions/private-names-packed-plugin lays a packed plugin's dist/
+# and legion/ out at their repository path below a directory of its own, names that directory
+# PRIVATE_NAME_SCAN_ROOT and passes it the two, so each path is read from that root as the
+# repository's own. docs-site.yaml's build job passes it the built site (docs/site/dist), whose
+# generated reference pages and copied media captions exist only after the build, and
+# check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
+# comments, reviews and review comments. The first two
 # rules and the fifth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -142,10 +145,11 @@
 # PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
 # ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
-# docs-site.yaml's private-names job, which ci.yaml's docs job and docs-pages.yaml's build job
-# call; over the packed plugin in ci-job-claude-envoy.yaml's private-names job; and over a pull
-# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
-# that is not a draft, when a draft is marked ready and on the merge queue's group, and
+# docs-site.yaml's build job, which ci.yaml's docs job and docs-pages.yaml's build job call; over
+# the packed plugin in ci-job-claude-envoy.yaml's claude-envoy job, through
+# .github/actions/private-names-packed-plugin; and over a pull request's text through
+# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
+# when a draft is marked ready and on the merge queue's group, and
 # pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
 # private-names-port job, which run with placeholder terms of their own and no secret.
 set -euo pipefail
@@ -195,8 +199,6 @@ no_break_space=$'\xc2\xa0'
 figure_space=$'\xe2\x80\x87'
 narrow_no_break_space=$'\xe2\x80\xaf'
 spaces="( |$no_break_space|$figure_space|$narrow_no_break_space)+"
-# One separator between the two parts of a name: a hyphen or underscore, a run of spaces or
-# no-break spaces, a typographic dash pasted from a document, or a percent-encoded byte.
 separator="[-_]|$spaces|$encoded_byte|$dashes"
 repository_rule="(^|[^[:alnum:]]|$encoded_byte)agent($separator)?c([^[:alnum:]]|\$)"
 company_rule="t""rajectory($separator|[.])?labs"
@@ -250,8 +252,6 @@ case $bare_hosts in
     exit 2
     ;;
 esac
-# PRIVATE_NAME_PUBLIC_ONLY=yes: a run that holds no list on purpose, on any event (the header says
-# which jobs set it and why).
 public_only=${PRIVATE_NAME_PUBLIC_ONLY:-no}
 case $public_only in
   yes | no) ;;
@@ -293,11 +293,6 @@ capital_theta_symbol=$'\xcf\xb4'
 sharp_s=$'\xc3\x9f'
 capital_sharp_s=$'\xe1\xba\x9e'
 
-# term_pattern <term>: the term as an extended regular expression for grep -E -i: its own letters,
-# each with grep's case counterparts, and beside a letter the characters above that fold to it (a
-# capital I with a dot and a dotless i for an i, a Kelvin sign for a k, a long s for an s, an
-# Angstrom sign for an a with a ring, an Ohm sign for an omega, a capital theta symbol for a theta
-# and a capital sharp s for a sharp s); every other character stands for itself.
 term_pattern() {
   local term=$1 char pattern='' i
   for ((i = 0; i < ${#term}; i++)); do
@@ -385,8 +380,6 @@ if [ ${#terms[@]} -gt 0 ]; then
   echo "check-private-names: PRIVATE_NAME_TERMS: $read_count"
 fi
 
-# named_parts <part...>: the 1-based index of each part the first two rules match, one a line, by
-# the grep their searches run.
 named_parts() {
   local record
   {
@@ -395,8 +388,6 @@ named_parts() {
   } | while IFS= read -r -d '' record; do printf '%s\n' "${record%%:*}"; done
 }
 
-# names_term <text>: whether a term of the fifth rule, or an issue key of the sixth, is in text,
-# by the grep its search runs.
 names_term() {
   { [ ${#terms[@]} -gt 0 ] && grep -q -E -i -f "$patterns_file" <<< "$1"; } ||
     { [ -n "$key_pattern" ] && grep -q -E -f "$key_file" <<< "$1"; }
@@ -405,10 +396,6 @@ names_term() {
 # byte_length <text>: text's length in bytes, the unit of grep's -b offsets.
 byte_length() { (LC_ALL=C; printf '%s' "${#1}"); }
 
-# term_spans <text>: one "start end" line, in bytes, for every occurrence of a term or an issue
-# key in text, by the grep their searches run (a term in any case, a key as written). Each search
-# starts again one character after the start of the occurrence before it, so an occurrence that
-# overlaps another, of the same term or of another, has a line of its own.
 term_spans() {
   local text=$1 pattern_file at found start match case_flag i
   local -a pattern_files=()
@@ -524,9 +511,6 @@ sanitized() {
   return "$status"
 }
 
-# The paths the path rules read: in the repository, every file git tracks, a file under an ignored
-# path included, and every untracked file git does not ignore; under named paths, every file and
-# directory find lists.
 if [ ${#targets[@]} -eq 0 ]; then
   if ! sanitized git -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$matches"; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
@@ -539,8 +523,6 @@ else
     exit 2
   fi
 fi
-# The files the content rules read: the regular files among those paths, a symbolic link never
-# followed, and no lockfile.
 entries=0
 regular=0
 while IFS= read -r -d '' path; do
@@ -603,8 +585,6 @@ search() {
   done < "$matches" >> "$hits"
 }
 
-# search_paths <label> <grep pattern option...>: appends one "0<TAB>label in its path<TAB>path"
-# record per file or directory whose path the pattern matches.
 search_paths() {
   local label=$1 path
   shift

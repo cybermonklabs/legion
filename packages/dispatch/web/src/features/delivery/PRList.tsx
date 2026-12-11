@@ -30,7 +30,13 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
-import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
+import { watchFocusLeaving } from "../shell/roving";
+import {
+  type ColorFacet,
+  colorKeyFor,
+  PLACEHOLDER_COLOR,
+  type SeriesToken,
+} from "./lib/colorScale";
 import {
   DEPLOYED_LABELS,
   type DeployedFacet,
@@ -41,11 +47,11 @@ import {
   REWORK_LABELS,
   type ReworkFacet,
 } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import {
   buildPRListRows,
   compareIssueSort,
-  formatMinutes,
   type IssueSortKey,
   type PRListRow,
   ROW_HEIGHT_PX,
@@ -284,7 +290,7 @@ function Deployed({
  *  titles, the session groups and the page's handler for a deploy run. */
 interface PRCellInputs {
   readonly colorBy: ColorFacet;
-  readonly colorScale: Map<string, string>;
+  readonly colorScale: ReadonlyMap<string, SeriesToken>;
   readonly issueTitles: Readonly<Record<string, string>>;
   readonly onSelectRun: (runId: number) => void;
   readonly sessionGroups: readonly DeliverySessionGroup[];
@@ -312,9 +318,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
             aria-hidden="true"
             className="block size-2 rounded-full"
             style={{
-              backgroundColor:
-                live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ??
-                PLACEHOLDER_COLOR,
+              backgroundColor: `var(${live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ?? PLACEHOLDER_COLOR})`,
             }}
           />
         ),
@@ -489,7 +493,7 @@ export function PRList({
   prs: readonly DeliveryPR[];
   allRepos: readonly string[];
   colorBy: ColorFacet;
-  colorScale: Map<string, string>;
+  colorScale: ReadonlyMap<string, SeriesToken>;
   /** The picked values of the five facets that are columns, as TanStack holds them. */
   columnFilters: ColumnFiltersState;
   /** Whether `facetCounts` is the answer for the window, filters and search the address names
@@ -558,32 +562,46 @@ export function PRList({
     state,
     viewKey,
   });
-  /** A row Home or End asked for, until the render that draws it puts focus there: the row may
-   *  be outside the drawn window, and the virtualizer scrolls to it first. */
-  const jumpTo = useRef<string | null>(null);
+  /** Home and End keep their row and its focus watch until the draw; see the module doc of `components/focus-place.ts`. */
+  const jumpTo = useRef<{ id: string; cancel: () => void } | null>(null);
+  useLayoutEffect(() => () => jumpTo.current?.cancel(), []);
   const rowElement = (id: string) =>
     layout.scrollRef.current?.querySelector<HTMLElement>(
       `[${PR_ROW_ATTRIBUTE}="${CSS.escape(id)}"]`
     ) ?? null;
   useLayoutEffect(() => {
-    const id = jumpTo.current;
-    if (id === null) return;
-    const element = rowElement(id);
+    const pending = jumpTo.current;
+    if (pending === null) return;
+    if (!model.displayRows.some(({ row }) => row.id === pending.id)) {
+      pending.cancel();
+      return;
+    }
+    const element = rowElement(pending.id);
     if (element === null) return;
-    jumpTo.current = null;
+    pending.cancel();
     element.focus({ preventScroll: true });
   });
   // Home and End, the two keys the core's keymap has no slot for, answered by the row the
   // caller draws, as this list has always answered them.
   const jump = (end: "first" | "last") => {
+    jumpTo.current?.cancel();
     const lines = model.displayRows;
     const line = end === "first" ? lines[0] : lines.at(-1);
     if (line === undefined) return;
-    jumpTo.current = line.row.id;
+    const origin = document.activeElement;
+    const pending = {
+      cancel: (): void => {
+        stopWatching();
+        if (jumpTo.current === pending) jumpTo.current = null;
+      },
+      id: line.row.id,
+    };
+    const stopWatching = watchFocusLeaving((into) => into === origin, pending.cancel);
+    jumpTo.current = pending;
     model.virtualizer.scrollToIndex(end === "first" ? 0 : lines.length - 1, { align: "auto" });
     const element = rowElement(line.row.id);
     if (element !== null) {
-      jumpTo.current = null;
+      pending.cancel();
       element.focus();
     }
   };

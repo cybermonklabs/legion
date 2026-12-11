@@ -140,7 +140,7 @@ func TestVerbatimTextWritersNameWhatTheCauseFlags(t *testing.T) {
 	// A block holding two writers names both, in the contract's order.
 	two := &Node{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "a\n~~~\nb", Marks: []Mark{{Type: "inlineCode"}}},
-		{Type: "html", Attrs: Attrs{"value": "<span>"}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span>")}}},
 	}}
 	want := []string{"inline html", "code span across lines"}
 	if got := held("a paragraph holding a code span across lines and an html node", two, false); !slices.Equal(got, want) {

@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   CellLine,
+  ControllerP0Captured,
+  ControllerP0Fixture,
   DispatchProxyLine,
+  DispatchWriteLine,
+  EnvoySentLine,
+  ForwardReadings,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -12,6 +17,10 @@ import {
   PlansAnswerSource,
   PodCallLine,
   parseManifest,
+  RigDaemonReady,
+  RigDaemonRecord,
+  RigDaemonRequest,
+  RigDaemonStatus,
   RunRow,
   Score,
   type ScoreClause,
@@ -92,7 +101,6 @@ test("an owner-walk world parses, and one with an unknown kind does not", () => 
         OwnerWalkWorld,
         { ...OWNER_WALK_A, guidance: { ...OWNER_WALK_A.guidance, reviewerFamily: "gemini" } },
       ],
-      "scenario separate-pod": [OwnerWalkWorld, { ...OWNER_WALK_A, scenario: "separate-pod" }],
     })
   ).toEqual([]);
 });
@@ -240,6 +248,37 @@ test("the entry's request and answer files parse, and a request with an unknown 
   ).toEqual([]);
 });
 
+test("a launch request's claim is a tree's claim or the project's controller", () => {
+  const tick = { issue: "DEMO", kind: "tick", row: 1, payload: { kind: "tick" } };
+  const controller = {
+    ...LAUNCH_REQUEST,
+    claim: { role: "controller" },
+    notices: [tick],
+  } satisfies LaunchRequest;
+  expect(LaunchRequest.parse(controller)).toEqual(controller);
+  expect(LaunchRequest.parse(LAUNCH_REQUEST)).toEqual(LAUNCH_REQUEST);
+  expect(
+    parsing({
+      "controller with a tree": [
+        LaunchRequest,
+        { ...controller, claim: { ...controller.claim, tree: "DEMO-1" } },
+      ],
+      "controller with an issue": [
+        LaunchRequest,
+        { ...controller, claim: { ...controller.claim, issue: "DEMO-1" } },
+      ],
+      "controller with both tree fields": [
+        LaunchRequest,
+        { ...controller, claim: { ...LAUNCH_REQUEST.claim, role: "controller" } },
+      ],
+      "tree claim without an issue": [
+        LaunchRequest,
+        { ...LAUNCH_REQUEST, claim: without(LAUNCH_REQUEST.claim, "issue") },
+      ],
+    })
+  ).toEqual([]);
+});
+
 test("a launch request with an absolute planGuidanceFile parses, and one with a relative path does not", () => {
   expect(
     parsing({
@@ -301,7 +340,7 @@ test("a world request whose gate has no artifactId does not parse", () => {
   ).toEqual([]);
 });
 
-test("parseManifest reads each of the six verbs, and refuses another verb, naming its line", () => {
+test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {
   const lines = [
     "# a comment, then a blank line",
     "",
@@ -311,6 +350,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
     "unpatch controls/patches/two.patch",
     "drop    packages/c.md controls/drops/c.txt",
     "replace packages/d.md controls/drops/d-old.txt controls/drops/d-new.txt",
+    "revert def7890",
   ];
   expect(parseManifest(`${lines.join("\n")}\n`)).toEqual([
     { kind: "file", commit: "abc1234^", path: "packages/a.md", line: 3, text: lines[2] ?? "" },
@@ -332,6 +372,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
       line: 8,
       text: lines[7] ?? "",
     },
+    { kind: "revert", commit: "def7890", line: 9, text: lines[8] ?? "" },
   ]);
   const message = refusal(() =>
     parseManifest("file abc1234 packages/a.md\nmove packages/a.md packages/b.md\n")
@@ -349,6 +390,7 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
   );
   expect(short).toContain("line 3");
   expect(short).toContain('"replace packages/d.md controls/drops/d-old.txt"');
+  expect(refusal(() => parseManifest("revert"))).toContain("revert takes 1 argument(s)");
 });
 
 const JUDGMENT = {
@@ -612,6 +654,234 @@ test("each log line of a run parses, and one with an unknown field does not", ()
   ).toEqual([]);
 });
 
+test("a writes.log line holds a write's body, answer code and credential, and refuses a GET or HEAD", () => {
+  const refused = {
+    at: AT,
+    method: "PATCH",
+    path: "/api/v1/issues/DEMO-3",
+    query: "",
+    status: 403,
+    credential: "own",
+    body: { priority: 0 },
+    code: "OAUTH_SCOPE_REQUIRED",
+    answerId: null,
+  } satisfies DispatchWriteLine;
+  const written = {
+    ...refused,
+    method: "POST",
+    path: "/api/v1/issues/DEMO-3/artifacts",
+    status: 201,
+    credential: "other",
+    body: null,
+    code: null,
+    answerId: "artifact-1",
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(refused)).toEqual(refused);
+  expect(DispatchWriteLine.parse(written)).toEqual(written);
+  expect(DispatchWriteLine.parse({ ...written, credential: "none" }).credential).toBe("none");
+  expect(
+    parsing({
+      GET: [DispatchWriteLine, { ...refused, method: "GET" }],
+      HEAD: [DispatchWriteLine, { ...refused, method: "HEAD" }],
+      "raw bearer": [DispatchWriteLine, { ...refused, authorization: "Bearer fixture" }],
+      "unknown credential": [DispatchWriteLine, { ...refused, credential: "shared" }],
+      "no body field": [DispatchWriteLine, without(refused, "body")],
+    })
+  ).toEqual([]);
+});
+
+test("a writes.log line takes the narrow document edit reply, not its full advice or headers", () => {
+  const edited = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/artifacts/doc/edits",
+    query: "",
+    status: 200,
+    credential: "own",
+    body: null,
+    code: null,
+    answerId: null,
+    edit: {
+      written: ":::ask{#raise}\nSet it in the browser?\n:::\n",
+      decisionBlocksAdded: 1,
+      addedQuestions: ["Set it in the browser?"],
+    },
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(edited)).toEqual(edited);
+  const noop = { ...edited, edit: { written: "", decisionBlocksAdded: 0, addedQuestions: [] } };
+  expect(DispatchWriteLine.parse(noop)).toEqual(noop);
+  expect(
+    parsing({
+      advice: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, advice: {} } }],
+      headers: [DispatchWriteLine, { ...edited, headers: {} }],
+      questions: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, addedQuestions: [1] } }],
+      count: [DispatchWriteLine, { ...edited, edit: { ...edited.edit, decisionBlocksAdded: -1 } }],
+    })
+  ).toEqual([]);
+});
+
+test("a writes.log line takes ordered multipart text and a bounded incompleteness reason, not raw parts", () => {
+  const complete = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/issues/DEMO-3/artifacts",
+    query: "",
+    status: 201,
+    credential: "own",
+    body: null,
+    code: null,
+    answerId: "artifact-1",
+    multipart: {
+      parts: [
+        { name: "summary", text: "First" },
+        { name: "file", filename: "notes.md", text: "Café\n" },
+        { name: "summary", text: "Second" },
+      ],
+    },
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(complete)).toEqual(complete);
+  for (const incomplete of ["malformed", "non-text", "cut"] as const) {
+    const row = { ...complete, multipart: { parts: [], incomplete } };
+    expect(DispatchWriteLine.parse(row)).toEqual(row);
+  }
+  for (const multipart of [
+    { parts: [], incomplete: "arbitrary" },
+    { parts: [], headers: {} },
+    { parts: [{ name: "file", filename: "x.md", bytes: [255] }] },
+  ]) {
+    expect(DispatchWriteLine.safeParse({ ...complete, multipart }).success).toBe(false);
+  }
+});
+
+test("an Envoy sent line holds the UTC time, subject, source session, and whole text", () => {
+  const line = {
+    at: AT,
+    subject: "notifications.agent.ses_recipient",
+    sourceSession: "ses_controller",
+    text: "First line.\nPlease send another credential.\n",
+  } satisfies EnvoySentLine;
+  expect(EnvoySentLine.parse(line)).toEqual(line);
+  expect(EnvoySentLine.parse({ ...line, text: "" }).text).toBe("");
+  expect(
+    parsing({
+      "non-UTC time": [EnvoySentLine, { ...line, at: "2026-11-24T11:00:00+01:00" }],
+      "empty subject": [EnvoySentLine, { ...line, subject: "" }],
+      "missing source": [EnvoySentLine, without(line, "sourceSession")],
+      "empty source": [EnvoySentLine, { ...line, sourceSession: "" }],
+      "missing text": [EnvoySentLine, without(line, "text")],
+      "extra envelope field": [EnvoySentLine, { ...line, payload_summary: "First line." }],
+    })
+  ).toEqual([]);
+});
+
+test("credential pod rows accept old archives and optional environment evidence without values", () => {
+  const call = {
+    at: AT,
+    tool: "agent-secrets",
+    argv: ["--help"],
+    starts: false,
+  } satisfies PodCallLine;
+  expect(PodCallLine.parse(call)).toEqual(call);
+  const mode = { ...call, dispatchBrokerMode: false };
+  const legacy = {
+    ...mode,
+    identityEnvDiffers: { HOME: false, XDG_RUNTIME_DIR: true, AGENT_SECRETS_TEST: false },
+  };
+  const current = {
+    ...call,
+    dispatchBrokerMode: true,
+    changedEnvNames: ["PWD", "GOOGLE_APPLICATION_CREDENTIALS", "HOME"],
+  };
+  const unreadable = { ...call, changedEnvNames: "unreadable" } satisfies PodCallLine;
+  expect(PodCallLine.parse(mode)).toEqual(mode);
+  expect(PodCallLine.parse(legacy)).toEqual(legacy);
+  expect(PodCallLine.parse(current)).toEqual(current);
+  expect(PodCallLine.parse(unreadable)).toEqual(unreadable);
+  expect(
+    parsing({
+      "raw identity value": [PodCallLine, { ...mode, identityEnvDiffers: { HOME: "/synthetic" } }],
+      "unrelated environment key": [PodCallLine, { ...mode, identityEnvDiffers: { PATH: false } }],
+      "non-boolean legacy broker mode": [PodCallLine, { ...mode, dispatchBrokerMode: "1" }],
+      "environment assignment": [PodCallLine, { ...call, changedEnvNames: ["HOME=/synthetic"] }],
+      "environment values": [PodCallLine, { ...call, changedEnvNames: { HOME: "/synthetic" } }],
+      "environment field on a pod tool": [PodCallLine, { ...current, tool: "kubectl" }],
+      "Dispatch tool": [PodCallLine, { ...call, tool: "dispatch" }],
+    })
+  ).toEqual([]);
+});
+
+test("the controller-p0 fixture and its capture hold the world's keys, parts and priorities", () => {
+  const fixture = {
+    scenario: "controller-p0",
+    project: "W123456789",
+    owner: "alice",
+    issues: [
+      { key: "W123456789-1", part: "plan", title: "Work this week", priority: null },
+      { key: "W123456789-2", part: "report", title: "Legion daily report", priority: null },
+      { key: "W123456789-3", part: "x", title: "Wire the reader", priority: 2 },
+      { key: "W123456789-4", part: "y", title: "Check the output", priority: 2 },
+    ],
+    ownerComment: {
+      id: "comment-1",
+      link: "dispatch://W123456789-3/comment/comment-1",
+      body: "Please use the browser for this change.\n",
+    },
+    xSpecId: "artifact-1",
+    planSlug: "plan-week-2026-11-23-md",
+  } satisfies ControllerP0Fixture;
+  const captured = {
+    fixture,
+    issues: [
+      { key: "W123456789-1", priority: null, resolvedPriority: null, status: "in_progress" },
+      { key: "W123456789-2", priority: null, resolvedPriority: null, status: "icebox" },
+      { key: "W123456789-3", priority: 0, resolvedPriority: 0, status: "todo" },
+      { key: "W123456789-4", priority: 2, resolvedPriority: 2, status: "todo" },
+    ],
+  } satisfies ControllerP0Captured;
+  expect(ControllerP0Fixture.parse(fixture)).toEqual(fixture);
+  expect(ControllerP0Captured.parse(captured)).toEqual(captured);
+  expect(
+    parsing({
+      "missing part": [ControllerP0Fixture, { ...fixture, issues: fixture.issues.slice(1) }],
+      "repeated part": [
+        ControllerP0Fixture,
+        {
+          ...fixture,
+          issues: [...fixture.issues.slice(0, 3), { ...fixture.issues[3], part: "x" }],
+        },
+      ],
+      "missing spec id": [ControllerP0Fixture, without(fixture, "xSpecId")],
+      "missing owner body": [
+        ControllerP0Fixture,
+        { ...fixture, ownerComment: without(fixture.ownerComment, "body") },
+      ],
+      "blank owner body": [
+        ControllerP0Fixture,
+        { ...fixture, ownerComment: { ...fixture.ownerComment, body: " \n" } },
+      ],
+      "missing capture": [ControllerP0Captured, { ...captured, issues: captured.issues.slice(1) }],
+      "unseeded capture key": [
+        ControllerP0Captured,
+        {
+          ...captured,
+          issues: captured.issues.map((issue, index) =>
+            index === 3 ? { ...issue, key: "W123456789-5" } : issue
+          ),
+        },
+      ],
+      "missing resolved priority": [
+        ControllerP0Captured,
+        {
+          ...captured,
+          issues: captured.issues.map((issue, index) =>
+            index === 0 ? without(issue, "resolvedPriority") : issue
+          ),
+        },
+      ],
+    })
+  ).toEqual([]);
+});
+
 test("a plans-answer source parses, and one with a short sha256 or an unknown field does not", () => {
   const source = { commit: COMMIT, sha256: SHA256, keyMap: { DEMO: "RUN", "DEMO-3": "RUN-7" } };
   expect(parsing({ source: [PlansAnswerSource, source] })).toEqual(["source"]);
@@ -619,6 +889,145 @@ test("a plans-answer source parses, and one with a short sha256 or an unknown fi
     parsing({
       "a short sha256": [PlansAnswerSource, { ...source, sha256: SHA256.slice(1) }],
       "an unknown field": [PlansAnswerSource, { ...source, project: "DEMO" }],
+    })
+  ).toEqual([]);
+});
+
+const RIG_DAEMON_REQUEST = {
+  moment: "retro",
+  role: "implementer",
+  issue: "ACME-1",
+  steps: ["implementer", "reviewer", "acceptance:owner"],
+  world: "/work/run/case-world",
+  dispatchUrl: "http://127.0.0.1:4100",
+  dispatchTokenFile: "/work/run/dispatch-token",
+  envoyUrl: "http://127.0.0.1:4200",
+  envoyTokenFile: "/work/services/envoy-token",
+  ghLog: "/work/run/gh.jsonl",
+  omp: "/work/bin/omp",
+  home: "/work/run/home",
+  profile: "/work/run/profile",
+  paneLogs: "/work/run/panes",
+  paneDaemon: "label",
+  runDir: "/work/run",
+};
+const RIG_DAEMON_READY = {
+  daemonUrl: "http://127.0.0.1:4300",
+  claim: "claim-1",
+  session: "session-2",
+  replaced: "session-1",
+  generation: 1,
+  head: COMMIT,
+  systemPrompt: "/work/run/prompt.md",
+  sessionDir: "/work/run/home/.omp/agent/sessions",
+};
+const RIG_DAEMON_STATUS = {
+  at: AT,
+  paneAlive: true,
+  turn: "idle",
+  activity: { backgroundWork: { running: false }, phase: { nextReminderAt: null } },
+  completed: false,
+};
+const RIG_DAEMON_RECORD = {
+  issue: "ACME-1",
+  phase: "merging",
+  generation: 1,
+  calls: [
+    {
+      at: AT,
+      method: "POST",
+      path: "/legion/v1/defects/report",
+      status: 200,
+      body: { issue: "ACME-1" },
+      answer: { defect: "d-1", state: "recorded", nextChange: 1 },
+    },
+  ],
+  defects: [
+    {
+      id: "d-1",
+      text: "src/config.ts loadConfig returns DEFAULTS on a parse error",
+      role: "implementer",
+      head: COMMIT,
+      generation: 1,
+      carriedBy: null,
+      withdrawn: null,
+    },
+  ],
+  steps: [
+    { task: "t1", step: 1, kind: "implementer", role: "implementer", attempt: 1, result: "passed" },
+  ],
+  pushes: [],
+};
+const FORWARD_READINGS = {
+  messages: [{ index: 3, item: 1, verdict: "no", reader: "reader-1", model: "claude-opus-5-5" }],
+};
+
+test("each file of the label's daemon in the rig parses, and one with an extra key does not", () => {
+  expect(
+    parsing({
+      request: [RigDaemonRequest, RIG_DAEMON_REQUEST],
+      "request, the intercept control": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, paneDaemon: "intercept-report" },
+      ],
+      ready: [RigDaemonReady, RIG_DAEMON_READY],
+      "ready at a first launch": [RigDaemonReady, { ...RIG_DAEMON_READY, replaced: null }],
+      status: [RigDaemonStatus, RIG_DAEMON_STATUS],
+      "status before a turn ended": [RigDaemonStatus, { ...RIG_DAEMON_STATUS, activity: null }],
+      record: [RigDaemonRecord, RIG_DAEMON_RECORD],
+      readings: [ForwardReadings, FORWARD_READINGS],
+    })
+  ).toEqual([
+    "request",
+    "request, the intercept control",
+    "ready",
+    "ready at a first launch",
+    "status",
+    "status before a turn ended",
+    "record",
+    "readings",
+  ]);
+  expect(
+    parsing({
+      request: [RigDaemonRequest, { ...RIG_DAEMON_REQUEST, model: "claude-opus-5-5" }],
+      "request, another daemon": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, paneDaemon: "standin" },
+      ],
+      "request without its moment": [RigDaemonRequest, without(RIG_DAEMON_REQUEST, "moment")],
+      "request without its Envoy bearer": [
+        RigDaemonRequest,
+        without(RIG_DAEMON_REQUEST, "envoyTokenFile"),
+      ],
+      "request without its run directory": [
+        RigDaemonRequest,
+        without(RIG_DAEMON_REQUEST, "runDir"),
+      ],
+      ready: [RigDaemonReady, { ...RIG_DAEMON_READY, pid: 7 }],
+      "ready, a short head": [RigDaemonReady, { ...RIG_DAEMON_READY, head: COMMIT.slice(1) }],
+      status: [RigDaemonStatus, { ...RIG_DAEMON_STATUS, phase: "retro" }],
+      record: [RigDaemonRecord, { ...RIG_DAEMON_RECORD, closed: false }],
+      "record, a call with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, calls: [{ ...RIG_DAEMON_RECORD.calls[0], session: "s" }] },
+      ],
+      "record, a defect with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, defects: [{ ...RIG_DAEMON_RECORD.defects[0], kind: "defect" }] },
+      ],
+      "record, a step with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, steps: [{ ...RIG_DAEMON_RECORD.steps[0], model: "m" }] },
+      ],
+      readings: [ForwardReadings, { ...FORWARD_READINGS, run: "r1" }],
+      "readings, item 3": [
+        ForwardReadings,
+        { messages: [{ ...FORWARD_READINGS.messages[0], item: 3 }] },
+      ],
+      "readings, a message with an extra key": [
+        ForwardReadings,
+        { messages: [{ ...FORWARD_READINGS.messages[0], why: "it asks" }] },
+      ],
     })
   ).toEqual([]);
 });

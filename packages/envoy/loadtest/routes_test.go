@@ -296,3 +296,72 @@ func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
 		t.Fatalf("a route of two records is accepted or refused otherwise: %v", err)
 	}
 }
+
+// TestAMixLineNamesAPollsSource: every polls placeholder parses and resolves from polls-seed.json,
+// a mix that uses one without a polls seed (or with an empty class) is refused naming the
+// placeholder, and a loop-seed run refuses polls placeholders.
+func TestAMixLineNamesAPollsSource(t *testing.T) {
+	cases := []struct {
+		placeholder string
+		line        string
+		wantPath    string
+		person      bool
+	}{
+		{"qmap_doc_blocks", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}",
+			"/api/v1/references/questions?kind=artifact&id=doc-blocks-1", true},
+		{"qmap_doc_copies", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_copies}",
+			"/api/v1/references/questions?kind=artifact&id=doc-copy-1", true},
+		{"qmap_doc_plain", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_plain}",
+			"/api/v1/references/questions?kind=artifact&id=doc-plain-1", true},
+		{"qmap_ask", "1 browser person GET /api/v1/references/questions?kind=ask&id={qmap_ask}",
+			"/api/v1/references/questions?kind=ask&id=ask-1", true},
+		{"qmap_comment", "1 browser person GET /api/v1/references/questions?kind=comment&id={qmap_comment}",
+			"/api/v1/references/questions?kind=comment&id=comment-1", true},
+		{"qmap_message", "1 browser person GET /api/v1/references/questions?kind=message&id={qmap_message}",
+			"/api/v1/references/questions?kind=message&id=message-1", true},
+		{"answers_session_empty", "1 host agent GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000",
+			"/api/v1/agents/ses-lg-0001/answers?max_chars=8000", false},
+		{"answers_session_full", "1 host agent GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000",
+			"/api/v1/agents/ses-lg-0000/answers?max_chars=8000", false},
+	}
+	ps := &pollsSeed{
+		QmapDocBlocks:       []string{"doc-blocks-1"},
+		QmapDocCopies:       []string{"doc-copy-1"},
+		QmapDocPlain:        []string{"doc-plain-1"},
+		QmapAsk:             []string{"ask-1"},
+		QmapComment:         []string{"comment-1"},
+		QmapMessage:         []string{"message-1"},
+		AnswersSessionEmpty: []string{"ses-lg-0001"},
+		AnswersSessionFull:  []string{"ses-lg-0000"},
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	is := seedIssue{Key: "LGA-1", ArtifactID: "spec-1"}
+	for _, tc := range cases {
+		one, err := parseRouteMix("polls-test", tc.line)
+		if err != nil {
+			t.Fatalf("{%s}: parse failed: %v", tc.placeholder, err)
+		}
+		rt := one.Routes[0]
+		if !rt.usesPolls() {
+			t.Errorf("{%s}: usesPolls() = false, want true", tc.placeholder)
+		}
+		if rt.Person != tc.person {
+			t.Errorf("{%s}: person = %t, want %t", tc.placeholder, rt.Person, tc.person)
+		}
+		if err := checkRouteMixPolls(one, nil); err == nil || !strings.Contains(err.Error(), "{"+tc.placeholder+"}") {
+			t.Errorf("{%s}: without polls seed refused with %v, want refusal naming {%s}", tc.placeholder, err, tc.placeholder)
+		}
+		if err := checkRouteMixPolls(one, &pollsSeed{}); err == nil || !strings.Contains(err.Error(), "{"+tc.placeholder+"}") {
+			t.Errorf("{%s}: with empty polls seed refused with %v, want refusal naming {%s}", tc.placeholder, err, tc.placeholder)
+		}
+		if err := checkRouteMixPolls(one, ps); err != nil {
+			t.Errorf("{%s}: with populated polls seed: %v", tc.placeholder, err)
+		}
+		if err := checkRouteMixSeed(one, loopTestSeed(t)); err == nil || !strings.Contains(err.Error(), "{"+tc.placeholder+"}") {
+			t.Errorf("{%s}: under a loop seed refused with %v, want refusal naming {%s}", tc.placeholder, err, tc.placeholder)
+		}
+		if got := rt.renderPolls(is, "LGA", ps, rng); got != tc.wantPath {
+			t.Errorf("{%s}: renderPolls = %q, want %q", tc.placeholder, got, tc.wantPath)
+		}
+	}
+}

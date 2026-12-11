@@ -31,6 +31,10 @@ type Layout struct {
 	// blocks is what the render measured of each top-level block (blockRecord), as many as ends,
 	// or none where the render measured no block (measuredBlocks).
 	blocks []blockRecord
+	// stored retains exceptional stored readings and the spread slots needed by alignment.
+	stored []blockStored
+	// emptyRootAttrs records the root projection no per-block comparison can see.
+	emptyRootAttrs bool
 	// since is the schema version each top-level block needs (DocumentSince of the block as
 	// written), as many as ends: the document's own is the largest of them and the root node's
 	// (Layout.Since).
@@ -44,7 +48,7 @@ type Layout struct {
 	// set a render of one of them escapes against and the keys a parse of one of them reads its
 	// calls against, both a function of labels alone and both made once for the document
 	// (layoutFootnotes), by the render or the splice that recorded the layout, so an edit of a
-	// document defining thousands of labels builds neither again (INFRA-7453's plan, P4).
+	// document defining thousands of labels builds neither again.
 	footnotes layoutFootnotes
 	// charges is, for each top-level block whose tables' spans charged the budget, the cells it
 	// charged, in document order: a splice gives a block it renders again the budget its old
@@ -74,6 +78,10 @@ type Layout struct {
 	// approval carry re-renders with the marks they gained taken off. Almost every document
 	// holds none.
 	checkMarks []checkBlockMarks
+	// carryUnits retain static variants and compact agreement facts only for sensitive blocks.
+	carryUnits         []blockCarryUnit
+	carryWholeCause    string
+	carryBareEmptyCode bool
 	// spanCells is how many empty cells the tables' spans added in all (tableGrid).
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
@@ -111,6 +119,8 @@ const (
 	// (VerbatimTextCause), which can change how the blocks after it read, so no block of the
 	// document it stands in reads as its own bytes alone.
 	blockVerbatimText
+	// blockBrowserDrops is a top-level container hidden by an unclosed front-matter opener.
+	blockBrowserDrops
 )
 
 // blockMarkerClass is the flags otherListMarkers reads of a block: whether it is an empty
@@ -134,6 +144,7 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 	if err != nil {
 		return "", nil, nil, err
 	}
+	r.layout.emptyRootAttrs = len(writtenAttrs(doc)) == 0
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
@@ -145,12 +156,15 @@ func newLayout(blocks int) *Layout {
 func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, blocks: []blockRecord{emptyBlockRecord()},
-		since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}, measuredBlocks: true,
+		since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}, measuredBlocks: true, emptyRootAttrs: true,
 	}
 }
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
 	flags := markerClass(written)
+	if carryBrowserDrops(written) {
+		flags |= blockBrowserDrops
+	}
 	if otherMarker {
 		flags |= blockOtherListMarker
 	}
@@ -166,6 +180,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	l.flags = append(l.flags, flags)
 	l.blocks = append(l.blocks, blockRecord{})
 	l.since = append(l.since, int32(DocumentSince(written)))
+	l.recordCarryUnit(len(l.ends)-1, written, r, r.b.Bytes()[l.start(len(l.ends)-1):end])
 }
 
 // finish completes the layout of a render of written, a document as written (asWritten), with
@@ -185,6 +200,13 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 //   - every record kept it incremental.
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
+	l.carryBareEmptyCode = r.bareEmptyCode
+	if blankEmptyCode {
+		l.carryWholeCause = causeBlankEmptyCode
+	}
+	if r.spansCutShort {
+		l.carryWholeCause = causeSpansPastTheBudget
+	}
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	for index, block := range written.Children {
@@ -228,13 +250,31 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-const askBlockType = "ask"
+// creditedBlock names blocks whose introducing author settlement retains.
+func creditedBlock(typeName string) bool {
+	return typeName == "decision" || typeName == "reading" || TypeWaitsOnPerson(typeName)
+}
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
-// the blocks of a document descends into it: text holds none. WalkAskBlocks, HoldsAskBlock and
-// holdsFootnoteDefinition walk by this one rule.
+// the blocks of a document descends into it: text holds none. WalkAskBlocks, WalkCreditedBlocks,
+// HoldsAskBlock and holdsFootnoteDefinition walk by this one rule.
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
+}
+
+// WalkCreditedBlocks visits every credited block in document order.
+func WalkCreditedBlocks(node *Node, visit func(id string)) {
+	if node == nil {
+		return
+	}
+	if creditedBlock(node.Type) {
+		visit(node.ID())
+	}
+	for _, child := range node.Children {
+		if holdsBlocks(child) {
+			WalkCreditedBlocks(child, visit)
+		}
+	}
 }
 
 // WalkAskBlocks calls visit with the id of each ask block node holds, in document order, wherever
@@ -245,9 +285,8 @@ func WalkAskBlocks(node *Node, visit func(id string)) {
 	if node == nil {
 		return
 	}
-	if node.Type == askBlockType {
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		visit(id)
+	if TypeWaitsOnPerson(node.Type) {
+		visit(node.ID())
 	}
 	for _, child := range node.Children {
 		if holdsBlocks(child) {
@@ -265,7 +304,7 @@ func HoldsAskBlock(node *Node) bool {
 	if node == nil {
 		return false
 	}
-	if node.Type == askBlockType {
+	if TypeWaitsOnPerson(node.Type) {
 		return true
 	}
 	for _, child := range node.Children {
@@ -348,8 +387,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 }
 
 // The cause of each decline, as spec v16's R1 names the case it renders a document whole for.
-// Every decline of AgentSplice answers one, which the agent edit's write path logs
-// (INFRA-7453's plan, P7).
+// Every decline of AgentSplice answers one, which the agent edit's write path logs.
 const (
 	// causeNotSpliceable: the rendering, the offsets or the change is not one a splice
 	// continues (G0, G1).
@@ -447,6 +485,7 @@ const (
 //     after every block of the whole render (record) and after every block rendered here.
 //   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in each
 //     rendered block (G7).
+//   - breakLineHTML is computed from each rendered block and its written form.
 //   - blockOffsets do not shape the markdown. The renderer records a rendered block's offsets as a
 //     whole render records them there, its buffer holding the new markdown up to the block; a kept
 //     block's are its old ones, moved by as many bytes as its start moved, since its bytes are its
@@ -456,8 +495,8 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return spliced, splicedOffsets, layout, ok
 }
 
-// AgentSplice is Splice for an agent edit's write path, which runs it in place of a whole render
-// (INFRA-7453's plan, P7). Beside Splice's rendering it answers the cause of a decline and the
+// AgentSplice is Splice for an agent edit's write path. Beside Splice's rendering it answers
+// the cause of a decline and the
 // index in the new document of each block it rendered beyond the change's changed and inserted
 // ones, ascending: the later blocks whose other-list-marker flag a marker class the change
 // changed flips (G5).
@@ -471,8 +510,7 @@ func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []Bloc
 }
 
 // SpliceSum is the SHA-256 of the markdown AgentSplice answers for the same change, which is
-// sha256.Sum256 of that markdown, with ok and the cause AgentSplice's: a decline sums nothing
-// (INFRA-7453's plan, section 6, the approval carry's edit side).
+// sha256.Sum256 of that markdown, with ok and the cause AgentSplice's: a decline sums nothing.
 //
 // It builds the new document once, in the renderer's own buffer, where each block it renders
 // reads back the bytes before it as a whole render's does, and sums those bytes in place: no
@@ -633,6 +671,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
 	next.footnotes = footnotes
+	next.emptyRootAttrs = l.emptyRootAttrs
 	// Where the change leaves every definition alone and moves no block's index, the new
 	// document defines the labels the old one defines, each under the block that defines it
 	// there: the new layout takes the old one's records as they stand and the splice appends
@@ -734,8 +773,9 @@ type spliceChange struct {
 // its index in the new document and the flags it carries there, which are the ones the layout
 // recorded for it but for the verbatim-text flag, read anew (VerbatimTextCause).
 type movedFirstBlock struct {
-	index int
-	flags blockFlags
+	index   int
+	flags   blockFlags
+	written *Node
 }
 
 // readChange is what the splice must know of runs before it writes: whether the change leaves
@@ -887,10 +927,11 @@ func (l *Layout) movedFlags(read func(index int) (*Node, error), old, index int)
 		return movedFirstBlock{}, causeRuleFirst
 	}
 	flags := l.flags[old] &^ blockVerbatimText
-	if VerbatimTextCause(asWritten(block), index == 0) != "" {
+	written := asWritten(block)
+	if VerbatimTextCause(written, index == 0) != "" {
 		flags |= blockVerbatimText
 	}
-	return movedFirstBlock{index: index, flags: flags}, ""
+	return movedFirstBlock{index: index, flags: flags, written: written}, ""
 }
 
 // sameLabels reports whether a document defines the same footnote labels before and after a
@@ -989,6 +1030,8 @@ type splicer struct {
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
 	atLabels int
+	atStored int
+	atCarry  int
 	// scan is what the readers of the document's text carry into the next block the splice
 	// writes (blockCarry): the fence open where it begins and whether the document's front
 	// matter is still open there. The splice keeps what the layout recorded for the blocks it
@@ -1158,6 +1201,8 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	index := len(s.next.ends)
 	s.separate()
 	node, written := block.node, block.written
+	r := s.r
+	r.beginCarryBlock()
 	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil {
 		return s.decline(causeBlockRefused)
 	}
@@ -1171,7 +1216,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 			return s.decline(causeNotSpliceable)
 		}
 	}
-	r := s.r
+	r.carryStart = r.b.Len()
 	r.otherListMarker = other
 	// The budget the block's own spans held in the old rendering is the budget's again, so that
 	// it writes here what a whole render of the new document writes there (G6).
@@ -1182,6 +1227,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	spans := r.spanBudget
 	start := r.b.Len()
+	r.breakLineHTML = htmlOnBreakLines(node, written)
 	r.block(written, "")
 	switch {
 	case r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32:
@@ -1192,6 +1238,9 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		return s.decline(causeSpansPastTheBudget)
 	}
 	flags := class
+	if carryBrowserDrops(written) {
+		flags |= blockBrowserDrops
+	}
 	if other {
 		flags |= blockOtherListMarker
 	}
@@ -1216,6 +1265,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
 	s.next.flags = append(s.next.flags, flags)
 	s.next.since = append(s.next.since, int32(DocumentSince(written)))
+	s.next.recordCarryUnit(index, written, r, r.b.Bytes()[start:])
 	s.measure(written, start)
 	return true
 }

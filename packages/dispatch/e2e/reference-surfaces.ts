@@ -4,7 +4,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Issue } from "../web/src/api/types";
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -20,6 +20,7 @@ import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
 import { sessionIds } from "./session-ids";
+import { clickWithRendererDiagnosis } from "./settled";
 
 /**
  * The one world every reference spec is walked across, and the surfaces it is read on.
@@ -483,7 +484,10 @@ export async function openMarginThread(
   project: string,
   rootId: string
 ): Promise<Locator> {
-  await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
+  await clickWithRendererDiagnosis(
+    "the margin thread preview",
+    (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
+  );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
   await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
@@ -524,8 +528,7 @@ export function answeredReplyPreview(row: Locator): Locator {
  *  title alone: the Inbox page draws short rows at every width and reads one row at a time
  *  (`e2e/inbox-pane.ts`). The drawer opens over another page, so this navigates to one. */
 export async function openInboxReplies(page: Page): Promise<void> {
-  await page.goto("/agents");
-  await page.locator("body").focus();
+  await openAgents(page);
   await page.keyboard.press("i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }

@@ -167,7 +167,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if !ungated && sameDocument && stored.LatestVersion > version {
 		e.logOnCommit(ctx, "workflow: a registration whose read predates the gate's newest version changes nothing", "issue", issue.Key,
 			"artifact", fact.ArtifactID, "version", version, "gate_version", stored.LatestVersion)
-		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: stored.LatestVersion, Generation: issue.Generation})
+		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: stored.LatestVersion, Generation: issue.ArchitectGeneration()})
 	}
 	// A review the daemon applied at this version after the registration's read began is newer
 	// than anything that read could show: the person acted after it. The gate keeps it, so a read
@@ -176,7 +176,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if !ungated && sameDocument && classify.ReviewAfter(*stored, version, fact.Since) {
 		e.logOnCommit(ctx, "workflow: a registration read Dispatch before the review the gate already holds", "issue", issue.Key,
 			"artifact", fact.ArtifactID, "version", version, "open", classify.DesignGateOpen(*stored), "since_seq", fact.Since.Seq)
-		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: version, Generation: issue.Generation})
+		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: version, Generation: issue.ArchitectGeneration()})
 	}
 	basis := e.registeredBasis(fact, ungated, stored, version)
 	// A row that joins a tree its gate has already released — the Verification document an
@@ -287,9 +287,20 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if err := record.PublishChangedGates(ctx, e.store, tx, e.cfg.Steps, fact.Issue, gates, e.now()); err != nil {
 		return intake.Result{}, err
 	}
+	// The line records an opening as well as a registration, so the production check can tie the
+	// opening to the one approval that made it: was_open is whether the step was open before the
+	// registration, read from the step's held row whatever document it names (closed where it had
+	// none), and seq the sequence of the approval the registration took, 0 where it took none. A
+	// registration that reads a person's approval first opens the step with no opened line, and the
+	// live event that follows finds it open and writes none either.
+	seq := int64(0)
+	if fact.ApprovedVersion > 0 {
+		seq = mark.Seq
+	}
 	e.logOnCommit(ctx, "workflow: design gate registered", "issue", issue.Key, "artifact", fact.ArtifactID, "step", step,
-		"version", version, "open", classify.DesignGateOpen(gate), "changes_requested", changesRequested, "gated_steps", e.cfg.Steps)
-	if err := e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: version, Generation: issue.Generation}); err != nil {
+		"version", version, "open", classify.DesignGateOpen(gate), "was_open", registered && classify.DesignGateOpen(held), "seq", seq,
+		"changes_requested", changesRequested, "gated_steps", e.cfg.Steps)
+	if err := e.enqueue(ctx, tx, fact.Issue, record.GateSeed{ArtifactID: fact.ArtifactID, Step: step, Version: version, Generation: issue.ArchitectGeneration()}); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.declareRegistration(ctx, tx, *issue, fact, request, gate); err != nil {
@@ -639,7 +650,7 @@ func (e *Engine) answerVerdictOpening(ctx context.Context, tx pgx.Tx, gate recor
 // is of, since the gate opens at the latest version. While the registered step owes its digest
 // (record.DigestOwed), a newer version Dispatch shows answers no wait for a person, and the wait
 // does not move to it: the answer comes when the digest settles that version (applyArtifact). A
-// version with the request still on the person's turn moves the wait as it does today.
+// version with the request still on the person's turn moves the wait to that version.
 //
 // A registration of another document is the architect choosing a new spec for the root: a gate
 // wait on the old document moves to the new one at the version Dispatch shows, and that document's
@@ -805,7 +816,7 @@ func (e *Engine) mirrorRegisteredRequest(ctx context.Context, tx pgx.Tx, root re
 // carried copy stays one (record.DesignGate.Carried).
 func (e *Engine) gateAboveDispatch(ctx context.Context, tx pgx.Tx, fact intake.GateAboveDispatch) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Read.Key)
-	if err != nil || issue == nil || issue.Generation != fact.Generation {
+	if err != nil || issue == nil || issue.ArchitectGeneration() != fact.Generation {
 		return intake.Result{}, err
 	}
 	gates, err := e.store.GatesOf(ctx, tx, issue.Key)
@@ -875,7 +886,7 @@ func (e *Engine) declareRegistration(ctx context.Context, tx pgx.Tx, root record
 // is the mirror's; a gate of another generation or document is left as it is.
 func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.GateRequestFound) (intake.Result, error) {
 	root, err := e.recordedRoot(ctx, tx, fact.Issue)
-	if err != nil || root == nil || root.Generation != fact.Generation || fact.RequestAsk == "" {
+	if err != nil || root == nil || root.TreeRun() != fact.Generation || fact.RequestAsk == "" {
 		return intake.Result{}, err
 	}
 	gates, err := e.store.GatesOf(ctx, tx, root.Key)
@@ -943,8 +954,23 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // which the outbox would relay to the controller (its parkDecision) with no word of the refusal,
 // so the gate's quiet record is what leaves refuseHandover's relay the one parked-decision of the
 // approval.
+//
+// Only an approval Dispatch records as a person's opens anything: a person's own or Dispatch's
+// carry of it (intake.DispatchArtifact.OpensGate). An approval that is no
+// person's — a session's, an App's, Dispatch's own, one naming nobody or a `user` with no id, a
+// plan review, or a carry of any of these — changes nothing at all: it is no cue of a basis read,
+// no handover, no change of any gate, the root's own or a carried copy, no answer of a root's wait
+// and no news. The engine logs it once the fact commits (intake.NotAPersonsApprovalLine), naming
+// the review as Dispatch records it. A changes request and a version apply as they always have.
 func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (intake.Result, error) {
+	if fact.Kind == intake.DispatchArtifactApproved && !fact.OpensGate() {
+		e.logOnCommit(ctx, intake.NotAPersonsApprovalLine, fact.NotAPersonsAttrs()...)
+		return intake.Result{}, nil
+	}
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.verificationChanged(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	handover, err := e.personHandover(ctx, tx, fact)
@@ -1042,11 +1068,13 @@ func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intak
 
 // recordHandover records on a parked root's own gate the person's approval that is their handover
 // of the root (personHandover), whether it queues the root (handoverQueued) or a later change of
-// the root's status refuses it (handoverRefused), with nothing else applyArtifact does: no notice,
-// no answered wait, no log of a gate opened, since the tree has no architect to hear any of it.
-// What reads the gate before the new architect registers is everything that reads a gate: among
-// them the re-admission the queued todo brings, whose keepStaleApproval would otherwise find the
-// approval the gate held before the spec's last revision and have the new architect told to
+// the root's status refuses it (handoverRefused), with nothing else applyArtifact does: no notice
+// and no answered wait, since the tree has no architect to hear any of it. A step the approval
+// moves from closed to open logs, once the fact commits, the line applyArtifact logs of an opening
+// (gateMovedArgs), naming the approval's sequence, so the opening is tied to the approval that made
+// it. What reads the gate before the new architect registers is everything that reads a gate:
+// among them the re-admission the queued todo brings, whose keepStaleApproval would otherwise find
+// the approval the gate held before the spec's last revision and have the new architect told to
 // request approval of the version the person has just approved, and a later review of the same
 // document, whose artifactIgnored reads the approval's mark. An event artifactIgnored ignores
 // records nothing here either. The approval applies as any fact of the document does
@@ -1061,8 +1089,12 @@ func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.Desi
 	if err != nil {
 		return err
 	}
-	if err := e.store.PutGate(ctx, tx, classify.ApplyGateFact(gate, gateFactOf(fact)).Gate); err != nil {
+	updated := classify.ApplyGateFact(gate, gateFactOf(fact)).Gate
+	if err := e.store.PutGate(ctx, tx, updated); err != nil {
 		return err
+	}
+	if !classify.DesignGateOpen(gate) && classify.DesignGateOpen(updated) {
+		e.logOnCommit(ctx, "workflow: design gate opened", gateMovedArgs(gate.Issue, fact, updated)...)
 	}
 	err = record.PublishChangedGates(ctx, e.store, tx, e.cfg.Steps, gate.Issue, before, e.now())
 	return err
@@ -1119,13 +1151,14 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 }
 
 // personHandover says which of three outcomes fact comes to as a person's handover of its root
-// (handoverDecision). A person's handover is an approval (not a changes request or a version) that
-// Dispatch names a person as having made (Actor.Person()), of the primary document of a root (an
-// issue with no Dispatch parent) or of an issue at the top of a tree of its own (one whose parent is
-// of another project, whose own daemon runs that parent's tree), that carries the legion label and
-// is parked (backlog or icebox) in Dispatch's view (intake.DispatchArtifact.MayQueueHandover),
-// whose tree is not live: it queues the issue (handoverQueued) unless its status changed after it,
-// which refuses it (handoverRefused, below). Every other fact is no handover (handoverNone). The
+// (handoverDecision). A person's handover is a person's own approval (not a changes request, a
+// version, an approval Dispatch does not record as a person's, or Dispatch's carry of an earlier
+// approval: intake.DispatchArtifact.PersonApproval), of the primary document of a root (an issue
+// with no Dispatch parent) or of an issue at the top of a tree of its own (one whose parent is of
+// another project, whose own daemon runs that parent's tree), that carries the legion label and is
+// parked (backlog or icebox) in Dispatch's view (intake.DispatchArtifact.MayQueueHandover), whose
+// tree is not live: it queues the issue (handoverQueued) unless its status changed after it, which
+// refuses it (handoverRefused, below). Every other fact is no handover (handoverNone). The
 // approval is the person's newer act
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
@@ -1137,14 +1170,20 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // (leave).
 //
 // The decision reads Dispatch's view of the issue (fact.Issue), which the daemon's prepare stage
-// sets for a person's non-carried approval of an issue Dispatch lists parked and labelled, and
-// nothing else: a nil view — the gate seed's or the boot catch-up's fact, a version event, a
-// session's or Dispatch's own review, a person's approval of an issue that is not parked or carries
-// no label — queues nothing, since the daemon reads the issue only when a person's own act could
-// queue it. A carried approval (CarriedApproval) queues nothing either: it is the review Dispatch
-// writes in the person's name when their answer to a decision block was the whole change since the
-// version they approved, or when a later version's text is that version's, Dispatch's bookkeeping
-// of an earlier approval and not a new act of theirs.
+// sets for a person's own approval that is no carry of an issue Dispatch lists parked and
+// labelled, and nothing else: a nil view — the gate seed's or the boot catch-up's fact, a version
+// event, a person's approval of an issue that is not parked or carries no label — queues nothing,
+// since the daemon reads the issue only when a person's own act could queue it. An approval that
+// is no person's never reaches here (dispatchArtifact drops it first). A carry
+// (intake.DispatchArtifact.Carry, told by its carries_version and never by its reason's words)
+// queues nothing either: it is the review Dispatch writes in the person's name at a later version
+// that holds nothing they have not agreed to, such as one whose text is the approved version's,
+// Dispatch's bookkeeping of an earlier approval and not a new act of theirs. A person's answer,
+// resolve or decline of an ask writes one version. When the answer, resolve or decline is that
+// version's whole change (changesAskAttributesAlone in packages/envoy/internal/dispatch/docs: text
+// a person was editing in the browser can settle into the same version), the version changes only
+// the server-owned attributes of the ask's block, and Dispatch's carry of the approval across it
+// is a carry like any other, so it queues nothing either.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
 // "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
@@ -1371,13 +1410,7 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		if isOpen {
 			verb = "opened"
 		}
-		args := []any{"issue", key, "artifact", fact.ArtifactID, "event", fact.Kind, "version", fact.Version}
-		// In hash mode the line says as well whether a digest is owed and what is told, since a
-		// gate that reads closed while a digest is owed tells nobody (dispatch://INFRA-6065 R3).
-		if updated.Verdict != nil {
-			args = append(args, "digest_owed", record.DigestOwed(updated), "told_open", isTold)
-		}
-		e.logOnCommit(ctx, "workflow: design gate "+verb, args...)
+		e.logOnCommit(ctx, "workflow: design gate "+verb, gateMovedArgs(key, fact, updated)...)
 	case fact.Kind == intake.DispatchArtifactChangesRequested:
 		e.logOnCommit(ctx, "workflow: design gate changes requested", "issue", key, "artifact", fact.ArtifactID, "version", fact.Version)
 	}
@@ -1464,6 +1497,20 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 			"artifact", fact.ArtifactID, "event", fact.Kind, "version", fact.Version, "basis", gate.Basis.ArtifactID, "open", isOpen)
 	}
 	return nil
+}
+
+// gateMovedArgs is the fields of the line of a step that fact moved, open or closed, on key's row
+// as it left it (updated): the issue, the document, the event and its version, and the sequence of
+// the fact that moved it (fact.Mark.Seq, the issue sequence of Dispatch's event, 0 for a fact that
+// gives none), which ties an opening to the one approval that made it. In hash mode the line says
+// as well whether a digest is owed and what is told, since a gate that reads closed while a digest
+// is owed tells nobody.
+func gateMovedArgs(key string, fact intake.DispatchArtifact, updated record.DesignGate) []any {
+	args := []any{"issue", key, "artifact", fact.ArtifactID, "event", fact.Kind, "version", fact.Version, "seq", fact.Mark.Seq}
+	if updated.Verdict != nil {
+		args = append(args, "digest_owed", record.DigestOwed(updated), "told_open", record.ToldStanding(updated))
+	}
+	return args
 }
 
 // answerArtifact answers a root waiting on a person with fact, an event or read of the document of
@@ -1635,7 +1682,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // which settles every told row of the tree, linger or not, since an opening owed before a close is
 // never told. Each moves the row's opening number, so a task that carried an earlier opening never
 // clears a later one at its confirmation, and an opened message never leaves a holder owed an
-// opening it was told: a later version that changes decision blocks alone then sends that holder
+// opening it was told: a later version that changes ask blocks alone then sends that holder
 // nothing (the daemon's settlementOf).
 //
 // A holder whose message token cannot be built is logged and skipped, and the rest are told. The
@@ -1663,12 +1710,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	}
 	// The members first, then the root's architect, since the gate is the root's. The workers told
 	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles, so a held step names nobody, and neither does a
-	// member's step of the architect, since accepting is an architect's own.
+	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
+	// nobody, and neither does a member's step of the architect, since accepting is an architect's
+	// own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent})
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
@@ -1868,13 +1916,13 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	return settled, nil
 }
 
-// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting,
-// RunningStep.Agent): the record the architect that holds member in the holder form is told on,
-// "" for a step of the key owner, whose agent has no name on the issue, and for a member at no
-// accepting step.
+// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting),
+// by record.RunningStep.RunsAsAgent: the record the architect that holds member in the holder form
+// is told on, "" for a step of the key owner, whose agent has no name on the issue, and for a
+// member at no accepting step.
 func acceptingStepAgent(member record.Issue) claim.Agent {
 	if at := member.RunningAt(phase.Accepting); len(at) > 0 {
-		return at[0].Agent
+		return at[0].RunsAsAgent
 	}
 	return ""
 }
@@ -1933,8 +1981,8 @@ func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue strin
 // nothingChangedSince is the sentence that tells a phase holder that nothing its issue holds
 // changed since version took, the version of the step's document its phase took. It is written
 // once, here, for its two senders: the opened role message to a holder owed nothing
-// (openingDelivery), and the news of a version that changes nothing of the work, its decision
-// blocks alone or nothing at all (RenderNews).
+// (openingDelivery), and the news of a version that changes nothing of the work, its ask blocks
+// alone or nothing at all (RenderNews).
 func nothingChangedSince(took int) string {
 	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", took)
 }

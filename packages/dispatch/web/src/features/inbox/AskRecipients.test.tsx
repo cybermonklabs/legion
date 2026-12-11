@@ -1,12 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
-import type { Agent, AskFollower } from "../../api/types";
-import { AskRecipients, reachLabel, reachRows } from "./AskRecipients";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled } from "../../__tests__/held-press";
+import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
+import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 function agent(sessionId: string, title: string): Agent {
@@ -25,8 +29,7 @@ function agent(sessionId: string, title: string): Agent {
   };
 }
 
-test("AskRecipients folds its routing list at rest and still names the count", async () => {
-  const user = userEvent.setup();
+test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -49,13 +52,10 @@ test("AskRecipients folds its routing list at rest and still names the count", a
   );
 
   try {
-    const toggle = screen.getByRole("button", { name: "Reaches 2" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("list", { name: "Followers" })).not.toBeInTheDocument();
-
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(await screen.findByRole("list", { name: "Followers" })).toBeTruthy();
+    // The count waits on the issue's subscriber read, which answers with nobody more.
+    expect(await screen.findByRole("heading", { name: "Reaches 2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Reaches/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Followers" })).toBeTruthy();
   } finally {
     view.unmount();
     listAgents.mockRestore();
@@ -68,7 +68,9 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
 
   try {
     const section = screen.getByRole("region", { name: "Recipients" });
-    expect(within(section).getByRole("button", { name: /^Reaches/ }).textContent).toBe("Reaches 2");
+    expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
+      "Reaches 2"
+    );
     const planner = await within(section).findByText("Planner");
     expect(planner.closest("[title]")?.getAttribute("title")).toBe("0123456789abcdef");
     const items = within(section).getAllByRole("listitem");
@@ -194,7 +196,7 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
   try {
     const section = screen.getByRole("region", { name: "Recipients" });
     await waitFor(() =>
-      expect(within(section).getByRole("button", { name: /^Reaches/ }).textContent).toBe(
+      expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
         "Reaches 3"
       )
     );
@@ -226,6 +228,236 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
   }
 });
 
+// An Unfollow is confirmed in a dialog, which closes in the confirming press and hands the focus
+// back to the Unfollow that opened it. Every Unfollow is held while the write is out, never
+// disabled: the browser takes the focus off a control that turns disabled, so the dialog's
+// hand-back would find nothing to take the focus and leave the keyboard reader on the page's
+// body. Held, the Unfollow takes the focus back and keeps it, and a press of it opens nothing.
+test("an Unfollow confirmed keeps the focus while its write is out, and a press of it then opens nothing", async () => {
+  const out = Promise.withResolvers<void>();
+  const removed: string[] = [];
+  const page = await renderRecipients({
+    removeFollower: (_askId, sessionId) => {
+      removed.push(sessionId);
+      return out.promise;
+    },
+  });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const unfollow = within(section).getAllByRole("button", {
+      name: "Unfollow",
+    })[1] as HTMLButtonElement;
+    // Where the focus is, named, as a failed check prints it.
+    const where = () =>
+      document.activeElement === unfollow
+        ? "the Unfollow pressed"
+        : (document.activeElement?.textContent ?? "nothing");
+    act(() => unfollow.focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(removed).toEqual(["fedcba9876543210"]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // A frame and two tasks, by when the browser would have moved the focus of a control that
+    // turned disabled.
+    await afterFrameAndTasks();
+    expect(where()).toBe("the Unfollow pressed");
+    expect(heldNotDisabled(unfollow, "Unfollow")).toBe(true);
+
+    await page.user.keyboard("{Enter}");
+    await page.user.click(unfollow);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(removed).toHaveLength(1);
+    expect(where()).toBe("the Unfollow pressed");
+  } finally {
+    stopFocusFixup();
+    out.resolve();
+    page.unmount();
+  }
+});
+
+// An Unsubscribe is held from its confirming press until the commit after its write's answer,
+// which takes in the read of the subscribers its landing starts. So the dialog hands the focus
+// back to it while the write is out, and it keeps the focus through that read until the read
+// takes its chip away. The read is held past the press's own frame and task, as a read over the
+// network takes longer than those, so only the hold keeps the Unsubscribe held that long.
+test("an Unsubscribe confirmed keeps the focus through its write and the read after it, until that read takes its chip away", async () => {
+  const out = Promise.withResolvers<void>();
+  const unsubscribed: string[] = [];
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    (_key, sessionId) => {
+      unsubscribed.push(sessionId);
+      return out.promise;
+    }
+  );
+  const page = await renderRecipients({
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
+    const unsubscribe = within(viaIssue).getByRole("button", {
+      name: "Unsubscribe",
+    }) as HTMLButtonElement;
+    // Where the focus is, named, as a failed check prints it.
+    const where = () => {
+      const active = document.activeElement;
+      if (active === unsubscribe) return "the Unsubscribe pressed";
+      return active?.textContent || (active?.tagName ?? "nothing");
+    };
+    act(() => unsubscribe.focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribed).toEqual(["b0b0b0b0b0b0b0b0"]));
+    await afterFrameAndTasks();
+    expect(where()).toBe("the Unsubscribe pressed");
+    expect(heldNotDisabled(unsubscribe, "Unsubscribe")).toBe(true);
+    await page.user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(unsubscribed).toHaveLength(1);
+
+    // The read of the subscribers the landing starts, held until the case answers it.
+    const reread = Promise.withResolvers<Subscriber[]>();
+    page.getIssueSubscribers.mockImplementationOnce(() => reread.promise);
+    await act(async () => out.resolve());
+    await afterFrameAndTasks();
+    expect(where()).toBe("the Unsubscribe pressed");
+    await act(async () => reread.resolve([]));
+    await waitFor(() =>
+      expect(
+        within(section).queryByRole("list", { name: "Via issue subscription" })
+      ).not.toBeInTheDocument()
+    );
+  } finally {
+    stopFocusFixup();
+    out.resolve();
+    page.unmount();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+// Offline, the read of the subscribers an Unsubscribe's landing starts waits for the network:
+// the app's query client fetches the idle query itself, and TanStack pauses that fetch until the
+// browser is back online. The hold through that read has a bound of its own, the request deadline
+// (`REQUEST_DEADLINE_MS`), so the Unsubscribe is let go there rather than held until the network
+// returns, and the card says why its recipients are not read.
+test("offline, an Unsubscribe's hold through the read after its write ends at the request deadline, and the card says why", async () => {
+  const out = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    () => out.promise
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = await renderRecipients({
+    client,
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const online = onlineManager.isOnline();
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
+    const unsubscribe = within(viaIssue).getByRole("button", { name: "Unsubscribe" });
+    await page.user.click(unsubscribe);
+    const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
+    await page.user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(1));
+    // The Unsubscribe as the reader meets it, and what the card says of its recipients' read.
+    const drawn = () => ({
+      said: within(section).queryByText(/^Could not load the recipients\./)?.textContent ?? null,
+      unsubscribe: unsubscribe.getAttribute("aria-disabled") === "true" ? "held" : "free",
+    });
+    await onFakeClock(async () => {
+      onlineManager.setOnline(false);
+      await act(async () => out.resolve());
+      await tick(REQUEST_DEADLINE_MS - 1_000);
+      expect(drawn()).toEqual({ said: null, unsubscribe: "held" });
+
+      await tick(2_000);
+      expect(drawn()).toEqual({
+        said: "Could not load the recipients. Dispatch could not be reached.",
+        unsubscribe: "free",
+      });
+    });
+  } finally {
+    page.unmount();
+    // The paused read goes with the cache, so the network's return starts no request.
+    client.clear();
+    onlineManager.setOnline(online);
+    out.resolve();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+// `Reaches N` counts the owner's subscribers with the rest, so it waits on their read: while that
+// read is out, a count would be of the followers alone and grow once the read answers. An ask whose
+// owner has no subscribers to read counts at once.
+test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const held = Promise.withResolvers<Subscriber[]>();
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    () => held.promise
+  );
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const draw = (owner: AskRecipientsProps["owner"]) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    return render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskRecipients
+            askId="ask-1"
+            claimant={null}
+            followers={followers}
+            owner={owner}
+            route={null}
+            routeHolder={null}
+            routeStatus={null}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
+
+  try {
+    const view = draw({ artifact_id: null, issue_key: "CORE-1" });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
+      expect(
+        within(section).queryByRole("heading", { name: /^Reaches \d/ })
+      ).not.toBeInTheDocument();
+      expect(within(section).getByRole("heading", { name: "Recipients" })).toBeTruthy();
+
+      await act(async () => held.resolve([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]));
+      expect(await within(section).findByRole("heading", { name: "Reaches 3" })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+
+    // Neither an issue nor a document: no subscriber read runs, so the count is whole at once.
+    const unowned = draw({ artifact_id: null, issue_key: null });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      expect(within(section).getByRole("heading", { name: "Reaches 2" })).toBeTruthy();
+      expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
+      expect(getArtifactSubscribers).not.toHaveBeenCalled();
+    } finally {
+      unowned.unmount();
+    }
+  } finally {
+    held.resolve([]);
+    listAgents.mockRestore();
+    getIssueSubscribers.mockRestore();
+    getArtifactSubscribers.mockRestore();
+  }
+});
+
 test("AskRecipients says when the subscribers fetch failed and retries it, instead of counting only followers", async () => {
   const page = await renderRecipients({ subscribers: new Error("listener unreachable") });
 
@@ -238,7 +470,7 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
     page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
     await page.user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
-      expect(within(section).getByRole("button", { name: /^Reaches/ }).textContent).toBe(
+      expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
         "Reaches 3"
       )
     );
@@ -260,8 +492,8 @@ test("AskRecipients says the agent list is refilling and claims no count or offl
     const notice = await within(section).findByTestId("agent-list-refilling");
     expect(notice.textContent).toBe(AGENT_LIST_REFILLING);
     expect(within(section).queryByRole("alert")).not.toBeInTheDocument();
-    expect(within(section).queryByRole("button", { name: /^Reaches/ })).not.toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Recipients" })).toBeTruthy();
+    expect(within(section).queryByRole("heading", { name: /^Reaches/ })).not.toBeInTheDocument();
+    expect(within(section).getByRole("heading", { name: "Recipients" })).toBeTruthy();
     await waitFor(() =>
       expect(within(section).getAllByRole("img", { name: "Running state unknown" })).toHaveLength(2)
     );
@@ -280,7 +512,7 @@ test("AskRecipients tells the human an unfollowed session still hears the ask th
     const section = screen.getByRole("region", { name: "Recipients" });
     await waitFor(() => expect(page.getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
     await waitFor(() =>
-      expect(within(section).getByRole("button", { name: /^Reaches/ }).textContent).toBe(
+      expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
         "Reaches 2"
       )
     );
@@ -323,7 +555,6 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 });
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
-  const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({
@@ -346,14 +577,14 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
   );
 
   try {
-    const toggle = within(screen.getByRole("region", { name: "Recipients" })).getByRole("button", {
-      name: /^Reaches/,
-    });
-    expect(toggle.textContent).toBe("Reaches 2");
-    // Opening the list mounts the followers' names, which read the agent registry; once that read
-    // has begun, the card's fetches have all started, and the one needing the `person` scope is
-    // not among them.
-    await user.click(toggle);
+    const heading = within(screen.getByRole("region", { name: "Recipients" })).getByRole(
+      "heading",
+      { name: /^Reaches/ }
+    );
+    expect(heading.textContent).toBe("Reaches 2");
+    // The followers' names read the agent registry as the list draws them; once that read has
+    // begun, the card's fetches have all started, and the one needing the `person` scope is not
+    // among them.
     await waitFor(() => expect(listAgents).toHaveBeenCalled());
     expect(getIssueSubscribers).not.toHaveBeenCalled();
   } finally {
@@ -368,7 +599,7 @@ const routed = "e2e2e2e2e2e2e2e2";
 const holder = "d3d3d3d3d3d3d3d3";
 
 function reachesText(section: HTMLElement): string | null {
-  return within(section).getByRole("button", { name: /^Reaches/ }).textContent;
+  return within(section).getByRole("heading", { name: /^Reaches/ }).textContent;
 }
 
 test("AskRecipients lists the issue's claimant via claim, drawn by AgentName, with no control", async () => {

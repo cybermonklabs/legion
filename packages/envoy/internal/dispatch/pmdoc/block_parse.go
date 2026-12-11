@@ -8,8 +8,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// The touched-block parse of INFRA-7453 (its plan, section 5, P4): the bytes one whole render
-// wrote for a top-level block, parsed at that block's position, read as the whole document's
+// The touched-block parse reads the bytes one whole render
+// wrote for a top-level block at that block's position, as the whole document's
 // parse reads them there. A write then parses what it touched and no other block, and takes
 // every other block's measure from the layout the render recorded (blockRecord).
 
@@ -74,7 +74,7 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 		budget.elements.standIn = len(source) - rest
 	}
 	var starts []int
-	doc, err := parseMarkdown(full, fromStart, first, budget, func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(blockReader, full, fromStart, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = sourceStarts(doc, root, rest)
 	})
 	measure := blockMeasure{
@@ -208,7 +208,7 @@ func parseRenderingWhole(markdown string, l *Layout, touched []int) ([]*Node, er
 // in. A node that starts at no byte is the first block's.
 func renderingGroups(markdown string, l *Layout) ([][]*Node, error) {
 	var starts []int
-	tree, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 	})
 	if err != nil {

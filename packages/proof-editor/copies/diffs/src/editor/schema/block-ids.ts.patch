@@ -1,0 +1,253 @@
+# copy: src/editor/schema/block-ids.ts
+# source: sjawhar/proof-sdk:src/editor/schema/block-ids.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/editor/schema/block-ids.ts
++++ b/src/editor/schema/block-ids.ts
+@@ -20,16 +20,13 @@
+  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
+  */
+ import type { Ctx } from "@milkdown/kit/ctx";
+-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+ import type {
+-  Node as ProseMirrorNode,
+-  NodeSpec,
+   DOMOutputSpec,
+-  ParseRule,
++  Node as ProseMirrorNode,
++  TagParseRule,
+ } from "@milkdown/kit/prose/model";
+-import type { Transaction } from "@milkdown/kit/prose/state";
+-import { Mapping } from "@milkdown/kit/prose/transform";
+-import { $prose } from "@milkdown/kit/utils";
++import type { NodeSchema } from "@milkdown/kit/transformer";
++import type { $NodeSchema } from "@milkdown/kit/utils";
+ import {
+   blockquoteSchema,
+   bulletListSchema,
+@@ -48,17 +45,20 @@ import {
+   tableRowSchema,
+   tableSchema,
+ } from "@milkdown/preset-gfm";
+-import { ySyncPluginKey } from "y-prosemirror";
++import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
++import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
++import { withDomAttributes } from "./dom-attributes";
++import { uuidV4 } from "./uuid";
+ 
+ export const BLOCK_ID_ATTR = "blockId";
+ export const BLOCK_ID_DOM_ATTR = "data-block-id";
+ 
+ export type BlockIdGenerator = () => string;
+ 
+-const defaultGenerator: BlockIdGenerator = () => crypto.randomUUID();
++const defaultGenerator: BlockIdGenerator = uuidV4;
+ let generator: BlockIdGenerator = defaultGenerator;
+ 
+-/** Replaces the id generator - tests and fixture generators use a deterministic one. */
++/** Replaces the id generator so proof-editor tests can use a deterministic one. */
+ export function setBlockIdGenerator(next: BlockIdGenerator | null): void {
+   generator = next ?? defaultGenerator;
+ }
+@@ -83,45 +83,18 @@ function readBlockId(dom: unknown): string | null {
+   return value === null || value === "" ? null : value;
+ }
+ 
+-function isAttrsObject(value: unknown): value is Record<string, unknown> {
+-  return (
+-    typeof value === "object" && value !== null && !Array.isArray(value) && !("nodeType" in value)
+-  );
+-}
+-
+ /** Adds `data-block-id` to a DOMOutputSpec without disturbing the rest of it. */
+ function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
+-  if (blockId === null) return spec;
+-  if (Array.isArray(spec)) {
+-    const [tag, second, ...rest] = spec as unknown[];
+-    if (isAttrsObject(second)) {
+-      return [
+-        tag,
+-        { ...second, [BLOCK_ID_DOM_ATTR]: blockId },
+-        ...rest,
+-      ] as unknown as DOMOutputSpec;
+-    }
+-    return [tag, { [BLOCK_ID_DOM_ATTR]: blockId }, second, ...rest].filter(
+-      (part) => part !== undefined
+-    ) as unknown as DOMOutputSpec;
+-  }
+-  if (typeof spec === "object" && spec !== null && "dom" in spec) {
+-    (spec.dom as Element).setAttribute?.(BLOCK_ID_DOM_ATTR, blockId);
+-    return spec;
+-  }
+-  if (typeof spec === "object" && spec !== null && "setAttribute" in spec) {
+-    (spec as Element).setAttribute(BLOCK_ID_DOM_ATTR, blockId);
+-  }
+-  return spec;
++  return blockId === null ? spec : withDomAttributes(spec, { [BLOCK_ID_DOM_ATTR]: blockId });
+ }
+ 
+-function withParsedBlockId(rule: ParseRule): ParseRule {
++function withParsedBlockId(rule: TagParseRule): TagParseRule {
+   if (!("tag" in rule)) return rule;
+   const {
+     getAttrs,
+     attrs: staticAttrs,
+     ...rest
+-  } = rule as ParseRule & {
++  } = rule as TagParseRule & {
+     getAttrs?: (dom: HTMLElement) => Record<string, unknown> | false | null;
+     attrs?: Record<string, unknown>;
+   };
+@@ -132,11 +105,11 @@ function withParsedBlockId(rule: ParseRule): ParseRule {
+       if (base === false) return false;
+       return { ...(base ?? {}), [BLOCK_ID_ATTR]: readBlockId(dom) };
+     },
+-  } as ParseRule;
++  } as TagParseRule;
+ }
+ 
+-/** Extends a block NodeSpec with the `blockId` attribute and its DOM round-trip. */
+-export function withBlockIdSpec(spec: NodeSpec): NodeSpec {
++/** Extends a block NodeSchema with the `blockId` attribute and its DOM round-trip. */
++export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
+   const toDOM = spec.toDOM;
+   return {
+     ...spec,
+@@ -146,19 +119,17 @@ export function withBlockIdSpec(spec: NodeSpec): NodeSpec {
+   };
+ }
+ 
+-type SchemaFactory = (ctx: Ctx) => NodeSpec;
+-
+-function extend(schema: {
+-  extendSchema: (handler: (prev: SchemaFactory) => SchemaFactory) => unknown;
+-}) {
+-  return schema.extendSchema((prev) => (ctx) => withBlockIdSpec(prev(ctx)));
++function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
++  return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
+ }
+ 
+ /**
+- * The preset block schemas re-registered with `blockId`. `code_block` and
+- * `frontmatter` are the fork's own schemas and extend themselves in their modules.
++ * Every block schema is re-registered with `blockId`, including the upstream
++ * code-block and frontmatter schemas the consumer imports.
+  */
+ export const blockIdSchemas = [
++  codeBlockSchemaExt,
++  frontmatterSchema,
+   paragraphSchema,
+   headingSchema,
+   blockquoteSchema,
+@@ -175,71 +146,6 @@ export const blockIdSchemas = [
+   footnoteDefinitionSchema,
+ ].map(extend);
+ 
+-export const blockIdsPluginKey = new PluginKey("proof-block-ids");
+-
+-interface MissingBlock {
+-  pos: number;
+-  node: ProseMirrorNode;
+-}
+-
+-/**
+- * Blocks with no id, or with an id another block of the document keeps. Of the blocks
+- * sharing one id, the one `keeper` names keeps it; any other id stays with its first
+- * block in document order, which is where a split leaves it (the first half keeps the
+- * attrs both halves were copied from).
+- */
+-function blocksNeedingIds(
+-  doc: ProseMirrorNode,
+-  keeper: (id: string) => number | undefined
+-): MissingBlock[] {
+-  const blocks: { pos: number; node: ProseMirrorNode; id: string | null }[] = [];
+-  const count = new Map<string, number>();
+-  doc.descendants((node, pos) => {
+-    if (!isIdentifiedBlock(node)) return;
+-    const id = blockIdOf(node);
+-    blocks.push({ pos, node, id });
+-    if (id !== null) count.set(id, (count.get(id) ?? 0) + 1);
+-  });
+-  const kept = new Map<string, number>();
+-  for (const { pos, id } of blocks) {
+-    if (id === null || count.get(id) === 1 || kept.has(id)) continue;
+-    const held = keeper(id);
+-    const holderHere =
+-      held !== undefined && blocks.some((block) => block.id === id && block.pos === held);
+-    kept.set(id, holderHere ? held : pos);
+-  }
+-  return blocks
+-    .filter(({ pos, id }) => id === null || (kept.has(id) && kept.get(id) !== pos))
+-    .map(({ pos, node }) => ({ pos, node }));
+-}
+-
+-/**
+- * Where, in the document `transactions` produced, the block that held `id` in `before`
+- * now starts: its old position mapped through every step, leaning past anything
+- * inserted right at its start, so a copy inserted above it does not take its place.
+- */
+-function holderAfter(
+-  before: ProseMirrorNode,
+-  transactions: readonly Transaction[]
+-): (id: string) => number | undefined {
+-  const mapping = new Mapping();
+-  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+-  let held: Map<string, number> | undefined;
+-  return (id) => {
+-    if (held === undefined) {
+-      const holders = new Map<string, number>();
+-      before.descendants((node, pos) => {
+-        if (!isIdentifiedBlock(node)) return;
+-        const blockId = blockIdOf(node);
+-        if (blockId !== null && !holders.has(blockId)) holders.set(blockId, pos);
+-      });
+-      held = holders;
+-    }
+-    const pos = held.get(id);
+-    return pos === undefined ? undefined : mapping.map(pos, 1);
+-  };
+-}
+-
+ /** A copy of `doc` with every block identified; the input is returned unchanged when nothing is missing. */
+ export function withBlockIds(
+   doc: ProseMirrorNode,
+@@ -273,40 +179,3 @@ export function withBlockIds(
+   const result = visit(doc);
+   return changed ? result : doc;
+ }
+-
+-function isRemote(tr: Transaction): boolean {
+-  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
+-  return meta?.isChangeOrigin === true;
+-}
+-
+-/**
+- * Stamps ids on blocks created by local transactions. Remote transactions and the
+- * initial document load are left to their origin (the peer or the server).
+- */
+-export function createBlockIdsPlugin(): Plugin {
+-  return new Plugin({
+-    key: blockIdsPluginKey,
+-    appendTransaction(transactions, oldState, newState) {
+-      if (!transactions.some((tr) => tr.docChanged)) return null;
+-      if (transactions.some((tr) => isRemote(tr) || tr.getMeta("document-load"))) return null;
+-      const missing = blocksNeedingIds(newState.doc, holderAfter(oldState.doc, transactions));
+-      if (missing.length === 0) return null;
+-      let tr = newState.tr;
+-      for (const { pos, node } of missing) {
+-        tr = tr.setNodeMarkup(
+-          pos,
+-          undefined,
+-          { ...node.attrs, [BLOCK_ID_ATTR]: mintBlockId() },
+-          node.marks
+-        );
+-      }
+-      return tr
+-        .setMeta("addToHistory", false)
+-        .setMeta(blockIdsPluginKey, { stamped: missing.length });
+-    },
+-  });
+-}
+-
+-export const blockIdsPlugin = $prose(() => createBlockIdsPlugin());
+-
+-export const blockIdPlugins = [...blockIdSchemas, blockIdsPlugin].flat();

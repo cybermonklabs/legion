@@ -15,7 +15,7 @@ import (
 
 // A live write's own updates are stored directly after the room state its one read of the
 // document found (its read point), and the browser updates the room commits after that read and
-// before it takes the write are stored after the write's. The room's update observer measured
+// before it takes the write are stored after the write's. The room's commit note measured
 // each of those against a room without the write, while its stored prefix holds the write, so
 // each is measured again, as it is stored, against a state that holds the write: the room's
 // shadow. Nothing waits for the write's publish to reach the room instead: the publish's apply
@@ -119,9 +119,9 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 // provisional classes the write stored ahead of its own (Ledger.flushThrough): each lies before the
 // earlier write's last published update, which the write's read held. A cold write's shadow names
 // the instance resident now, else the load under way; with neither, the room that loads next reads
-// the write from the store and needs none. A shadow it does not install is marked released, so
-// it measures nothing, and nothing holds the write's prefix on it once the write ends. The
-// caller holds state.mu.
+// the write from the store and needs none. A shadow it does not install is marked released,
+// so it measures nothing and retains no update prefix once the write ends.
+// The caller holds state.mu.
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
 		shadow.released = true

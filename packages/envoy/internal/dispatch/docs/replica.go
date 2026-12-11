@@ -447,6 +447,8 @@ type commitHooks struct {
 	// of ygo's write lock, before the write's next operation (speculateOperation,
 	// SetAfterFirstSpeculationForTest).
 	afterFirstSpeculation atomic.Pointer[func()]
+	// beforeStoredTextCounts runs after allClassified and before the unstored counts.
+	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
@@ -890,10 +892,10 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	return tree, nil
 }
 
-// askIDsOf is the non-empty ask block ids tree holds, nil for none.
+// askIDsOf is the non-empty credited block ids tree holds, nil for none.
 func askIDsOf(tree *pmdoc.Node) []string {
 	var ids []string
-	pmdoc.WalkAskBlocks(tree, func(id string) {
+	pmdoc.WalkCreditedBlocks(tree, func(id string) {
 		if id != "" {
 			ids = append(ids, id)
 		}
@@ -1067,11 +1069,11 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
-			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", LoggedError(err))
 		case errors.Is(err, ErrDocNewerContent):
-			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", r.room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", r.room, "error", LoggedError(err))
 		default:
-			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", err)
+			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", LoggedError(err))
 		}
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
@@ -1174,6 +1176,16 @@ func (r *roomRendering) drain(through uint64) (hasBase bool, before, after drain
 func (r *roomRendering) observe() drainedOutcome {
 	_, got, _ := r.drain(math.MaxUint64)
 	return got
+}
+
+// allClassified only reports true when no drainer holds an unqueued commit.
+func (r *roomRendering) allClassified() bool {
+	if !r.deliver.TryLock() {
+		return false
+	}
+	unclassified := r.log.Pending()
+	r.deliver.Unlock()
+	return unclassified == 0
 }
 
 // position is the room's commit position (seq), read inside one read of live.

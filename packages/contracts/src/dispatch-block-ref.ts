@@ -549,13 +549,44 @@ export function typedBlockIdAttribute(id: string): string {
 const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
 
 /**
+ * Each typed block of `markdown` in document order, as its type and its opening line from the
+ * opener's first colon on, as pmdoc's parser reads the canonical rendering a text route serves: a
+ * line TYPED_OPENER frames, outside fenced and indented code and outside the front matter a
+ * document opens with. It reads the document's blocks with readAskBlocks
+ * (dispatch-block-reader.ts), which records only the typed blocks its `typedOpener` names `ask`.
+ * That name decides nothing else: with `bodies: false` every typed block opens the same way
+ * whatever its name. So this reading names each typed block `ask` and keeps the block's own type
+ * beside that name, and askOpenerLines reads that type, never the name: the `ask` name this
+ * reading gives every block changes none of its answers while `bodies` is false. A reading with
+ * `bodies: true` collects the lines of each block it names `ask` (AskBlockLines.body), so it must
+ * not reuse that name.
+ */
+export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
+  const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
+  const typedOpener = (text: string) => {
+    // Both groups are in each match, so they are undefined only where `text` does not match.
+    const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
+    return colons === undefined || type === undefined
+      ? undefined
+      : { colons: colons.length, name: "ask", type };
+  };
+  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
+    ({ opener, frame }) => ({ type: frame.type, opener })
+  );
+}
+
+/**
  * Each line of `markdown` that opens an ask block, from the opener's first colon on, as pmdoc's
  * parser reads the canonical rendering a text route serves: a typed block named `ask` (three
  * colons or more, `ask{`, and a line that ends with `}`, as TYPED_OPENER frames it), outside
  * fenced and indented code and outside the front matter a document opens with. It reads the
- * document's blocks with readAskBlocks (dispatch-block-reader.ts), the one reader of a document's
- * blocks, which follows goldmark and pmdoc. packages/envoy-client's askgate-new-asks.ts reads its
- * ask blocks with the same reader.
+ * document's typed blocks with typedBlockOpeners, which reads them with readAskBlocks
+ * (dispatch-block-reader.ts), the one reader of a document's blocks, which follows goldmark and
+ * pmdoc. packages/envoy-client's askgate-new-asks.ts reads its ask blocks with the same reader.
+ * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
+ * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
+ * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
+ * that name.
  *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.
@@ -563,38 +594,50 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * recorded. Go's twin is pmdoc.QuestionBlocks.
  */
 export function askOpenerLines(markdown: string): string[] {
-  const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
-  const typedOpener = (text: string) => {
-    // Both groups are in each match, so they are undefined only where `text` does not match.
-    const [, colons, name] = TYPED_OPENER.exec(text) ?? [];
-    return colons === undefined || name === undefined ? undefined : { colons: colons.length, name };
-  };
-  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
-    (block) => block.opener
-  );
+  return typedBlockOpeners(markdown)
+    .filter((block) => block.type === "ask")
+    .map((block) => block.opener);
 }
 
 /**
- * The character references the renderer writes in a directive attribute's value (pmdoc's
- * escapeDirectiveAttribute), each with the character it stands for. A quoted id holds the four
- * `typedBlockIdAttribute` writes. It is the one table every reader of an ask opener's attributes
- * reads them back by (`askOpenerBlockId`, `askOpenerAttributes`).
+ * The named character references an ask opener's quoted value reads back, each with its
+ * character: the `&amp;`, `&lt;` and `&gt;` the renderer writes (pmdoc's escapeDirectiveAttribute),
+ * and `&quot;` and `&apos;`.
  */
-const ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
-  "&amp;": "&",
-  "&#x22;": '"',
-  "&lt;": "<",
-  "&gt;": ">",
-  "&#xA;": "\n",
-  "&#xD;": "\r",
+const NAMED_ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  quot: '"',
 };
 
-/** `raw`, a quoted attribute value, with the character references the renderer writes in it
- *  (ATTRIBUTE_REFERENCES) read back. */
+/**
+ * `raw`, a quoted attribute value, with its character references read back, in one pass, so a
+ * character a reference decodes to starts no reference of its own (`&amp;#x22;` is `&#x22;`):
+ * every numeric reference, hexadecimal or decimal (`&#x22;`, `&#xA;`, `&#xD;`, `&#34;`), and the
+ * five named ones (NAMED_ATTRIBUTE_REFERENCES). Any other named reference stays as written. A
+ * numeric reference that names no character - zero, a surrogate, one past U+10FFFF - is U+FFFD,
+ * as it is to Go's `html.UnescapeString`, which pmdoc's directive reader decodes an attribute with
+ * (`pmdoc.ParseTypedDirectiveOpen`). Those are the references the renderer writes (pmdoc's
+ * escapeDirectiveAttribute: `&amp;`, `&#x22;`, `&lt;`, `&gt;`, `&#xA;` and `&#xD;`) and a
+ * browser's parser reads back; Go's reader holds the whole HTML named-reference table besides,
+ * which no renderer writes into an opener. It is the one reading every reader of an ask opener's
+ * attributes reads them back by (`askOpenerBlockId`, `askOpenerAttributes`).
+ */
 function attributeValue(raw: string): string {
   return raw.replace(
-    /&(?:amp|#x22|lt|gt|#xA|#xD);/g,
-    (reference) => ATTRIBUTE_REFERENCES[reference] ?? reference
+    /&(?:#([xX][0-9a-fA-F]+|[0-9]+)|(amp|apos|gt|lt|quot));/g,
+    (whole: string, number: string | undefined, name: string | undefined) => {
+      if (number === undefined) return NAMED_ATTRIBUTE_REFERENCES[name ?? ""] ?? whole;
+      const codePoint =
+        number.startsWith("x") || number.startsWith("X")
+          ? Number.parseInt(number.slice(1), 16)
+          : Number.parseInt(number, 10);
+      return codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ? "\uFFFD"
+        : String.fromCodePoint(codePoint);
+    }
   );
 }
 
@@ -637,13 +680,14 @@ export function askOpenerBlockId(line: string): string | undefined {
 /**
  * The ask that `line`, an ask block's opener as `askOpenerLines` gives it, carries on it, as a
  * Dispatch of the release before writes it there: the block id (`askOpenerBlockId`) and each of
- * the block's server-owned attributes the line holds, its value with the character references the
- * renderer writes read back (attributeValue), `state` only where it is `open`, `answered` or
- * `resolved`, and `selected` read as the JSON list of strings it is written as. An attribute the
- * line does not hold, a `state` that is none of those three, or a `selected` that holds no such
- * list, is absent. Undefined where the line names no block id. The CLI's reader of a live text and
- * its check of a version for open ask blocks, and the web's reader of a live text of the release
- * before, all read an opener's attributes here, so they read one line one way.
+ * the block's server-owned attributes the line holds, its value with its character references
+ * read back (attributeValue), `state` only where it is `open`, `answered` or `resolved`, and
+ * `selected` read as the JSON list of strings it is written as. A name written twice keeps its
+ * last value. An attribute the line does not hold, a `state` that is none of those three, or a
+ * `selected` that holds no such list, is absent. Undefined where the line has no braces or names
+ * no block id. The CLI's reader of a live text and its check of a version for open ask blocks, and
+ * the web's reader of a live text of the release before, all read an opener's attributes here, so
+ * they read one line one way.
  */
 // kept for one release: release-before-text
 export function askOpenerAttributes(line: string): TextAsk | undefined {

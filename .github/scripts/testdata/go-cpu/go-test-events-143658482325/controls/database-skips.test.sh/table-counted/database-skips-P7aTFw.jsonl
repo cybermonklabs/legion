@@ -1,0 +1,23 @@
+{"Time":"2026-12-02T18:14:03.682322408Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/fold"}
+{"Time":"2026-12-02T18:14:03.712555045Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-02T18:14:03.71263036Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:03.714484834Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/fold","Output":"ok  \tgithub.com/sjawhar/envoy/internal/fold\t0.032s [no tests to run]\n"}
+{"Time":"2026-12-02T18:14:03.714518619Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/fold","Elapsed":0.032}
+{"Time":"2026-12-02T18:14:04.723931507Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/cipher/api"}
+{"Time":"2026-12-02T18:14:04.765761624Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip"}
+{"Time":"2026-12-02T18:14:04.765823146Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Output":"=== RUN   TestPlantedSkip\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:04.765857803Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Output":"--- SKIP: TestPlantedSkip (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:04.765863211Z","Action":"skip","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestPlantedSkip","Elapsed":0}
+{"Time":"2026-12-02T18:14:04.76586938Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:14:04.765871004Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== RUN   TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:04.765873196Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== PAUSE TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:04.765874652Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:14:04.765891396Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:14:04.765898437Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== CONT  TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:04.804632522Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"2026/12/02 18:14:04 INFO broker: profiles applied served=0 refused=0 file_digest=\"\"\n"}
+{"Time":"2026-12-02T18:14:05.095343872Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"2026/12/02 18:14:05 INFO token exchange state=on kubernetes=true accounts=4 read_accounts=0 job_accounts=0 machines=0 job_machines=0 github=true workflows=1 job_workflows=0 result_workflows=0\n"}
+{"Time":"2026-12-02T18:14:05.111362806Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"--- PASS: TestHealthzIsPublic (0.35s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:05.11139828Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Elapsed":0.35}
+{"Time":"2026-12-02T18:14:05.111404584Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:14:05.116155282Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"ok  \tgithub.com/sjawhar/envoy/internal/cipher/api\t0.392s\n"}
+{"Time":"2026-12-02T18:14:05.116185603Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Elapsed":0.392}

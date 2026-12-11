@@ -35,8 +35,27 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// Claims is every claim the daemon supervises, as its store holds them.
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
+	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
+	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
+	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
+	// after after in byte order, and whether more follow: the operator's keyset page.
+	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
+	// none: the operator's request for one token.
+	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
+	// the placement of a caller by its pod's issue.
+	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
+	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
+	// tree stops.
+	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
+	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
+	// session: what a claim grant proves itself against.
+	GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error)
+	// ReadClaim is the claim of token in any state, and false where no claim holds it: the
+	// placement of a caller in the controller's pod, by the controller's claim.
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// Step is one claim's step record as the store holds it: what the daemon last saw that
 	// claim's agent do. It is no part of a machine's state (supervise's putStep), so every
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all
@@ -177,13 +196,15 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 // names as `replaces` (claim.RegisterResponse.Replaces): the session c abandoned when it last
 // forgot one (supervise.Claim.Abandoned), and "" where c abandoned none, where the abandoned
 // session is the one registering now (a relaunch that found no file abandoned it and its agent
-// registered it again), or where an operator's release freed its names
+// registered it again), where an operator's release freed its names
 // (supervise.AbandonedSession.Released), after which another claim may register that session
-// and the messages sent to it are that claim's. c is the claim as the machine left it once it
-// accepted the registration. The record stays until the claim's next forget, so each later
-// registration of the claim names the same session again.
+// and the messages sent to it are that claim's, or where the abandoned session was another agent's
+// than the one c records now (supervise.AbandonedSession.OfAnotherAgent): the agent registering
+// is new on its step and the earlier agent's unread messages are not its own to take. c is the
+// claim as the machine left it once it accepted the registration. The record stays until the
+// claim's next forget, so each later registration of the claim names the same session again.
 func replacedSession(c supervise.Claim, session string) string {
-	if a := c.Abandoned; a.Session != session && a.Released.IsZero() {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.OfAnotherAgent(c.SessionAgent) {
 		return a.Session
 	}
 	return ""

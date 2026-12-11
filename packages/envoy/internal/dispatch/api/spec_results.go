@@ -2,20 +2,24 @@ package api
 
 // spec_results.go is the route a CI job writes the result of a check of the spec files with,
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds a
-// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly), and this
-// route is the one route that token reaches (routeDecl.ResultsScope). Dispatch takes who wrote the
-// result and what it is for from that token, from GitHub and from the spec files at the run's
-// commit; the body says only what the job observed. The recorder of a result is the run, and no
-// person: the broker's result entry names a person, whom nobody authenticated for this write and
-// who ran no test, so that person stays inside the server. The reads of GitHub the route judges a
-// result by, and the one writer of its row, are package specresults', which every recorder of a
-// result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
+// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly). It
+// reaches the results write (routeDecl.ResultsScope) and caller-introspection routes. Dispatch
+// takes who wrote the result and what it is for from that token, from GitHub and from the spec
+// files at the run's commit; the body says only what the job observed. The recorder of a result
+// is the run, and no person: the broker's result entry names a person, whom nobody authenticated
+// for this write and who ran no test, so that person stays inside the server. The reads of GitHub
+// the route judges a result by, and the one writer of its row, are package specresults', which
+// every recorder of a result shares. Each result is a new row of spec_check_results, which
+// nothing updates or deletes.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -46,9 +50,13 @@ type specCheckResultsQuery struct {
 	Check string `query:"check"`
 }
 
-// specCheckResults is the body GET /api/v1/projects/{key}/results answers.
+// specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
+// project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
+// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results, so a
+// refusal is read with its code and words through Dispatch itself.
 type specCheckResults struct {
-	Results []model.SpecCheckResult `json:"results"`
+	Results  []model.SpecCheckResult  `json:"results"`
+	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
@@ -229,8 +237,10 @@ func jobRefusal(err error) error {
 }
 
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
-// at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
-// never reaches it (refuseLimitedToken): it writes results and reads nothing.
+// at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
+// Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
+// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
+// neither a results write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -241,10 +251,33 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
 		return
 	}
-	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
+	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
+// the stored results (specresults.Results), of check alone when it is not empty, and the recorded
+// reads of the project's runs at commit (specresults.ReadsAt), each newest first. Both are read in
+// one read-only transaction at one snapshot, so a recorded read's count of results and the results
+// answered beside it are of one moment, as the read's row and its results commit together
+// (specresults.RecordRead).
+func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	results, err := specresults.Results(ctx, tx, project, commit, check)
+	if err != nil {
+		return specCheckResults{}, err
+	}
+	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
+	if err != nil {
+		return specCheckResults{}, err
+	}
+	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
 }

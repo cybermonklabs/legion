@@ -2,10 +2,8 @@ package selection
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -93,7 +91,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+				// The settings script reads a Postgres service's settings back, and it
+				// fetches the workflow revision it holds the server to through
+				// fetch-depth-if-shallow.sh, so a change to either selects the model.
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)
@@ -129,7 +130,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				// through links. A pin may be a link too, which Go reads at its
 				// target: that target selects the model too, with each link on
 				// the way, which Resolve adds to the inputs.
-				pins, err := workspacePins(&workspace)
+				pins, err := workspace.ModulePins()
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)
 					return true
@@ -225,27 +226,6 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		}
 	}
 	return selected
-}
-
-// workspacePins lists the go.mod and go.sum of each module of w, and for a pin
-// that is a link the path Go reads it at, as Resolve finds it; Resolve adds
-// each link on the way to w's inputs.
-func workspacePins(w *manifest.GoWorkspace) ([]string, error) {
-	var pins []string
-	for _, directory := range w.Directories {
-		for _, name := range []string{"go.mod", "go.sum"} {
-			pin := filepath.Join(directory, name)
-			read, err := w.Resolve(pin)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
-			}
-			pins = append(pins, pin)
-			if err == nil && read != pin {
-				pins = append(pins, read)
-			}
-		}
-	}
-	return pins, nil
 }
 
 func pathsOverlap(a, b string) bool {

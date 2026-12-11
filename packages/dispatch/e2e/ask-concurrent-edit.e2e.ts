@@ -1,3 +1,4 @@
+/** @stack real two editors crossing in one `/ws/doc` room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, getIssue } from "./api";
 import {
@@ -94,8 +95,8 @@ async function crossOptionLists(
   );
   await Promise.all(opened.map(({ transport }) => transport.release()));
   // The provider draws its reconnect delay from [0, RECONNECT_SPREAD_MS)
-  // (`web/src/features/doc/connection.ts`), so the crossing would otherwise wait out a random
-  // second of it; the pages' own clocks spend it instead.
+  // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`), so the crossing would
+  // otherwise wait out a random second of it; the pages' own clocks spend it instead.
   await Promise.all(opened.map(({ page }) => page.clock.runFor(RECONNECT_SPREAD_MS)));
   return opened.map(({ page }) => page);
 }

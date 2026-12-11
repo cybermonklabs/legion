@@ -86,7 +86,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		blocks := make([]*Node, count)
 		for index := range blocks {
 			blocks[index] = headingOf(1+index%6, fmt.Sprintf("Heading %d", index))
-			blocks[index].Attrs[BlockIDAttr] = fmt.Sprintf("h-%d", index)
+			blocks[index].SetID(fmt.Sprintf("h-%d", index))
 		}
 		attributed, attributedFragment := yjsDocument(t, document(blocks...))
 		bytes, allocations = allocatedBytes(func() {
@@ -267,7 +267,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	censusIDs := 0
 	Walk(million, func(node *Node) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			if id, ok := node.Attrs[BlockIDAttr].(string); ok && id != "" {
+			if id := node.ID(); id != "" {
 				censusIDs++
 			}
 		}

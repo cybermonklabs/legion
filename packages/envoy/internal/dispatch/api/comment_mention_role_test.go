@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The API's road to a mention asks the rule for a role route an earlier event still owes by the
@@ -92,7 +93,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 	var mu sync.Mutex
 	var sent []string
 	open := false
-	sender := newMentionSender(lifetime, 100*time.Millisecond,
+	sender := newMentionSender(lifetime, nil, 100*time.Millisecond,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -107,7 +108,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, false)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -231,7 +232,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	var gaveUp []mentionKey
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "first" {
 				once.Do(func() { close(started) })
@@ -258,7 +259,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	sender.capacity = 1
 	sender.mu.Unlock()
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})
@@ -295,14 +296,14 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 func TestEverySendOnAHeldLaneIsCounted(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 		func(_ context.Context, queued []mentionClaim) ([]mentionClaim, error) { return queued, nil },
 		rereadNone,
 		func(context.Context, []mentionClaim) error { return nil },
 	)
 	parks := countParks(sender, true)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		sender.wait()
 	})

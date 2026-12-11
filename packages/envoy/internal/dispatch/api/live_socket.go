@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
@@ -129,6 +134,14 @@ type liveSocket struct {
 	clock    clock.Clock
 	readsEnd clock.Timer
 	readsDue time.Time
+	// These ping measurements share the deadline lock with the reader's pong handler. The
+	// socket keeps only the last ping's nonce and monotonic send time, and its latest RTT.
+	pingTag   [8]byte
+	pingSent  time.Time
+	roundTrip time.Duration
+	// The writer takes the relay wall time from the server clock, not the ping/deadline clocks.
+	relayClock   clock.Clock
+	relayLatency *metrics.Histogram
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
 	// the read loop, then the cleanup once the loop has ended.
 	subs map[string]*liveSub
@@ -226,6 +239,36 @@ func (socket *liveSocket) awaitPong(wait time.Duration) {
 	if !socket.closing {
 		socket.endReadsInLocked(wait)
 	}
+}
+
+// ping sends one control ping and returns the heartbeat that goes with it. Take the latest
+// completed sample before sending, so the first heartbeat never races its own pong.
+func (socket *liveSocket) ping(pings clock.Clock) (LiveHeartbeat, error) {
+	var tag [8]byte
+	_, _ = cryptorand.Read(tag[:])
+	socket.deadline.Lock()
+	socket.pingTag, socket.pingSent = tag, pings.Now()
+	beat := liveHeartbeat
+	beat.RoundTripMS = float64(socket.roundTrip) / float64(time.Millisecond)
+	socket.deadline.Unlock()
+	return beat, socket.conn.WriteControl(gws.PingMessage, tag[:], time.Now().Add(liveSocketWriteWait))
+}
+
+func (socket *liveSocket) receivePong(payload string, at time.Time, wait time.Duration) {
+	socket.deadline.Lock()
+	defer socket.deadline.Unlock()
+	if socket.closing {
+		return
+	}
+	if !socket.pingSent.IsZero() && payload == string(socket.pingTag[:]) {
+		if elapsed := at.Sub(socket.pingSent); elapsed > 0 {
+			socket.roundTrip = elapsed
+		}
+		socket.pingSent = time.Time{}
+	}
+	// Even an unsolicited pong keeps a healthy connection alive. Only an exact
+	// match measures RTT.
+	socket.endReadsInLocked(wait)
 }
 
 // endReads ends the page's reads within wait: the time its close frame has to arrive once the
@@ -326,7 +369,7 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 // hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
 // hub sends under), so the replacement's frames follow the replaced view's last answer.
 func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
+	ticker := clock.NewTicker(pings, heartbeat, false)
 	defer ticker.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
@@ -381,11 +424,12 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			return
 		case <-ticker.C():
 			ticker.Took()
-			if err := socket.conn.WriteControl(gws.PingMessage, nil, time.Now().Add(liveSocketWriteWait)); err != nil {
+			beat, err := socket.ping(pings)
+			if err != nil {
 				socket.endReads(0)
 				return
 			}
-			if !socket.writeFrame(liveHeartbeat) {
+			if !socket.writeFrame(beat) {
 				return
 			}
 			ticker.Next()
@@ -413,6 +457,12 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 // writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
 // not encode closes it, and a failed write ends its reads.
 func (socket *liveSocket) writeFrame(frame any) bool {
+	var relayMillis int64
+	var measured bool
+	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
+		agent.Data, relayMillis, measured = agent.timing.relay(agent.Data, socket.relayClock.Now())
+		frame = agent
+	}
 	data, err := json.Marshal(frame)
 	if err != nil {
 		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
@@ -424,21 +474,29 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 		socket.endReads(0)
 		return false
 	}
+	if measured && socket.relayLatency != nil {
+		socket.relayLatency.Observe(float64(relayMillis) / 1000)
+	}
 	return true
 }
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
 // proved here is what each of its views is answered against (liveSocket.credential). The upgrade
-// keeps gorilla's same-origin check, so another site's page cannot open the socket with a
-// person's cookie.
+// keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
+// cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
+	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if signedIn && build == "" {
+		writeError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
+		return
+	}
+	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
@@ -452,9 +510,11 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
-		// The request's own line names the page's build (web_build).
-		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
+		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}
@@ -471,8 +531,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	pongWait := 2 * s.deps.StreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
-	conn.SetPongHandler(func(string) error {
-		socket.awaitPong(pongWait)
+	pings := cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
+	conn.SetPongHandler(func(payload string) error {
+		socket.receivePong(payload, pings.Now(), pongWait)
 		return nil
 	})
 	readerDone := make(chan struct{})
@@ -480,7 +541,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, s.deps.LiveSocketPingClock, aged.C(), readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, pings, aged.C(), readerDone)
 	}()
 
 	var readErr error
@@ -598,18 +659,18 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 // liveSocketSet is every open GET /ws/live socket: the test hooks close them, and the shutdown
-// (server.waitBackground) waits for every socket's handler, and so every subscription it ran, to
-// return before the database pool closes. http.Server.Shutdown counts no hijacked connection, so an
-// upgrade still in flight at the signal can reach add after that wait has begun. The set takes no
-// socket from then on: its count is a sync.WaitGroup, whose count may not rise from zero beside its
-// Wait, and a socket taken after the wait returned would serve on while the pool closes.
+// (server.waitBackground) waits for every socket's handler to return before the database pool
+// closes. A handler waits for its events subscriptions and, until the exit deadline, its agent
+// subscriptions. http.Server.Shutdown counts no hijacked connection, so an upgrade still in flight
+// at the signal can reach add after that wait has begun. The set takes no socket from then on: a
+// socket taken after the wait returned would serve on while the pool closes.
 type liveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*liveSocket]struct{}
-	serving sync.WaitGroup
-	// closed is set as wait begins. It is read and set under mu, the lock add counts a socket
-	// under, so every Add either comes before the Wait or does not happen.
-	closed bool
+	mu   sync.Mutex
+	open map[*liveSocket]struct{}
+	// serving counts every open socket's handler, and refuses once wait has stopped it. wait
+	// stops it under mu, the lock add counts a socket and puts it in open under, so a socket is
+	// either counted and in open, where shutAllLiveSockets finds it, or refused.
+	serving duty.Work
 }
 
 // add counts socket among the open sockets, and answers false, counting nothing, once wait has
@@ -617,14 +678,13 @@ type liveSocketSet struct {
 func (set *liveSocketSet) add(socket *liveSocket) bool {
 	set.mu.Lock()
 	defer set.mu.Unlock()
-	if set.closed {
+	if !set.serving.Begin(1) {
 		return false
 	}
 	if set.open == nil {
 		set.open = map[*liveSocket]struct{}{}
 	}
 	set.open[socket] = struct{}{}
-	set.serving.Add(1)
 	return true
 }
 
@@ -646,10 +706,12 @@ func (set *liveSocketSet) all() []*liveSocket {
 	return sockets
 }
 
-// wait closes the set to new sockets and returns once every socket's handler has returned.
+// wait closes the set to new sockets and returns once every socket's handler has returned. It
+// stops the count under mu and waits after releasing it: a handler's remove takes mu on its way
+// out.
 func (set *liveSocketSet) wait() {
 	set.mu.Lock()
-	set.closed = true
+	set.serving.Stop()
 	set.mu.Unlock()
 	set.serving.Wait()
 }

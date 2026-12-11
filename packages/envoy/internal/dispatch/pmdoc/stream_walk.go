@@ -307,7 +307,7 @@ func markupOfYAttributes(attrs crdt.Attributes) inlineMarkup {
 // that keeps one copies (ownedValue).
 func marksOfYAttributes(dst []Mark, attrs crdt.Attributes) ([]Mark, error) {
 	for name, raw := range attrs {
-		marked, err := attrsFromY(raw)
+		marked, err := attrsFromY(yattrToMarkName(name), raw, false)
 		if err != nil {
 			return dst, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
 		}
@@ -317,12 +317,3 @@ func marksOfYAttributes(dst []Mark, attrs crdt.Attributes) ([]Mark, error) {
 	return dst, nil
 }
 
-// ownedAttrs is attrs with every map and slice in it copied (ownedValue), for a caller that keeps
-// it past the transaction that read it.
-func ownedAttrs(attrs Attrs) Attrs {
-	if attrs == nil {
-		return nil
-	}
-	owned, _ := attrsFromY(ownedValue(map[string]any(attrs)))
-	return owned
-}

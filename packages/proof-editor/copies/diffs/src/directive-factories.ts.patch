@@ -1,0 +1,385 @@
+# copy: src/directive-factories.ts
+# source: micromark-extension-directive:lib/factory-name.js, lib/factory-label.js, lib/factory-attributes.js
+# revision: 4.0.0
+--- a/src/directive-factories.ts
++++ b/src/directive-factories.ts
+@@ -1,14 +1,52 @@
+-// lib/factory-name.js
+-
+-/**
+- * @import {Code, Effects, State, TokenizeContext, TokenType} from 'micromark-util-types'
++/*
++ * `factoryName`, `factoryLabel` and `factoryAttributes`, copied from micromark-extension-directive
++ * 4.0.0 (`lib/factory-name.js`, `lib/factory-label.js` and `lib/factory-attributes.js`, joined
++ * here in that order, each after a comment naming its file), which does not export them;
++ * `./directive-container` builds the container directive's opening fence from them. They are
++ * kept whole: both of its calls pass `disallowEol = true`, and the branches for `false` stay as
++ * the source has them. The only edits are the join and TypeScript's: the three files' imports are
++ * one block above them, each JSDoc `@import` is an `import type`, the parameters and states carry
++ * the types their JSDoc names, and the three `@type {TokenType}` casts are `as TokenType`.
++ *
++ * They are under that package's MIT license (its `license` file):
++ *
++ * (The MIT License)
++ *
++ * Copyright (c) Titus Wormer <tituswormer@gmail.com>
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * 'Software'), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++import { factorySpace } from "micromark-factory-space";
++import { factoryWhitespace } from "micromark-factory-whitespace";
+ import {
+   markdownLineEnding,
++  markdownLineEndingOrSpace,
++  markdownSpace,
+   unicodePunctuation,
+   unicodeWhitespace,
+ } from "micromark-util-character";
++import type { Code, Effects, State, Token, TokenizeContext, TokenType } from "micromark-util-types";
++
++// lib/factory-name.js
++
+ /**
+  * @this {TokenizeContext}
+  * @param {Effects} effects
+@@ -16,12 +54,18 @@ import {
+  * @param {State} nok
+  * @param {TokenType} type
+  */
+-export function factoryName(effects, ok, nok, type) {
++export function factoryName(
++  this: TokenizeContext,
++  effects: Effects,
++  ok: State,
++  nok: State,
++  type: TokenType
++): State {
+   const self = this;
+   return start;
+ 
+   /** @type {State} */
+-  function start(code) {
++  function start(code: Code): State | undefined {
+     if (
+       code === null ||
+       markdownLineEnding(code) ||
+@@ -36,7 +80,7 @@ export function factoryName(effects, ok, nok, type) {
+   }
+ 
+   /** @type {State} */
+-  function name(code) {
++  function name(code: Code): State | undefined {
+     if (
+       code === null ||
+       markdownLineEnding(code) ||
+@@ -53,11 +97,6 @@ export function factoryName(effects, ok, nok, type) {
+ 
+ // lib/factory-label.js
+ 
+-/**
+- * @import {Code, Effects, State, Token, TokenType} from 'micromark-util-types'
+- */
+-
+-import { markdownLineEnding } from "micromark-util-character";
+ // This is a fork of:
+ // <https://github.com/micromark/micromark/tree/main/packages/micromark-factory-label>
+ // to allow empty labels, balanced brackets (such as for nested directives),
+@@ -72,15 +111,23 @@ import { markdownLineEnding } from "micromark-util-character";
+  * @param {TokenType} stringType
+  * @param {boolean | undefined} [disallowEol=false]
+  */
+-export function factoryLabel(effects, ok, nok, type, markerType, stringType, disallowEol) {
++export function factoryLabel(
++  effects: Effects,
++  ok: State,
++  nok: State,
++  type: TokenType,
++  markerType: TokenType,
++  stringType: TokenType,
++  disallowEol?: boolean | undefined
++): State {
+   let size = 0;
+   let balance = 0;
+   /** @type {Token | undefined} */
+-  let previous;
++  let previous: Token | undefined;
+   return start;
+ 
+   /** @type {State} */
+-  function start(code) {
++  function start(code: Code): State | undefined {
+     effects.enter(type);
+     effects.enter(markerType);
+     effects.consume(code);
+@@ -89,7 +136,7 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+   }
+ 
+   /** @type {State} */
+-  function afterStart(code) {
++  function afterStart(code: Code): State | undefined {
+     if (code === 93) {
+       effects.enter(markerType);
+       effects.consume(code);
+@@ -102,7 +149,7 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+   }
+ 
+   /** @type {State} */
+-  function lineStart(code) {
++  function lineStart(code: Code): State | undefined {
+     if (code === 93 && !balance) {
+       return atClosingBrace(code);
+     }
+@@ -117,7 +164,7 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+   }
+ 
+   /** @type {State} */
+-  function data(code) {
++  function data(code: Code): State | undefined {
+     if (code === null || size > 999) {
+       return nok(code);
+     }
+@@ -141,7 +188,7 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+   }
+ 
+   /** @type {State} */
+-  function dataEscape(code) {
++  function dataEscape(code: Code): State | undefined {
+     if (code === 91 || code === 92 || code === 93) {
+       effects.consume(code);
+       size++;
+@@ -151,7 +198,7 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+   }
+ 
+   /** @type {State} */
+-  function atClosingBrace(code) {
++  function atClosingBrace(code: Code): State | undefined {
+     effects.exit(stringType);
+     effects.enter(markerType);
+     effects.consume(code);
+@@ -163,19 +210,6 @@ export function factoryLabel(effects, ok, nok, type, markerType, stringType, dis
+ 
+ // lib/factory-attributes.js
+ 
+-/**
+- * @import {Code, Effects, State, TokenType} from 'micromark-util-types'
+- */
+-
+-import { factorySpace } from "micromark-factory-space";
+-import { factoryWhitespace } from "micromark-factory-whitespace";
+-import {
+-  markdownLineEnding,
+-  markdownLineEndingOrSpace,
+-  markdownSpace,
+-  unicodePunctuation,
+-  unicodeWhitespace,
+-} from "micromark-util-character";
+ /**
+  * @param {Effects} effects
+  * @param {State} ok
+@@ -194,30 +228,30 @@ import {
+  * @param {boolean | undefined} [disallowEol=false]
+  */
+ export function factoryAttributes(
+-  effects,
+-  ok,
+-  nok,
+-  attributesType,
+-  attributesMarkerType,
+-  attributeType,
+-  attributeIdType,
+-  attributeClassType,
+-  attributeNameType,
+-  attributeInitializerType,
+-  attributeValueLiteralType,
+-  attributeValueType,
+-  attributeValueMarker,
+-  attributeValueData,
+-  disallowEol
+-) {
++  effects: Effects,
++  ok: State,
++  nok: State,
++  attributesType: TokenType,
++  attributesMarkerType: TokenType,
++  attributeType: TokenType,
++  attributeIdType: TokenType,
++  attributeClassType: TokenType,
++  attributeNameType: TokenType,
++  attributeInitializerType: TokenType,
++  attributeValueLiteralType: TokenType,
++  attributeValueType: TokenType,
++  attributeValueMarker: TokenType,
++  attributeValueData: TokenType,
++  disallowEol?: boolean | undefined
++): State {
+   /** @type {TokenType} */
+-  let type;
++  let type: TokenType;
+   /** @type {Code | undefined} */
+-  let marker;
++  let marker: Code | undefined;
+   return start;
+ 
+   /** @type {State} */
+-  function start(code) {
++  function start(code: Code): State | undefined {
+     effects.enter(attributesType);
+     effects.enter(attributesMarkerType);
+     effects.consume(code);
+@@ -226,7 +260,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function between(code) {
++  function between(code: Code): State | undefined {
+     if (code === 35) {
+       type = attributeIdType;
+       return shortcutStart(code);
+@@ -256,9 +290,9 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function shortcutStart(code) {
++  function shortcutStart(code: Code): State | undefined {
+     // Assume it’s registered.
+-    const markerType = /** @type {TokenType} */ type + "Marker";
++    const markerType = (type + "Marker") as TokenType;
+     effects.enter(attributeType);
+     effects.enter(type);
+     effects.enter(markerType);
+@@ -268,7 +302,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function shortcutStartAfter(code) {
++  function shortcutStartAfter(code: Code): State | undefined {
+     if (
+       code === null ||
+       code === 34 ||
+@@ -286,14 +320,14 @@ export function factoryAttributes(
+     }
+ 
+     // Assume it’s registered.
+-    const valueType = /** @type {TokenType} */ type + "Value";
++    const valueType = (type + "Value") as TokenType;
+     effects.enter(valueType);
+     effects.consume(code);
+     return shortcut;
+   }
+ 
+   /** @type {State} */
+-  function shortcut(code) {
++  function shortcut(code: Code): State | undefined {
+     if (
+       code === null ||
+       code === 34 ||
+@@ -307,7 +341,7 @@ export function factoryAttributes(
+     }
+     if (code === 35 || code === 46 || code === 125 || markdownLineEndingOrSpace(code)) {
+       // Assume it’s registered.
+-      const valueType = /** @type {TokenType} */ type + "Value";
++      const valueType = (type + "Value") as TokenType;
+       effects.exit(valueType);
+       effects.exit(type);
+       effects.exit(attributeType);
+@@ -318,7 +352,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function name(code) {
++  function name(code: Code): State | undefined {
+     if (
+       code === null ||
+       markdownLineEnding(code) ||
+@@ -339,7 +373,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function nameAfter(code) {
++  function nameAfter(code: Code): State | undefined {
+     if (code === 61) {
+       effects.enter(attributeInitializerType);
+       effects.consume(code);
+@@ -353,7 +387,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function valueBefore(code) {
++  function valueBefore(code: Code): State | undefined {
+     if (
+       code === null ||
+       code === 60 ||
+@@ -386,8 +420,9 @@ export function factoryAttributes(
+     return valueUnquoted;
+   }
+ 
++  // jscpd:ignore-start: micromark repeats `shortcut` here, and check:copies holds this file to it
+   /** @type {State} */
+-  function valueUnquoted(code) {
++  function valueUnquoted(code: Code): State | undefined {
+     if (
+       code === null ||
+       code === 34 ||
+@@ -408,9 +443,10 @@ export function factoryAttributes(
+     effects.consume(code);
+     return valueUnquoted;
+   }
++  // jscpd:ignore-end
+ 
+   /** @type {State} */
+-  function valueQuotedStart(code) {
++  function valueQuotedStart(code: Code): State | undefined {
+     if (code === marker) {
+       effects.enter(attributeValueMarker);
+       effects.consume(code);
+@@ -424,7 +460,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function valueQuotedBetween(code) {
++  function valueQuotedBetween(code: Code): State | undefined {
+     if (code === marker) {
+       effects.exit(attributeValueType);
+       return valueQuotedStart(code);
+@@ -443,7 +479,7 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function valueQuoted(code) {
++  function valueQuoted(code: Code): State | undefined {
+     if (code === marker || code === null || markdownLineEnding(code)) {
+       effects.exit(attributeValueData);
+       return valueQuotedBetween(code);
+@@ -453,12 +489,12 @@ export function factoryAttributes(
+   }
+ 
+   /** @type {State} */
+-  function valueQuotedAfter(code) {
++  function valueQuotedAfter(code: Code): State | undefined {
+     return code === 125 || markdownLineEndingOrSpace(code) ? between(code) : end(code);
+   }
+ 
+   /** @type {State} */
+-  function end(code) {
++  function end(code: Code): State | undefined {
+     if (code === 125) {
+       effects.enter(attributesMarkerType);
+       effects.consume(code);

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -60,6 +61,8 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}{
 		{"a tree pane's variable", map[string]string{"LEGION_ISSUE": "X-1"}, nil, "tmux runtime: pane variable LEGION_ISSUE is one the runtime sets on every pane itself"},
 		{"the controller's marker", map[string]string{"LEGION_CONTROLLER": "1"}, nil, "tmux runtime: pane variable LEGION_CONTROLLER is one the runtime sets on every pane itself"},
+		{"the session REST budget", map[string]string{ghconfig.SessionRESTBudgetVariable: "1"}, nil,
+			"tmux runtime: pane variable " + ghconfig.SessionRESTBudgetVariable + " is one the runtime sets on every pane itself"},
 		{"PATH", map[string]string{"PATH": "/usr/bin"}, nil, "tmux runtime: pane variable PATH is one the runtime sets on every pane itself"},
 		{"the git identity", map[string]string{"GIT_AUTHOR_NAME": "someone"}, nil, "tmux runtime: pane variable GIT_AUTHOR_NAME is part of the git identity each launch sets for its role"},
 		{"a credential", map[string]string{"LEDGER_TOKEN": "hunter2"}, nil, "tmux runtime: pane variable LEDGER_TOKEN is credential-shaped: a secret reaches a pane as a file (provider_keys), never as a value"},
@@ -206,12 +209,13 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	f.operatorEnv = map[string]string{"LAKE_CACHE_DIR": "/legion/lake-cache"}
 	f.piConfigFiles = []string{"/etc/legion-operator/overlay.yml"}
+	f.gitHubSessionRESTBudget = 731
 	spec := f.spec(t, claim.RoleTester)
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
 	pairs := f.pairs(t)
-	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"} {
+	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml", ghconfig.SessionRESTBudgetVariable + "=731"} {
 		if !slices.Contains(pairs, want) {
 			t.Errorf("the pane's pairs = %q, want %q", pairs, want)
 		}

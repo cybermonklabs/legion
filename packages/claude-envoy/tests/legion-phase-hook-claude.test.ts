@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -8,6 +8,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { phaseStallFile } from "../src/legion-phase-hook"
+import { bunModuleDirectory, shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 
 /** One scripted reply's blocks: the shape `Block` has in `@legion/pi-shared/test/omp-harness`. */
@@ -15,7 +16,6 @@ type Block =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_use"; readonly name: string; readonly input: Record<string, unknown> }
 
-/** One request the stand-in served. */
 interface Request {
   readonly path: string
   readonly body: Record<string, unknown>
@@ -181,14 +181,18 @@ const BOOT_TOKEN = fixtureSecret("boot")
 /** The package root, whose `scripts/build.ts` builds the plugin a worker loads. */
 const PACKAGE = resolve(import.meta.dir, "..")
 
-/** The scratch directory of the plugin build, removed after the last case. */
+/** The scratch directories of the plugin build and of the copy a worker loads, removed after the
+ * last case. */
 let pluginScratch: string | undefined
+let pluginCopy: string | undefined
 let pluginBuild: Promise<string> | undefined
 
 /** The plugin a worker loads, built once by the first case that runs: a fresh `--out` build of
  * this tree, whose `legion/` is the generated plugin tree and whose `dist/` holds the built MCP
  * server. A pull request's tree carries main's last build of these, never its own, and a
- * hand-written copy of either would prove nothing. */
+ * hand-written copy of either would prove nothing. Bun runs its dist/, and `--out` refuses a
+ * directory inside the repository, where `bunModuleDirectory` may make one: the build is made in
+ * the temporary directory and copied to where Bun can load a module from. */
 function builtPlugin(): Promise<string> {
   pluginBuild ??= (async () => {
     pluginScratch = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-plugin-"))
@@ -201,13 +205,18 @@ function builtPlugin(): Promise<string> {
     })
     const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
     if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
-    return out
+    pluginCopy = await bunModuleDirectory("claude-envoy-phase-hook-plugin-")
+    const plugin = join(pluginCopy, "plugin")
+    await cp(out, plugin, { recursive: true })
+    return plugin
   })()
   return pluginBuild
 }
 
 afterAll(async () => {
-  if (pluginScratch !== undefined) await rm(pluginScratch, { recursive: true, force: true })
+  for (const directory of [pluginScratch, pluginCopy]) {
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true })
+  }
 })
 
 /** The reminders stay far away: nothing in these cases waits for a timer, and the architect is
@@ -220,7 +229,6 @@ const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
 
-/** What each case undoes afterwards, run last first. */
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
@@ -252,7 +260,6 @@ function loggedText(log: string): string[] {
   return texts
 }
 
-/** Every hook Claude Code ran and answered, in order (`Hook <matcher> (<event>) success:`). */
 function hookRuns(log: string): HookRun[] {
   const runs: HookRun[] = []
   for (const text of loggedText(log)) {
@@ -286,19 +293,14 @@ function settleLines(paneLog: readonly string[]): {
   return { stopHookActive, backgroundWork }
 }
 
-/** What one worker run left behind. */
 interface WorkerRun {
   /** Every stream-json line Claude Code wrote, in order. */
   readonly events: readonly Record<string, unknown>[]
   /** The Messages requests the stand-in gateway answered, in order. */
   readonly turns: readonly Request[]
-  /** Every daemon route this run asked for, in order. */
   readonly daemonPaths: readonly string[]
-  /** Every hook Claude Code ran, in order. */
   readonly hooks: readonly HookRun[]
-  /** The `<server>/<tool>` each `mcp_tool` hook call named, in order. */
   readonly mcpHookCalls: readonly string[]
-  /** `${stop_hook_active}` as the real server received it, in order. */
   readonly stopHookActive: readonly string[]
   /** Whether the real server read each settling turn as leaving background work of the worker's
    * own running (`${background_tasks}`), in order. */
@@ -411,6 +413,7 @@ async function runWorker(options: {
   // Code's debug log keeps only what an MCP server writes around its startup, and the endpoint's
   // debug line for each `Stop` it answers comes later.
   const paneLogFile = join(root, "pane.log")
+  const server = join(plugin, "dist", "envoy-channel.js")
   const mcpConfig = join(root, "claude-mcp.json")
   await writeFile(
     mcpConfig,
@@ -420,7 +423,7 @@ async function runWorker(options: {
           command: "/bin/sh",
           args: [
             "-c",
-            `exec '${process.execPath}' '${join(plugin, "dist", "envoy-channel.js")}' 2>>'${paneLogFile}'`,
+            `exec ${shellQuote(process.execPath)} ${shellQuote(server)} 2>>${shellQuote(paneLogFile)}`,
           ],
           env: { CLAUDE_PLUGIN_DATA: join(configDir, "envoy-plugin-data") },
         },
@@ -536,7 +539,6 @@ async function runWorker(options: {
   return {
     events,
     turns: requests.filter((request) => request.path === "/v1/messages"),
-    /** Every daemon route this run asked for, in order. */
     daemonPaths: requests
       .map(({ path }) => path)
       .filter((path) => path.startsWith("/legion/") || path === "/healthz"),
@@ -646,8 +648,6 @@ test.skipIf(claude === undefined)(
       lastMessage: "Still going.",
     })
 
-    // 5. The owed check the server wires asks the daemon what this claim owes and never reads
-    // the whole project body (dispatch://INFRA-2694).
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },

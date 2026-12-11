@@ -1,7 +1,7 @@
 package docs
 
 // The rows of the plan's lists that the first pass of edit_replay_test.go, index_test.go and
-// edit_work_test.go left out (dispatch://INFRA-7453, section 9, plan lines 312, 314 and 315):
+// edit_work_test.go left out:
 // the replay's crafted-content, unknown-element and repeated-id shapes, the index's anchor,
 // ask, parent and cache rows, and the recorder rows of the tests another file owns. Each is a
 // row of the test its list names, appended through replayMoreShapes, editIndexMoreRows and
@@ -142,7 +142,7 @@ func replayMoreShapes() []replayShape {
 			prepare: func(t *testing.T, service *Service, artifactID string) {
 				t.Helper()
 				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-					delete(tree.Children[1].Attrs, pmdoc.BlockIDAttr)
+					tree.Children[1].Attrs.BlockID = pmdoc.Attr[string]{}
 					return tree
 				})
 			},
@@ -249,12 +249,12 @@ func editCostMoreTwoParagraphs(named bool) *pmdoc.Node {
 		Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreBravo}},
 	}
 	if named {
-		bravo.Attrs = pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000032"}
+		bravo.SetID("seed-90000032")
 	}
 	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		{
 			Type:     "paragraph",
-			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000031"},
+			Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000031")},
 			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreAlpha}},
 		},
 		bravo,
@@ -265,15 +265,15 @@ func editCostMoreTwoParagraphs(named bool) *pmdoc.Node {
 // which the render writes as nothing: two renderings of it differ only at their start.
 func editCostMoreLeadingEmptyParagraph() *pmdoc.Node {
 	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-		{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000041"}},
+		{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000041")}},
 		{
 			Type:     "paragraph",
-			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000042"},
+			Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000042")},
 			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreAlpha}},
 		},
 		{
 			Type:     "paragraph",
-			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000043"},
+			Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000043")},
 			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreBravo}},
 		},
 	}}
@@ -285,20 +285,20 @@ func editCostMoreLeadingEmptyParagraph() *pmdoc.Node {
 func editCostMoreTypedBlock(id string) *pmdoc.Node {
 	callout := &pmdoc.Node{
 		Type:  "callout",
-		Attrs: pmdoc.Attrs{"kind": "note", "title": ""},
+		Attrs: pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note", "title": ""}},
 		Children: []*pmdoc.Node{{
 			Type:     "paragraph",
-			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000022"},
+			Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000022")},
 			Children: []*pmdoc.Node{{Type: "text", Text: "The callout stands untouched."}},
 		}},
 	}
 	if id != "" {
-		callout.Attrs[pmdoc.BlockIDAttr] = id
+		callout.SetID(id)
 	}
 	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		{
 			Type:     "paragraph",
-			Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000021"},
+			Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000021")},
 			Children: []*pmdoc.Node{{Type: "text", Text: editCostMoreAlpha}},
 		},
 		callout,
@@ -408,7 +408,9 @@ func editIndexMoreRows() []editIndexRow {
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
 				editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 					item := tree.Children[1].Children[0]
-					item.Attrs["checked"] = true
+					core, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
+					core.Checked = pmdoc.Some(true)
+					item.Attrs.Core = core
 					return tree
 				})
 			},

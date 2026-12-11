@@ -27,11 +27,12 @@
 // an extension from (EnsureGhExtensions). Apply, the baseline
 // alone, runs only in a pod, for a worker's shim (`legion worker-shim
 // --pod-safety`) and for the image probe (`legion probe-image --pod-safety`), which certifies the
-// baseline a worker's Oh My Pi starts on. The directories are the shim's alone: every agent the
-// shim starts is told its slot's state home (sandbox.roleStateHome), which in an issue pod keeps
-// its browser broker lock apart from its siblings'. The issue's volume holds the shared scratch,
-// which every agent uses, and the two Go caches beside it. The probe pod runs one container on
-// the image's own directories and is told neither a state home nor the shared scratch.
+// baseline a worker's Oh My Pi starts on. The directories are the shim's and never the probe's:
+// every agent the shim starts is told its slot's state home (sandbox.roleStateHome), which in an
+// issue pod keeps its browser broker lock apart from its siblings'. The issue's volume holds the
+// shared scratch, which every agent uses, and the two Go caches beside it. The probe pod runs one
+// container on the image's own directories and is told neither a state home nor the shared scratch.
+// A reviewer's role-init makes the scratch too, before its shim starts (EnsureScratch).
 //
 // Legion writes no settings overlay of its own. A role's PI_CONFIG_FILES is the operator's own
 // overlays with the role's own after them, composed by the runtime that starts the role
@@ -217,6 +218,13 @@ var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GO
 // fresh volume. The shim runs as the pod's own user, which can write the volume, and makes
 // exactly the directories the runtime told it to use, read from the same environment the agent
 // starts on, so the names cannot drift.
+//
+// A reviewer's role-init makes them too, before it starts the shim (internal/launcher's
+// roleWorkspace): the provisioning of the reviewer's own clone makes a directory in TMPDIR, and
+// the reviewer can be the first role a new issue pod starts, on a volume no shim has written yet.
+// It reads the environment it hands the shim and runs as the uid outside its namespaces that the
+// shim runs as, so the shim's own call finds every directory made and TMPDIR's bit cleared, and
+// changes nothing.
 //
 // TMPDIR is left without the set-group-ID bit. The issue's volume carries the pod's fsGroup, and
 // the kubelet's ownership change for it sets that bit on each of the volume's directories, so

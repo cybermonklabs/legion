@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { GITHUB_ADDRESSES, githubAddressURL } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -241,3 +242,51 @@ test("another issue's short repo: label picked beside the 20 others is refused a
     listIssues.mockRestore();
   }
 });
+
+// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
+// is held to, as the issue's one link, beside the `repo:` label of the repository it names (any
+// `repo:` label for a value that names none) and 19 others. A 21st label is taken exactly when
+// the `repo:` label is the issue's own, which is when the link is an issue's address exactly as
+// an import records it: the web exempts the label only beside an issue link in that import form,
+// a subset of the links beside which the server's `ownRepoLabel` exempts it.
+for (const { value, address } of GITHUB_ADDRESSES) {
+  const own = address?.kind === "issue" && githubAddressURL(address) === value;
+  test(`beside the link ${value}, the repo: label is ${own ? "the issue's own" : "an ordinary label"}`, async () => {
+    const user = userEvent.setup();
+    const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+    const repoLabel = address === null ? "repo:o/r" : `repo:${address.owner}/${address.name}`;
+    const labels = [repoLabel, ...twentyLabels.slice(0, 19)];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    queryClient.setQueryData(
+      ["issues", "project", "CORE"],
+      [summary("CORE-1", labels), summary("CORE-2", ["triaged"])]
+    );
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <IssueLabels
+          disabled={false}
+          externalLinks={[{ kind: "url", url: value }]}
+          labels={labels}
+          onSave={() => Promise.resolve()}
+          project="CORE"
+          saving={false}
+        />
+      </QueryClientProvider>
+    );
+
+    try {
+      await user.click(screen.getByRole("button", { name: "Edit labels" }));
+      await screen.findByRole("combobox", { name: "Search or create label" });
+      await user.click(screen.getByRole("option", { name: "triaged" }));
+      expect({
+        refused: screen.queryByText("An issue can have at most 20 labels.") !== null,
+        selected: screen.getByRole("option", { name: "triaged" }).getAttribute("aria-selected"),
+      }).toEqual({ refused: !own, selected: own ? "true" : "false" });
+    } finally {
+      view.unmount();
+      listIssues.mockRestore();
+    }
+  });
+}

@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 
@@ -7,7 +8,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
-import { GitHubLink } from "./GitHubLink";
+import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -21,6 +22,41 @@ function renderLink(link: ExternalLink) {
 
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+
+// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
+// is held to, as an issue's link. An issue or a pull request draws its repository and number
+// and asks GitHub for that issue or pull request, and its tooltip, once GitHub answers, reads
+// `<owner>/<name>#<number>` and the title; any other address asks GitHub nothing and is drawn as
+// it is. A pull request is told by its address alone.
+for (const { value, address } of GITHUB_ADDRESSES) {
+  test(`the link ${value} ${address === null ? "is drawn as its address and asks GitHub nothing" : `reads GitHub's ${address.kind} ${address.owner}/${address.name}#${address.number}`}`, async () => {
+    const answer = (path: string) => `The answer to ${path}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) =>
+      json({ state: "open", title: answer(path) })
+    );
+    const link: ExternalLink = { kind: "url", url: value };
+    const view = renderLink(link);
+    try {
+      expect(isPullRequestLink(link)).toBe(address?.kind === "pull");
+      const drawn = view.q.getByRole("link");
+      if (address === null) {
+        expect(drawn.textContent).toBe(value);
+        expect(githubRest).not.toHaveBeenCalled();
+        return;
+      }
+      const reference = `${address.owner}/${address.name}#${address.number}`;
+      const path = `repos/${address.owner}/${address.name}/${address.kind === "pull" ? "pulls" : "issues"}/${address.number}`;
+      expect(within(drawn).getByText(`#${address.number}`)).toBeDefined();
+      expect(within(drawn).getByText(`${address.owner}/${address.name}`)).toBeDefined();
+      await within(drawn).findByText(answer(path));
+      expect(drawn.getAttribute("title")).toBe(`${reference}: ${answer(path)}`);
+      expect(githubRest.mock.calls).toEqual([[path]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
 
 // A checks read that failed is said where its result would stand, so a reader tells it from one
 // that has not answered yet; the title and the state already read stay (dispatch://INFRA-5200,

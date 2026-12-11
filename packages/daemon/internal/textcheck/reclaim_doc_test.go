@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md reclaimGuide reads it under ../../../..
-//ci:reads packages/daemon/internal/runtime/sandbox/reclaim_doc_extract.txt reclaimExtractLists reads the committed copy it holds the guide's paragraph to (reclaimExtractLists)
-
 import (
 	"errors"
 	"fmt"
@@ -19,13 +16,12 @@ import (
 
 // The reclaim paragraph of docs/kubernetes.md is an operator's whole remedy for an issue volume
 // near full, and internal/runtime/sandbox holds every directory the renderer puts on that volume
-// to its two lists. That comparison is in two halves, because a test that reads the guide puts the
-// guide in its job's filter — a declared read applies to every compiled source file of a run — and
-// a documentation-only edit would then start the whole daemon Go lane. The product half compares
-// the renderer with internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists
-// committed beside it; this half holds that copy to the paragraph itself, and checks the one thing
-// only the lists can say, that no delete-list path swallows a path the same paragraph exempts.
-// Neither half alone is the guarantee: together they are the one the single test used to give.
+// to its two lists. The product half compares the renderer with
+// internal/runtime/sandbox/reclaim_doc_extract.txt, a copy of the two lists committed beside it;
+// this half reads that copy and docs/kubernetes.md, holds the copy to the paragraph itself, and
+// checks that no delete-list path swallows a path the same paragraph exempts.
+// Neither half alone is the guarantee: together they hold the paragraph's two lists to the
+// directories the renderer puts on the volume.
 //
 // The two lists are read as lists: a delete-list path is a bullet's whole content, an exempt path
 // is the one a bullet opens with, and a path named later inside a bullet's prose is on neither
@@ -56,11 +52,10 @@ const (
 	kubernetesGuide = "../../../../docs/kubernetes.md"
 	// treeRoot is the prefix every path of the two lists carries: where this layout mounts the
 	// issue's volume, sandbox.TreeRoot in the runtime. It is written out rather than imported
-	// because this file reaches no product package: importing internal/runtime/sandbox would put
-	// the Kubernetes runtime, and every file that package's own tests read, back in this job's
-	// filter, which is what splitting the check took out. A root that moved cannot pass silently
-	// either way: the paragraph and the extract are both written in it, so a value this no longer
-	// matches makes the parse below name no path at all, which fails loudly.
+	// because this file reaches no product package: importing internal/runtime/sandbox would make
+	// textcheck_test build the Kubernetes runtime and every package it imports. A root that moved
+	// cannot pass silently either way: the paragraph and the extract are both written in it, so a
+	// value this no longer matches makes the parse below name no path at all, which fails loudly.
 	treeRoot = "/legion"
 )
 

@@ -14,13 +14,16 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N]
+#   stack.sh seed [--force] [--min-events N] [--polls]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
-#                           on 2 vCPU in all), drain the outbox, vacuum, install the commit-time trigger,
-#                           write seed.meta.json and keep the result as the template database
-#                           dispatch_seed. --force drops an existing seed first.
+#                           on 2 vCPU in all), optionally the poll fixtures (--polls), drain the
+#                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
+#                           keep the result as the template database dispatch_seed. --force drops an
+#                           existing seed first.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
+#                           --polls runs loadgen seed-polls after seed-refs and links the recorded
+#                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
@@ -446,34 +449,90 @@ stop_one() {
   set_pid "$name" 0
 }
 
-# port_holder PORT: "pid N (command)" of each process of this PID namespace that holds a socket
-# listening on PORT, joined with ", ". It reads the listening sockets' inodes from /proc/net/tcp
-# and /proc/net/tcp6 and looks for them among the descriptors in /proc/<pid>/fd. A listener of
-# another PID namespace (another Legion role of this pod, which shares the network namespace) has
-# its socket in /proc/net/tcp and no process here, so the result is empty.
+# port_holder PORT SECONDS: "pid N (command)" of each process of this PID namespace that holds a
+# socket listening on PORT, joined with ", ", each command line through common.sh's printable. It
+# reads the listening sockets' inodes from <proc>/net/tcp and <proc>/net/tcp6, falling back to
+# /proc/net when neither is readable, and looks for them among the descriptors in <proc>/<pid>/fd.
+# Here <proc> is ${proc_root:-/proc}: nothing sets proc_root, and a caller can give it a proc root
+# of just the processes it reads. A listener of another PID namespace (another Legion role of this
+# pod, which shares the network namespace) has its socket in /proc/net/tcp and no process here, so
+# the result is empty.
+#
+# Looking for an inode among the descriptors reads a link of every descriptor of every process on
+# the machine, so the look is one `find`, never a program per descriptor, and it is bounded to
+# SECONDS (common.sh's bounded_list): port_holder prints the holders it found and fails with 3
+# when the bound ended it.
+# A find failure prints its complaint and fails with 2 instead.
+#
+# Each table is read by one awk, front to back, as scripts/e2e/lib/rig.sh's listening_holders
+# reads it, never by bash's `read`: on a file it can seek, `read` takes a block and seeks back to
+# the end of its line, once for each row, and the kernel makes a /proc table again for every seek,
+# from its current sockets. Once sockets come and go the offset it seeks back to no longer starts
+# a row, so a row can be cut or missed.
 port_holder() {
-  local hex want=" " file inode dir fd target cmd out=""
+  bounded_list "$2" port_holder_walk "$1"
+}
+
+# port_holder_walk PORT: one "pid N (command)" line for each process that holds a socket listening
+# on PORT (port_holder). mapfile collects matching descriptors from find before the loop prints
+# each holder line.
+# The subshell keeps the temporary file's cleanup traps out of the caller.
+port_holder_walk() (
+  local proc=${proc_root:-/proc} hex file inode link pid cmd
+  local listing err status=0 complaint= line rest
+  local tcp_root=$proc
+  [ -r "$tcp_root/net/tcp" ] || [ -r "$tcp_root/net/tcp6" ] || tcp_root=/proc
+  local -a names=() inodes=()
   printf -v hex '%04X' "$1"
-  for file in /proc/net/tcp /proc/net/tcp6; do
+  for file in "$tcp_root/net/tcp" "$tcp_root/net/tcp6"; do
     [ -r "$file" ] || continue
-    while read -r _ local_address _ state _ _ _ _ _ inode _; do
-      [ "$state" = 0A ] && [ "${local_address##*:}" = "$hex" ] && want+="$inode "
-    done <"$file"
-  done
-  [ "$want" = " " ] && return 0
-  for dir in /proc/[0-9]*; do
-    for fd in "$dir"/fd/*; do
-      target=$(readlink -- "$fd" 2>/dev/null) || continue
-      [[ $target == socket:\[*\] ]] || continue
-      inode=${target#socket:\[}
-      [[ $want == *" ${inode%\]} "* ]] || continue
-      cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
-      out+="${out:+, }pid ${dir#/proc/} (${cmd% })"
-      break
+    mapfile -t inodes < <(awk -v port=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 }' "$file")
+    for inode in "${inodes[@]}"; do
+      names+=(${names[0]+-o} -lname "socket:\[$inode\]")
     done
   done
-  [ -z "$out" ] || printf '%s\n' "$out"
-}
+  [ "${#names[@]}" -gt 0 ] || return 0
+  local -a entries=("$proc"/[0-9]*/fd)
+  [ -e "${entries[0]}" ] || return 0
+  err=$(mktemp "${TMPDIR:-/tmp}/port-holder.XXXXXX") || {
+    printf 'port_holder: no file to keep find'\''s complaints in, so %s was not read\n' "$proc" >&2
+    return 2
+  }
+  trap 'rm -f -- "$err"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  local -A seen=()
+  local -a links=()
+  # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
+  # Inline proc_walk_complaint's filter: bounded_list copies only this function and printable's helpers.
+  while IFS= read -r line || [ -n "$line" ]; do
+    rest=${line#*find: \'"$proc"/}
+    [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
+    complaint=$line
+    break
+  done <"$err"
+  [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
+  if [ -n "$complaint" ]; then
+    printf 'port_holder: find exited %s reading %s: %s\n' "$status" "$proc" "$complaint" >&2
+    return 2
+  fi
+  [ -z "$listing" ] || mapfile -t links <<<"$listing"
+  for link in "${links[@]}"; do
+    pid=${link#"$proc"/}
+    pid=${pid%%/*}
+    [ -z "${seen[$pid]:-}" ] || continue
+    seen[$pid]=1
+    cmd=$(tr '\0' ' ' <"$proc/$pid/cmdline" 2>/dev/null) || continue
+    printf 'pid %s (%s)\n' "$pid" "$(printable "${cmd% }")"
+  done
+)
+
+# PORT_HOLDER_SECONDS: check_port's bound on port_holder, the shortest wait any start gives its
+# service (wait_for 30, the proxies and NATS), so naming a port's holder never takes longer than
+# starting what will hold it.
+PORT_HOLDER_SECONDS=30
 
 # check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
 # can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
@@ -485,18 +544,26 @@ port_holder() {
 # first, whoever holds it, a port inside the machine's ephemeral range, which any outgoing
 # connection may take as its source port before this process binds it.
 check_port() {
-  local name=$1 key=$2 p holders block
+  local name=$1 key=$2 p holders block cut="" look=0
+  local remedy="or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
   p=$(port "$key")
   if port_in_ephemeral "$p"; then
     die "port $p ($key, for $name) is inside this machine's ephemeral range $(ephemeral_range | tr ' ' '-') (ip_local_port_range), so any outgoing connection may take it as its source port before $name binds it; rerun stack.sh setup with no port variable set, which moves every recorded port inside that range to this root's block below it, or set ${PORT_VAR[$key]} to a port outside that range and rerun stack.sh setup with it set, then stack.sh start"
   fi
   port_open "$p" || return 0
-  holders=$(port_holder "$p")
+  holders=$(port_holder "$p" "$PORT_HOLDER_SECONDS") || look=$?
+  case $look in
+    0) ;;
+    3) cut=" (the look for the processes holding it stopped at its $PORT_HOLDER_SECONDS s bound, so others may hold it too)" ;;
+    *) return "$look" ;;
+  esac
   [ -n "$holders" ] &&
-    die "port $p ($key, for $name) is already in use by $holders, which is not this stack's; stop it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use by $holders$cut, which is not this stack's; stop it and rerun stack.sh start, $remedy"
+  [ -z "$cut" ] ||
+    die "port $p ($key, for $name) is already in use, and the look for the process of this PID namespace that holds it stopped at its $PORT_HOLDER_SECONDS s bound before it found one; stop whatever holds it and rerun stack.sh start, $remedy"
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
-    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, $remedy"
   die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
@@ -559,12 +626,12 @@ listener_up() {
 
 # start_listener starts dev-oidc-issuer, the stand-in for Dispatch's service-account token issuer,
 # then the listener verifying its tokens. Dispatch presents the token the issuer writes and keeps
-# fresh (ISSUER_TOKEN_FILE) as its identity at the listener, the one the listener takes a send's
-# role mark from (ENVOY_DISPATCH_PRINCIPAL): without it Dispatch refuses every send for a `role:`
-# route, which the replay's role-routed issues make. The issuer serves a port the kernel picks,
-# which only the listener reads, and is stopped and started with it (stack.sh stop listener stops
-# both); its key lives in its memory, so a listener verifies only the tokens of the issuer started
-# beside it, and Dispatch reads the token file at each call.
+# fresh (ISSUER_TOKEN_FILE) as its identity at the listener, the one the listener takes every
+# send's source dispatch and a send's role mark from (ENVOY_DISPATCH_PRINCIPAL): without it
+# Dispatch refuses every send before it calls the listener. The issuer serves a port the kernel
+# picks, which only the listener reads, and is stopped and started with it (stack.sh stop listener
+# stops both); its key lives in its memory, so a listener verifies only the tokens of the issuer
+# started beside it, and Dispatch reads the token file at each call.
 ISSUER_AUDIENCE=envoy-listener-loadtest
 ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
 issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
@@ -962,22 +1029,28 @@ extend_events() {
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
 cmd_seed() {
-  local force=false min_events=""
+  local force=false min_events="" polls=false
   while [ $# -gt 0 ]; do
     case $1 in
       --force) force=true ;;
+      --polls) polls=true ;;
       --min-events)
         [[ ${2:-} =~ ^[0-9]+$ ]] || die "--min-events takes a row count, not '${2:-}'"
         min_events=$2
         shift
         ;;
-      *) die "seed takes only --force and --min-events N, not '$1'" ;;
+      *) die "seed takes only --force, --min-events N and --polls, not '$1'" ;;
     esac
     shift
   done
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
+    if [ "$polls" = true ]; then
+      if [ ! -f "$ROOT/polls-seed.json" ] || [ "$(jq -r '.polls // false' "$SEED_META")" != true ]; then
+        die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
+      fi
+    fi
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1003,11 +1076,15 @@ cmd_seed() {
   # the old seed already gone, so it is asked first.
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
+  if [ "$polls" = true ]; then
+    loadgen seed-polls -h >/dev/null 2>&1 ||
+      die "the loadgen at $BIN was built from a checkout that has no seed-polls; rebuild loadgen before running stack.sh seed --polls"
+  fi
   local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
-  rm -f -- "$SEED_META" "$ROOT/seed.json"
+  rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/polls-seed.json"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
@@ -1017,6 +1094,20 @@ cmd_seed() {
 
   note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
+  if [ "$polls" = true ]; then
+    note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"
+    loadgen seed-polls -out "$ROOT/polls-seed.json" 2>&1 | tee "$LOGS/seed-polls.log" >&2
+    local chain_sql
+    chain_sql=$(jq -er '
+      ([.reply_chains[] | .comment_ids as $ids | range(1; $ids | length) |
+        "(\u0027\($ids[.])\u0027,\u0027\($ids[. - 1])\u0027)"] | join(",")) as $vals |
+      if ($vals | length) == 0 then error("polls-seed.json holds no reply chain links")
+      else "update comments as c set reply_to = v.parent::uuid from (values " + $vals + ") as v(id, parent) where c.id = v.id::uuid"
+      end
+    ' "$ROOT/polls-seed.json") || die "failed to build reply_to chain SQL from $ROOT/polls-seed.json"
+    sql dispatch "$chain_sql" >/dev/null || die "failed to link reply chains in dispatch database"
+  fi
+
 
   # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox has
   # published every seed event, then until Dispatch's block-index backfill owes nothing (each wait
@@ -1051,13 +1142,14 @@ cmd_seed() {
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
     --argjson dirty "$(build_dirty)" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
-    --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" \
+    --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" --argjson polls "$polls" \
     --slurpfile build "$BIN/envoy-dispatch.json" \
     '$build[0] as $b |
-     {migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
-      dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
-      dispatch_build: $b, created_at: $at,
-      seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}' >"$SEED_META"
+     ({migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
+       dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
+       dispatch_build: $b, created_at: $at,
+       seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
+      (if $polls then {polls: true} else {} end))' >"$SEED_META"
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }

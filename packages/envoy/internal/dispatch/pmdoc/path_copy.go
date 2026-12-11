@@ -64,7 +64,7 @@ func validateChanged(out *Node, changed ...int) error {
 			return err
 		}
 	}
-	if len(out.Children) == 0 || !childrenAreBlocks(out.Children) {
+	if contentBreak(BlockContentBlocks, out.Children) != "" {
 		return out.Validate()
 	}
 	return nil

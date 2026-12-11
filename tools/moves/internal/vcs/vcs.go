@@ -29,6 +29,8 @@ const (
 	Conflicted
 	// Applied is a move map applied to the checkout's head as uncommitted changes.
 	Applied
+	// ByHand is a carry legion-carry cannot make: the author merges the target by hand.
+	ByHand
 )
 
 // Checkout is one checkout the carry writes into. Every refusal is a *refuse.Refusal, and every
@@ -61,13 +63,17 @@ type Checkout interface {
 
 // Merge is one merge the carry writes: its tree, the branch head H and the target commit U it
 // joins, the target as the run named it, and, for a merge git's merge-tree left conflicted,
-// every unmerged entry it reported. For a conflict, Tree's conflicted files hold diff3 marker
-// text.
+// every unmerged entry it reported and the move maps whose shared file it holds whole. For a
+// conflict, Tree's conflicted files hold diff3 marker text.
 type Merge struct {
 	Tree, Head, Upstream, Target string
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,
 	// 3 the branch.
 	Stages []gitx.Stage
+	// Unsplit is the ID of each file_split map, in the order of the moves, whose shared file the
+	// merge holds as one conflicted whole file, with none of the map's entry files: once the merge
+	// is made, `legion-carry apply <id>` splits it into the move's layout.
+	Unsplit []string
 }
 
 // Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the
@@ -96,6 +102,14 @@ func (m Merge) Paths() []string {
 		}
 	}
 	return paths
+}
+
+func unsplitNote(m Merge) string {
+	if len(m.Unsplit) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", which finishes the merge and then, for each map merged whole (%s), splits its whole shared file into the move's layout with legion-carry apply and commits that; push nothing before it has run: the merge alone holds each such file whole, as before its move",
+		strings.Join(m.Unsplit, ", "))
 }
 
 // Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
@@ -138,8 +152,8 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// shellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
+// ShellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
 // holds.
-func shellQuoted(s string) string {
+func ShellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

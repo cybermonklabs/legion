@@ -19,7 +19,6 @@ import {
   movedApprovalDocuments,
   otherAdviceLines,
   renderAdvice,
-  standingReviewLines,
 } from "./advice";
 import { leftOutWords } from "./as-of";
 import { askQuestionWithRef } from "./check";
@@ -249,6 +248,25 @@ function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string
 }
 
 /**
+ * Refuses `ask`, read by the id `reference` names, unless it is on the issue or document a
+ * `dispatch://` reference names; a bare id names no owner, so it passes. `argumentProblems`
+ * refused a dispatch:// value that is not an ask reference.
+ */
+export async function refuseAskOffRef(
+  tool: string,
+  client: DispatchClient,
+  reference: string,
+  ask: AskWithTrees
+): Promise<void> {
+  const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
+  if (ref === null) return;
+  await refuseItemOffRef(tool, "ask", ref, reference, ask, async () => {
+    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
+    return document.artifact.id;
+  });
+}
+
+/**
  * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, `dispatch_follow` and
  * `dispatch_unfollow` write to.
  * A full uuid passes through; an 8+ hex prefix resolves against this session's own open asks;
@@ -274,13 +292,9 @@ async function resolveAskArgument(
   );
   const reference = stringArg(args, "ask");
   // `argumentProblems` refused a dispatch:// value that is not an ask reference.
-  const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
-  if (ref === null) return { id: resolved };
+  if (!reference.startsWith("dispatch://")) return { id: resolved };
   const read = await client.getAsk(resolved);
-  await refuseItemOffRef(tool, "ask", ref, reference, read.ask, async () => {
-    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
-    return document.artifact.id;
-  });
+  await refuseAskOffRef(tool, client, reference, read.ask);
   return { id: resolved, read };
 }
 
@@ -363,15 +377,13 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       : resolved === undefined
         ? issueTopic(issue())
         : documentTopic(resolved.artifact);
-  // The check's form sits right under the line naming the ask, the standing review under that,
-  // and the issue's declined asks under that; renderAdvice's cadence line must stay the result's
-  // last line.
+  // The check's form sits right under the line naming the ask, and the issue's declined asks
+  // under that; renderAdvice's cadence line must stay the result's last line.
   const checkLines = relatedCheckLines(ask.advice?.suggestions, {
     project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
     text: stringArg(args, "question"),
     linkBase,
   });
-  const reviewLines = await otherAdviceLines(() => standingReviewLines(ask.advice));
   // An ask on a project document stands on no issue, and the server sends declined asks only
   // for a write that does, so there is nothing to print there.
   const declinedLines =
@@ -388,7 +400,6 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     text: [
       `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
       ...checkLines,
-      ...reviewLines,
       ...declinedLines,
       await followsAsk(askOwner, input.subscriptions),
       ...adviceLines,

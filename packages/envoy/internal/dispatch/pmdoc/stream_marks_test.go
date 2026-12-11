@@ -7,7 +7,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The anchor marks a streamed pass reads (INFRA-7453's plan, section 6, the anchorWatch row):
+// The anchor marks a streamed pass reads:
 // docs sums a size over the first occurrence of each mark identity in document order, and takes
 // that sum beside the token from one pass over the live document. The test below holds the
 // sequence the pass hands its visitor to the sequence a walk of the whole tree's nodes over their
@@ -16,7 +16,7 @@ import (
 // markSeen is one mark a pass reported: its type and its attributes as the document holds them.
 type markSeen struct {
 	markType string
-	attrs    Attrs
+	attrs    MarkAttrs
 }
 
 // marksOfTree is every mark of tree, in document order, as a walk of its nodes gives them.
@@ -37,7 +37,7 @@ func sameMarks(got, want []markSeen) string {
 		return fmt.Sprintf("the pass reads %d marks; the tree holds %d (%v against %v)", len(got), len(want), got, want)
 	}
 	for index := range got {
-		if got[index].markType != want[index].markType || !attrsEqual(got[index].attrs, want[index].attrs) {
+		if got[index].markType != want[index].markType || !markAttrsEqual(got[index].attrs, want[index].attrs) {
 			return fmt.Sprintf("mark %d is %v; the tree holds %v", index, got[index], want[index])
 		}
 	}
@@ -54,13 +54,13 @@ func TestTheStreamedMarksAreTheTreesMarks(t *testing.T) {
 		tree: document(
 			paragraphOf(
 				textOf("plain "),
-				textOf("flagged", Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f1"}}),
+				textOf("flagged", Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}),
 				textOf(" and ", Mark{Type: "strong"}),
-				textOf("asked", Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "a1", "state": "open"}}),
+				textOf("asked", Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("a1")}, carried: carriedAttrs{"state": "open"}}}),
 			),
 			&Node{Type: "blockquote", Children: []*Node{paragraphOf(
 				textOf("quoted ", Mark{Type: "emphasis"}),
-				textOf("flagged again", Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f1"}}),
+				textOf("flagged again", Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}),
 			)}},
 		),
 	}}
@@ -100,7 +100,7 @@ func TestTheStreamedMarksAreTheTreesMarks(t *testing.T) {
 			index := len(whole.Children) - 1
 			changed := paragraphOf(
 				textOf("changed ", Mark{Type: "strong"}),
-				textOf("and flagged", Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f2"}}),
+				textOf("and flagged", Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f2")}}}),
 			)
 			substituted := document(append(append([]*Node{}, whole.Children[:index]...), changed)...)
 			got, _ = streamedMarks(t, doc, fragment, []int{index}, []*Node{changed})
@@ -119,8 +119,8 @@ func streamedMarks(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tou
 	var token string
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		var err error
-		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, attrs Attrs) {
-			seen = append(seen, markSeen{markType: markType, attrs: ownedAttrs(attrs)})
+		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, attrs MarkAttrs) {
+			seen = append(seen, markSeen{markType: markType, attrs: cloneMarkAttrs(attrs)})
 		})
 		return err
 	}); err != nil {

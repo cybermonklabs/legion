@@ -825,7 +825,7 @@ func identifiedFixture(t testing.TB, markdown string) *pmdoc.Node {
 func topBlockIDs(tree *pmdoc.Node) []string {
 	ids := make([]string, len(tree.Children))
 	for index, child := range tree.Children {
-		ids[index], _ = child.Attrs[pmdoc.BlockIDAttr].(string)
+		ids[index] = child.ID()
 	}
 	return ids
 }
@@ -1282,6 +1282,32 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originPeer) }}
 		}},
+		{name: "a browser edit followed by a decision id change with a nested reading", run: func(t *testing.T) classifiedRow {
+			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk+"\n"+
+				"::::decision{#d1}\nWe chose Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n")
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
+			room.load(t)
+			peer := room.connect(t, "alice")
+			from, touchesFrom := room.marks(t)
+			typeAsPeer(t, peer, typeInto("Typed ", ids[2]))
+			room.stream.awaitEntries(t, from+1)
+			// Rereading the renamed decision must replace its cached id and keep its nested reading.
+			typeAsPeer(t, peer, renameBlock("d1", "d2"))
+			room.stream.awaitEntries(t, from+2)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{blocks: []string{ids[2]}}, {blocks: []string{"d2"}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}, {{ID: "d2", Kind: "changed"}}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originPeer, originPeer)
+					for index, want := range [][]string{{"d1", "r1", "scope"}, {"d2", "r1", "scope"}} {
+						entry := room.stream.entries[from+index]
+						if !slices.Equal(entry.rendering.asks, want) || entry.rendering.verdict != "inside" {
+							t.Errorf("%s, want the credited ids %q inside the schema", describeEntry(from+index, entry), want)
+						}
+					}
+				}}
+		}},
 		{name: "the apply of a published agent edit", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -1408,7 +1434,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "the marks sweep", exercises: []string{"Service.unmarkExpired"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			ids := topBlockIDs(fixture)
-			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "c-stray", "by": "user:ghost"}}}
+			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
 			room := newClassifiedRoom(t, fixture)
 			// Every unrecorded mark has aged past the TTL at its first sighting.
 			room.service.unrecordedMarkTTL = 0
@@ -1440,7 +1466,7 @@ func liveCommitRows() []liveCommitRow {
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
 			ids := topBlockIDs(fixture)
 			// The second ask repeats the first's id, which settlement's stamp renames.
-			fixture.Children[len(fixture.Children)-1].Attrs[pmdoc.BlockIDAttr] = "dup"
+			fixture.Children[len(fixture.Children)-1].Attrs.BlockID = pmdoc.Some("dup")
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1528,7 +1554,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			// The one block of the row's fixture with no id: the backfill stamps it.
-			delete(fixture.Children[2].Attrs, pmdoc.BlockIDAttr)
+			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1734,6 +1760,32 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
+		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			room.load(t)
+			from, _ := room.marks(t)
+			if err := room.service.InjectEmptiedTaskForTest(context.Background(), room.artifactID); err != nil {
+				t.Fatalf("inject the emptied task: %v", err)
+			}
+			room.stream.awaitEntries(t, from+1)
+			// The hook appends one task list after the fixture's blocks, with a block id it mints:
+			// read from the room's last top-level block.
+			tree, err := room.liveTree(t)
+			if err != nil {
+				t.Fatalf("read the room after the hook appended its task list: %v", err)
+			}
+			ids := topBlockIDs(tree)
+			appended := ids[len(ids)-1]
+			if appended == "" {
+				t.Fatal("the room's last top-level block carries no block id after the hook appended its task list")
+			}
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: appended, Kind: "inserted"}}}, both: func(t *testing.T) {
+				room.stream.requireOrigins(t, from, originApply)
+				if entry := room.stream.entries[from]; !entry.changed || entry.rendering.verdict != "inside" {
+					t.Errorf("%s, want a content change inside the schema", describeEntry(from, entry))
+				}
+			}}
+		}},
 		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -1846,7 +1898,7 @@ func liveCommitRows() []liveCommitRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse+"\n"+classifiedAsk))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
-			room.edit(t, markQuote("Bravo paragraph", pmdoc.Mark{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "c-quiet", "by": "user:alice"}}))
+			room.edit(t, markQuote("Bravo paragraph", pmdoc.Mark{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-quiet"), By: pmdoc.Some("user:alice")}}}))
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
@@ -1860,7 +1912,7 @@ func liveCommitRows() []liveCommitRow {
 		{name: "an ask block's id changing from U+FFFD to U+0000", run: func(t *testing.T) classifiedRow {
 			const replacement, nul = "a\uFFFDb", "a\x00b"
 			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk)
-			fixture.Children[len(fixture.Children)-1].Attrs[pmdoc.BlockIDAttr] = replacement
+			fixture.Children[len(fixture.Children)-1].Attrs.BlockID = pmdoc.Some(replacement)
 			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -2080,27 +2132,39 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 // that is no room's, with the document and where it comes from. A function named here that the
 // tree lacks is no failure: the production commits change the list.
 var nonRoomCommitSites = map[string]string{
-	"storedHistoryHolds":                           "a document of the stored history it folds",
-	"stateTree":                                    "a fresh copy of a read point's encoded state",
-	"Service.writeStoredState":                     "a live write's stored state, rebuilt from the stored rows for a later operation",
-	"applyWriteUpdates":                            "that stored state, and the shadow's rebuild of it, which it applies the write's own updates to",
-	"Service.writeStateDocument":                   "a copy of a live write's state the loss check judges",
-	"Service.lossJudgementDocument":                "that copy, with a cold write's room merged into it",
-	"Service.ReplaceText":                          "a scratch document of the replacement",
-	"Service.storedWithUpdates":                    "a stored document's decode with the room's unstored updates",
-	"refuseUpdateItemCap":                          "a fresh copy of the update it checks",
-	"roomShadow.rebuilt":                           "a write's state that a shadow's measure rebuilds from the stored rows",
-	"applyToShadow":                                "that rebuilt state",
-	"renderedReplica.takeLocked":                   "the base's rendered replica, a copy of the room (the base tree only)",
-	"renderedReplica.start":                        "the base's rendered replica, a copy of the room (the base tree only)",
-	"snapshotDocument":                             "a copy of the room (the base tree only)",
-	"Service.lostAtStoredHead":                     "a stored document's decode",
-	"AppendRenderOnlySchemaViolationForTest":       "a fresh document whose update it appends to the store",
-	"AppendStoredChangeForTest":                    "a stored document's decode, written back to the store",
-	"appendSchemaInvalidUpdate":                    "a fresh document whose update it appends to the store",
-	"appendTextEmbed":                              "a stored document's decode, written back to the store",
-	"encodeDocumentTreeHolding":                    "a fresh document it encodes a tree from",
-	"servicePersistenceAdapter.StoreUpdateContext": "a fresh copy of the update it checks",
+	"Service.writeStoredState": "a live write's stored state, rebuilt for a later operation",
+	"applyWriteUpdates": "the write's stored state or its shadow's rebuilt state",
+	"Service.writeStateDocument": "the loss check's private copy of a live write's state",
+	"Service.lossJudgementDocument": "the loss check's private state with a cold room merged into it",
+	"roomShadow.rebuilt": "the write's state rebuilt from its stored prefix",
+	"applyToShadow": "the shadow's rebuilt state",
+	"storedHistoryHolds":         "a document of the stored history it folds",
+	"stateTree":                  "a fresh copy of a read point's encoded state",
+	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
+	"Service.rebuildFork":        "the write's fork it rebuilds",
+	"lostWithSharedUpdates":      "a scratch document of the write's base and the answers",
+	"Service.mergedSinceRead":    "a scratch document merging the write's fork with the stored state",
+	"Service.applyLiveOperation": "the write's fork",
+	"Service.applyMargin":        "the margin write's fork",
+	// The decisions step's three writes rewrite the fork applyDecisionsStep's applyLiveOperation
+	// hands their callback; the room takes the write's publish (publishLiveWrite).
+	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
+	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
+	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
+	"Service.ReplaceText":                         "a scratch document of the replacement",
+	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
+	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
+	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",
+	"renderedReplica.takeLocked":                  "the base's rendered replica, a copy of the room (the base tree only)",
+	"renderedReplica.start":                       "the base's rendered replica, a copy of the room (the base tree only)",
+	"snapshotDocument":                            "a copy of the room (the base tree only)",
+	"Service.lostAtStoredHead":                    "a stored document's decode",
+	"AppendRenderOnlySchemaViolationForTest":      "a fresh document whose update it appends to the store",
+	"AppendStoredChangeForTest":                   "a stored document's decode, written back to the store",
+	"appendSchemaInvalidUpdate":                   "a fresh document whose update it appends to the store",
+	"appendTextEmbed":                             "a stored document's decode, written back to the store",
+	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
+	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 }
 
 // commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
@@ -2601,6 +2665,129 @@ func waitingWriterParked() bool {
 	return false
 }
 
+// TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
+// position its read answers (forkPoint). A writer that commits to the room from inside the fork's
+// live-document read - started from the head's afterForkPointPosition hook, after the read took
+// the position and before it copies, and parked in the document's write lock before the hook
+// returns - commits after the copy: the fork's state vector and encoded state equal the replay,
+// onto the room's loaded state, of the updates the class recorder delivered through the point
+// forkPoint answered, and the writer's commit lands at the next position. That row needs the hook,
+// so at the base it fails naming OnForkPointPositionForTest. A requested point the room has moved
+// past answers errForkReleased, in both trees.
+func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
+	t.Parallel()
+	t.Run("a requested point the room has moved past", func(t *testing.T) {
+		t.Parallel()
+		ids := topBlockIDs(identifiedFixture(t, classifiedProse))
+		room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+		room.load(t)
+		live := room.live(t)
+		room.edit(t, typeInto("Edited ", ids[1]))
+		room.stream.awaitEntries(t, 1)
+		_, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
+		if err != nil {
+			t.Fatalf("fork the room: %v", err)
+		}
+		if want := room.stream.entries[0].seq; any(point.cursor) != room.stream.load.instance || point.seq != want {
+			t.Fatalf("the fork read answered position %d of %p, want %d of the instance the room loaded", point.seq, point.cursor, want)
+		}
+		standing, at, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, &point)
+		if err != nil || standing == nil || at != point {
+			t.Fatalf("forkPoint at the point the room still stands at answered a fork %t at %+v and %v, want a fork at %+v", standing != nil, at, err, point)
+		}
+		room.edit(t, typeInto("Again ", ids[2]))
+		room.stream.awaitEntries(t, 2)
+		moved, _, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, &point)
+		if !errors.Is(err, errForkReleased) || moved != nil {
+			t.Errorf("forkPoint at a point the room has moved past answered a fork %t and %v, want no fork and errForkReleased", moved != nil, err)
+		}
+		room.stream.checkDeliveries(t, room.record)
+	})
+	t.Run("a writer waiting on the document's write lock", func(t *testing.T) {
+		t.Parallel()
+		ids := topBlockIDs(identifiedFixture(t, classifiedProse))
+		room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+		var armed atomic.Pointer[func()]
+		installRoomHook(t, room.service, "OnForkPointPositionForTest", func(name string) {
+			if name != room.artifactID {
+				return
+			}
+			if write := armed.Swap(nil); write != nil {
+				(*write)()
+			}
+		})
+		room.load(t)
+		live := room.live(t)
+		room.edit(t, typeInto("Edited ", ids[1]))
+		room.edit(t, typeInto("Again ", ids[2]))
+		room.stream.awaitEntries(t, 2)
+		_, update := peerEdit(t, live, replaceRun("Delta paragraph holds words.", "Delta paragraph holds the words the writer wrote."))
+		written := make(chan error, 1)
+		started := false
+		var parkErr error
+		// Run by the hook inside forkPoint's read, on this goroutine: it fails nothing itself,
+		// since the read holds the document's lock until the hook returns.
+		wait := func() {
+			started = true
+			go commitAsWaitingWriter(live, update, written)
+			ctx := testwait.Context(t)
+			for !waitingWriterParked() {
+				if ctx.Err() != nil {
+					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		armed.Store(&wait)
+		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
+		if !started {
+			t.Fatal("forkPoint never called afterForkPointPosition for the room")
+		}
+		if parkErr != nil {
+			t.Error(parkErr)
+		}
+		if err != nil {
+			t.Fatalf("fork the room: %v", err)
+		}
+		if err := testwait.Receive(t, "the waiting writer's commit", written); err != nil {
+			t.Fatalf("the waiting writer's commit: %v", err)
+		}
+		room.stream.awaitEntries(t, 3)
+		before, writer := room.stream.entries[1], room.stream.entries[2]
+		if any(point.cursor) != room.stream.load.instance || point.seq != before.seq {
+			t.Errorf("the fork read answered position %d of %p, want %d of the instance the room loaded: the last commit before the writer's", point.seq, point.cursor, before.seq)
+		}
+		if fmt.Sprintf("%T", writer.logged.Origin) != originDirectPeer || writer.seq != point.seq+1 {
+			t.Errorf("the writer's commit is %s, want the browser's commit at the next position, %d", describeEntry(2, writer), point.seq+1)
+		}
+		replay := newDocumentCopy()
+		if err := crdt.ApplyUpdateV1(replay, room.stream.load.state, nil); err != nil {
+			t.Fatalf("seed the replay with the room's loaded state: %v", err)
+		}
+		for _, delivered := range room.stream.deliveriesIn(room.record) {
+			if delivered.seq == 0 || delivered.seq > point.seq {
+				continue
+			}
+			if err := crdt.ApplyUpdateV1(replay, delivered.logged.Update, nil); err != nil {
+				t.Fatalf("replay %s: %v", describeDelivery(delivered), err)
+			}
+			if len(delivered.logged.Parked) > 0 {
+				if err := crdt.ApplyUpdateV1(replay, delivered.logged.Parked, nil); err != nil {
+					t.Fatalf("replay what %s parked: %v", describeDelivery(delivered), err)
+				}
+			}
+		}
+		if got, want := fork.StateVector(), replay.StateVector(); !maps.Equal(got, want) {
+			t.Errorf("the fork stands at %v, want the replay's %v through position %d", got, want, point.seq)
+		}
+		if got, want := crdt.EncodeStateAsUpdateV1(fork, nil), crdt.EncodeStateAsUpdateV1(replay, nil); !bytes.Equal(got, want) {
+			t.Errorf("the fork encodes to %d bytes that are not the replay's %d through position %d", len(got), len(want), point.seq)
+		}
+		room.stream.checkDeliveries(t, room.record)
+	})
+}
+
 // roomGenerationOf is state's room generation, which every arming of the room's settlement moves
 // (scheduleSettleAfterLocked).
 func roomGenerationOf(state *roomState) uint64 {
@@ -2734,8 +2921,8 @@ func setMarginRecord(markID string, record map[string]any, then ...blockEdit) do
 	}
 }
 
-// insertInto inserts text at index of the first text of the top-level block id names.
-func insertInto(id string, index int, text string) blockEdit {
+// insertIntoBlock inserts text at index of the first text of the top-level block id names.
+func insertIntoBlock(id string, index int, text string) blockEdit {
 	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		run, err := textOfBlock(fragment, id)
 		if err != nil {
@@ -2928,8 +3115,8 @@ func appendParsed(markdown string) blockEdit {
 // own appended, releasedAsk, which the ask ids of every commit from its release on hold. The edit
 // deletes nothing, since a deletion of what the room holds would land at once, parked or not.
 func releasedAskEdits() (predict, browse docEdit) {
-	return onFragment(insertInto("scope", len("Which scope"), " now")),
-		onFragment(insertInto("scope", len("Which scope now"), ", please"),
+	return onFragment(insertIntoBlock("scope", len("Which scope"), " now")),
+		onFragment(insertIntoBlock("scope", len("Which scope now"), ", please"),
 			appendParsed(":::ask{#"+releasedAsk+" urgency=\"med\" multiple=\"false\"}\nWhich release?\n:::\n"))
 }
 
@@ -3190,7 +3377,7 @@ func warmWriteRows() []warmWriteRow {
 	parkedOnTheWrite := func(browse func(id string) blockEdit) func(*testing.T, *classifiedRoom, []string) func(*testing.T) {
 		return func(t *testing.T, room *classifiedRoom, ids []string) func(*testing.T) {
 			peer := room.connect(t, "alice")
-			predict := onFragment(insertInto(ids[0], len("Only paragraph "), "now "))
+			predict := onFragment(insertIntoBlock(ids[0], len("Only paragraph "), "now "))
 			return func(t *testing.T) {
 				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
 					parkOnTheWritesItems(t, ctx, room, peer, predict, onFragment(browse(ids[0])))
@@ -3301,7 +3488,7 @@ func warmWriteRows() []warmWriteRow {
 			name:     "an agent edit of a one-paragraph document whose publish releases a peer's parked struct that waited on the write's own item",
 			markdown: paragraph,
 			prepare: parkedOnTheWrite(func(id string) blockEdit {
-				return insertInto(id, len("Only paragraph now "), "really ")
+				return insertIntoBlock(id, len("Only paragraph now "), "really ")
 			}),
 			// The write's render, and the note's whole render of the state its publish left.
 			renders: 2, reused: 0, headOnly: true,

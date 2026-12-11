@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows or the image
-# candidate promoter that holds a
+# Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
+# backfill or the image candidate promoter that holds a
 # credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
 # the deploy key only in the env of a step that runs the one push command (a release's push-tag);
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
@@ -16,8 +16,8 @@
 # those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it and the four workflows written green,
-# and mutates one file.
+# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
+# workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -32,7 +32,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in and the four green workflows
+# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
 # written. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -43,6 +43,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
+  ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
   write_green "$root/.github/workflows"
   echo "$root"
 }
@@ -76,7 +77,6 @@ open(path, "w").write(text[:start] + new + text[start + len(old):])
 PY
 }
 
-# line_of <file> <regex>: the 1-based line of the first match, for the `<file>:<line>:` checks.
 line_of() {
   grep -n -m1 -- "$2" "$1" | cut -d: -f1
 }
@@ -86,8 +86,9 @@ RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
+BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
-# write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
+# write_green <workflows dir>: the five workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, `release-push.sh fold-notes`, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
@@ -100,7 +101,10 @@ CANDIDATE=.github/workflows/image-candidate.yaml
 # on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
 # group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
 # package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
-# the `release` Environment and scans the notes without running dependency code.
+# the `release` Environment and scans the notes without running dependency code. The backfill: a
+# render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
+# (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
+# add-asset`) whose `if:` calls `always()` and tests render's result.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
@@ -415,6 +419,61 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
 YAML
+  cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
+name: Backfill the Dispatch grant
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.list.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: list
+        run: echo "count=1" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Render the document
+        run: cd packages/envoy && go run ./cmd/dispatch-grant "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants/
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+  upload:
+    needs: render
+    if: always() && needs.render.result == 'success' && needs.render.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: dispatch-grants
+          path: ${{ runner.temp }}/grants
+      - name: Put each document on its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+YAML
   cat > "$dir/image-candidate.yaml" <<'YAML'
 name: Image Candidate
 on:
@@ -456,7 +515,6 @@ jobs:
 YAML
 }
 
-# add_publish_step <root> <step yaml lines>: a step before pi_envoy_publish's "Publish to npm".
 add_publish_step() {
   mutate "$1/$RELEASE" $'      - name: Publish to npm\n' "$2"$'      - name: Publish to npm\n' 1
 }
@@ -468,12 +526,26 @@ add_push_tag_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
 }
 
-echo "case: the four workflows in a shape every rule passes"
+echo "case: the five workflows in a shape every rule passes"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 6 credentialed job(s) and 3 build job(s) across 4 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 5 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
+root=$(fixture backfill-upload-go)
+mutate "$root/$BACKFILL" $'      - name: Put each document on its release\n' $'      - name: Render again\n        run: cd packages/envoy && go run ./cmd/dispatch-grant\n      - name: Put each document on its release\n'
+run_check "$root"
+check "an upload job that runs go: exits 1" "$(is "$status" 1)"
+check "names the job, the step and the command at the step's line" \
+  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^      - name: Render again$'): job 'upload' holds a credential, but step 'Render again' runs 'go'")"
+root=$(fixture backfill-render-write)
+mutate "$root/$BACKFILL" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: write\n'
+run_check "$root"
+check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
+check "names the job and the scope at its permissions" \
+  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
@@ -518,7 +590,6 @@ run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
 
 echo "case: a step that starts publishing a build's output waits for the names job that checks it"
-# gated_fixture <name>: notes_names checks pi_envoy_build's output, and pi_envoy_publish needs both.
 gated_fixture() {
   local dir
   dir=$(fixture "$1")
@@ -878,10 +949,10 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^jobs:$'): no job 'release_publish'")"
 
-# The promoter's green `if:` lines, for the cases below to replace.
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
 candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
 candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
+candidate_one_expression_message="job 'listener' runs on workflow_run, but its if: has template text that is not exactly one complete \${{ }} expression with no text outside it"
 
 echo "case: the promoter, which holds packages: write, runs bun"
 # The control that this check reads the promoter at all: a dependency command in its job is caught
@@ -933,8 +1004,6 @@ check "names the ||" \
   "$(contains "$out" "job 'listener' runs on workflow_run, but its if: joins terms with || at its top level, so either side admits a run alone")"
 
 echo "case: the promoter's if: with its terms in another order, in an expression"
-# The rule reads the top level's conjuncts as a set, so their order, a \${{ }} wrapper and the line
-# breaks of a folded scalar decide nothing.
 root=$(fixture candidate-reordered)
 mutate "$root/$CANDIDATE" "$candidate_branch" ''
 mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.event == \'workflow_dispatch\' &&\n'"${candidate_branch%' &&'$'\n'}"$' }}\n'
@@ -942,7 +1011,90 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# The green job-level conditions of the two publish jobs, for the rule-5 cases to replace.
+echo "case: the promoter's if: combines separate template expressions instead of one condition"
+root=$(fixture candidate-split-expressions)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{ true }} && ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+# An if: holding a ${{ is one expression only where one ${{ }} spans it from its first raw
+# character to its last: GitHub formats the expression into anything outside it, and the string
+# it makes is true whatever the expression says. The check reads the raw scalar as YAML gives it.
+echo "case: the promoter's if: as one expression in a block scalar that keeps its trailing newline"
+root=$(fixture candidate-block-newline)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: |$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: the same block scalar stripping its trailing newline"
+root=$(fixture candidate-block-stripped)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |-\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+# quoted_candidate_if <root> <open> <close>: the promoter's if: as one double-quoted YAML scalar,
+# <open> before its terms and <close> after them, its lines folded into spaces.
+quoted_candidate_if() {
+  mutate "$1/$CANDIDATE" $'    if: >-\n' "    if: \"$2"$'\n'
+  mutate "$1/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'} $3\""$'\n'
+}
+
+echo "case: the promoter's if: as one double-quoted expression"
+root=$(fixture candidate-double-quoted)
+quoted_candidate_if "$root" "\${{" '}}'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: the promoter's if: as one double-quoted expression with a space before its \${{"
+root=$(fixture candidate-space-before)
+quoted_candidate_if "$root" " \${{" '}}'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
+
+echo "case: the promoter's if: as one double-quoted expression with a space after its }}"
+root=$(fixture candidate-space-after)
+quoted_candidate_if "$root" "\${{" '}} '
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
+
+# GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
+# condition written whole: the whole becomes a string, true whatever it says, or no expression.
+echo "case: the promoter's if:, written whole, compares a quoted \${{"
+root=$(fixture candidate-quoted-open)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"$candidate_events"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: the promoter's if:, written whole, compares a quoted }}"
+root=$(fixture candidate-quoted-close)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'}}\' != \'\' &&\n'"$candidate_events"
+run_check "$root"
+check "exits 0: with no \${{ in it, GitHub reads the whole as one expression and the }} as quoted text" \
+  "$(is "$status" 0)"
+
+echo "case: the promoter's if: as one expression compares a quoted \${{"
+root=$(fixture candidate-expression-quoted-open)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"${candidate_events%$'\n'}"$' }}\n'
+run_check "$root"
+check "exits 0: inside the one expression, the quoted \${{ is literal text" "$(is "$status" 0)"
+
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
 
@@ -1116,10 +1268,6 @@ check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not 
   "$(is "$(contains "$out" "names secrets.GITHUB_TOKEN")" false)"
 
 echo "case: check-private-names.sh, run from the checkout, is no dependency code, so a job running it may hold the term list"
-# The step release.yaml's claude_envoy_names runs, in the fixture's plain job. Only that one
-# script, at the checkout's own path behind $GITHUB_WORKSPACE, is classed so: another scripts/
-# path beside it, a script of the same name elsewhere, or its path in a comment or an argument
-# leaves the job a build job, which holds no secret.
 terms_env=$'        env:\n          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
 names_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: $GITHUB_WORKSPACE/.github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
 bare_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: .github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
@@ -1219,8 +1367,6 @@ check "the path behind ../: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 echo "case: a local composite action is read through its steps"
-# action <name> <run>: a composite action in the fixture whose one step runs that text, as a YAML
-# block.
 action() {
   mkdir -p "$root/.github/actions/$1"
   # shellcheck disable=SC2016 # the `${{ … }}` is the action's own text, written literally
@@ -1307,8 +1453,6 @@ reads_of() {
     echo none
   fi
 }
-# diamond <root>: composite actions d01 … d13 in the fixture. Each of d01 … d12 uses the next one
-# twice; d13 runs a command and uses d01 again, its folder spelled through `..`, closing a cycle.
 diamond() {
   local dir=$1/.github/actions name next n
   for n in {1..12}; do
@@ -1342,8 +1486,6 @@ check "its two walks, for dependency code and for actions, each read each of the
   "$(is "$reads" 26)"
 
 echo "case: a local action outside the checkout is refused and never read"
-# A valid composite action in a folder beside the fixtures' roots, so `./../beside-checkout` from a
-# root names it: the check refuses a folder by where it resolves, before it opens anything there.
 mkdir -p "$work/beside-checkout"
 printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo outside\n' \
   > "$work/beside-checkout/action.yml"

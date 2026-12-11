@@ -438,7 +438,15 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 }
 
 func (firstLaunchStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
-func (firstLaunchStore) Claims(context.Context) ([]supervise.Claim, error)         { return nil, nil }
+func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
 }
@@ -537,7 +545,7 @@ func requireLiveLeakCheckInstalls(t *testing.T, reader sandbox.LeakCheckReader) 
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	// The test process reaps no child it did not start, so the install's run starts as cmd.Start
 	// starts it (procgroup.NoReaper); a pod's launcher passes its guard's starter instead.
-	if err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
+	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
 		t.Fatalf("the launcher's install of the stand-in check: %v", err)
 	}
 	env := []string{leakguard.TagVariable + "=" + leakCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}

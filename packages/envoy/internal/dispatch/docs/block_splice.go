@@ -79,8 +79,7 @@ func recordSplicedBlocks(after *pmdoc.Node, runs []pmdoc.BlockRun, again []int) 
 		if index < 0 || index >= len(after.Children) {
 			return ""
 		}
-		name, _ := after.Children[index].Attrs[pmdoc.BlockIDAttr].(string)
-		return name
+		return after.Children[index].ID()
 	}
 	index := 0
 	for _, run := range runs {

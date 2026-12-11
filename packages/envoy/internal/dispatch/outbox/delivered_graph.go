@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -373,7 +374,7 @@ func sessionsInARole(ctx context.Context, deps Deps, events []*batchEvent) (map[
 
 // claimedARole reports whether the store holds session in a role now: a role's held_by into it,
 // or its part_of a role.
-func claimedARole(ctx context.Context, q graphstore.Queryer, session string) (bool, error) {
+func claimedARole(ctx context.Context, q store.Queryer, session string) (bool, error) {
 	held, err := graphstore.CurrentIn(ctx, q, graphstore.KindSession, session, []string{graphstore.TupleHeldBy})
 	if err != nil {
 		return false, err

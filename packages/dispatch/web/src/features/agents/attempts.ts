@@ -3,6 +3,19 @@ import { deliveryMode, deliveryOutcomeState, rowAnsweredWithError } from "../con
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
+/** Dispatch lists attempts in ascending order. Only the latest one to this session can mark the message. */
+export function withdrawnFromSession(
+  deliveries: readonly MessageDelivery[] | null | undefined,
+  sessionId: string
+): boolean {
+  if (deliveries == null) return false;
+  for (let index = deliveries.length - 1; index >= 0; index -= 1) {
+    const attempt = deliveries[index];
+    if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
+  }
+  return false;
+}
+
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
  *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
  *  after a role hands off; an attempt that recorded none names `targetName`. Shared by an agent
@@ -29,5 +42,6 @@ export function deliveryAttempts(
       attempt.session_id === ""
         ? targetName
         : { sessionId: attempt.session_id, storedTitle: undefined },
+    withdrawnAt: attempt.withdrawn_at,
   }));
 }

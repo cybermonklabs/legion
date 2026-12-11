@@ -43,8 +43,31 @@ func (v elementView) attribute(key string) (any, bool) {
 	if v.node == nil {
 		return nil, false
 	}
-	value, ok := v.node.Attrs[key]
-	return value, ok
+	if value, held := v.node.Attrs.carried[key]; held {
+		return value, true
+	}
+	if key == "checked" {
+		checked := attrsOf[ListItemAttrs](v.node.Attrs.Core).Checked
+		if value, held := checked.Get(); held {
+			return value, true
+		}
+		return nil, checked.Present()
+	}
+	value, held := v.node.Attrs.Block[key]
+	return value, held
+}
+
+// id reads a block identity without boxing a typed node's string.
+func (v elementView) id() string {
+	if v.live != nil {
+		value, _ := v.live.GetAttributeValue(BlockIDAttr)
+		id, _ := value.(string)
+		return id
+	}
+	if v.node == nil {
+		return ""
+	}
+	return v.node.ID()
 }
 
 // blockWalk walks the nodes of the document a change makes of a live one, in the order a read

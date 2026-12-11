@@ -53,7 +53,7 @@ func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFind
 // NewSubstitutedFinder is a finder over the document fragment holds with the change runs and
 // blocks describe applied, which is what an operation of an agent edit locates its targets over:
 // the blocks the operations before it touched as they left them, every other block streamed from
-// the live document (INFRA-7453's plan, section 6).
+// the live document.
 //
 // runs covers the live document's top-level blocks in order (BlockRun): a BlockKept run streams
 // its blocks from the live document, as NewLiveFinder does; a BlockChanged and a BlockInserted run
@@ -100,10 +100,7 @@ func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
 			current, top = top, top+1
 		}
 		depth++
-		held := ""
-		if value, ok := e.attribute(BlockIDAttr); ok {
-			held, _ = value.(string)
-		}
+		held := e.id()
 		if held != id {
 			return nil
 		}
@@ -200,60 +197,41 @@ func (f *LiveFinder) topLevel(visit func(pos, end int) bool) error {
 	return walk.run()
 }
 
-// Quote is QuoteFinder.Find of quote over the document: the range of its match, the one the
-// occurrence names, or the one nearest the position near, and the miss or ambiguity the finder
-// answers. A quote written with an ATX marker (`## Title`) matches whole headings alone, at any
-// depth, as the finder matches it.
+// Quote is the general quote finder's answer, including matches that span textblocks.
 func (f *LiveFinder) Quote(quote string, occurrence, near *int) (Range, error) {
 	found, pick, err := f.quoteChoice(quote, occurrence, near)
 	if err != nil || pick == nil {
 		return found, err
 	}
-	// A miss names the document's nearest blocks, an occurrence out of range names them and its
-	// count, and an ambiguity carries the text around every match, each of which the whole tree
-	// answers.
 	return f.wholeQuote(quote, occurrence, near)
 }
 
-// QuoteBare is Quote for a caller that tries another locator after a miss and never writes what
-// the miss says: the range Quote answers wherever it finds one, and a miss that names no nearest
-// block, which is what a dressed miss reads the whole document for (nearestBlocks). It is
-// *ErrQuoteNotFound, as Quote's miss is, so errors.Is reads it as ErrTargetNotFound and
-// errors.As tells a quote that matched nothing (Matches 0) from an occurrence out of range
-// (Matches, the count the streaming pass kept) - the one thing a caller decides its next locator
-// by (docs' resolveEditQuote, which asks ListItem next for a quote opening with a list marker).
-// Those two are the answers Quote gives that need no whole read beyond their nearest blocks.
-//
-// An ambiguity is Quote's own, and reads the document as Quote does: the text around every match
-// is what a caller reports and what the streaming pass does not keep.
+// QuoteBare preserves Quote's matches but omits the nearest blocks from a miss.
 func (f *LiveFinder) QuoteBare(quote string, occurrence, near *int) (Range, error) {
 	found, pick, err := f.quoteChoice(quote, occurrence, near)
-	switch {
-	case err != nil || pick == nil:
+	if err != nil || pick == nil {
 		return found, err
-	case pick.count == 0 || occurrence != nil:
+	}
+	if pick.count == 0 || occurrence != nil && (*occurrence < 0 || *occurrence >= pick.count) {
 		return Range{}, &ErrQuoteNotFound{Matches: pick.count}
 	}
 	return f.wholeQuote(quote, occurrence, near)
 }
 
-// quoteChoice is what a streaming pass makes of quote's matches: the range it chooses, with a nil
-// pick, and the pick it kept where the answer is the miss, the occurrence out of range or the
-// ambiguity the whole tree names (quotePick.choice).
 func (f *LiveFinder) quoteChoice(quote string, occurrence, near *int) (Range, *quotePick, error) {
-	needle, headings := quote, false
-	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
-		needle, headings = quote[len(marker):], true
-	}
 	pick := &quotePick{occurrence: occurrence, near: near}
+	marker := atxHeadingMarker.FindString(quote)
+	headings := marker != "" && marker != quote
+	needle := quote[len(marker):]
+	if !headings {
+		needle = quote
+	}
 	var target quoteTarget = plainTarget{pick: pick}
 	if headings {
 		target = &headingFilter{pick: pick}
 	}
-	// A title of white space alone is no heading's text, as headingQuoteMatches answers before it
-	// matches anything.
 	if !headings || strings.TrimSpace(needle) != "" {
-		if err := f.cascade(needle, pick, target); err != nil {
+		if _, err := f.cascade(needle, pick, target, len(quoteCascade)); err != nil {
 			return Range{}, nil, err
 		}
 	}
@@ -263,36 +241,112 @@ func (f *LiveFinder) quoteChoice(quote string, occurrence, near *int) (Range, *q
 	return Range{}, pick, nil
 }
 
-// wholeQuote is QuoteFinder.Find of quote over the document read whole, which the answers a
-// streaming pass cannot dress are taken from.
 func (f *LiveFinder) wholeQuote(quote string, occurrence, near *int) (Range, error) {
-	finder, err := f.wholeFinder()
+	whole, err := f.wholeDocument()
 	if err != nil {
 		return Range{}, err
 	}
-	return finder.Find(quote, occurrence, near)
+	return NewQuoteFinder(whole.Node()).Find(quote, occurrence, near)
 }
 
-// ListItem is QuoteFinder.FindListItem of a quote that opens with a list item's marker, which the
-// edit route asks for after Find matched nothing: the items the marker selects are found in a
-// streaming pass of their own, which keeps every match that begins where an item begins its text
-// (listItemQuoteMatches) and reads no block. Only a miss, an occurrence out of range and an
-// ambiguity read the document whole, as Quote's do.
-func (f *LiveFinder) ListItem(quote string, occurrence *int) (Range, error) {
-	if item := ParseListItemQuote(quote); item.Text != "" {
-		pick := &quotePick{occurrence: occurrence}
-		if err := f.cascade(item.Text, pick, &listItemFilter{pick: pick, kind: item.Kind, checked: item.Checked}); err != nil {
-			return Range{}, err
-		}
-		if found, ok := pick.choice(); ok {
-			return found, nil
-		}
+// FindWritten locates the quote as written, without interpreting inline markdown.
+// Matches inside one textblock take precedence over spans, as an edit's whole finder does.
+func (f *LiveFinder) FindWritten(quote string, occurrence *int) (Range, error) {
+	pick := &quotePick{occurrence: occurrence}
+	target := &editTarget{pick: pick}
+	if _, err := f.cascade(quote, pick, target, len(writtenCascade)); err != nil {
+		return Range{}, err
 	}
-	finder, err := f.wholeFinder()
+	if found, ok := pick.choice(); ok {
+		return found, nil
+	}
+	if pick.count == 0 {
+		if target.hasSpan {
+			return target.firstSpan, nil
+		}
+		return Range{}, &ErrQuoteNotFound{}
+	}
+	whole, err := f.wholeFinder()
 	if err != nil {
 		return Range{}, err
 	}
-	return finder.FindListItem(quote, occurrence)
+	return whole.FindWritten(quote, occurrence)
+}
+
+// FindSpelling returns the edit finder's range and the markdown needle that matched.
+// An empty needle means the quote matched as written and spells no inline markup.
+// The caller can read the selected block alone and ask TextblockAt.SpellingOf for its spelling.
+func (f *LiveFinder) FindSpelling(quote string, occurrence, near *int) (Range, string, error) {
+	pick := &quotePick{occurrence: occurrence, near: near}
+	marker := atxHeadingMarker.FindString(quote)
+	headings := marker != "" && marker != quote
+	needle := quote[len(marker):]
+	if !headings {
+		needle = quote
+	}
+	var target quoteTarget
+	var edit *editTarget
+	if headings {
+		target = &headingFilter{pick: pick}
+	} else {
+		edit = &editTarget{pick: pick}
+		target = edit
+	}
+	level := -1
+	if !headings || strings.TrimSpace(needle) != "" {
+		var err error
+		level, err = f.cascade(needle, pick, target, len(quoteCascade))
+		if err != nil {
+			return Range{}, "", err
+		}
+	}
+	if found, ok := pick.choice(); ok {
+		if level != len(writtenCascade) {
+			needle = ""
+		}
+		return found, needle, nil
+	}
+	if pick.count == 0 && edit != nil && edit.hasSpan {
+		return edit.firstSpan, "", nil
+	}
+	whole, err := f.wholeFinder()
+	if err != nil {
+		return Range{}, "", err
+	}
+	found, spelled, err := whole.FindSpelling(quote, occurrence, near)
+	if len(spelled.units) == 0 {
+		needle = ""
+	}
+	return found, needle, err
+}
+
+// FindListItem locates the item selected by a list marker, with its matched markdown needle.
+func (f *LiveFinder) FindListItem(quote string, occurrence *int) (Range, string, error) {
+	item := ParseListItemQuote(quote)
+	if item.Text != "" {
+		pick := &quotePick{occurrence: occurrence}
+		level, err := f.cascade(item.Text, pick, &listItemFilter{pick: pick, kind: item.Kind, checked: item.Checked}, len(quoteCascade))
+		if err != nil {
+			return Range{}, "", err
+		}
+		if found, ok := pick.choice(); ok {
+			needle := ""
+			if level == len(writtenCascade) {
+				needle = item.Text
+			}
+			return found, needle, nil
+		}
+	}
+	whole, err := f.wholeFinder()
+	if err != nil {
+		return Range{}, "", err
+	}
+	found, spelled, err := whole.FindListItem(quote, occurrence)
+	needle := ""
+	if len(spelled.units) > 0 {
+		needle = item.Text
+	}
+	return found, needle, err
 }
 
 // Heading is FindHeading of title: the range of the top-level heading whose text is title exactly,
@@ -408,49 +462,57 @@ func (f *LiveFinder) readWhole() (ValidDocument, error) {
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	return ValidateDocument(changed, "a substituted document")
+	return ValidateDocument(changed, "the substituted document")
 }
 
-// wholeFinder is the finder over that read, which flattens the document's text once for every
-// quote it answers.
 func (f *LiveFinder) wholeFinder() (*QuoteFinder, error) {
-	whole, err := f.wholeDocument()
-	if err != nil {
-		return nil, err
-	}
 	if f.finder == nil {
-		f.finder = whole.QuoteFinder()
+		valid, err := f.wholeDocument()
+		if err != nil {
+			return nil, err
+		}
+		f.finder = valid.EditQuoteFinder()
 	}
 	return f.finder, nil
 }
 
-// cascade runs the matcher cascade a quote goes through - exact text, then whitespace-normalized
-// text, then the quote rendered as markdown against inline markup - one streaming pass each,
-// keeping what target takes of each level's matches: the level a whole-document match takes,
-// since a level is tried only where no block matched at the level before it.
-func (f *LiveFinder) cascade(needle string, pick *quotePick, target quoteTarget) error {
-	if exact := newExactStream(needle); exact != nil {
-		if err := f.scan(exact, target); err != nil {
-			return err
+// cascade streams each matcher until one has matches its target keeps.
+// Written lookups stop before the markdown level. An edit target keeps the first
+// spanning match separately, so an inside match at a later level takes precedence.
+func (f *LiveFinder) cascade(quote string, pick *quotePick, target quoteTarget, levels int) (int, error) {
+	for level := range levels {
+		var matcher quoteStream
+		switch level {
+		case 0:
+			exact := newExactStream(quote)
+			if exact == nil {
+				continue
+			}
+			matcher = exact
+		case 1:
+			normalized := newNormalizedStream(quote)
+			if normalized == nil {
+				continue
+			}
+			matcher = normalized
+		case 2:
+			markdown := newMarkdownStream(quote)
+			if markdown == nil {
+				continue
+			}
+			matcher = markdown
+		}
+		if edit, ok := target.(*editTarget); ok {
+			edit.beginPass()
+		}
+		if err := f.scan(matcher, target); err != nil {
+			return -1, err
 		}
 		if pick.count > 0 {
-			return nil
+			return level, nil
 		}
 	}
-	if normalized := newNormalizedStream(needle); normalized != nil {
-		if err := f.scan(normalized, target); err != nil {
-			return err
-		}
-		if pick.count > 0 {
-			return nil
-		}
-	}
-	if markdown := newMarkdownStream(needle); markdown != nil {
-		if err := f.scan(markdown, target); err != nil {
-			return err
-		}
-	}
-	return nil
+	return -1, nil
 }
 
 // scan feeds the document's flattened text to one level's matcher, unit by unit: the text
@@ -460,7 +522,7 @@ func (f *LiveFinder) cascade(needle string, pick *quotePick, target quoteTarget)
 // a list item's own.
 func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 	stream.collect(target.add)
-	tracker, tracksUnits := target.(unitTarget)
+	units, tracksUnits := target.(unitTarget)
 	unit, at, lastEnd := 0, 0, -1
 	var markup inlineMarkup
 	take := func(r rune, pos int, held inlineMarkup) {
@@ -469,7 +531,7 @@ func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
 			width = 2
 		}
 		if tracksUnits {
-			tracker.unit(r, unit, width)
+			units.unit(r, unit, width)
 		}
 		stream.take(r, pos, width, unit, held)
 		unit += width
@@ -530,8 +592,6 @@ type unitTarget interface {
 	unit(r rune, unit, width int)
 }
 
-// plainTarget keeps every match, as a quote that names no heading and no list item matches
-// anywhere in the text.
 type plainTarget struct {
 	pick *quotePick
 }
@@ -540,6 +600,57 @@ func (plainTarget) enterElement(elementView, int)      {}
 func (plainTarget) leaveElement(elementView, int, int) {}
 func (plainTarget) closeTextNode(int, int)             {}
 func (t plainTarget) add(match quoteMatch)             { t.pick.add(match) }
+
+// editTarget counts only matches contained by one textblock and remembers the first span.
+// The previous textblock's closed range remains available while a gap unit is emitted before
+// the next text run: an inline leaf after the previous run can keep that gap inside its block.
+type editTarget struct {
+	pick      *quotePick
+	open      bool
+	heldText  bool
+	current   Range
+	lastHeld  Range
+	hadText   bool
+	firstSpan Range
+	hasSpan   bool
+}
+
+func (t *editTarget) beginPass() {
+	t.open, t.heldText, t.hadText = false, false, false
+	t.current, t.lastHeld = Range{}, Range{}
+}
+
+func (t *editTarget) enterElement(e elementView, pos int) {
+	if isTextblock(e.name()) {
+		t.open, t.heldText = true, false
+		t.current = Range{From: pos + 1}
+	}
+}
+
+func (t *editTarget) leaveElement(e elementView, _, end int) {
+	if isTextblock(e.name()) {
+		t.current.To = end - 1
+		if t.heldText {
+			t.lastHeld, t.hadText = t.current, true
+		}
+		t.open = false
+	}
+}
+
+func (t *editTarget) closeTextNode(int, int) {
+	if t.open {
+		t.heldText = true
+	}
+}
+
+func (t *editTarget) add(match quoteMatch) {
+	if t.open && match.From >= t.current.From ||
+		t.hadText && match.From >= t.lastHeld.From && match.To <= t.lastHeld.To {
+		t.pick.add(match)
+	} else if !t.hasSpan {
+		t.firstSpan, t.hasSpan = match.Range, true
+	}
+}
 
 // quotePick keeps, of one level's matches, what the finder's choice reads: how many there were,
 // the first, the one the occurrence names and the one nearest near. It keeps nothing for any other

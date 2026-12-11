@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "comment_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "envelope_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolve_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "comment_id",
+    "target",
+    "attempt",
+    "delivery",
+    "session_id",
+    "envelope_id",
+    "duplicate",
+    "state",
+    "error",
+    "resolve_error",
+    "reply_id",
+    "created_at"
+  ],
+  "type": "object"
+}

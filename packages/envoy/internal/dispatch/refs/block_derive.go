@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The derived read of a document's block index (dispatch://INFRA-7453, section 8). A pass over
@@ -48,7 +49,7 @@ import (
 // A caller that holds no block list - a document this build cannot read, which the reconciliation
 // indexes from its stored markdown with no block at all - reads the index whole instead
 // (ReadBlockIndexOver): there is nothing to compare the rows with.
-func DeriveBlockIndex(ctx context.Context, q Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) (BlockIndex, error) {
+func DeriveBlockIndex(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) (BlockIndex, error) {
 	// The rows an earlier indexing of this transaction wrote travel on: the pass that reads this
 	// index writes what it changes over them and leaves both for the indexing after it (Held).
 	// What that indexing left of the document as a whole - the links its blocks hold, where its
@@ -91,7 +92,7 @@ func DeriveBlockIndex(ctx context.Context, q Queryer, artifactID, markdown strin
 // has run. That is the overlay rule DeriveBlockIndex reads the same queued index by, and a read
 // under it asks the tables for the document's rows alone. It is the read of a pass that holds no
 // block of the version to compare those rows with (docs' versionBlockIndex).
-func ReadBlockIndexOver(ctx context.Context, q Queryer, artifactID string, queued BlockIndex) (BlockIndex, error) {
+func ReadBlockIndexOver(ctx context.Context, q store.Queryer, artifactID string, queued BlockIndex) (BlockIndex, error) {
 	if !queued.overlay {
 		return ReadBlockIndex(ctx, q, artifactID)
 	}
@@ -253,7 +254,7 @@ func sameBlocks(a, b []model.ArtifactBlock) bool {
 // (BlockIndex.repeatedBlocks) rather than ordering the same blocks again, and beside it the
 // block each of the version's blocks sits in (blockHolders), which the merge compares each row's
 // parent against. A pass that finds no buffer to take builds 8 bytes a block once and no more.
-func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) error {
+func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) error {
 	buffer := takeBlockPositions(2 * len(blocks))
 	defer putBlockPositions(buffer)
 	order, repeated, nodes := blockIDOrder(blocks, buffer[:0:len(blocks)])
@@ -332,7 +333,7 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, ma
 // indexing's delete is queued and has not run, so the tables still answer rows the index no
 // longer holds, and a version holding such an id again writes its row afresh rather than reading
 // back the row that delete takes away (queued.dropped, as ReadBlockIndexOver reads it).
-func (i *BlockIndex) readDerivedRows(ctx context.Context, q Queryer, artifactID string, queued BlockIndex) error {
+func (i *BlockIndex) readDerivedRows(ctx context.Context, q store.Queryer, artifactID string, queued BlockIndex) error {
 	if len(i.derived.blocks) == 0 {
 		return nil
 	}
@@ -428,7 +429,7 @@ func (i *BlockIndex) deriveQueued(markdown string, blocks []model.ArtifactBlock,
 			continue
 		}
 		block := blocks[position]
-		if previous.named && string(sums.of(markdown[block.From:block.To])) == previous.sum {
+		if previous.node != "" && string(sums.of(markdown[block.From:block.To])) == previous.sum {
 			// The block stands as that indexing wrote it: this one reads nothing of it, and
 			// carries its row on for the indexing after it (planBlockTexts' held).
 			delete(i.derived.blocks, id)

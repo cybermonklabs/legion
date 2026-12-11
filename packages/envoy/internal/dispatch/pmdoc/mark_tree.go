@@ -6,8 +6,8 @@ import (
 	"unicode/utf8"
 )
 
-// The tree a mark leaves of INFRA-7453 (its plan, section 9): a write that anchors a quote marks
-// the live document and then needs the tree that document reads as. MarkTreeRange gives it from
+// A write that anchors a quote marks the live document and then needs the tree that document
+// reads as. MarkTreeRange gives it from
 // the tree the write already holds, so the write reads the document once.
 
 // MarkTreeRange is doc with mark written over the text the range r covers: the tree the document
@@ -32,7 +32,7 @@ func MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
 	if !active.Load().marks[mark.Type] {
 		return nil, fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
-	if err := attrNestingError("mark", mark.Type, mark.Attrs, maxMarkAttrNesting); err != nil {
+	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {
 		return nil, err
 	}
 	if err := standInWithin(doc, r); err != nil {
@@ -234,10 +234,10 @@ func marksWith(marks []Mark, mark Mark) []Mark {
 	out := make([]Mark, 0, len(marks)+1)
 	for _, held := range marks {
 		if markAttributeKey(held) != key {
-			out = append(out, Mark{Type: held.Type, Attrs: cloneAttrs(held.Attrs)})
+			out = append(out, Mark{Type: held.Type, Attrs: cloneMarkAttrs(held.Attrs)})
 		}
 	}
-	out = append(out, Mark{Type: yattrToMarkName(key), Attrs: ownedAttrs(Attrs(markAttributeValue(mark)))})
+	out = append(out, Mark{Type: yattrToMarkName(key), Attrs: cloneMarkAttrs(mark.Attrs)})
 	sortMarks(out)
 	return out
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The sparse document of INFRA-7453 (its plan, section 6): an agent edit runs docs' batch over a
+// An agent edit runs docs' batch over a sparse
 // document whose untouched top-level blocks are stand-ins, and must answer exactly what the same
 // batch over the whole document answers. The tests below hold that: what a stand-in is (its size,
 // its identity and its place), what an operation answers over a document holding them, what the
@@ -206,14 +206,14 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 	}
 	end := start + nodeSize(block)
 	own := Range{From: start, To: end}
-	id := blockIDOf(block)
+	id := block.ID()
 	fills := []int{index}
 	rows := []sparseOperationRow{
 		{name: "delete the block by id", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 			return applied(valid.DeleteBlock(id))
 		}},
 		{name: "retype the block to a callout", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
-			return applied(RetypeBlock(valid.Node(), id, "callout", Attrs{"kind": "warning", "title": "Retyped"}))
+			return applied(RetypeBlock(valid.Node(), id, "callout", map[string]any{"kind": "warning", "title": "Retyped"}))
 		}},
 		{name: "the block's descendant ids", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 			_, err := valid.BlockDescendantIDs(id)
@@ -238,14 +238,14 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 				return nil, false, err
 			}},
 			sparseOperationRow{name: fmt.Sprintf("the list boundary after %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
-				_, _, err := valid.ListBoundary(text, true)
+				_, err := valid.ListBoundary(text, true)
 				return nil, false, err
 			}},
 			sparseOperationRow{name: fmt.Sprintf("insert table rows beside %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 				return valid.InsertTableRows(text, "| inserted | row |", true, NewWriteBudget())
 			}},
 			sparseOperationRow{name: fmt.Sprintf("mark the text at %d-%d", text.From, text.To), fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
-				return applied(MarkTreeRange(valid.Node(), text, Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f1"}}))
+				return applied(MarkTreeRange(valid.Node(), text, Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}))
 			}},
 		)
 	}
@@ -289,7 +289,7 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 			return nil, false, err
 		}},
 		sparseOperationRow{name: fmt.Sprintf("the list boundary inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
-			_, _, err := valid.ListBoundary(inside, true)
+			_, err := valid.ListBoundary(inside, true)
 			return nil, false, err
 		}},
 		sparseOperationRow{name: fmt.Sprintf("insert table rows inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
@@ -299,7 +299,7 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 			return applied(valid.MoveBlock(id, inside, true))
 		}},
 		sparseOperationRow{name: fmt.Sprintf("mark the text inside the unread block %d", unread), fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
-			return applied(MarkTreeRange(valid.Node(), inside, Mark{Type: "proofFlagged", Attrs: Attrs{"id": "f1"}}))
+			return applied(MarkTreeRange(valid.Node(), inside, Mark{Type: "proofFlagged", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("f1")}}}))
 		}},
 		sparseOperationRow{name: "delete a block no document holds", fills: fills, standIn: true, run: func(valid ValidDocument) (*Node, bool, error) {
 			return applied(valid.DeleteBlock("no-such-block"))

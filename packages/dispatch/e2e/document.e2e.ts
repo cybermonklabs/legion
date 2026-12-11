@@ -1,3 +1,4 @@
+/** @stack real collaboration, uploads, marks, and the live connection dot */
 import {
   createProject,
   createProjectDocument,
@@ -93,10 +94,7 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
   }
 });
 
-// @pr: Upload and download: a file picked on the Documents tab is uploaded at once and listed.
-test("picking a file on the Documents tab uploads it at once and lists it @pr", async ({
-  browser,
-}) => {
+test("picking a file on the Documents tab uploads it at once and lists it", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const alice = await asUser(browser, "alice");
 

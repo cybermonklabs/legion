@@ -91,7 +91,7 @@ func buildCensusRows(t *testing.T) []censusRow {
 		)},
 		{"a block whose id is no string", document(
 			withID(paragraphOf(textOf("First.")), "first"),
-			&Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: float64(7)}, Children: []*Node{textOf("Second.")}},
+			&Node{Type: "paragraph", Attrs: Attrs{carried: carriedAttrs{BlockIDAttr: float64(7)}}, Children: []*Node{textOf("Second.")}},
 		)},
 		{"a top-level text run beside the blocks", document(
 			withID(paragraphOf(textOf("First.")), "first"),
@@ -107,10 +107,7 @@ func buildCensusRows(t *testing.T) []censusRow {
 
 // withID is node carrying the block id id.
 func withID(node *Node, id string) *Node {
-	if node.Attrs == nil {
-		node.Attrs = Attrs{}
-	}
-	node.Attrs[BlockIDAttr] = id
+	node.SetID(id)
 	return node
 }
 

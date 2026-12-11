@@ -32,7 +32,7 @@ func newAnchorQuotes(keys []MarkRef) *anchorQuotes {
 // whether the node's text belongs to a quote.
 func (a *anchorQuotes) wants(marks []Mark) bool {
 	for _, mark := range marks {
-		id, ok := mark.Attrs["id"].(string)
+		id, ok := mark.Attrs.ID().Get()
 		if !ok {
 			continue
 		}
@@ -48,7 +48,7 @@ func (a *anchorQuotes) wants(marks []Mark) bool {
 func (a *anchorQuotes) node(text string, pos, end int, marks []Mark) {
 	a.run++
 	for _, mark := range marks {
-		id, ok := mark.Attrs["id"].(string)
+		id, ok := mark.Attrs.ID().Get()
 		if !ok {
 			continue
 		}
@@ -60,7 +60,7 @@ func (a *anchorQuotes) node(text string, pos, end int, marks []Mark) {
 		search.run = a.run
 		if search.state == markUnseen {
 			search.state = markOpen
-			search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: ownedAttrs(mark.Attrs)}
+			search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: cloneMarkAttrs(mark.Attrs)}
 			a.open = append(a.open, search)
 		}
 		search.add(text, pos, end)

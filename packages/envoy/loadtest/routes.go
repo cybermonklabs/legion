@@ -55,11 +55,49 @@ func (e *routeMixError) Error() string {
 	return fmt.Sprintf("route mix %s line %d: %s", e.Source, e.Line, e.Reason)
 }
 
+// pollsSource is one placeholder polls-seed.json fills: its name in a route template and the ids
+// of its class in the seed.
+type pollsSource struct {
+	name   string
+	values func(*pollsSeed) []string
+}
+
+// pollsPlaceholders are the placeholders filled from polls-seed.json (loadgen seed-polls),
+// keeping names of their own so no meaning clashes with plain seed.json or loop-seed placeholders.
+// It is the one list of them: a template may use each (routePlaceholders), and pollsSeed.values
+// fills each from its class.
+var pollsPlaceholders = []pollsSource{
+	{"qmap_doc_blocks", func(ps *pollsSeed) []string { return ps.QmapDocBlocks }},
+	{"qmap_doc_copies", func(ps *pollsSeed) []string { return ps.QmapDocCopies }},
+	{"qmap_doc_plain", func(ps *pollsSeed) []string { return ps.QmapDocPlain }},
+	{"qmap_ask", func(ps *pollsSeed) []string { return ps.QmapAsk }},
+	{"qmap_comment", func(ps *pollsSeed) []string { return ps.QmapComment }},
+	{"qmap_message", func(ps *pollsSeed) []string { return ps.QmapMessage }},
+	{"answers_session_empty", func(ps *pollsSeed) []string { return ps.AnswersSessionEmpty }},
+	{"answers_session_full", func(ps *pollsSeed) []string { return ps.AnswersSessionFull }},
+}
+
+// pollsSourceOf is the entry of pollsPlaceholders named name, nil for a name it does not hold.
+func pollsSourceOf(name string) *pollsSource {
+	for i := range pollsPlaceholders {
+		if pollsPlaceholders[i].name == name {
+			return &pollsPlaceholders[i]
+		}
+	}
+	return nil
+}
+
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
-var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref",
-	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term"}
+var routePlaceholders = func() []string {
+	names := []string{"key", "project", "artifact_id", "key_ref",
+		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
+		"search_term", "status_term"}
+	for _, p := range pollsPlaceholders {
+		names = append(names, p.name)
+	}
+	return names
+}()
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -200,6 +238,26 @@ func templateNeed(holes []string) (loopNeed, error) {
 	return need, nil
 }
 
+// usesPolls is whether the route's template holds a placeholder polls-seed.json fills.
+func (r route) usesPolls() bool {
+	for _, name := range r.holes {
+		if pollsSourceOf(name) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// usesPolls is whether any route of the mix uses a placeholder polls-seed.json fills.
+func (m routeMix) usesPolls() bool {
+	for _, rt := range m.Routes {
+		if rt.usesPolls() {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRouteMixSeed refuses a route mix the step's seed cannot fill. Without a loop seed the
 // loop's placeholders have no proposal to resolve against - bar the ones render fills from an
 // issue of seed.json - and with one a placeholder no proposal holds the record of would send the
@@ -208,6 +266,9 @@ func templateNeed(holes []string) (loopNeed, error) {
 func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
+			if ls != nil && pollsSourceOf(name) != nil {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which polls-seed.json fills and cannot be used with -loop-seed", m.Source, rt.Name, name)
+			}
 			need, drawn := loopPlaceholders[name]
 			if !drawn {
 				continue
@@ -226,6 +287,25 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+// checkRouteMixPolls refuses a route mix that names a polls placeholder when no polls-seed.json
+// was loaded, or when the seed holds no ids for that placeholder's class.
+func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
+	for _, rt := range m.Routes {
+		for _, name := range rt.holes {
+			if pollsSourceOf(name) == nil {
+				continue
+			}
+			if ps == nil {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which only polls-seed.json fills: run `stack.sh seed --polls` or give -polls-seed", m.Source, rt.Name, name)
+			}
+			if len(ps.values(name)) == 0 {
+				return fmt.Errorf("route mix %s: %s uses {%s}, and polls-seed.json holds no ids for %s", m.Source, rt.Name, name, name)
+			}
+		}
+	}
+	return nil
+}
+
 // render fills the template for one issue and one project.
 func (r route) render(is seedIssue, project string) string {
 	return strings.NewReplacer(
@@ -234,6 +314,35 @@ func (r route) render(is seedIssue, project string) string {
 		"{artifact_id}", is.ArtifactID,
 		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
 	).Replace(r.Template)
+}
+
+// renderPolls fills the template using seed.json placeholders and polls-seed.json placeholders,
+// drawing each polls placeholder uniformly from its class in ps.
+func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, lit := range r.lits {
+		b.WriteString(lit)
+		if i >= len(r.holes) {
+			break
+		}
+		name := r.holes[i]
+		switch name {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		default:
+			if vals := ps.values(name); len(vals) > 0 {
+				b.WriteString(vals[rng.IntN(len(vals))])
+			}
+		}
+	}
+	return b.String()
 }
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,

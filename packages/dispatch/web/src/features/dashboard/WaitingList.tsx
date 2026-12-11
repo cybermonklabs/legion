@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -9,12 +9,15 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { cardPaths, fromDecision, withStatementTexts } from "../decision-card/adapters";
+import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
+import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
   type DecisionCardProps,
+  type DecisionText,
 } from "../decision-card/DecisionCard";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
@@ -29,7 +32,7 @@ import {
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
@@ -120,45 +123,72 @@ function StaleItem({
   );
 }
 
+/** The Waiting list's renderer of a decision's text: the text below the heading the card draws,
+ *  by `RowText`, so neither a heading of the text nor the plain block that names it is drawn
+ *  again (`textBelowHeading`, as the margin's renderer reads it). The card hands its renderer a
+ *  new text object on each of its renders, and the list draws each item again whenever
+ *  Dashboard draws it, so the body is made again only when the words, their reading or the name
+ *  change: a body made from a reading holds a new copy of it (`tree`), which paints the text
+ *  again and replaces the nodes a reader has scrolled, selected or focused in. */
+function WaitingDecisionText({
+  name,
+  source,
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useTextBelowHeading(text, name);
+  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+}
+
 /** A decision to review, by the decision card with its author line and level word on (R5), its
  *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
  *  it shaped is drawn by the words the batched name read gives it, so the card reads no
  *  statement of its own (R8). */
 function DecisionItem({
   decision,
-  documentId,
   issue,
   names,
   palette,
 }: {
-  decision: Decision;
-  /** The issue's decisions document, which Keep and Change write to; none until it is known. */
-  documentId: string | undefined;
+  decision: DecisionEntry;
   issue: IssueDetails;
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
+  const documentId = decisionDocumentId(issue, decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
+  // The card is made from the entry alone, and the statements' names are put in after, so a new
+  // names object leaves the text's reading the same object and the body is not painted again
+  // (`WaitingDecisionText`). `useDashboardNames` returns a new object whenever its read answers
+  // or what Dashboard cites changes.
+  const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () =>
-      withStatementTexts(fromDecision(decision), (reference) => ({
-        text: names.excerptOf(reference),
-      })),
-    [decision, names]
+    () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
+    [card, names]
   );
+  // The heading's reading as the card's heading draws it, made again only for a new reading:
+  // a new copy paints the heading again and replaces its nodes.
+  const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
     heading: {
-      node: <RowText markdown={decision.heading} source={source} tabStops tree={headingTree} />,
+      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
       words: name,
     },
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
     renderText: (text) => (
-      <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
+      <WaitingDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
     ),
   };
   return (
@@ -178,15 +208,29 @@ function DecisionItem({
   );
 }
 
+/** The reading of a decision's heading as the card's own heading element draws it: the card's
+ *  heading is the one heading the reader's tools name, so a heading block of the reading is drawn
+ *  as a paragraph of its words, as the heading parsed from its words is (`decisionHeading`). */
+function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const content = tree?.content;
+  if (tree === undefined || !Array.isArray(content)) return tree;
+  return {
+    ...tree,
+    content: (content as DisplayTree[]).map((node) => {
+      if (node.type !== "heading") return node;
+      const { attrs: _level, ...words } = node;
+      return { ...words, type: "paragraph" };
+    }),
+  };
+}
+
 function ItemBody({
-  decisionsDocument,
   issue,
   item,
   names,
   page,
   viewer,
 }: {
-  decisionsDocument: string | undefined;
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
@@ -203,7 +247,6 @@ function ItemBody({
       return (
         <DecisionItem
           decision={item.decision}
-          documentId={decisionsDocument}
           issue={issue}
           names={names}
           palette={PALETTES[page]}
@@ -230,7 +273,6 @@ function ItemBody({
  * the items come from have answered, it draws neither a count nor a line.
  */
 export function WaitingList({
-  decisionsDocument,
   drawn,
   issue,
   items,
@@ -239,9 +281,6 @@ export function WaitingList({
   page,
   viewer,
 }: {
-  /** The issue's decisions document, as the decisions read names it. */
-  decisionsDocument: string | undefined;
-  /** How many items the list draws, a step of `WAITING_STEP` at a time. */
   drawn: number;
   /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
@@ -262,6 +301,7 @@ export function WaitingList({
           <p
             className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
             data-testid="dashboard-waiting-count"
+            {...{ elementtiming: "issue-page-content" }}
             {...authorText}
           >
             {items.length}
@@ -283,14 +323,7 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
-              <ItemBody
-                decisionsDocument={decisionsDocument}
-                issue={issue}
-                item={item}
-                names={names}
-                page={page}
-                viewer={viewer}
-              />
+              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
             </li>
           ))}
         </ol>

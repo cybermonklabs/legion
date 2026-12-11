@@ -649,7 +649,7 @@ func editCostDocuments() map[string]editCostDocument {
 	link := func(title, marker string) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(
 			editCostText("Before "),
-			editCostText("the link", pmdoc.Mark{Type: "link", Attrs: pmdoc.Attrs{"href": "https://example.com", "title": title}}),
+			editCostText("the link", pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://example.com"), Title: pmdoc.Some(title)}}}),
 			editCostText(" after."),
 		), editCostEdited(marker))
 	}
@@ -724,18 +724,18 @@ func editCostFrontmatter(value string) *pmdoc.Node {
 }
 
 func editCostHTML(value string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{"value": value}}
+	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
 }
 
-func editCostCodeBlock(language any, body string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{"language": language}, Children: []*pmdoc.Node{editCostText(body)}}
+func editCostCodeBlock(language string, body string) *pmdoc.Node {
+	return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Some(language)}}, Children: []*pmdoc.Node{editCostText(body)}}
 }
 
 // editCostFootnoteDefinition is a footnote definition of label holding one paragraph of text,
 // which the renderer writes `[^label]: text`: two definitions whose labels differ and fold to
 // one key are R1's first case, which the folded-label bracket counts.
 func editCostFootnoteDefinition(label, text string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "footnote_definition", Attrs: pmdoc.Attrs{"label": label},
+	return &pmdoc.Node{Type: "footnote_definition", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some(label)}},
 		Children: []*pmdoc.Node{editCostParagraph(editCostText(text))}}
 }
 

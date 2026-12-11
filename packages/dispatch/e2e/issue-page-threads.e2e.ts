@@ -1,8 +1,11 @@
-/** What each thread of an issue lists under is the server's decision: which threads a person wrote
+/** @stack real
+ *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
+
+import { randomUUID } from "node:crypto";
 
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
 import type { Locator, Page, Response } from "@playwright/test";
@@ -21,13 +24,14 @@ import {
   createComment,
   createIssue,
   createMessage,
+  createProject,
   getAsk,
   getComment,
   getMessage,
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -38,6 +42,8 @@ import {
   openMenu,
   phase,
   presetChooser,
+  presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -56,6 +62,7 @@ import {
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -184,7 +191,7 @@ function endsWith(path: string): RegExp {
 }
 
 /** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the names of the one control's menu items below. */
+ *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
   // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
@@ -194,10 +201,12 @@ async function viewRowNames(page: Page): Promise<string[]> {
     );
   }
   await presetChooser(page).click();
-  const names = await openMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const nameId = (item.getAttribute("aria-labelledby") ?? "").split(" ")[0] ?? "";
-      return (document.getElementById(nameId)?.textContent ?? "").trim();
+  const names = await presetMenu(page).evaluate((menu) =>
+    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
+      const choice = radio.closest("label")?.cloneNode(true);
+      if (!(choice instanceof Element)) return "";
+      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      return (choice.textContent ?? "").trim();
     })
   );
   await page.keyboard.press("Escape");
@@ -515,9 +524,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await openMenu(page)
-          .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))
@@ -1395,7 +1402,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(
@@ -2554,4 +2561,104 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
+});
+
+// The message fallback and opened record are read after Tab to the rail; see the module doc
+// of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
+test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/messages`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(threadsPath(seed.key, note));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", note);
+    await expect(recordEntry(page, note)).toHaveCount(1);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": a second tab
+// removes New thread by storing its page choice; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
+test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+  await createProject({ key: project, name: "Issue page choice" });
+  const { key } = await createIssue({ project, title: "A page identity another tab moves" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, threadsPath(key));
+    await expectThreadsDrawn(page, threadsPath(key));
+    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+    await newThread.focus();
+    await expect(newThread, "New thread took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const second = await alice.newPage();
+    await second.setViewportSize({ height: 900, width: 1440 });
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "Settings says the new issue page is off").toBeChecked();
+    await choice.uncheck();
+    await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
+
+    await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
+      "the first tab draws no not-found page at the Threads address"
+    ).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's issue page choice redrew the Threads address under the focus"
+    );
+  } finally {
+    await alice.close();
+  }
 });

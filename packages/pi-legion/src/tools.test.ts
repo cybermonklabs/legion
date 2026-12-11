@@ -7,6 +7,7 @@ import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
+  LegionPodReleaseConfirmationRequest,
   LegionProjectP0BoundClearRequest,
   LegionProjectP0BoundRequest,
   type LegionState,
@@ -119,6 +120,8 @@ function recordingDaemon(options: {
     "phaseBackward",
     "phaseRetry",
     "signOff",
+    "reportDefect",
+    "withdrawDefect",
     "rootClose",
     "childRerun",
     "planRegister",
@@ -268,6 +271,8 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "request_backward_move",
         "retry_or_escalate",
         "sign_off",
+        "report_defect",
+        "withdraw_defect",
         "close_root",
         "rerun_child",
         "read_record",
@@ -278,6 +283,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "read_state",
         "set_status",
         "replace_pod",
+        "confirm_pod_release",
         "fresh_session",
         "compact",
         "stop",
@@ -296,7 +302,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
-    step: { type: "string", enum: ["decisions", "criteria", "spec"] },
+    step: { type: "string", enum: ["criteria", "spec"] },
     basis: { type: "string" },
     basisVersion: { type: "number" },
     issues: { type: "array", items: { type: "string" } },
@@ -328,6 +334,9 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     // Zod renders a whole number with no stated bound above as the largest safe integer.
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
+    defect: { type: "string" },
+    head: { type: "string" },
+    check: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
     sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
@@ -341,6 +350,9 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     throughSeq: { type: "number" },
     bound: { type: "number" },
     unbounded: { type: "boolean" },
+    pod_uid: { type: "string" },
+    confirmed_by: { type: "string" },
+    source: { type: "string" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -350,7 +362,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
  * operations, fields, flags and values that description names. */
 const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "decisions", "criteria", "spec"],
+  step: ["register_gate", "criteria", "spec"],
   basis: ["register_gate", "basisVersion", "reason"],
   basisVersion: ["register_gate"],
   task: ["stop_task", "plan_task", "default"],
@@ -358,9 +370,11 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "close_root",
     "request_backward_move",
     "retry_or_escalate",
+    "withdraw_defect",
     "pause",
     "set_p0_bound",
     "clear_p0_bound",
+    "confirm_pod_release",
     "register_gate",
     "discard_give_up",
     "replay_give_up",
@@ -379,6 +393,9 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
   bound: ["set_p0_bound", "unbounded"],
   unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
+  pod_uid: ["confirm_pod_release", "workspace-no-reader"],
+  confirmed_by: ["confirm_pod_release", "Dispatch"],
+  source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -689,6 +706,78 @@ test("retry_or_escalate takes a reason", async () => {
   });
   expect(calls).toHaveLength(before);
 });
+// The owner-acts-task contract entry: where two or more tasks of the issue's plan stand at the act
+// a call answers, the architect names the task with `task`: sign_off's and request_backward_move's
+// task at accepting, and retry_or_escalate's held task. The tool carries it to the daemon as given,
+// a call that names none carries no key at all, so the one task at the act is the daemon's to read,
+// and a blank one is refused before the grant is minted.
+test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const run = async (parameters: Record<string, unknown>) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession("architect"),
+    }).execute("", parameters, undefined, undefined, context());
+
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a" },
+  ]);
+  await expect(
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseRetry",
+    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
+  ]);
+  await expect(
+    run({
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "needs another pass",
+      task: "b",
+    })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseBackward",
+    {
+      grantId: "grant-208",
+      to: "implementing",
+      reason: "needs another pass",
+      issue: "LEGION-208",
+      task: "b",
+    },
+  ]);
+  await expect(run({ op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+
+  const before = calls.length;
+  for (const [parameters, text] of [
+    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
+    [
+      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
+      "retry_or_escalate requires task",
+    ],
+  ] as const) {
+    await expect(run(parameters)).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text }],
+    });
+  }
+  expect(calls).toHaveLength(before);
+});
 
 // Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
 // and were told only that the field is refused: five refusals over four days of architect
@@ -716,7 +805,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -904,10 +993,10 @@ const ROOT_VERIFICATION = "3b9e7f10-5c2d-4e8a-9f61-0a7d2c4b8e15";
 const ANCESTOR_SPEC = "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f";
 const ANCESTOR_VERIFICATION = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
-/** The question the root's spec puts to a person in its one decision block. */
+/** The question the root's spec puts to a person in its one ask block. */
 const OPEN_QUESTION = "Which store holds the export?";
 
-/** The ask of the root's decision block b-1 as the issue's asks list answers it: in `state`, with
+/** The ask of the root's ask block b-1 as the issue's asks list answers it: in `state`, with
  * `answer`, who answered and when, where it has one. */
 const ownAsk = (
   state: "open" | "answered",
@@ -922,13 +1011,13 @@ const ownAsk = (
   ...(answer === undefined ? {} : { answer: { ...answer, selected: [], text: null } }),
 });
 
-/** The root's one decision block, b-1, as a Dispatch serves it: `asks`, the issue's asks list;
+/** The root's one ask block, b-1, as a Dispatch serves it: `asks`, the issue's asks list;
  * `versionOpener`, the block's opening line in the spec's version 4; `liveAsks`, the `asks` of
  * the spec's live text; and `liveOpener`, the block's opening line in that text, one with none of
  * an ask's attributes where there is no `liveOpener`. A Dispatch of the release before serves no
  * `asks` and writes them on that line instead: such a block gives no `liveAsks`. `routes` are
  * further routes the Dispatch answers, such as a copy's source ask and its document. */
-interface DecisionBlock {
+interface AskBlock {
   readonly asks: readonly unknown[];
   readonly versionOpener: string;
   readonly liveAsks?: readonly unknown[];
@@ -936,16 +1025,15 @@ interface DecisionBlock {
   readonly routes?: Readonly<Record<string, unknown>>;
 }
 
-/** The root's decision block with its ask open: in the asks list, in version 4 and live. */
-const OPEN_BLOCK: DecisionBlock = {
+/** The root's ask block with its ask open: in the asks list, in version 4 and live. */
+const OPEN_BLOCK: AskBlock = {
   asks: [ownAsk("open")],
   versionOpener: ':::ask{#b-1 urgency="med" multiple="false" state="open"}',
   liveAsks: [{ block_id: "b-1", state: "open" }],
 };
 
 /** A register_gate call on a basis: the root's spec at version 4, on its ancestor LEGION-100's
- * spec at version 3, which the tool makes only once the root's spec holds no open decision
- * block. */
+ * spec at version 3, which the tool makes only once the root's spec holds no open ask block. */
 const basisCall = {
   op: "register_gate",
   issue: "LEGION-208",
@@ -957,13 +1045,17 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
+/** The reads of an issue the Dispatch client sends: `getIssue` asks for no backlink count. */
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
- * Verification document. The root's spec holds one decision block, as `block` gives it, and none
+ * Verification document. The root's spec holds one ask block, as `block` gives it, and none
  * where there is no `block`; its Verification document holds none. `paths` is every request the
  * tool sent it.
  */
-function treeDispatch(block?: DecisionBlock) {
+function treeDispatch(block?: AskBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
     id,
     slug,
@@ -1067,7 +1159,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   await expect(run("spec")).resolves.toMatchObject({ details: {} });
   await expect(run(ROOT_SPEC)).resolves.toMatchObject({ details: {} });
   expect(registrations(calls)).toEqual([registration, registration]);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ]);
 
   // A reference the lookup refuses registers nothing, and so does one in a pane with no
   // Dispatch. So does a call from anyone but the tree root's own architect, refused before any
@@ -1091,13 +1183,13 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208", "/api/v1/issues/LEGION-208"]);
+  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
 // reference names its own issue, the ancestor's, so the tool looks it up there, never on the root;
-// an artifact id goes to the daemon as it is. The root's own document is read for an open
-// decision block first, as `dispatch request-approval` reads it.
+// an artifact id goes to the daemon as it is. The root's own document is read for an open ask
+// block first, as `dispatch request-approval` reads it.
 test("register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason", async () => {
   const { calls, daemon } = recordingDaemon({});
   const { paths, dispatch } = treeDispatch();
@@ -1132,9 +1224,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
   };
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
+    ANCESTOR_READ,
   ]);
   expect(
     await register(
@@ -1144,13 +1236,9 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
-    "/api/v1/issues/LEGION-208",
+    ROOT_READ,
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
   ]);
 
@@ -1219,11 +1307,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([
-    "/api/v1/issues/LEGION-208",
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
-    "/api/v1/issues/LEGION-100",
-  ]);
+  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},
@@ -1300,7 +1384,7 @@ test("register_gate refuses a basis named in part, or one that names no issue's 
 // document still puts to a person refuses the call with the test `dispatch request-approval`
 // makes, and the daemon is asked nothing: no grant, no registration. A registration with no basis
 // opens the step only on a person's approval, which the approval request's own refusal guards.
-test("register_gate refuses a basis while the root's document holds an open decision block, before the daemon is asked anything", async () => {
+test("register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything", async () => {
   const { calls, daemon } = recordingDaemon({});
   const { paths, dispatch } = treeDispatch(OPEN_BLOCK);
 
@@ -1315,7 +1399,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
   const [refusal] = refused.content;
   const lines = refusal?.type === "text" ? refusal.text.split("\n") : [];
   expect(lines.slice(0, 2)).toEqual([
-    "legion register_gate was not called: spec.md (version 4) has 1 open decision block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
+    "legion register_gate was not called: spec.md (version 4) has 1 open ask block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
     `- ${JSON.stringify(OPEN_QUESTION)} (block b-1, ask ask-b-1)`,
   ]);
   expect(lines[2]).toStartWith("Do not register on a basis over an open block.");
@@ -1323,7 +1407,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
   // The root's document was read as the approval request reads it; the ancestor never was.
   expect([...paths].sort()).toEqual(
     [
-      "/api/v1/issues/LEGION-208",
+      ROOT_READ,
       `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
@@ -1337,7 +1421,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
     content: [
       {
         type: "text",
-        text: "register_gate cannot register LEGION-208 on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open decision block",
+        text: "register_gate cannot register LEGION-208 on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open ask block",
       },
     ],
     details: {},
@@ -1375,7 +1459,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
 // and on one of the release before, which writes it onto the copy's lines only at the copy's own
 // settlement, the source ask's own route does.
 test("register_gate on a basis waits for the saved version to record an answered ask or copy settled", async () => {
-  const runWith = async (block: DecisionBlock) => {
+  const runWith = async (block: AskBlock) => {
     const { calls, daemon } = recordingDaemon({});
     const { dispatch, paths } = treeDispatch(block);
     const result = await gateTool(daemon, dispatch).execute(
@@ -1662,7 +1746,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
       version: 3,
     },
   });
-  const runWith = async (block: DecisionBlock) => {
+  const runWith = async (block: AskBlock) => {
     const { calls, daemon } = recordingDaemon({});
     const { dispatch } = treeDispatch(block);
     const result = await gateTool(daemon, dispatch).execute(
@@ -1976,6 +2060,214 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
+});
+
+/** A report_defect call whose every field holds, at the head `TIP`. */
+const DEFECT_REPORT = {
+  op: "report_defect",
+  issue: "LEGION-208",
+  defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+  head: TIP,
+} as const;
+
+/** The tool over `daemon` for `active`, refusing to tell the session of an update's answer. */
+const defectTool = (daemon: () => LegionDaemonClient, active: LegionToolSession) =>
+  createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => {
+      throw new Error("no update answer expected");
+    },
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => active,
+  });
+
+// report_defect records a defect of the change, found once its task's last step passed, and moves
+// no phase: the role goes on with its step. The implementer in retro, the merger in merging and
+// the owning architect report through the one phase op, and no report tells the session anything.
+// The plugin holds no phase input (INFRA-3136), so the one way the tool could close or move a
+// phase is a daemon phase op, handoffComplete or phaseBackward among them: the case holds the
+// tool to a grant and the report for each call, and any other route it posts fails it.
+test("report_defect moves no phase", async () => {
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  const { calls, daemon } = recordingDaemon({ answers: { reportDefect: recorded } });
+  for (const role of ["implementer", "merger", "architect"] as const) {
+    const result = await defectTool(daemon, claimSession(role)).execute(
+      "",
+      DEFECT_REPORT,
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result, role).not.toHaveProperty("isError", true);
+    expect(result, role).toMatchObject({ details: recorded });
+  }
+  const sent = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: DEFECT_REPORT.defect,
+    head: TIP,
+  };
+  expect(calls.filter(([name]) => name === "reportDefect")).toEqual([
+    ["reportDefect", sent],
+    ["reportDefect", sent],
+    ["reportDefect", sent],
+  ]);
+  expect(calls.map(([name]) => name)).toEqual([
+    "grant",
+    "reportDefect",
+    "grant",
+    "reportDefect",
+    "grant",
+    "reportDefect",
+  ]);
+});
+
+// withdraw_defect is the owning architect's: it takes back a defect report by the id the report
+// answered, with why, and answers the daemon's answer whole. It moves no phase either, and a
+// refusal is the tool's failure with the daemon's code and sentence.
+test("withdraw_defect posts the defect's id and its reason with a fresh grant, and answers the daemon's answer", async () => {
+  const withdrawn = { defect: "41", state: "withdrawn" };
+  const withdrawal = {
+    op: "withdraw_defect",
+    issue: "LEGION-209",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  const { calls, daemon } = recordingDaemon({ answers: { withdrawDefect: withdrawn } });
+  await expect(
+    defectTool(daemon, claimSession("architect")).execute(
+      "",
+      withdrawal,
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: withdrawn });
+  expect(calls).toEqual([
+    [
+      "grant",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "withdrawDefect",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        defect: "41",
+        reason: withdrawal.reason,
+      },
+    ],
+  ]);
+
+  const sentence = "defect 41 of LEGION-209 is the merger's report, not yours";
+  const refusing = recordingDaemon({
+    answers: {
+      withdrawDefect: new LegionDaemonApiError(
+        "POST",
+        "/legion/v1/defects/withdraw",
+        403,
+        "DEFECT_WITHDRAW_NOT_OWNER",
+        sentence,
+        true,
+        0
+      ),
+    },
+  });
+  await expect(
+    defectTool(refusing.daemon, claimSession("architect")).execute(
+      "",
+      withdrawal,
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: `POST /legion/v1/defects/withdraw failed with 403 DEFECT_WITHDRAW_NOT_OWNER: ${sentence}`,
+      },
+    ],
+    details: {},
+    isError: true,
+  });
+});
+
+// Each field the two operations require is refused by its name, and report_defect's head is the
+// full lower-case commit, before a grant is minted or a request sent. withdraw_defect is the
+// architect's alone: a phase worker's call is refused by the operation's name.
+test("report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const withdrawal = {
+    op: "withdraw_defect",
+    issue: "LEGION-209",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  const { defect, head } = DEFECT_REPORT;
+  const { reason } = withdrawal;
+  const refusals: ReadonlyArray<readonly [LegionToolSession, Record<string, unknown>, string]> = [
+    [claimSession("merger"), { op: "report_defect", defect, head }, "report_defect requires issue"],
+    [
+      claimSession("merger"),
+      { op: "report_defect", issue: "LEGION-208", head },
+      "report_defect requires defect",
+    ],
+    [
+      claimSession("merger"),
+      { op: "report_defect", issue: "LEGION-208", defect },
+      "report_defect requires head",
+    ],
+    [
+      claimSession("implementer"),
+      { ...DEFECT_REPORT, head: TIP.slice(0, 12) },
+      "report_defect's head is the 40-character lower-case commit",
+    ],
+    [
+      claimSession("architect"),
+      { ...DEFECT_REPORT, head: TIP.toUpperCase() },
+      "report_defect's head is the 40-character lower-case commit",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", defect: "41", reason },
+      "withdraw_defect requires issue",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", issue: "LEGION-209", reason },
+      "withdraw_defect requires defect",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", issue: "LEGION-209", defect: "41" },
+      "withdraw_defect requires reason",
+    ],
+    [claimSession("architect"), { ...withdrawal, defect: "  " }, "withdraw_defect requires defect"],
+    [
+      claimSession("architect"),
+      { ...withdrawal, head: TIP },
+      'withdraw_defect does not accept field "head"',
+    ],
+    [
+      claimSession("merger"),
+      withdrawal,
+      "withdraw_defect is not available to a phase-worker session",
+    ],
+  ];
+  for (const [active, parameters, refusal] of refusals) {
+    await expect(
+      defectTool(daemon, active).execute("", parameters, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(refusal) }],
+    });
+  }
+  expect(calls).toEqual([]);
 });
 
 test("handoff_complete finds the phase's handoff record and the pushed tip, and posts them with a fresh grant", async () => {
@@ -2402,8 +2694,9 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   });
 });
 
-/** LEGION-208 closed by its merge, with its production check open on its second look: `role` is
- * the role the check records as the one that works it, and `last` false says a look follows. */
+/** LEGION-208, which an earlier release closed at its merge, with its production check open on its
+ * second look: `role` is the role the check records as the one that works it, and `last` false says
+ * a look follows. */
 const openCheck = {
   repo: "acme/widgets",
   pullRequest: 1239,
@@ -2424,7 +2717,7 @@ const openCheck = {
 /** The time a pending report names for its next look. */
 const NEXT_LOOK = "2026-09-29T09:00:00Z";
 
-test("a report on its closed issue's production check carries a verdict and no commit, and a pending its next look", async () => {
+test("a report on its issue's production check carries a verdict and no commit, and a pending its next look", async () => {
   const { calls, daemon } = recordingDaemon({
     state: {
       issues: {
@@ -3167,16 +3460,122 @@ test("the controller asks for the replacement of an issue's pod with its own gra
   ]);
 });
 
+// The controller's confirm_pod_release (the workspace-release-confirmation entry): the controller
+// records a person's confirmation that the workspace of an issue pod no path can read may go, under
+// its own grant, with the exact pod, the person and the reference to that person's answer. It goes
+// through the real daemon client, so the request is the one the contract describes, and the answer
+// the controller reads is the golden that the daemon's own route test,
+// TestPodReleaseConfirmationRouteGolden in packages/daemon/internal/api, wrote from its real
+// answer. A call that leaves out a field the daemon records, or names one it does not take, is
+// refused before any grant is minted. A daemon that answers 404 with no code is named as older than
+// the operation, and a refusal of the daemon's is the tool's failure, its code as the daemon gave it.
+test("confirm pod release uses the controller identity", async () => {
+  const route = "/legion/v1/issues/pod-release-confirmation";
+  const { posted, daemon } = goldenDaemon({ [route]: "pod-release-confirmation.json" });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+  const reason = "The person answered the ask and lets the workspace go.";
+  const confirmation = {
+    issue: "LEGION-208",
+    pod_uid: "pod-a",
+    reason,
+    confirmed_by: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+
+  const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
+  expect(confirmed.isError).toBeUndefined();
+  expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
+  expect(posted).toEqual([
+    [
+      route,
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason,
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+    ],
+  ]);
+  expect(LegionPodReleaseConfirmationRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
+  expect(minted).toEqual(["ses_controller"]);
+
+  for (const field of Object.keys(confirmation)) {
+    const without = Object.fromEntries(
+      Object.entries(confirmation).filter(([key]) => key !== field)
+    );
+    for (const parameters of [without, { ...confirmation, [field]: " " }]) {
+      await expect(run({ op: "confirm_pod_release", ...parameters })).resolves.toEqual({
+        content: [{ type: "text", text: `confirm_pod_release requires ${field}` }],
+        details: {},
+        isError: true,
+      });
+    }
+  }
+  const extra = await run({ op: "confirm_pod_release", ...confirmation, role: "tester" });
+  expect(extra.isError).toBe(true);
+  expect(extra.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringContaining('confirm_pod_release does not accept field "role"'),
+    },
+  ]);
+  expect(posted).toHaveLength(1);
+  expect(minted).toHaveLength(1);
+
+  const older = goldenDaemon({ [route]: { status: 404, body: { error: "no route" } } });
+  const unknown = await controllerTool(older.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(unknown.isError).toBe(true);
+  expect(unknown.content).toEqual([
+    {
+      type: "text",
+      text: "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded.",
+    },
+  ]);
+
+  const refusing = goldenDaemon({
+    [route]: {
+      status: 409,
+      body: {
+        code: "POD_NOT_NO_READER",
+        error:
+          "The daemon does not keep the pod pod-a of LEGION-208 because no path can read its workspace. Nothing is recorded.",
+      },
+    },
+  });
+  const refused = await controllerTool(refusing.daemon, []).execute(
+    "",
+    { op: "confirm_pod_release", ...confirmation },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toEqual([
+    { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
+  ]);
+});
+
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound and the
-// intake's replay_give_up and discard_give_up stay the controller's alone.
+// replace_pod, confirm_pod_release, the six agent actions, pause, resume, set_p0_bound,
+// clear_p0_bound and the intake's replay_give_up and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(29);
+  expect(declared).toHaveLength(32);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3196,6 +3595,8 @@ test("an architect's operation set is the tree's operations and none of the agen
       "request_backward_move",
       "retry_or_escalate",
       "sign_off",
+      "report_defect",
+      "withdraw_defect",
       "close_root",
       "rerun_child",
       "read_record",
@@ -4108,7 +4509,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// roles whose stop it still waits on and how many rows it holds; one line while the project
+// claims whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -4120,7 +4521,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -4140,7 +4541,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -4151,7 +4553,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no role; holds no row",
+      "waits on no claim; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -4169,30 +4571,44 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds until their turn and when the earliest of them is due. The
-// controller's skill has it read that count before it asks for a start again
-// (`skills/legion-controller/references/operations.md`, step 3 of "Actions on an agent"), so a
-// summary without the line leaves that step with nothing to read.
-test("read_state's summary counts the wakes the pacing holds and says when the earliest is due", async () => {
+// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
+// daemon served no count, a line that says so. The controller's skill has it read that count
+// before it asks for a start again (`skills/legion-controller/references/operations.md`, step 3
+// of "Actions on an agent"), so a summary without the line leaves that step with nothing to read.
+test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));
 
-  // A state without the key says nothing of what waits, so the summary has no such line: the
-  // daemon leaves the key off the state it serves a caller it reads as below the contract that
-  // added the key (`LegionStateResponse`).
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(wakesLines(unsaid)).toEqual([]);
+  // A state without the key says nothing of what waits, and the summary says that rather than
+  // leaving the line out: a summary with no such line reads as a moment no wave holds the
+  // starts.
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 53,
+  // the contract that added it (`LegionStateResponse`), so the line names the key and that
+  // contract, and carries no count a reader could take for the pacing's.
+  const unsaid = wakesLines(await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon));
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toMatch(/^wakes waiting \d/);
+  expect(unserved).toContain("wakesWaiting");
+  expect(unserved).toMatch(/\b53\b/);
 
   // Outside a wave the list is empty, and the line says so and names no moment.
   const none = legionState({ wakesWaiting: [] });
@@ -4313,8 +4729,9 @@ test("read_state's summary prints a slots line that counts its P0 holders, and s
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for
 // each consumer with open give-ups, with how many and the newest stream sequence among them, which
 // is the throughSeq of a replay or a discard of all of them, and one line saying none is open.
-// A state without the key, served to a caller below the contract that added it, says nothing.
-test("the read_state summary prints each consumer's open give-ups and their newest sequence", async () => {
+// A state without the key, served to a caller below the contract that added it, has a line that
+// says the daemon served no give-ups.
+test("the read_state summary prints each consumer's open give-ups and their newest sequence, or that the daemon served none", async () => {
   const giveUpLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("intake give-ups"));
 
@@ -4332,8 +4749,19 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   );
   expect(giveUpLines(none)).toEqual(["intake give-ups (none)"]);
 
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(giveUpLines(unsaid)).toEqual([]);
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 228,
+  // the contract that added it (`LegionStateResponse`). A summary with no give-ups line reads as
+  // one with none open, so the line names the key and that contract, and is neither
+  // `intake give-ups (none)` nor a consumer's count.
+  const unsaid = giveUpLines(
+    await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon)
+  );
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toBe("intake give-ups (none)");
+  expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
+  expect(unserved).toContain("intakeGiveUps");
+  expect(unserved).toMatch(/\b228\b/);
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {

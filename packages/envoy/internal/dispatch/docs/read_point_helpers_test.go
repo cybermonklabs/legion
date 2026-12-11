@@ -273,7 +273,7 @@ func readPointAnchorMark(markID, find string) func(*pmdoc.Node) *pmdoc.Node {
 			if node.Type == "text" && strings.Contains(node.Text, find) {
 				node.Marks = append(node.Marks, pmdoc.Mark{
 					Type:  string(MarkComment),
-					Attrs: pmdoc.Attrs{"id": markID, "by": "user:alice"},
+					Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice")}},
 				})
 				return true
 			}
@@ -305,7 +305,7 @@ func readPointBlockHolding(t *testing.T, service *Service, artifactID, phrase st
 	tree := readPointTree(t, service, artifactID)
 	for _, block := range tree.Children {
 		if strings.Contains(readPointTextOf(block), phrase) {
-			id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+			id := block.ID()
 			if id == "" {
 				t.Fatalf("the block holding %q carries no block id", phrase)
 			}
@@ -322,7 +322,7 @@ func readPointBlockOfType(t *testing.T, service *Service, artifactID, blockType 
 	tree := readPointTree(t, service, artifactID)
 	for _, block := range tree.Children {
 		if block.Type == blockType {
-			id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+			id := block.ID()
 			if id == "" {
 				t.Fatalf("the document's %s block carries no block id", blockType)
 			}

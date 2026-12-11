@@ -141,7 +141,7 @@ func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragmen
 	var found Range
 	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
-		found, err = NewLiveFinder(txn, fragment).ListItem(quote, occurrence)
+		found, _, err = NewLiveFinder(txn, fragment).FindListItem(quote, occurrence)
 	})
 	return found, err
 }
@@ -201,7 +201,7 @@ func (editCostPrimitives) SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXml
 	var found Range
 	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
-		found, err = NewSubstitutedFinder(txn, fragment, runs, blocks).ListItem(quote, occurrence)
+		found, _, err = NewSubstitutedFinder(txn, fragment, runs, blocks).FindListItem(quote, occurrence)
 	})
 	return found, err
 }
@@ -294,7 +294,7 @@ func (editCostPrimitives) PathCopyMoveBlock(doc ValidDocument, id string, target
 }
 
 // PathCopyRetypeBlock is P5's RetypeBlock.
-func (editCostPrimitives) PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error) {
+func (editCostPrimitives) PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes map[string]any) (*Node, error) {
 	return RetypeBlock(doc.Node(), id, typeName, attributes)
 }
 
@@ -449,11 +449,11 @@ func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YX
 
 // StreamedMarks is the marks P1's pass reads beside its token, in document order: the type of
 // each and its attributes, as a walk of the document's nodes over their marks gives them.
-func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []Attrs, err error) {
+func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []MarkAttrs, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
-		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, markAttrs Attrs) {
+		_, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(markType string, markAttrs MarkAttrs) {
 			types = append(types, markType)
-			attrs = append(attrs, ownedAttrs(markAttrs))
+			attrs = append(attrs, cloneMarkAttrs(markAttrs))
 		})
 	})
 	return types, attrs, err
@@ -463,7 +463,7 @@ func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragme
 // and its token, which is what the pass itself costs beside the visitor's own work.
 func (editCostPrimitives) StreamedMarkCount(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (marks int, token string, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
-		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(string, Attrs) { marks++ })
+		token, err = StreamDocumentTokenAndMarks(txn, fragment, touched, blocks, func(string, MarkAttrs) { marks++ })
 	})
 	return marks, token, err
 }

@@ -9,8 +9,7 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-// The narrowed reading of R1's seventh case (dispatch://INFRA-7453, the plan's section 19). The
-// trigger stays the writer rule of P7 (VerbatimTextCause): a block holding a front-matter node's
+// The narrowed reading of verbatim text keeps the writer rule (VerbatimTextCause): a block holding a front-matter node's
 // text, an inline HTML node's value, an attribute the renderer writes as it stands or a code
 // span across lines. The narrowing asks one thing more of such a block before it declines an
 // edit's splice: whether its own rendering, read at its place in the document with the footnote
@@ -113,7 +112,7 @@ func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
 func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err error) {
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 		labels = sourceFootnoteLabels(root)
 	})
@@ -327,7 +326,7 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 	source := nulAsReplacement(markdown)
 	var starts []int
 	var labels []string
-	doc, err := parseMarkdown(source+standIns, fromStart, first, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(blockReader, source+standIns, fromStart, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = sourceStarts(doc, root, rest)
 		if standIns == "" {
 			labels = sourceFootnoteLabels(root)
@@ -348,7 +347,7 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 func wholeRenderingBlocks(markdown string, layout *Layout) ([][]*Node, []string, error) {
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 		labels = sourceFootnoteLabels(root)
 	})

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -283,7 +284,7 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.T
 	return ask, writtenAt, nil
 }
 
-func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.Time, bool, error) {
+func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, error) {
 	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+` from asks a where a.id = $1::uuid
 	`, askID), askID)
@@ -305,7 +306,7 @@ func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.
 // (Replacement.SettlingForms). The question's and the options' short ids resolve for the ask's
 // author, whom its row records (NewReader), and the answer's for its answerer (askPartPairs).
 // The caller holds the ask's owner.
-func planAskIfOwed(ctx context.Context, q Queryer, askID string, origins text.Origins) (ItemRepair, error) {
+func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins text.Origins) (ItemRepair, error) {
 	var stated, owed bool
 	var sum *string
 	var author []byte
@@ -357,13 +358,15 @@ func planAskIfOwed(ctx context.Context, q Queryer, askID string, origins text.Or
 //
 // seen names the acting credential, bound by the read these arms belong to: an ask the acting
 // person may not see cites nothing here, and neither does a part that cites one of the
-// document's blocks the acting person may not see.
+// document's blocks the acting person may not see. Each predicate is bound where the gate keeps
+// it (gatedKind, authorOnlyGate): the block's is, and an ask's is not, since the store reserves
+// no ask for its author, so every ask is one the acting person may see.
 func asksCitingTheDocument(param, seen string) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
-	visibleAsk := ` and ` + VisibleKind(string(ItemAsk), `r.ask_id::text`, seen)
+	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
 	return `select r.kind, ` + ask + `null::text
 		from ` + itemBlockLinks(ItemAsk) + `
-		where ` + itemBlockCurrent + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
+		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
 		group by r.kind, r.ask_id
 		union all
 		select r.kind, ` + ask + `r.to_id
@@ -371,9 +374,9 @@ func asksCitingTheDocument(param, seen string) string {
 		cross join lateral (
 			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
 			from ` + itemBlockLinks(ItemAsk) + `
-			where ` + itemBlockCurrent + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
+			where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
 		) r
-		where ` + VisibleKind("block", "k.node_id", seen) + `
+		where ` + gatedKind("block", "k.node_id", seen) + `
 		group by r.kind, r.ask_id, r.to_id`
 }
 
@@ -407,7 +410,7 @@ type AskIDs struct {
 // with the same scan and matches the parts the same way, for a caller that reads the ids beside
 // its other reads (api.queueAskDetails, for the issue read's batch and every list of asks), so
 // the two paths cannot drift.
-func AskPartIDs(ctx context.Context, q Queryer, asks []*model.Ask) ([]AskIDs, error) {
+func AskPartIDs(ctx context.Context, q store.Queryer, asks []*model.Ask) ([]AskIDs, error) {
 	if len(asks) == 0 {
 		return nil, nil
 	}
@@ -515,7 +518,7 @@ const askPartRowsStatement = `
 
 // askPartRows runs askPartRowsStatement on q, keyed by ask id; an ask with no state row, which
 // no build with the part index has written, is absent.
-func askPartRows(ctx context.Context, q Queryer, askIDs []string) (map[string]storedAskParts, error) {
+func askPartRows(ctx context.Context, q store.Queryer, askIDs []string) (map[string]storedAskParts, error) {
 	rows, err := q.Query(ctx, askPartRowsStatement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read ask parts: %w", err)

@@ -87,3 +87,5 @@ func (s *codeCarrySink) codeBlock(block codeRange, opened CodeAt) {
 }
 
 func (s *codeCarrySink) paragraphEnds(int) {}
+
+func (s *codeCarrySink) quotedParagraph(quotedLine) {}

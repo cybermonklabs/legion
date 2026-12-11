@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -19,8 +20,10 @@ import (
 	"testing"
 	"time"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -378,6 +381,41 @@ type fakeStore struct {
 	claims    []supervise.Claim
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
+	planReads int
+	// read is each claims read the runtime made, in order, as `<read>(<arguments>)`: what a test
+	// holds a caller to beside its answer (claimsReads).
+	read []string
+}
+
+// claimsReads is every claims read the runtime made of the store since the last call, and
+// forgets them.
+func (s *fakeStore) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+// issueClaimsOf is the claims of project's issues in claims, in their order.
+func issueClaimsOf(claims []supervise.Claim, project string, issues ...string) []supervise.Claim {
+	var of []supervise.Claim
+	for _, c := range claims {
+		if c.Project == project && slices.Contains(issues, c.Issue) {
+			of = append(of, c)
+		}
+	}
+	return of
+}
+
+// claimOfToken is token's claim in claims, and false where none holds it.
+func claimOfToken(claims []supervise.Claim, token claim.Token) (supervise.Claim, bool) {
+	for _, c := range claims {
+		if c.Token == token {
+			return c, true
+		}
+	}
+	return supervise.Claim{}, false
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -393,10 +431,18 @@ func newFakeStore() *fakeStore {
 func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.planReads++
 	if s.planErr != nil {
 		return nil, s.planErr
 	}
 	return maps.Clone(s.agents[issue]), nil
+}
+
+// planReadCount is how many reads of a plan's agents the store has answered or failed.
+func (s *fakeStore) planReadCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planReads
 }
 
 // failPlan makes every later read of a plan's agents fail with err; nil clears it.
@@ -418,10 +464,27 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	defer s.mu.Unlock()
 	return s.unretired[token], nil
 }
-func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
+
+func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.claims), nil
+	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("IssuesClaims(%s, %s)", project, strings.Join(issues, ",")))
+	return issueClaimsOf(s.claims, project, issues...), nil
+}
+
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf("ReadClaim(%s)", token))
+	c, found := claimOfToken(s.claims, token)
+	return c, found, nil
 }
 
 // admit records token's claim as stored and unretired, as the supervisor writes it before its
@@ -550,9 +613,8 @@ func (a action) String() string {
 }
 
 // rig is a runtime over client-go's dynamic and typed fakes, with a stand-in for the Agent
-// Sandbox controller: while a Sandbox is Running and holds no pod it creates one it owns, and
-// while it is Suspended it deletes the pod it owns — the two behaviours of v1.0.3's reconcilePod
-// the runtime depends on (sandbox_controller.go:1256-1287, 1380-1453).
+// Sandbox v1.0.3 controller. It creates a pod in Running mode, deletes its own pod in Suspended
+// mode, and reports Suspended=True for the generation it reconciled without a pod.
 type rig struct {
 	t             *testing.T
 	ctx           context.Context
@@ -590,6 +652,8 @@ type rig struct {
 	suspendDelay atomic.Int64
 	// noController leaves every object as the test wrote it.
 	noController bool
+	// beforePodCreate runs after the controller has chosen to create a pod but before the API write.
+	beforePodCreate func(*sandbox)
 	// hooks, when set, sees the runtime's Sandbox gets and deletes (withSandboxHooks).
 	hooks *sandboxHooks
 	// podReads, when set, runs before each pod Get the runtime sends (withPodReads).
@@ -1007,7 +1071,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.autoStart.Store(true)
 	start := rigNow
 	g.now.Store(&start)
-	g.dyn.PrependReactor("patch", "sandboxes", k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()}))
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
@@ -1184,6 +1248,22 @@ func (t generationTracker) specChanged(gvr schema.GroupVersionResource, obj k8sr
 	return !isBefore || !isAfter || !reflect.DeepEqual(before.Object["spec"], after.Object["spec"])
 }
 
+// applySandboxPatches applies a Sandbox patch to tracker as the fake does
+// (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
+// server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
+// as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
+// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
+	apply := k8stesting.ObjectReaction(tracker)
+	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		handled, object, err := apply(a)
+		if patch, ok := a.(k8stesting.PatchAction); ok && errors.Is(err, jsonpatch.ErrTestFailed) {
+			return handled, nil, fenceRefused(patch.GetName())
+		}
+		return handled, object, err
+	}
+}
+
 // advance moves the present the runtime reads ages against (now, Options.Now), not the clock its
 // waits run on (Runtime.clock), which a test that sets a clocktest.Fake there moves with step.
 func (g *rig) advance(d time.Duration) {
@@ -1323,9 +1403,7 @@ func (g *rig) control() {
 	}
 }
 
-// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set. It
-// makes or ends a pod only while the Sandbox the pass listed is still in the mode its list read
-// (stillMode).
+// reconcile is one pass of the controller stand-in (control), creating no pod when hold is set.
 func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
@@ -1371,7 +1449,15 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				terminating[pod.UID] = time.Now()
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
+		case s.mode() == modeSuspended && pod == nil:
+			g.reportSuspended(s, items.GetResourceVersion())
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
+			if g.beforePodCreate != nil {
+				g.beforePodCreate(s)
+				if g.ctx.Err() != nil {
+					return
+				}
+			}
 			g.createPod(s)
 		}
 	}
@@ -1383,12 +1469,64 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	}
 }
 
-// stillMode is whether the Sandbox the pass listed as s is, as the API holds it now, still that
-// Sandbox in mode: the pass decides to make or to end a pod on the Sandbox as it stands, not as its
-// list found it a pass earlier, which a launch may since have suspended or set Running.
+// stillMode rereads the Sandbox before the controller changes a pod. The mode can change again
+// before the pod write, as with the real controller's separate API requests.
 func (g *rig) stillMode(s *sandbox, mode string) bool {
 	current := g.sandbox(s.Name)
 	return current != nil && current.UID == s.UID && current.DeletionTimestamp == nil && current.mode() == mode
+}
+
+// reportSuspended publishes the controller's acknowledgement after a Suspended pass found no pod.
+// The fake tracker replaces whole objects, so take the fake client's lock before editing status
+// to avoid overwriting a simultaneous spec patch. A reactor can hold that lock while it waits
+// for a pod action; leave the status write for the next pass rather than blocking the controller.
+func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
+		return
+	}
+	if !g.dyn.TryLock() {
+		return
+	}
+	defer g.dyn.Unlock()
+	tracker := g.dyn.Tracker()
+	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		return
+	}
+	u := object.(*unstructured.Unstructured)
+	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
+		return
+	}
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	if mode != modeSuspended {
+		return
+	}
+	var status sandboxStatus
+	if fields, ok := u.Object["status"].(map[string]any); ok {
+		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
+			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
+			return
+		}
+	}
+	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: s.Generation,
+		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
+		Message: "Pod has been terminated. Sandbox is suspended",
+	}) {
+		return
+	}
+	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
+	if err != nil {
+		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
+		return
+	}
+	u.Object["status"] = fields
+	// The tracker versions lists but not objects. Give the status event a different version
+	// so the informer delivers the update to waiters instead of treating it as a resync.
+	u.SetResourceVersion(listVersion)
+	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
+		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
+	}
 }
 
 // setHold has the controller stand-in create no pod while on is set, and returns once a pass of
@@ -1434,18 +1572,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedRolesOf returns a snapshot of the launcher tokens the rig wants in the named pod.
+func (g *rig) wantedRolesOf(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reconnect []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			reconnect = append(reconnect, token)
+		}
+	}
+	return reconnect
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1631,9 +1775,15 @@ func nextGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec
 // recreatePod has the controller stand-in make the Sandbox name's pod again outside any launch, as
 // Agent Sandbox does after an eviction or a node loss: the pod with uid bound goes, and the
 // controller creates one from the template the Sandbox stores, under the same name, a new uid and
-// the same owner. It returns the new pod's uid once the pod store holds it.
+// the same owner. The stand-in then connects again, on its own goroutine, the fake launcher of each
+// role the rig wants in that pod (createPod). recreatePod snapshots those roles with wantedRolesOf
+// before it deletes the pod. It returns the new pod's uid once the pod store holds that pod and
+// launchers.state reports a ready, open session of that uid for every snapshotted role.
+// A reconnect that came after the return would close the session the caller had made for that
+// role since (redial), because the newest accept replaces the one before it.
 func (g *rig) recreatePod(name, bound string) string {
 	g.t.Helper()
+	reconnect := g.wantedRolesOf(name)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		g.t.Fatal(err)
 	}
@@ -1644,6 +1794,14 @@ func (g *rig) recreatePod(name, bound string) string {
 			return false
 		}
 		recreated = string(pod.UID)
+		return true
+	})
+	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
+		for _, token := range reconnect {
+			if _, ready := g.r.launchers.state(token, recreated); !ready {
+				return false
+			}
+		}
 		return true
 	})
 	return recreated
@@ -1719,7 +1877,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 // connectRunning is a fake launcher connection for token whose launcher already runs generation
 // running (0 for none), as one that survived a daemon restart reports its child at once. It returns
 // once the runtime has read the launcher's first state, so the session is ready: a read of the
-// pod's workspace takes only a ready launcher and waits for none (launchers.workspaceReader), and a
+// pod's workspace takes only a ready launcher and waits for none (launchers.podLaunchers), and a
 // launch that read before the server goroutine had read that state found no launcher connected.
 // The rig calls it from the fake controller's goroutine too (createPod), so a launcher that never
 // gets ready is an error of the test, not a stop of the goroutine.
@@ -1859,6 +2017,24 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
+}
+
+// workspaceReadsSent is every workspace read any fake launcher of the rig received, each
+// launcher's in the order it received them, the launchers in their tokens' order: which launcher
+// of a pod a read goes to is the runtime's choice (launchers.podLaunchers), and a test of what a
+// read carries reads it wherever it went.
+func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reads []shimwire.WorkspaceWork
+	for _, token := range slices.Sorted(maps.Keys(g.commands)) {
+		for _, frame := range g.commands[token] {
+			if read, ok := frame.(shimwire.WorkspaceWork); ok {
+				reads = append(reads, read)
+			}
+		}
+	}
+	return reads
 }
 
 // sandboxObject is a Sandbox as the API would hold it, for a test's starting state: an issue

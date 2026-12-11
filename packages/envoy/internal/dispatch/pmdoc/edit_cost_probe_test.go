@@ -14,7 +14,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// blockPrimitives is the edit-cost probe of INFRA-7453 (its plan, sections 3 and 5): the per-block
+// blockPrimitives is the edit-cost probe: the per-block
 // primitives P1 to P10 that an agent edit runs in place of the whole-document computations, as the
 // tests of edit_cost_test.go and edit_cost_alloc_test.go reach them. Only the head holds them, so no
 // test file names one: the probe is the value (*Layout).BlockPrimitivesForTest answers, found by
@@ -108,7 +108,7 @@ import (
 //     PathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error);
 //     PathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error);
 //     PathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error);
-//     PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error),
+//     PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes map[string]any) (*Node, error),
 //     which answers what RetypeBlock(doc.Node(), id, typeName, attributes) answers.
 //   - P6, UpdateDocument of the touched blocks, has no method: no pmdoc test reads it; the docs
 //     tests reach it through the edit path.
@@ -189,7 +189,7 @@ import (
 //     document's stamp gives and the count it gives.
 //     SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error:
 //     RepeatedBlockID(live, next, named) over the sparse document before and after one operation.
-//     StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) ([]string, []Attrs, error):
+//     StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) ([]string, []MarkAttrs, error):
 //     the type and attributes of every mark P1's pass reads beside its token, in document order,
 //     which is the sequence Walk over the whole tree's nodes' Marks gives.
 type blockPrimitives struct {
@@ -341,7 +341,7 @@ func wholeBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string, last b
 	found := -1
 	for index, block := range whole.Node().Children {
 		Walk(block, func(node *Node) bool {
-			if holder, _ := node.Attrs[BlockIDAttr].(string); holder == id && (last || found < 0) {
+			if holder := node.ID(); holder == id && (last || found < 0) {
 				found = index
 			}
 			return true
@@ -388,7 +388,8 @@ func wholeFindListItem(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, o
 	if err != nil {
 		return Range{}, err
 	}
-	return whole.QuoteFinder().FindListItem(quote, occurrence)
+	found, _, err := whole.QuoteFinder().FindListItem(quote, occurrence)
+	return found, err
 }
 
 func wholeFindHeading(_ *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
@@ -460,7 +461,7 @@ func wholeSubstitutedBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs [
 	found := -1
 	for index, block := range whole.Node().Children {
 		Walk(block, func(node *Node) bool {
-			if holder, _ := node.Attrs[BlockIDAttr].(string); holder == id && (last || found < 0) {
+			if holder := node.ID(); holder == id && (last || found < 0) {
 				found = index
 			}
 			return true
@@ -507,7 +508,8 @@ func wholeSubstitutedListItem(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []B
 	if err != nil {
 		return Range{}, err
 	}
-	return whole.QuoteFinder().FindListItem(quote, occurrence)
+	found, _, err := whole.QuoteFinder().FindListItem(quote, occurrence)
+	return found, err
 }
 
 func wholeSubstitutedHeading(_ *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error) {
@@ -559,7 +561,7 @@ func wholeParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]
 // block's.
 func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	var starts []int
-	tree, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	tree, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 	})
 	if err != nil {
@@ -625,7 +627,7 @@ func wholePathCopyMoveBlock(doc ValidDocument, id string, target Range, after bo
 	return ownCopy(doc).MoveBlock(id, target, after)
 }
 
-func wholePathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error) {
+func wholePathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes map[string]any) (*Node, error) {
 	return RetypeBlock(ownCopy(doc).Node(), id, typeName, attributes)
 }
 

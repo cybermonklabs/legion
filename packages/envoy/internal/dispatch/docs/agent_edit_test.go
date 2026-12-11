@@ -358,13 +358,13 @@ func editCostGuardedRows() []editCostGuardedRow {
 	front := func(text string) *pmdoc.Node {
 		return &pmdoc.Node{Type: "frontmatter", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
 	}
-	code := func(language any, text string) *pmdoc.Node {
-		return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{"language": language}, Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+	code := func(language string, text string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Some(language)}}, Children: []*pmdoc.Node{{Type: "text", Text: text}}}
 	}
 	linked := func(title string) *pmdoc.Node {
 		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{
 			Type: "text", Text: "the link",
-			Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.Attrs{"href": "https://example.com", "title": title}}},
+			Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://example.com"), Title: pmdoc.Some(title)}}}},
 		}}}
 	}
 	list := func() *pmdoc.Node {
@@ -384,11 +384,11 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"front matter holding a fence, after a paragraph", []*pmdoc.Node{opening("Opening paragraph."), front("---\n~~~\n---"), alpha(), bravo()}},
 		{"front matter opening an HTML block it does not close", []*pmdoc.Node{front("---\n<!-- opened and never closed\n---"), alpha(), bravo()}},
 		{"a paragraph holding an inline html node of value ~~~", []*pmdoc.Node{
-			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{"value": "~~~"}}, {Type: "text", Text: " paragraph."}}},
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("~~~")}}}, {Type: "text", Text: " paragraph."}}},
 			alpha(), bravo(),
 		}},
 		{"a paragraph holding an unclosed inline html comment", []*pmdoc.Node{
-			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{"value": "<!--"}}, {Type: "text", Text: " paragraph."}}},
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some("<!--")}}}, {Type: "text", Text: " paragraph."}}},
 			alpha(), bravo(),
 		}},
 		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
@@ -448,7 +448,7 @@ func editCostOverBudgetTable() *pmdoc.Node {
 	table := wholeBudgetTable()
 	table.Children = append(table.Children, &pmdoc.Node{Type: "table_row", Children: []*pmdoc.Node{{
 		Type:     "table_cell",
-		Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 801, "colwidth": nil, "rowspan": 1},
+		Attrs:    pmdoc.Attrs{Core: pmdoc.TableCellAttrs{Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(801.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0)}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
 	}}})
 	return table
@@ -464,7 +464,7 @@ func editCostGapFilledTable() *pmdoc.Node {
 	cell := func(kind string, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
 			Type:     kind,
-			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": rowspan},
+			Attrs:    pmdoc.Attrs{Core: pmdoc.TableCellAttrs{Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(float64(rowspan))}},
 			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
 		}
 	}
@@ -546,7 +546,7 @@ func editCostHeadingTree(count int, after ...*pmdoc.Node) *pmdoc.Node {
 	for index := range count {
 		tree.Children = append(tree.Children, &pmdoc.Node{
 			Type:     "heading",
-			Attrs:    pmdoc.Attrs{"level": float64(1)},
+			Attrs:    pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(1.0)}},
 			Children: []*pmdoc.Node{{Type: "text", Text: fmt.Sprintf("Heading %d of the document", index)}},
 		})
 	}
@@ -570,7 +570,7 @@ func editCostParagraphs(t *testing.T, markdown string) []*pmdoc.Node {
 func editCostCodeTree(lines int, before ...*pmdoc.Node) *pmdoc.Node {
 	code := &pmdoc.Node{
 		Type:     "code_block",
-		Attrs:    pmdoc.Attrs{"language": nil},
+		Attrs:    pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}},
 		Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a line of code\n", lines)}},
 	}
 	return &pmdoc.Node{Type: "doc", Children: append(append([]*pmdoc.Node{}, before...), code)}
@@ -1054,7 +1054,7 @@ func editCostHeldByAnother(blocks []model.ArtifactBlock, block model.ArtifactBlo
 func editCostTreeIDs(tree *pmdoc.Node) []string {
 	ids := make([]string, 0, len(tree.Children))
 	for _, child := range tree.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			ids = append(ids, id)
 		}
 	}
@@ -1084,7 +1084,7 @@ func TestAnEarlierOperationsReadBackRefusalStands(t *testing.T) {
 				t.Fatal("a room holds the document; the cold row's write must fork the store")
 			}
 			versions := editCostVersions(t, service, artifactID)
-			table, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+			table := tree.Children[1].ID()
 			if table == "" {
 				t.Fatal("the seeded table has no block id")
 			}
@@ -1333,8 +1333,8 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 				if loose == nil || indexed == nil {
 					t.Fatal("the document lost one of its ask blocks")
 				}
-				loose.Attrs["state"], loose.Attrs["answered_by"] = "answered", "mallory"
-				indexed.Attrs["answered_by"] = "mallory"
+				loose.Attrs.Block["state"], loose.Attrs.Block["answered_by"] = "answered", "mallory"
+				indexed.Attrs.Block["answered_by"] = "mallory"
 				return tree
 			})
 			if row.twoBuilds {

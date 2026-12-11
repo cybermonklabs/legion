@@ -6,18 +6,14 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The re-read cache (dispatch://INFRA-7453, section 6, "The re-read cache"). Two compares a
-// version write makes are made by rendering a stored version again: the latest version under
-// holdsRendering (latestVersionRow.holds, readsAs) and the approved version under the carry
-// (restoresApprovedText, approvedVersion). Each keeps the base's rule whole; what changes here is
-// how often the render is made. A stored version never changes, so what one render of it leaves -
-// the sums its compares need and the ids its cases read - is exact for as long as that version
-// stands, and the room holds it: a resident room renders each such version at most once, and
-// every later edit of it compares sums and renders nothing.
+// The re-read cache holds one render of the latest and the approved stored version.
+// A changing answer set selects pieces from that render's carry records; it does not
+// parse the version again or make another whole rendering.
 //
 // The cache holds the latest and the approved version alone, keyed by version number, so it holds
 // at most two entries, and one where a version is both: the one render the room makes of a
@@ -59,13 +55,10 @@ const wholeCauseApprovedVersion = "approved version"
 // version stands:
 //
 //   - sum, pmdoc.RenderingSum of the version's re-rendering, which the holds compares answer from
-//     (holdsRendering, readsAs): pmdoc.SameRendering compares two renderings without the line
+//     (holdsVersionRendering, versionReadsAs): pmdoc.SameRendering compares two renderings without the line
 //     feeds they end in, and the sum is over those same bytes;
-//   - rendered and withoutAsks, the SHA-256 over the exact bytes of the two forms the approved
-//     side of a carry verdict takes - the version's own rendering, and that rendering with the
-//     server-owned attributes of its ask blocks taken off (attributeRemovalCase) - which
-//     carryVerdictOver compares byte for byte, as renderSame does; tookAskAttrs says the second
-//     form took anything off at all;
+//   - text, offsets and layout, the exact rendering and its carry records, from which every
+//     later answer/reading/attribute/check-mask comparison selects its pieces;
 //   - rendersAsStored, whether the version's stored text is this build's render of its tree byte
 //     for byte, which carryVerdictOver tests first;
 //   - unmarked, the id of every check block of the version holding neither mark
@@ -73,34 +66,26 @@ const wholeCauseApprovedVersion = "approved version"
 //   - typed, the id of every typed block of the version (typedBlockIDs), which blockIDsStand
 //     holds the new version to.
 //
-// Those two form sums are every form carryCases makes of the approved version: checkMarksCase
-// takes nothing out of it. A case added that takes something out of it too holds its own form
-// here (carryCase.takesFromApproved).
-//
 // An entry is written once, before anything shares it, and never changed, so a reader of the
 // room's cache and a reader of the ledger's hold one value.
 type rereadEntry struct {
 	version         int
 	sum             [sha256.Size]byte
-	rendered        [sha256.Size]byte
-	withoutAsks     [sha256.Size]byte
-	tookAskAttrs    bool
+	text            string
+	offsets         []pmdoc.BlockOffset
+	layout          *pmdoc.Layout
 	rendersAsStored bool
 	unmarked        map[string]struct{}
 	typed           map[string]struct{}
+	closing         map[string]bool
 }
 
-// rereadFactsOf is the entry one whole re-render of version number leaves, stored being the
-// markdown that version holds and tree the tree it reads as. The render is counted whole with
-// cause (wholeRenderAt), as every whole render an edit makes is, and recorded as every rendering
-// of a whole document is (countDocumentRender). The tree is rendered again without the
-// server-owned attributes of its ask blocks only where a block holds one, so a document holding
-// none pays one render; that second rendering is of a tree derived from the document, which
-// countDocumentRender does not record. Its error is the renderer's, which its caller answers as
-// the base answers a version this build cannot render.
+// rereadFactsOf makes every carry fact during the version's one whole render.
+// Equal stored and rendered text share one string. The tree is not retained: the layout
+// keeps only compact agreement inputs, static variants and complex block nodes.
 func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*rereadEntry, error) {
 	defer wholeRenderAt("", cause)()
-	rendering, err := pmdoc.Render(tree)
+	rendering, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(rendering)
 	if err != nil {
 		return nil, err
@@ -108,21 +93,25 @@ func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*
 	entry := &rereadEntry{
 		version:         number,
 		sum:             pmdoc.RenderingSum(rendering),
-		rendered:        sha256.Sum256([]byte(rendering)),
+		text:            rendering,
+		offsets:         offsets,
+		layout:          layout,
 		rendersAsStored: rendering == stored,
 		unmarked:        unmarkedCheckIDs(tree),
 		typed:           typedBlockIDs(tree),
 	}
-	entry.withoutAsks = entry.rendered
-	neutral, took := withoutAskServerAttributes(tree)
-	if !took {
-		return entry, nil
+	if entry.rendersAsStored {
+		entry.text = stored
 	}
-	without, err := pmdoc.Render(neutral)
-	if err != nil {
-		return nil, err
+	nodes, _ := layout.CarryAskNodes()
+	for id, node := range nodes {
+		if closesWithReadings(node) {
+			if entry.closing == nil {
+				entry.closing = make(map[string]bool)
+			}
+			entry.closing[id] = true
+		}
 	}
-	entry.tookAskAttrs, entry.withoutAsks = true, sha256.Sum256([]byte(without))
 	return entry, nil
 }
 
@@ -191,7 +180,7 @@ type rereadVersion struct {
 
 // otherwiseBecause is the version named with cause where it carries none of its own: the
 // latest-version compare learns its cause only once it knows the version's stamp
-// (holdsRendering), while the approved version's compare carries `approved version` whichever
+// (holdsVersionRendering), while the approved version's compare carries `approved version` whichever
 // stamp sends it to a render.
 func (v rereadVersion) otherwiseBecause(cause string) rereadVersion {
 	if v.cause == "" {
@@ -258,6 +247,15 @@ func rereadFactsFrom(ctx context.Context, tx pgx.Tx, version rereadVersion, tree
 	entry, err := rereadFactsOf(version.number, version.stored, tree, version.cause)
 	if err != nil {
 		return nil, err
+	}
+	if service := ledgerFrom(ctx).rereadService(); service != nil {
+		if live, room := service.residentRoom(version.artifactID); live != nil && room != nil {
+			live.View(func(*crdt.ApplyView) {
+				if room.rendering != nil && entry.text == room.rendering.markdown {
+					entry.text = room.rendering.markdown
+				}
+			})
+		}
 	}
 	rereadKeep(ctx, tx, version, entry)
 	return entry, nil

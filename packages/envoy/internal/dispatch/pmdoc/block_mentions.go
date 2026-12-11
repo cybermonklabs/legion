@@ -6,8 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// What a render records of each top-level block for the version's index (INFRA-7453's plan,
-// section 8): the question blocks the block's own bytes declare, and the state the readers of a
+// What a render records of each top-level block for the version's index:
+// the question blocks the block's own bytes declare, and the state the readers of a
 // document's text stand in where the block begins, so an edit locates the mentions and the
 // declarations of the blocks it touched and takes every other block's from here, with neither
 // scan run over the whole document.
@@ -144,7 +144,7 @@ func fenceLeftOpen(body string) blockFence {
 // none: the run of backticks or tildes after the line's indentation, which text's fenceOpener
 // read as an opener where the code block it placed starts here.
 func fenceOpenedOn(body string, start int) blockFence {
-	end, _ := lineEnd(body, start)
+	end, _ := mentionLineEnd(body, start)
 	at := start
 	for at < end && (body[at] == ' ' || body[at] == '\t') {
 		at++
@@ -170,14 +170,14 @@ func fenceOpenedOn(body string, start int) blockFence {
 func frontMatterAfter(own string, first bool, open bool) bool {
 	at := 0
 	if first {
-		end, next := lineEnd(own, 0)
+		end, next := mentionLineEnd(own, 0)
 		if !frontMatterFence(own[:end]) {
 			return false
 		}
 		open, at = true, next
 	}
 	for open && at < len(own) {
-		end, next := lineEnd(own, at)
+		end, next := mentionLineEnd(own, at)
 		if frontMatterFence(own[at:end]) {
 			return false
 		}
@@ -188,14 +188,14 @@ func frontMatterAfter(own string, first bool, open bool) bool {
 
 // firstLine is the first line of body, its line feed and the carriage return before it left out.
 func firstLine(body string) string {
-	end, _ := lineEnd(body, 0)
+	end, _ := mentionLineEnd(body, 0)
 	return body[:end]
 }
 
-// lineEnd is where the line of body starting at offset ends, the carriage return of a `\r\n` left
+// mentionLineEnd is where the line of body starting at offset ends, the carriage return of a `\r\n` left
 // out, and where the next line starts, as QuestionBlocks reads lines (strings.Split on "\n" with
 // each line's `\r` trimmed).
-func lineEnd(body string, offset int) (end, next int) {
+func mentionLineEnd(body string, offset int) (end, next int) {
 	found := strings.IndexByte(body[offset:], '\n')
 	if found < 0 {
 		return len(body), len(body)
@@ -240,8 +240,7 @@ func (l *Layout) recordCarry(index int, carry blockCarry, own string) blockCarry
 // recorded there and the block's place as the document's first is the one it had, the block
 // declares what it declared and leaves behind what it left, and nothing is read again; where a
 // block the change rendered left another state behind, the block is read again, and so is each
-// block after it until one stands at the state its own render recorded (INFRA-7453's plan,
-// section 8).
+// block after it until one stands at the state its own render recorded.
 func (s *splicer) carryScan(old, index int, markdown string) {
 	if s.scan == s.l.carriedAt(old) && (old == 0) == (index == 0) {
 		if s.scan.carries() {
@@ -321,9 +320,8 @@ func (l *Layout) Mentions(markdown string, origins text.Origins, resolver text.R
 // MentionsIn is the mentions the top-level blocks first to scannedLast of markdown hold, the
 // rendering l was recorded with: exactly the mentions text.Mentions finds in those blocks' bytes
 // over the whole markdown, at their offsets there, in document order, which is what a version's
-// index needs of the blocks a write derived while it keeps every other block's stored rows
-// (INFRA-7453's plan, section 8). Its work and what it allocates are in proportion to the bytes
-// of the blocks it scans.
+// index needs of the blocks a write derived while it keeps every other block's stored rows.
+// Its work and what it allocates are in proportion to the bytes of the blocks it scans.
 //
 // It scans blocks first to last, each from the state the one before it leaves and the first from
 // the state the render recorded at its start (carriedAt), and then goes on block by block while

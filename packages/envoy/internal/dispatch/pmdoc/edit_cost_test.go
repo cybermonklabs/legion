@@ -20,8 +20,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// The tests of INFRA-7453's plan, section 9, for pmdoc: each per-block primitive an agent edit runs
-// (P1 to P10, section 5) held to the whole-document computation it stands in for, over every shape of
+// Each per-block primitive an agent edit runs is held to
+// the whole-document computation it stands in for, over every shape of
 // testdata/corpus. They reach the primitives through the probe (blockPrimitives, in
 // edit_cost_probe_test.go), so this file compiles in a tree that holds none of them: there the whole
 // computation stands in for each, and a parity test passes in both trees. A new-behaviour test fails
@@ -89,7 +89,7 @@ func paragraphOf(inline ...*Node) *Node {
 
 // headingOf is a heading of level holding text.
 func headingOf(level int, text string) *Node {
-	return &Node{Type: "heading", Attrs: Attrs{"level": float64(level)}, Children: []*Node{textOf(text)}}
+	return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{textOf(text)}}
 }
 
 // frontmatterOf is a front-matter node whose text is text, as the parser stores it, its fences
@@ -100,7 +100,7 @@ func frontmatterOf(text string) *Node {
 
 // codeBlockOf is a code block of language holding text.
 func codeBlockOf(language any, text string) *Node {
-	block := &Node{Type: "code_block", Attrs: Attrs{"language": language}}
+	block := &Node{Type: "code_block", Attrs: decodeNodeAttrs("code_block", map[string]any{"language": language}, false, false)}
 	if text != "" {
 		block.Children = []*Node{textOf(text)}
 	}
@@ -234,7 +234,7 @@ func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 			blocks := make([]*Node, elements)
 			for index := range blocks {
 				blocks[index] = headingOf(1+index%6, fmt.Sprintf("Heading %d", index))
-				blocks[index].Attrs[BlockIDAttr] = fmt.Sprintf("h-%d", index)
+				blocks[index].SetID(fmt.Sprintf("h-%d", index))
 			}
 			doc, fragment := yjsDocument(t, document(blocks...))
 			check(t, fmt.Sprintf("%d headings", elements), doc, fragment, max(1, elements/10))
@@ -242,13 +242,13 @@ func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 	}
 	t.Run("live values the reader reads as null, and a typed block's written default", func(t *testing.T) {
 		cell := func(kind string) *Node {
-			return &Node{Type: kind, Attrs: Attrs{"alignment": nil, "colspan": float64(1), "colwidth": nil, "rowspan": float64(1)}, Children: []*Node{paragraphOf(textOf("c"))}}
+			return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(1.0), Colwidth: Null[[]float64](), Rowspan: Some(1.0)}}, Children: []*Node{paragraphOf(textOf("c"))}}
 		}
 		table := &Node{Type: "table", Children: []*Node{
 			{Type: "table_header_row", Children: []*Node{cell("table_header")}},
 			{Type: "table_row", Children: []*Node{cell("table_cell")}},
 		}}
-		image := &Node{Type: "image", Attrs: Attrs{"src": "https://example.com/i.png", "alt": "i", "title": nil}}
+		image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("i"), Title: Null[string]()}}}
 		callout := parsedTree(t, ":::callout{#c1 kind=\"warning\" title=\"T\"}\nBody.\n:::\n").Children[0]
 		doc, fragment := yjsDocument(t, document(paragraphOf(textOf("Before.")), table, codeBlockOf(nil, "x := 1"), paragraphOf(image), callout))
 		elements := fragment.Children()
@@ -273,7 +273,7 @@ func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kind := whole.Node().Children[4].Attrs["kind"]; kind != "note" {
+		if kind := whole.Node().Children[4].Attrs.Block["kind"]; kind != "note" {
 			t.Fatalf("a callout written without its kind reads as kind %#v; want the written default %q", kind, "note")
 		}
 		check(t, "live nulls and a written default", doc, fragment, 0)
@@ -404,7 +404,7 @@ func topLevelHolders(doc *Node) (first, last map[string]int) {
 		if len(path) == 0 {
 			return true
 		}
-		if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+		if id := node.ID(); id != "" {
 			if _, seen := first[id]; !seen {
 				first[id] = path[0]
 			}
@@ -566,7 +566,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			}
 			for _, selector := range []string{"- " + words[0], "1. " + words[0], "5. " + strings.Join(words, " ")} {
 				for _, occurrence := range occurrences {
-					want, wantErr := NewQuoteFinder(tree).FindListItem(selector, occurrence)
+					want, _, wantErr := NewQuoteFinder(tree).FindListItem(selector, occurrence)
 					got, err := findListItem(doc, fragment, selector, occurrence)
 					if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
 						t.Errorf("%s: list item selector %q (occurrence %v): %s; the whole tree answers %s", name, selector, deref(occurrence), quoteAnswer(got, err), quoteAnswer(want, wantErr))
@@ -688,7 +688,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			if _, err := FindQuote(tree, "5. deploy", nil, nil); !errors.Is(err, ErrTargetNotFound) {
 				t.Fatalf("the whole tree finds %q as text: %v; want a miss", "5. deploy", err)
 			}
-			want, wantErr := NewQuoteFinder(tree).FindListItem("5. deploy", nil)
+			want, _, wantErr := NewQuoteFinder(tree).FindListItem("5. deploy", nil)
 			got, err := findListItem(doc, fragment, "5. deploy", nil)
 			if wantErr != nil || quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
 				t.Errorf("the selector answers %s; the whole tree selects %s", quoteAnswer(got, err), quoteAnswer(want, wantErr))
@@ -729,7 +729,7 @@ func substitutedChanges(t *testing.T, doc *Node, mint func() string) []blockChan
 }
 
 // TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers holds the locators over the document a
-// change makes (INFRA-7453's plan, section 6: a later operation of one edit locates its targets
+// change makes (a later operation of one edit locates its targets
 // over the blocks the operations before it left and the live document's other blocks): for every
 // shape of the corpus and a change that edits a block, one that inserts a paragraph, one that
 // inserts a list and one that deletes a block, every answer equals the whole tree's over that
@@ -825,7 +825,7 @@ func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			}
 			for _, selector := range []string{"- " + words[0], "1. " + words[0], "5. " + strings.Join(words, " ")} {
 				for _, occurrence := range occurrences {
-					want, wantErr := NewQuoteFinder(tree).FindListItem(selector, occurrence)
+					want, _, wantErr := NewQuoteFinder(tree).FindListItem(selector, occurrence)
 					got, err := findListItem(doc, fragment, runs, blocks, selector, occurrence)
 					if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
 						t.Errorf("%s: list item selector %q (occurrence %v): %s; the whole tree selects %s", name, selector, deref(occurrence), quoteAnswer(got, err), quoteAnswer(want, wantErr))
@@ -861,9 +861,9 @@ func TestMarkTreeRangeEqualsTheReadBackAfterMarkRange(t *testing.T) {
 	t.Parallel()
 	markTree := primitive(t, editCostProbe(t), "MarkTreeRange", wholeMarkTreeRange)
 	marks := []Mark{
-		{Type: "link", Attrs: Attrs{"href": "https://example.com/marked", "title": nil}},
+		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/marked"), Title: Null[string]()}}},
 		{Type: "strong"},
-		{Type: "proofComment", Attrs: Attrs{"id": "c-tree", "by": "user:edit-cost"}},
+		{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c-tree"), By: Some("user:edit-cost")}}},
 		{Type: "noSuchMarkInTheSchema"},
 	}
 	check := func(t *testing.T, name string, tree *Node, r Range) {
@@ -1021,9 +1021,9 @@ func countingMint(prefix string) func() string {
 // withListSpread is list, a list, copied with it and each of its items of spread.
 func withListSpread(list *Node, spread bool) *Node {
 	out := cloneNode(list)
-	out.Attrs = withAttr(out.Attrs, "spread", spread)
+	setListSpread(out, Some(spread))
 	for _, item := range out.Children {
-		item.Attrs = withAttr(item.Attrs, "spread", spread)
+		setListSpread(item, Some(spread))
 	}
 	return out
 }
@@ -1133,7 +1133,9 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	t.Logf("shapes: %d", shapes)
 	t.Logf("shapes holding a list: %d", listShapes)
 
-	html := func(value string) *Node { return &Node{Type: "html", Attrs: Attrs{"value": value}} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
 	for _, row := range []struct {
 		name string
 		doc  *Node
@@ -1275,7 +1277,7 @@ type pathCopyPrimitives struct {
 	deleteTableRow    func(ValidDocument, string, int) (*Node, error)
 	deleteTableColumn func(ValidDocument, string, int) (*Node, error)
 	moveBlock         func(ValidDocument, string, Range, bool) (*Node, error)
-	retypeBlock       func(ValidDocument, string, string, Attrs) (*Node, error)
+	retypeBlock       func(ValidDocument, string, string, map[string]any) (*Node, error)
 }
 
 // wholePathCopy is the whole operations: the ValidDocument methods an edit calls.
@@ -1403,7 +1405,7 @@ var pathCopyOperations = map[string]func(doc *Node) []pathCopyCase{
 	"delete_row": func(doc *Node) []pathCopyCase {
 		var cases []pathCopyCase
 		for _, table := range collect(doc, func(node *Node) bool { return node.Type == "table" }) {
-			id := blockIDOf(table)
+			id := table.ID()
 			for index := -1; index <= len(table.Children); index++ {
 				cases = append(cases, pathCopyCase{fmt.Sprintf("row %d of table %s", index, id), func(ops pathCopyPrimitives, valid ValidDocument) (*Node, bool, error) {
 					return applied(ops.deleteTableRow(valid, id, index))
@@ -1415,7 +1417,7 @@ var pathCopyOperations = map[string]func(doc *Node) []pathCopyCase{
 	"delete_column": func(doc *Node) []pathCopyCase {
 		var cases []pathCopyCase
 		for _, table := range collect(doc, func(node *Node) bool { return node.Type == "table" }) {
-			id := blockIDOf(table)
+			id := table.ID()
 			for index := -1; index <= len(table.Children[0].Children); index++ {
 				cases = append(cases, pathCopyCase{fmt.Sprintf("column %d of table %s", index, id), func(ops pathCopyPrimitives, valid ValidDocument) (*Node, bool, error) {
 					return applied(ops.deleteTableColumn(valid, id, index))
@@ -1451,7 +1453,7 @@ var pathCopyOperations = map[string]func(doc *Node) []pathCopyCase{
 		for _, id := range ids[:min(len(ids), 12)] {
 			for _, typeName := range []string{"callout", "no_such_block_type"} {
 				cases = append(cases, pathCopyCase{"the block " + id + " to " + typeName, func(ops pathCopyPrimitives, valid ValidDocument) (*Node, bool, error) {
-					return applied(ops.retypeBlock(valid, id, typeName, Attrs{"kind": "warning", "title": "Retyped"}))
+					return applied(ops.retypeBlock(valid, id, typeName, map[string]any{"kind": "warning", "title": "Retyped"}))
 				}})
 			}
 		}
@@ -1474,7 +1476,7 @@ func pathCopyKinds() []string {
 func lastBodyRowTable(t testing.TB) (*Node, string) {
 	t.Helper()
 	doc := parsedTree(t, "Intro.\n\n| a | b |\n| --- | --- |\n| c | d |\n\nAfter.\n")
-	return doc, blockIDOf(doc.Children[1])
+	return doc, doc.Children[1].ID()
 }
 
 // TestPathCopyOperationsEqualTheWholeOperations holds P5: each operation kind of docs'
@@ -1562,7 +1564,7 @@ func mintedAsOne(tree *Node, known map[string]bool) string {
 	renamed := cloneNode(tree)
 	names := map[string]string{}
 	Walk(renamed, func(node *Node) bool {
-		id, _ := node.Attrs[BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" || known[id] {
 			return true
 		}
@@ -1571,7 +1573,7 @@ func mintedAsOne(tree *Node, known map[string]bool) string {
 			name = fmt.Sprintf("minted-%d", len(names)+1)
 			names[id] = name
 		}
-		node.Attrs = withAttr(node.Attrs, BlockIDAttr, name)
+		node.SetID(name)
 		return true
 	})
 	return readerDump(renamed)
@@ -1755,7 +1757,7 @@ func markedDocument(t testing.TB, tree *Node) (*crdt.Doc, *crdt.YXmlFragment) {
 		}
 	}
 	comment := func(id string) Mark {
-		return Mark{Type: "proofComment", Attrs: Attrs{"id": id, "by": "user:edit-cost"}}
+		return Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:edit-cost")}}}
 	}
 	err := doc.TransactE(func(txn *crdt.Transaction) error {
 		for index, run := range runs[:min(len(runs), 6)] {
@@ -1815,7 +1817,7 @@ func TestTheStreamedAnchorQuotesEqualFindMarks(t *testing.T) {
 	}
 	t.Logf("shapes: %d", shapes)
 	t.Logf("shapes whose markdown holds marks of its own: %d", marked)
-	image := &Node{Type: "image", Attrs: Attrs{"src": "https://example.com/i.png", "alt": "i", "title": nil}}
+	image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("i"), Title: Null[string]()}}}
 	for _, row := range []struct {
 		name string
 		tree *Node
@@ -1844,8 +1846,8 @@ func idChanges(doc *Node) []blockChange {
 		changed := cloneNode(block)
 		renamed := false
 		Walk(changed, func(node *Node) bool {
-			if id := blockIDOf(node); id != "" && !renamed {
-				node.Attrs = withAttr(node.Attrs, BlockIDAttr, id+"-renamed")
+			if id := node.ID(); id != "" && !renamed {
+				node.SetID(id + "-renamed")
 				renamed = true
 			}
 			return !renamed
@@ -1916,7 +1918,7 @@ func editedAt(t testing.TB, doc *Node, index int) blockChange {
 // text and spanning colspan columns and rowspan rows.
 func spannedTable(colspan, rowspan, rows int, text string) *Node {
 	cell := func(kind, text string, colspan, rowspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"alignment": nil, "colspan": float64(colspan), "colwidth": nil, "rowspan": float64(rowspan)}, Children: []*Node{paragraph(text)}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(colspan)), Colwidth: Null[[]float64](), Rowspan: Some(float64(rowspan))}}, Children: []*Node{paragraph(text)}}
 	}
 	row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
 	children := []*Node{row("table_header_row", cell("table_header", "h", 1, 1)), row("table_row", cell("table_cell", text, colspan, rowspan))}
@@ -1937,9 +1939,11 @@ type verbatimShape struct {
 
 func verbatimShapes(t testing.TB) []verbatimShape {
 	t.Helper()
-	html := func(value string) *Node { return &Node{Type: "html", Attrs: Attrs{"value": value}} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
 	link := func(title string) *Node {
-		return paragraphOf(textOf("Before "), textOf("the link", Mark{Type: "link", Attrs: Attrs{"href": "https://example.com", "title": title}}), textOf(" after."))
+		return paragraphOf(textOf("Before "), textOf("the link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com"), Title: Some(title)}}}), textOf(" after."))
 	}
 	after := func() *Node { return paragraphOf(textOf("The paragraph after.")) }
 	return []verbatimShape{
@@ -1993,12 +1997,12 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	add("spans-spending-exactly-the-budget", exact, editedAt(t, exact, 2), true)
 	nested := parsedTree(t, "- one\n  - two\n    - three\n\nAfter.\n")
 	add("a-nested-edit", nested, newBlockChanger(nested, "changed", "the nested item edited").replace(edited(nested.Children[0])).keep(1).done(), true)
-	reference := paragraphOf(textOf("See "), &Node{Type: "footnote_reference", Attrs: Attrs{"label": "a"}})
+	reference := paragraphOf(textOf("See "), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}})
 	definitions := document(paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note.")))
 	add("a-definition-edited-with-its-labels", definitions, newBlockChanger(definitions, "changed", "the definition's text").keep(2).replace(footnoteDefinition("a", paragraph("Note, longer."))).done(), true)
 	add("an-edit-beside-a-definition", definitions, editedAt(t, definitions, 0), true).unread = []int{2}
 	lists := document(bulletList(false, listItem(false, paragraph("one"))), bulletList(false, listItem(false, paragraph("two"))), bulletList(false, listItem(false, paragraph("three"))), paragraph("p"), bulletList(false, listItem(false, paragraph("four"))))
-	ordered := &Node{Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("one"))}}
+	ordered := &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("one"))}}
 	add("a-list-marker-class-changed", lists, newBlockChanger(lists, "changed", "the first list ordered").replace(ordered).keep(4).done(), true).rendered = []int{1, 2}
 	code := document(codeBlockOf(nil, "a\n~~~\n```\nb"), paragraph("After the code."))
 	add("after-a-code-block-holding-fences", code, editedAt(t, code, 1), true)
@@ -2018,8 +2022,8 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 		spanTable([][2]int{{1, 1}, {1, 1}, {1, 1}, {1, 1}}, [][2]int{{1, 1}, {1, 1}, {1, 1}, {1, 2}}, [][2]int{{1, 1}}),
 		paragraph("text"))
 	add("a-gap-fill-the-budget-stops", gap, editedAt(t, gap, 2), false)
-	emptyCode := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
-	callout := &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": ""}, Children: []*Node{emptyCode}}
+	emptyCode := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
+	callout := &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{emptyCode}}
 	blank := document(paragraph("text"), bulletList(false, listItem(true, paragraph("item"), callout)))
 	add("a-blank-empty-code-block", blank, editedAt(t, blank, 0), false)
 	one := document(paragraph("text"))
@@ -2276,7 +2280,7 @@ func TestLayoutReadBackPaddingIsTheParsersCount(t *testing.T) {
 			{"in a list item", func(table *Node) *Node { return bulletList(false, listItem(false, paragraph("item"), table)) }},
 			{"in a quote", func(table *Node) *Node { return &Node{Type: "blockquote", Children: []*Node{table}} }},
 			{"in a typed block", func(table *Node) *Node {
-				return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": "T"}, Children: []*Node{table}}
+				return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: []*Node{table}}
 			}},
 		} {
 			name := table.name + " " + holder.name
@@ -2359,7 +2363,7 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 		t.Fatal("the document beside the stale misread reads back as written; the rows need a block that reads back otherwise")
 	}
 	newMisread := shortRowTable(2, 1)
-	newMisread.Attrs = withAttr(newMisread.Attrs, BlockIDAttr, blockIDOf(stale.Children[1]))
+	newMisread.SetID(stale.Children[1].ID())
 	add("a stale misread beside the write", stale, editedAt(t, stale, 0), "", 0, 0)
 	add("a new misread in the block that holds a stale one", stale,
 		newBlockChanger(stale, "changed", "a short-rowed table written into the misreading block").keep(1).replace(newMisread).done(), "reads back otherwise", 1, 2)
@@ -2368,7 +2372,9 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 	// reads back with the column's: an attribute the before document already gives back otherwise.
 	drifted := identified(parsedTree(t, "| a | b |\n| :--- | ---: |\n| x | y |\n\nAfter.\n"))
 	cell := drifted.Children[0].Children[1].Children[1]
-	cell.Attrs = withAttr(cell.Attrs, "alignment", nil)
+	core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+	core.Alignment = Null[string]()
+	cell.Attrs.Core = core
 	add("an attribute that already drifted elsewhere", drifted, editedAt(t, drifted, 1), "", -1, -1)
 
 	nested := identified(parsedTree(t, "> - one\n>   - two\n\nAfter.\n"))
@@ -2709,7 +2715,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 }
 
 // TestTheScannedBlocksEqualTheWholeScan holds the scan a version's index makes of the blocks a
-// write derived (INFRA-7453's plan, section 8): for a range of top-level blocks, MentionsIn and
+// write derived: for a range of top-level blocks, MentionsIn and
 // QuestionBlocksIn answer exactly what text.Mentions and QuestionBlocks of the whole markdown
 // answer in the bytes of the blocks they read, at their offsets there; the blocks of a document
 // read one at a time, and in two halves, give the whole scan's answer again; the scan of a
@@ -2899,7 +2905,7 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 			if _, typed := typedBlock(node.Type); !typed {
 				return true
 			}
-			id, _ := node.Attrs[BlockIDAttr].(string)
+			id := node.ID()
 			if id = nulAsReplacement(id); id != "" {
 				if held[id] {
 					return true
@@ -2933,9 +2939,9 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 		if len(names) == 0 {
 			continue
 		}
-		attrs := Attrs{BlockIDAttr: "b-" + blockType}
+		attrs := Attrs{BlockID: Some("b-" + blockType), Block: make(BlockValues)}
 		for _, name := range names {
-			attrs[name] = []any{first, "no reference at all", second}
+			attrs.Block[name] = []any{first, "no reference at all", second}
 			attributes++
 		}
 		blocks = append(blocks, &Node{Type: blockType, Attrs: attrs, Children: []*Node{paragraphOf(textOf("Body."))}})
@@ -2947,12 +2953,12 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 	pointing := blocks[len(blocks)-1]
 	repeated := cloneNode(pointing)
 	nameless := cloneNode(pointing)
-	nameless.Attrs = withAttr(nameless.Attrs, BlockIDAttr, "")
+	nameless.SetID("")
 	unlisted := cloneNode(pointing)
-	unlisted.Attrs = withAttr(unlisted.Attrs, BlockIDAttr, "b-unlisted")
-	unlisted.Attrs = withAttr(unlisted.Attrs, manifest.pointerAttributes[unlisted.Type][0], first)
+	unlisted.SetID("b-unlisted")
+	unlisted.Attrs.Block[manifest.pointerAttributes[unlisted.Type][0]] = first
 	nested := &Node{Type: "blockquote", Children: []*Node{cloneNode(pointing)}}
-	nested.Children[0].Attrs = withAttr(nested.Children[0].Attrs, BlockIDAttr, "b-nested")
+	nested.Children[0].SetID("b-nested")
 	for name, tree := range map[string]*Node{
 		"every block[] attribute the manifest declares": document(blocks...),
 		"a typed block repeating the id of one before it": document(append(slices.Clone(blocks),
@@ -3002,7 +3008,7 @@ func wholeAskAttributeBlocks(doc *Node, names []string) []int {
 		held := false
 		Walk(block, func(node *Node) bool {
 			for _, name := range names {
-				if _, carries := node.Attrs[name]; carries && node.Type == "ask" {
+				if _, carries := node.Attrs.Block[name]; carries && node.Type == "ask" {
 					held = true
 				}
 			}
@@ -3024,10 +3030,10 @@ func wholeMarkedCheckIDs(block *Node) []string {
 		if node.Type != "check" {
 			return true
 		}
-		subject, _ := node.Attrs["subject"].(string)
-		program, _ := node.Attrs["program"].(string)
+		subject, _ := node.Attrs.Block["subject"].(string)
+		program, _ := node.Attrs.Block["program"].(string)
 		if subject != "" || program != "" {
-			id, _ := node.Attrs[BlockIDAttr].(string)
+			id := node.ID()
 			ids = append(ids, id)
 		}
 		return true
@@ -3036,7 +3042,7 @@ func wholeMarkedCheckIDs(block *Node) []string {
 }
 
 // TestTheBlocksApprovalFactsEqualTheWholeTree holds what an approval carry reads off the layout
-// (INFRA-7453's plan, section 6): the top-level blocks holding an ask block that carries one of
+// for the top-level blocks holding an ask block that carries one of
 // the names the caller asks for, and the ids of the marked check blocks each block holds, are
 // the ones a walk of the whole tree finds. Over every shape of the corpus, with the server's ask
 // attributes, one attribute of the caller's own, a name no ask block declares and no name at
@@ -3090,7 +3096,7 @@ func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 	answered := ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-09-12T13:20:00Z\" selected=\"[&#x22;REST&#x22;]\" answer=\"Ship REST first.\"}\nWhich transport?\n\n- REST: one\n- gRPC: two\n:::\n"
 	open := ":::ask{#ask-2 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n"
 	unwritten := parsedTree(t, "Intro.\n\n"+open)
-	unwritten.Children[1].Attrs = withAttr(unwritten.Children[1].Attrs, "invalid", "the ask is void")
+	unwritten.Children[1].Attrs.Block["invalid"] = "the ask is void"
 	twoChecks := parsedTree(t, ":::check{#b-c1 subject=\"production\"}\nOne.\n:::\n\n:::check{#b-c2 program=\"dispatch\"}\nTwo.\n:::\n")
 	for name, doc := range map[string]*Node{
 		"an answered ask beside an open one":              parsedTree(t, answered+"\n"+open),
@@ -3112,7 +3118,7 @@ func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 }
 
 // TestTheSplicedSumEqualsTheWholeRendersSum holds Layout.SpliceSum, which the approval carry
-// compares its two sides with (INFRA-7453's plan, section 6): for every shape of the corpus and
+// compares its two sides with: for every shape of the corpus and
 // every write of corpusWrites, the sum it answers is sha256.Sum256 of the markdown AgentSplice
 // answers for the same change and of the whole render of the written document, and it declines
 // exactly where AgentSplice declines, with its cause. It runs at the head alone: the method is
@@ -3710,7 +3716,7 @@ func verbatimHolder(owner string) (node, block *Node, ok bool) {
 		node = bulletList(false, listItem(false, paragraph("probe")))
 		return node, node, true
 	case "ordered_list":
-		node = &Node{Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("probe"))}}
+		node = &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("probe"))}}
 		return node, node, true
 	case "list_item":
 		node = listItem(false, paragraph("probe"))
@@ -3725,10 +3731,10 @@ func verbatimHolder(owner string) (node, block *Node, ok bool) {
 		node = &Node{Type: "hardbreak"}
 		return node, paragraphOf(textOf("before"), node, textOf("after")), true
 	case "image":
-		node = &Node{Type: "image", Attrs: Attrs{"src": "https://example.com/i.png", "alt": "alt", "title": nil}}
+		node = &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("alt"), Title: Null[string]()}}}
 		return node, paragraphOf(textOf("before "), node, textOf(" after")), true
 	case "html":
-		node = &Node{Type: "html", Attrs: Attrs{"value": "<span>html</span>"}}
+		node = &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span>html</span>")}}}
 		return node, paragraphOf(textOf("before "), node, textOf(" after")), true
 	case "text":
 		node = textOf("probe")
@@ -3737,7 +3743,7 @@ func verbatimHolder(owner string) (node, block *Node, ok bool) {
 		node = footnoteDefinition("fn", paragraph("probe"))
 		return node, node, true
 	case "footnote_reference":
-		node = &Node{Type: "footnote_reference", Attrs: Attrs{"label": "fn"}}
+		node = &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("fn")}}}
 		return node, paragraphOf(textOf("See "), node), true
 	case "frontmatter":
 		node = frontmatterOf("---\nx\n---")
@@ -3757,15 +3763,12 @@ func verbatimHolder(owner string) (node, block *Node, ok bool) {
 		return table.Children[1].Children[0], table, true
 	}
 	if typ, typed := typedBlock(owner); typed {
-		attrs := Attrs{BlockIDAttr: "probe-block"}
-		for name, value := range defaultAttributes(typ) {
-			attrs[name] = value
-		}
+		attrs := Attrs{BlockID: Some("probe-block"), Block: BlockValues(defaultAttributes(typ))}
 		node = &Node{Type: owner, Attrs: attrs, Children: []*Node{paragraph("probe")}}
 		return node, node, true
 	}
 	if active.Load().marks[owner] {
-		node = textOf("probe", Mark{Type: owner, Attrs: Attrs{"id": "m1", "by": "user:edit-cost", "href": "https://example.com", "title": nil}})
+		node = textOf("probe", Mark{Type: owner, Attrs: decodeMarkAttrs(owner, map[string]any{"id": "m1", "by": "user:edit-cost", "href": "https://example.com", "title": nil}, false)})
 		return node, paragraphOf(textOf("before "), node, textOf(" after")), true
 	}
 	return nil, nil, false
@@ -3782,11 +3785,19 @@ func verbatimBlock(field verbatimField, value string) (block *Node, ok bool) {
 	switch {
 	case field.attribute == verbatimBareURL:
 		node.Text = value
-		node.Marks = []Mark{{Type: "link", Attrs: Attrs{"href": value, "title": nil}}}
+		node.Marks = []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(value), Title: Null[string]()}}}}
 	case field.attribute != "" && len(node.Marks) > 0:
-		node.Marks[0].Attrs = withAttr(node.Marks[0].Attrs, field.attribute, value)
+		mark := &node.Marks[0]
+		raw := mark.Attrs.asMap(mark.Type, false)
+		raw[field.attribute] = value
+		mark.Attrs = decodeMarkAttrs(mark.Type, raw, false)
 	case field.attribute != "":
-		node.Attrs = withAttr(node.Attrs, field.attribute, value)
+		raw := node.Attrs.asMap(node.Type, false)
+		if raw == nil {
+			raw = make(map[string]any)
+		}
+		raw[field.attribute] = value
+		node.Attrs = decodeNodeAttrs(node.Type, raw, false, false)
 	case node.Type == "text":
 		node.Text = value
 	case node.Type == "code_block" || node.Type == "frontmatter":
@@ -3921,7 +3932,7 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 			var held []string
 			Walk(block, func(node *Node) bool {
 				if node.Type != "doc" && !isInlineNodeType(node.Type) {
-					if id, ok := node.Attrs[BlockIDAttr].(string); ok && id != "" && !strings.ContainsRune(id, 0) {
+					if id := node.ID(); id != "" && !strings.ContainsRune(id, 0) {
 						held = append(held, id)
 					}
 				}
@@ -4009,11 +4020,11 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 			// A write naming the id of a block the edit did not read is refused, as it is over the
 			// whole document.
 			for _, index := range []int{0, len(whole.Children) - 1} {
-				id := blockIDOf(whole.Children[index])
+				id := whole.Children[index].ID()
 				if id == "" {
 					continue
 				}
-				named := document(&Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}, Children: []*Node{textOf("Written.")}})
+				named := document(&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{textOf("Written.")}})
 				inserted := document(append(append([]*Node{}, next.Children...), cloneNode(named.Children[0]))...)
 				wholeInserted := document(append(append([]*Node{}, want.Children...), cloneNode(named.Children[0]))...)
 				got := repeated(doc, fragment, next, inserted, named)

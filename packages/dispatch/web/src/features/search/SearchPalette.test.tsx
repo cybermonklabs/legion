@@ -21,6 +21,7 @@ import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
@@ -852,21 +853,22 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("alice");
+    // A chip stands in the bar and at the top of the Filter panel; these reads count both.
     pressInputMethodKey(author, "Enter", COMPOSING);
     expect(
-      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
       "an Enter marked composing took the author"
-    ).toBeNull();
+    ).toEqual([]);
     pressInputMethodKey(author, "Enter", KEY_CODE_229);
     expect(
-      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
       "an Enter at keyCode 229 took the author"
-    ).toBeNull();
+    ).toEqual([]);
 
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
+      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
+    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2013,14 +2015,19 @@ test.each([
   }
 });
 
-/** Opens the one panel of the bar's control row, which all four narrowings are added from. A
- *  narrowing already on is a chip in the row instead, so its control is not in the panel. */
+/** Opens the one panel of the bar's control bar, which all four narrowings are added from. A
+ *  narrowing already on is a chip in the bar instead, so its control is not in the panel. */
 async function openFilters(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Filter" }));
+  await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
 }
 
-// The dialog's own strip of controls is the control row itself, so the bar's box, the panel the
-// narrowings are added from and the chips of what is on are one row and not two.
+/** The bar's control bar itself: a chip is drawn there and, while the Filter panel is open, again
+ *  at the panel's top, which is portalled outside the bar. */
+function bar(): HTMLElement {
+  return controlBar("the search bar");
+}
+
+// The dialog's strip holds one control row and one search box, which is inside that row.
 test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -2068,9 +2075,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Status In progress filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
     expect(chip.textContent).toContain("Status In progress");
     expect(chip.textContent).not.toContain("status:in_progress");
+    // Filter counts what is on, as every control bar's trigger does (R8).
+    expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
     // The chip is the shared one, in the shared row: what the bar narrows by is said where
     // every other page says it.
     expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
@@ -2106,7 +2115,7 @@ test("a date typed in Updated since narrows the search only once its year is who
     // The same box once the year's last digit is typed.
     fireEvent.change(box, { target: { value: "2026-11-22" } });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
+      expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
     expect(screen.queryByLabelText("Updated since")).toBeNull();
   } finally {
@@ -2144,7 +2153,9 @@ test("a project picked in the panel narrows the search and reads back as its chi
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Project INFRA filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
+    ).not.toBeNull();
   } finally {
     listProjects.mockRestore();
     search.mockRestore();
@@ -2313,7 +2324,7 @@ test("an author typed in the panel is taken on Enter, narrows the search, and co
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Author alice filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
     expect(chip.textContent).toContain("Author alice");
 
     await user.click(chip);
@@ -2348,7 +2359,9 @@ test("an author left in the box is taken when the panel shuts", async () => {
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2392,7 +2405,9 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();

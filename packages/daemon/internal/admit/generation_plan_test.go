@@ -237,10 +237,10 @@ func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, rout
 	parent := pathsRoot
 	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
 		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written)
+	event := intake.OwnStatusWrite(written, "", "")
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
 		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
 	}
 }
@@ -356,6 +356,7 @@ func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
 // plan rows, and each path goes on as today: a new run starts planning, and a carried orphan
 // carries no plan rows and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
+	t.Parallel()
 	childPaths := []struct {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
@@ -499,6 +500,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 // a plan not taken. The control: the same release of an issue its owner gave no plan starts
 // planning on the default steps.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given bool
@@ -514,7 +516,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
 				admission.engine, admission); err != nil {
 				t.Fatalf("apply the end of the linger: %v", err)
 			}
@@ -549,4 +551,39 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			}
 		})
 	}
+}
+
+// A re-admission of a root runs a task held at the generation it leaves again where it stands: the
+// root's new generation starts at admitted with no hold, and nothing moves the task of the run it
+// leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
+// released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
+// the end of any hold leaves its task, while the new generation takes its owner's plan from its
+// start.
+//
+// The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
+// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
+// escalated).
+func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	lingeringRoot(t, pool)
+	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().HoldTask(context.Background(), tx, pathsRoot, 1, "a", record.HoldEscalated); err != nil {
+			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
+		}
+	})
+
+	readmitAndOpen(t, pool, admission)
+
+	left := storedPlanAt(t, pool, pathsRoot, 1)
+	if left == nil || len(left.Tasks) != 1 {
+		t.Fatalf("the plan of %s at generation 1 = %+v, want its one task", pathsRoot, left)
+	}
+	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
+		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
+	}
+	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 }

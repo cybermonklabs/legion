@@ -1,21 +1,39 @@
+/** @stack real a page one build of Dispatch served talks to the other build's server, two processes
+ *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
+ *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  LIVE_SOCKET_WEB_BUILD_PARAM,
+  NO_ROUTE_MESSAGE_PREFIX,
+  NO_ROUTE_RETRY_DELAYS_MS,
+} from "@legion/contracts";
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
+  answerAsk,
   baseUrl,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
+  editComment,
   getAsk,
+  getComment,
   getIssueArtifactText,
+  getIssueEvents,
   listComments,
+  rotateLiveSockets,
 } from "./api";
+import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
   apiPinCookie,
@@ -25,11 +43,47 @@ import {
   entryChunkOf,
   pagePinCookie,
   pinnedTo,
+  processPinCookie,
   webDistOf,
 } from "./harness-processes";
+import {
+  answerTo,
+  dropFirstAnswer,
+  holdFirstRequest,
+  keepTabEntriesAtLoad,
+  keptEntry,
+  keptWrites,
+  outage,
+  pendingWrites,
+  tabEntries,
+  tabEntriesAtLoad,
+  watchAnswers,
+  watchWrites,
+  watchWritesUnder,
+} from "./keyed-writes";
+import {
+  connect,
+  isLiveSocketUrl,
+  type LiveSocketHandshakes,
+  watchLiveSocketHandshakes,
+  watchLiveSockets,
+} from "./live-socket-watch";
+import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
-import { type Browser, type BrowserContext, expect, type Page, test, type WebSocket } from "./test";
+import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
+import { navigateInApp } from "./sends";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+  type WebSocket,
+} from "./test";
+import { pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 
 /**
@@ -44,11 +98,13 @@ import { signIn } from "./users";
  * a comment, answers an ask, opens the issue's document - where that server admits the page
  * writable it types and sees the edit saved and shown in a context of the other build's page, and
  * where it admits the page read-only the page says so and the stored document is untouched
- * (`pageWritable`) - and opens the Delivery page, whose live socket subscribes to the timeline and
- * is answered a snapshot. Every selector is one both builds' own browser suites use. Each
- * direction then reads the entry chunk its page loaded and holds it to the one that build's own
- * `index.html` names (`entryChunkOf`), so a direction whose server is the previous release but
- * whose page this tree served is a failure here rather than a row that passes unnoticed.
+ * (`pageWritable`) - and opens the Delivery page. A page that names its build on `/ws/live`
+ * subscribes to the timeline and receives a snapshot. A historical page that names no build
+ * receives no live frames from this tree's server. The proxy eagerly accepts browser upgrades;
+ * a direct backend probe of the browser's URL proves HTTP 400 `WEB_BUILD_REQUIRED` before upgrade.
+ * Every selector is one both builds' own browser suites use. Each direction then reads the entry
+ * chunk its page loaded and holds it to the one that build's own `index.html` names (`entryChunkOf`),
+ * so serving either direction the wrong build's page fails here.
  *
  * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
  * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
@@ -56,7 +112,31 @@ import { signIn } from "./users";
  * `COMMIT` file, beside `DISPATCH_E2E_BINARY_B`, must hold that commit, and the live registry must
  * read a lowest schema version of 0 while B is live. Each direction checks both before it reads
  * `pageWritable`, and fails with a sentence that names what it read. A run that sets the variable
- * but not `DISPATCH_E2E_BINARY_B` fails before any row starts.
+ * but not `DISPATCH_E2E_BINARY_B` fails before any row starts, and so does a run that names a
+ * `DISPATCH_E2E_WEB_DIST_B` other than this tree's dist without a B binary: this file reads a page
+ * of B only from the build beside that binary.
+ *
+ * The kept-write rows hold a write a page of one build keeps in its tab while Dispatch is
+ * unreachable to a page of the other build, which a reload in the same tab can bring, and which
+ * must make the write once under its own key against the other build's server. The retired-tab
+ * row stops every process of B under a tab of B's page that holds a write Dispatch refused and
+ * three typed drafts, retires B as a deploy that ended an hour ago does, and holds the reload the
+ * page then offers, into build A, to keep all four. It runs where B's dist differs from A's and
+ * its page names its build on its live socket, which B's own bytes say.
+ *
+ * The comment edit rows hold a save of a comment edit through a roll and a rollback
+ * (dispatch://INFRA-7699, R5 (2)), and run only where B is a build of its own. This tree's editor
+ * reads a comment's body and saves it only through GET and PUT /api/v2/comments/{id}/body, held
+ * to the body's ETag, and the previous build serves neither route: against its server the read is
+ * refused no route, a Save press reads again rather than saving, and another session's body stays
+ * stored. An edit the previous build's page kept in the tab, which it saves over PATCH
+ * /api/v1/comments/{id}, this tree's page reloaded in the same tab never sends again, under its key
+ * or any other: it reads the comment, ends the write as made where the comment holds the edit, and
+ * otherwise shows the edit beside the body, the record standing byte for byte as the older page
+ * wrote it, so that page finds it again once the tab is rolled back to it. A save this tree's
+ * page kept, held to the ETag its editor read, the previous build's page reloaded in the same tab
+ * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and this
+ * tree's page reloaded after that sends it held to that ETag again.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -90,6 +170,20 @@ if (firstRolloutCommit !== undefined && buildB === undefined) {
   );
 }
 
+// Without a B binary Dispatch B runs this tree's server, so a page of another build served beside
+// it is a page this file has no numbers for: `pageWritable` and `pageCarriesManifest` read B's
+// page only from the build beside `DISPATCH_E2E_BINARY_B`, and would hold it to this tree's.
+if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
+  throw new Error(
+    `DISPATCH_E2E_WEB_DIST_B names ${webDistOf("b")}, a web dist other than this tree's ` +
+      `${webDistOf("a")}, and DISPATCH_E2E_BINARY_B is unset, so Dispatch B would serve that ` +
+      "page from this tree's server. This spec reads a page of B by the build beside " +
+      "DISPATCH_E2E_BINARY_B (its schema manifest and its page's bytes), so it would hold that " +
+      "page to numbers that are not its own. Set DISPATCH_E2E_BINARY_B to that build's " +
+      "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
+  );
+}
+
 /** The commit build-dispatch-build.sh wrote beside B's binary (`COMMIT`), read only in the
  *  first-rollout run, which holds it to `firstRolloutCommit`. Undefined when B has no such file. */
 const commitFileB = buildB === undefined ? undefined : resolve(buildB, "COMMIT");
@@ -118,6 +212,14 @@ function manifestOf(process: DispatchProcess): BlockSchema {
   return { ...schema, types: schema.types ?? [] };
 }
 
+/** Whether a script of `dist`'s `assets/` holds `text`. */
+function assetsContain(dist: string, text: string): boolean {
+  const assets = join(dist, "assets");
+  return readdirSync(assets).some(
+    (file) => file.endsWith(".js") && readFileSync(join(assets, file), "utf8").includes(text)
+  );
+}
+
 /** Whether a build's page carries the manifest it was built with, which it presents as
  *  `schema_version` and `schema_creatable` (web/src/features/doc/schema.ts). A page of a build
  *  before that reads the schema from the server it talks to and sends `schema_version` alone. */
@@ -125,12 +227,7 @@ function pageCarriesManifest(process: DispatchProcess): boolean {
   if (process !== "b" || buildB === undefined) {
     return true;
   }
-  const assets = resolve(buildB, "web", "assets");
-  return readdirSync(assets).some(
-    (file) =>
-      file.endsWith(".js") &&
-      readFileSync(resolve(assets, file), "utf8").includes("schema_creatable")
-  );
+  return assetsContain(resolve(buildB, "web"), "schema_creatable");
 }
 
 /** The two numbers a page presents on its document socket: V, the schema version it reads, and
@@ -156,7 +253,7 @@ function pageNumbers(
 async function liveFleet(): Promise<LiveFleet> {
   const read = await sql(
     `select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
-     from server_processes where heartbeat_at > now() - make_interval(secs => 15)`
+     from server_processes where heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
   );
   const [live, minVersion, maxCreatable] = read.split("|").map(Number);
   if (!(live > 0) || Number.isNaN(minVersion) || Number.isNaN(maxCreatable)) {
@@ -245,6 +342,50 @@ function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveS
   return frames;
 }
 
+/** Refuses a first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`) whose B is not that build:
+ *  B's `COMMIT` must hold that commit, and the live registry must read a lowest schema version of
+ *  0 while B is live. The harness starts both servers before any row, so both serve and both
+ *  register when a row starts. Any other run passes. */
+async function holdToTheFirstRollout(): Promise<void> {
+  if (firstRolloutCommit === undefined) return;
+  const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
+  if (refusal !== undefined) throw new Error(refusal);
+}
+
+/** Every request the round-robin proxy relayed since the row began, in order, each with the
+ *  process that answered it. */
+async function proxiedRequests(): Promise<ProxiedRequest[]> {
+  return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
+}
+
+/** The page's live sockets as the round-robin proxy relayed them since the row began, in the order
+ *  they opened, each with the process it opened on. */
+async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
+  const sockets = (await (
+    await fetch(new URL("/_proxy/sockets", baseUrl))
+  ).json()) as ProxiedSocket[];
+  return sockets.filter((socket) => new URL(socket.path, baseUrl).pathname === "/ws/live");
+}
+
+/** Why no tab of B can be retired while A serves with the B this run was given, read from the two
+ *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
+ *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
+ *  by and an older page, as the first-rollout build's is, never sends. */
+function noRetiredTabOfB(): string | undefined {
+  const distA = webDistOf("a");
+  const dist = webDistOf("b");
+  if (dist === distA || pairVerdict(readDist(distA), readDist(dist)).verdict === "one build") {
+    return "one build: no tab of B is retired while A serves";
+  }
+  const assets = join(dist, "assets");
+  const namesItsBuild = assetsContain(dist, LIVE_SOCKET_WEB_BUILD_PARAM);
+  return namesItsBuild
+    ? undefined
+    : `B's page names no build on its live socket: no script of ${assets} holds the ` +
+        `${LIVE_SOCKET_WEB_BUILD_PARAM} parameter, so its page never names its build on its live ` +
+        "socket, and Dispatch retires no tab of it";
+}
+
 for (const pageProcess of dispatchProcesses) {
   const server: DispatchProcess = pageProcess === "a" ? "b" : "a";
   test(`a page of ${builds[pageProcess]} works against the server of ${builds[server]}`, async ({
@@ -252,14 +393,8 @@ for (const pageProcess of dispatchProcesses) {
   }) => {
     test.setTimeout(120_000);
     // The first-rollout run holds B to its commit and to a registry that reads version 0 while B
-    // is live. The harness starts both servers before any row, so both serve and both register
-    // here, and pageWritable below reads the same registry.
-    if (firstRolloutCommit !== undefined) {
-      const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
-      if (refusal !== undefined) {
-        throw new Error(refusal);
-      }
-    }
+    // is live, and pageWritable below reads the same registry.
+    await holdToTheFirstRollout();
     const on = { process: server };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue(
@@ -276,9 +411,11 @@ for (const pageProcess of dispatchProcesses) {
     await seedDeliveryFixture();
 
     const context = await splitContext(browser, pageProcess, server);
+    let handshakes: LiveSocketHandshakes | undefined;
     try {
       const page = await context.newPage();
       const live = watchLiveSocket(page);
+      handshakes = await watchLiveSocketHandshakes(page);
 
       // The project's issue list, and the issue from it. Each build's list renders exactly one
       // link carrying `data-issue-link` per issue, and that is what this names: a list row of a
@@ -350,40 +487,46 @@ for (const pageProcess of dispatchProcesses) {
         }
       }
 
-      // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
-      // view, and the other build's server answers that subscription with a snapshot.
+      // A build-aware page receives a Delivery snapshot. A historical buildless page on Dispatch A
+      // is refused before its live socket upgrades and receives no live frames
+      // (`expectBuildlessPageRefused`).
+      const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
       await page.goto(`/delivery?${deliveryWindow}`);
       await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-      await expect
-        .poll(() =>
-          live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
-        )
-        .toContain("timeline");
-      await expect
-        .poll(() => {
-          const timeline = live.sent.flatMap((frame) =>
-            frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-          );
-          return live.received.some(
-            (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
-          );
-        })
-        .toBe(true);
+      if (server === "a" && !namesItsBuild) {
+        await expectBuildlessPageRefused(context, handshakes, live.received);
+      } else {
+        await expect
+          .poll(() =>
+            live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
+          )
+          .toContain("timeline");
+        await expect
+          .poll(() => {
+            const timeline = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            );
+            return live.received.some(
+              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+            );
+          })
+          .toBe(true);
+      }
 
       // The split held: every asset came from the page's process, and the document and live
-      // sockets went to the other. Read before the other build's context opens a page of its own.
-      const assets = (
-        (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
-      ).filter((request) => request.path.startsWith("/assets/"));
+      // socket attempts went to the other. Read before the other build's context opens its page.
+      const assets = (await proxiedRequests()).filter((request) =>
+        request.path.startsWith("/assets/")
+      );
       expect(assets.length).toBeGreaterThan(0);
       expect(assets.filter((request) => request.upstream !== pageProcess)).toEqual([]);
       const sockets = (await (
         await fetch(new URL("/_proxy/sockets", baseUrl))
       ).json()) as ProxiedSocket[];
       for (const path of ["/ws/doc/", "/ws/live"]) {
-        const opened = sockets.filter((socket) => socket.path.startsWith(path));
-        expect(opened.length, `a ${path} socket opened`).toBeGreaterThan(0);
-        expect(opened.filter((socket) => socket.upstream !== server)).toEqual([]);
+        const attempted = sockets.filter((socket) => socket.path.startsWith(path));
+        expect(attempted.length, `a ${path} socket was attempted`).toBeGreaterThan(0);
+        expect(attempted.filter((socket) => socket.upstream !== server)).toEqual([]);
       }
 
       // And the page this whole row ran on is that process's own build's: the entry chunk the
@@ -394,10 +537,9 @@ for (const pageProcess of dispatchProcesses) {
       // the `DISPATCH_E2E_WEB_DIST_B` the harness was handed: a run that served B this tree's
       // page while running the previous release's server fails here, as a dropped default for
       // that variable in packages/dispatch/package.json made it do. Where there is no previous
-      // build, B's dist is whatever the harness serves it (`webDistOf`, which `bun run
-      // e2e:multiprocess` points at this tree's own `web/dist-b`, a second build of this source
-      // under another build id, and which is A's dist when nothing names one): the assertion then
-      // says the page came from the process it was pinned to and nothing about a second build.
+      // build, B serves this tree's own dist, since a run that names B another dist without its
+      // binary is refused before any row: the assertion then says the page came from the process
+      // it was pinned to and nothing about a second build.
       const loaded = await page
         .locator('head > script[type="module"][src^="/assets/"]')
         .getAttribute("src");
@@ -418,10 +560,398 @@ for (const pageProcess of dispatchProcesses) {
         await otherBuild.close();
       }
     } finally {
+      await handshakes?.stop();
       await context.close();
     }
   });
 }
+
+// R1: a write a page of one build keeps in its tab while Dispatch is unreachable lands once from a
+// page of the other build, which a reload in the same tab brings while a rolling release serves
+// both. One context takes its page from X and its API from Y. The answer to an ask is pressed
+// while every attempt of it fails at the connection, so it reaches Dispatch nowhere and the page
+// keeps it in the tab (`dispatch.write:<key>`). The context then takes its page from Y and its API
+// from X, and the reloaded page, of the other build, finds the kept write and makes it under its
+// own key against the other build's server. The outage ends as the reload's own navigation request
+// starts, once the old page is going, so no attempt of the old page lands after it.
+for (const pageProcess of ["b", "a"] as const) {
+  const other: DispatchProcess = pageProcess === "a" ? "b" : "a";
+  // SLOW(>=2s): the kept write is only observable across a real reload, so the row pays two
+  // Conversation page loads, the browser's own "leave this page?" prompt between them, and the
+  // resumed write's round trip after it.
+  test(`a kept write a page of ${pageProcess.toUpperCase()} kept while Dispatch was unreachable lands once from a page of ${other.toUpperCase()} after a reload in the same tab`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    await holdToTheFirstRollout();
+    const on = { process: other };
+    await createProject({ key: "XB", name: "Cross build" }, on);
+    const issue = await createIssue({ project: "XB", title: "A kept write" }, on);
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+      { ...on, actor: seedAgent, as: "agent" }
+    );
+    const path = `/api/v1/asks/${ask.id}/answer`;
+    const issueApi = `/issues/${issue.key}`;
+
+    const context = await splitContext(browser, pageProcess, other);
+    try {
+      const page = await context.newPage();
+      const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+      const posts = watchWrites(page, "POST", path);
+      const answers = watchAnswers(page, "POST", path);
+      const prompts: string[] = [];
+      page.on("dialog", (dialog) => {
+        prompts.push(dialog.type());
+        void dialog.accept();
+      });
+      // The outage: every attempt of the answer fails at the connection, as on a network that is
+      // down, until the reload's own navigation request starts.
+      let reloading = false;
+      let down = true;
+      let failed = 0;
+      page.on("request", (request) => {
+        if (reloading && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          down = false;
+        }
+      });
+      await page.route(`**${path}`, (route) => {
+        if (!down || route.request().method() !== "POST") return route.fallback();
+        failed += 1;
+        return route.abort("internetdisconnected");
+      });
+
+      // X's page, whose reads go to Y's server.
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
+      await expect(card.getByRole("radio", { name: "Ship" })).toBeVisible();
+      await expect(entry, `the page is ${builds[pageProcess]}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf(pageProcess))
+      );
+      const firstReads = (await proxiedRequests()).filter(
+        (request) =>
+          request.method === "GET" &&
+          request.path.startsWith("/api/") &&
+          request.path.includes(issueApi)
+      );
+      expect(firstReads.length, "the page read the issue").toBeGreaterThan(0);
+      expect(
+        firstReads.filter((request) => request.upstream !== other),
+        `every read of the issue went to ${builds[other]}'s server`
+      ).toEqual([]);
+
+      // The press, while Dispatch is unreachable: the tab keeps the answer, and no attempt of it
+      // reaches either server.
+      await card.getByRole("radio", { name: "Ship" }).check();
+      await card.getByRole("button", { exact: true, name: "Answer" }).click();
+      await expect.poll(() => failed, "an attempt failed at the connection").toBeGreaterThan(0);
+      const key = posts[0]?.key;
+      expect(posts[0]).toEqual({
+        input: expect.objectContaining({ selected: ["Ship"] }),
+        key: expect.any(String),
+      });
+      const keptName = `dispatch.write:${key}`;
+      await expect
+        .poll(async () => Object.keys(await tabEntries(page, keptName)))
+        .toEqual([keptName]);
+      expect(await keptEntry(page, keptName)).toMatchObject({
+        key,
+        login: "alice",
+        request: { body: expect.objectContaining({ selected: ["Ship"] }), method: "POST", path },
+      });
+      expect((await proxiedRequests()).filter((request) => request.path === path)).toEqual([]);
+      for (const reader of dispatchProcesses) {
+        expect(
+          (await getAsk(ask.id, { process: reader })).answers ?? [],
+          `${builds[reader]}'s server reads no answer`
+        ).toEqual([]);
+      }
+
+      // The same tab, its page now from Y and its API from X, reloaded.
+      await context.addCookies([
+        { name: pagePinCookie, url: baseUrl, value: other },
+        { name: apiPinCookie, url: baseUrl, value: pageProcess },
+      ]);
+      const mark = (await proxiedRequests()).length;
+      reloading = true;
+      await page.reload();
+      expect(prompts, "the page asked before the tab left it").toEqual(["beforeunload"]);
+
+      // Y's page made the kept write under its key, with its body, against X's server, and that
+      // attempt is the one Dispatch made the answer on: its answer is no replay of an earlier one.
+      await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(0);
+      expect(answers).toEqual([expect.objectContaining({ key, status: 200 })]);
+      expect(answers[0]?.replayed, "the answer Dispatch made, not a replay").toBeUndefined();
+      expect(posts, "each failed attempt, then the reloaded page's").toHaveLength(failed + 1);
+      for (const post of posts) expect(post).toEqual(posts[0]);
+      await expect(entry, `the reloaded page is ${builds[other]}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf(other))
+      );
+      const afterReload = (await proxiedRequests()).slice(mark);
+      expect(
+        afterReload
+          .filter(
+            (request) =>
+              request.method === "GET" && request.path === `/issues/${issue.key}/conversation`
+          )
+          .map((request) => request.upstream),
+        `the reloaded page came from ${builds[other]}`
+      ).toEqual([other]);
+      const reloadedReads = afterReload.filter(
+        (request) =>
+          request.method === "GET" &&
+          request.path.startsWith("/api/") &&
+          request.path.includes(issueApi)
+      );
+      expect(reloadedReads.length, "the reloaded page read the issue").toBeGreaterThan(0);
+      expect(
+        reloadedReads.filter((request) => request.upstream !== pageProcess),
+        `every read of the issue went to ${builds[pageProcess]}'s server`
+      ).toEqual([]);
+      expect(
+        afterReload.filter((request) => request.path === path).map((request) => request.upstream),
+        `the one attempt that reached Dispatch went to ${builds[pageProcess]}'s server`
+      ).toEqual([pageProcess]);
+
+      // One answer, alice's, which both servers read; one event of it; and nothing left kept.
+      for (const reader of dispatchProcesses) {
+        expect(
+          ((await getAsk(ask.id, { process: reader })).answers ?? []).map(({ selected, user }) => ({
+            selected,
+            user,
+          })),
+          `the answers ${builds[reader]}'s server reads`
+        ).toEqual([{ selected: ["Ship"], user: "alice" }]);
+      }
+      expect(
+        (await getIssueEvents(issue.key)).filter((event) => event.type === "ask.answered")
+      ).toHaveLength(1);
+      await expect(card).toContainText(/Answered by alice/);
+      await expect.poll(() => keptWrites(page)).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// R2: a tab of a build Dispatch has retired keeps what the person did in it through the reload
+// Dispatch asks for. A tab of B's page holds a write Dispatch refused and a draft in each of three
+// boxes. Every process of B then stops, as a deploy that replaces it does: B's drain closes the
+// tab's live socket with 1012, and the tab opens its next one on A. The fleet is read as having
+// served A alone for two hours (`retireTheStoppedBuild`), and the tab's next live socket, which a
+// rotation opens, is closed with 4002: Dispatch decides as a socket opens whether the page's build
+// is retired (`retiredBuild` in `api/dashboard_builds.go`), and a page told so
+// stops its live socket and, visible, offers Reload. Before the reload the tab's storage holds the
+// refused write and the two ask drafts byte for byte, and the composer still holds its own; the
+// page A then serves shows the refused write under its key with Retry and Discard, sends nothing
+// under that key, and puts each draft back in its box.
+//
+// The answer box and the reply box keep their drafts in the tab as they are typed (`answer` and
+// `reply`, `draft-store.ts`). The Conversation's docked composer is neither a standing box nor an
+// inline reply (`ConversationTab.tsx`), so it keeps its draft for the address it was written at,
+// in `away`, and writes `dispatch.draft:away:*` only as it leaves the page: as it unmounts, or at
+// the `pagehide` a reload fires, since a reload ends the page with no unmount (`keptNames` and the
+// `pagehide` listener in `useKeptDrafts.ts`). So its draft reaches the tab with the reload, and
+// before it the composer's field holds it.
+// SLOW(>=2s): a real stop and start of Dispatch B, two Conversation page loads, the reconnect's
+// spread after the stop, and three seconds of real time after the notice, which outlast the first
+// reconnect's spread (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would
+// open another live socket.
+test("a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const skipped = noRetiredTabOfB();
+  if (skipped !== undefined) console.log(skipped);
+  test.skip(skipped !== undefined, skipped);
+
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XB", name: "Cross build" }, onA);
+  const issue = await createIssue({ project: "XB", title: "A retired tab" }, onA);
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+    { ...onA, actor: seedAgent, as: "agent" }
+  );
+  // An answered ask, under which the Conversation draws a reply box.
+  const decided = await createAsk(
+    issue.key,
+    { question: "Which mirror?" },
+    { ...onA, actor: seedAgent, as: "agent" }
+  );
+  await answerAsk(
+    decided.id,
+    { expected_edited_at: null, selected: [], text: "The left one." },
+    { ...onA, login: "bob" }
+  );
+  const closing = await createIssue({ project: "XB", title: "Closed under a save" }, onA);
+  const comment = "A comment the retired tab kept";
+  const askDrafts = {
+    answer: "An answer the retired tab kept",
+    reply: "A reply the retired tab kept",
+  };
+
+  const context = await browser.newContext();
+  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "b" }]);
+  await signIn(context, "alice");
+  let stopped = false;
+  let retired = false;
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const sockets = watchLiveSockets(page);
+    /** The code Dispatch closed each of the page's live sockets with, in the order the page
+     *  opened them; undefined while one is open. */
+    const closes: (number | undefined)[] = [];
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const opened = closes.push(undefined) - 1;
+      connect(route, (code) => {
+        closes[opened] = code;
+      });
+    });
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const answerBox = conversation.getByTestId(`ask-${ask.id}`).getByLabel("Your answer");
+    const composer = page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { name: "Comment" });
+    const replyTurn = page.locator(`[data-turn="ask:${decided.id}"]`);
+    const indicator = pendingWrites(page);
+
+    // B's page, its live feed started on B.
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(answerBox).toBeVisible();
+    await expect(entry, "the tab runs B's page").toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+    expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b"]);
+
+    const { refusedKey, refusedName, saves } = await refuseLabelSave(page, closing, onA);
+    const refusedEntry = (await tabEntries(page, refusedName))[refusedName];
+
+    // A draft in each of three boxes: the two ask boxes keep theirs in the tab as it is typed.
+    await navigateInApp(page, `/issues/${issue.key}/conversation`);
+    await composer.fill(comment);
+    await answerBox.fill(askDrafts.answer);
+    await replyTurn.getByRole("button", { name: "Write a reply" }).click();
+    await replyTurn.getByLabel("Reply").fill(askDrafts.reply);
+    for (const [store, text] of Object.entries(askDrafts)) {
+      await expect
+        .poll(
+          async () =>
+            Object.values(await tabEntries(page, `dispatch.draft:${store}:`)).filter((kept) =>
+              kept.includes(text)
+            ).length,
+          `the ${store} store keeps its box's draft`
+        )
+        .toBe(1);
+    }
+    const kept = {
+      ...Object.fromEntries(
+        Object.entries(await tabEntries(page, "dispatch.draft:")).filter(([, value]) =>
+          Object.values(askDrafts).some((text) => value.includes(text))
+        )
+      ),
+      [refusedName]: refusedEntry,
+    };
+    expect(Object.keys(kept), "one entry for each ask draft, and the refused write").toHaveLength(
+      3
+    );
+    expect((await tabEntries(page, refusedName))[refusedName], "the refused write as kept").toBe(
+      refusedEntry
+    );
+    await expect(composer).toHaveValue(comment);
+
+    // Every process of B stops: B's drain closes the tab's live socket with 1012, and the tab's
+    // next one opens on A, which serves it.
+    stopped = true;
+    await stopProcess("b");
+    await expect.poll(() => closes[0], "B closed the tab's live socket as it stopped").toBe(1012);
+    await expect
+      .poll(async () => (await liveSocketsProxied()).map((socket) => socket.upstream), {
+        timeout: 15_000,
+      })
+      .toEqual(["b", "a"]);
+    await expect
+      .poll(() => sockets.received.filter((type) => type === "events_start").length, {
+        timeout: 15_000,
+      })
+      .toBe(2);
+
+    // A has served alone for two hours, and the tab's next live socket is closed as retired.
+    retired = true;
+    expect(await retireTheStoppedBuild(), "the one build the live registry names").toBe(
+      entryChunkOf(webDistOf("a"))
+    );
+    await rotateLiveSockets();
+    const notice = page.getByRole("status", { name: "A new version is available" });
+    await expect(notice).toBeVisible();
+    await expect
+      .poll(() => closes, "the rotation's close, then the close of a retired build's page")
+      .toEqual([1012, 4001, 4002]);
+    expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b", "a", "a"]);
+    // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
+    await page.waitForTimeout(3_000);
+    expect(closes, "the page opened no live socket after the retired build's close").toHaveLength(
+      3
+    );
+    expect(sockets.open.size).toBe(0);
+
+    // The tab still holds the refused write and the two ask drafts as it kept them, and the
+    // composer its own.
+    const atTheNotice = {
+      ...(await tabEntries(page, "dispatch.write:")),
+      ...(await tabEntries(page, "dispatch.draft:")),
+    };
+    expect(Object.fromEntries(Object.keys(kept).map((name) => [name, atTheNotice[name]]))).toEqual(
+      kept
+    );
+    await expect(composer).toHaveValue(comment);
+
+    // The reload the notice offers brings A's page, from A, which shows the refused write under
+    // its key, sends nothing under it, and puts each draft back in its box.
+    const mark = (await proxiedRequests()).length;
+    await notice.getByRole("button", { exact: true, name: "Reload" }).click();
+    await expect(entry, "the reloaded page is A's").toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    expect(
+      (await proxiedRequests())
+        .slice(mark)
+        .filter(
+          (request) =>
+            request.method === "GET" && request.path === `/issues/${issue.key}/conversation`
+        )
+        .map((request) => request.upstream),
+      "A served the reloaded page"
+    ).toEqual(["a"]);
+    await expect(indicator).toContainText(`Not saved: Labels of ${closing.key}`);
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    expect(await keptEntry(page, refusedName)).toMatchObject({
+      key: refusedKey,
+      state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
+    });
+    await expect(composer).toHaveValue(comment);
+    await expect(answerBox).toHaveValue(askDrafts.answer);
+    await replyTurn.getByRole("button", { name: "Write a reply" }).click();
+    await expect(replyTurn.getByLabel("Reply")).toHaveValue(askDrafts.reply);
+    expect(
+      saves.map((write) => write.key),
+      "nothing went out under the refused write's key"
+    ).toEqual([refusedKey]);
+  } finally {
+    await context.close();
+    if (retired) await restoreRetiredBuilds();
+    if (stopped) await startProcess("b");
+  }
+});
 
 // A newer build writes an element this one does not know into a document both serve. Each page
 // opening it says so, and offers no upload to replace it: a replacement deletes that element.
@@ -471,5 +1001,713 @@ test("a document holding newer content shows that state and no replace drop zone
     } finally {
       await context.close();
     }
+  }
+});
+
+// The comment edit rows (dispatch://INFRA-7699, R5 (2)): a save of a comment edit holds through a
+// roll and a rollback. This tree's editor reads the comment's body and saves it only through GET
+// and PUT /api/v2/comments/{id}/body, the save held in If-Match to the ETag of the body it read.
+// The previous build serves neither route; its editor saves with PATCH /api/v1/comments/{id}, under
+// a key, and keeps the edit in the tab (`dispatch.write:<key>`) until Dispatch answers it.
+
+/** What the comment of the comment edit rows reads as: as alice first wrote it, as she changed it
+ *  from another session, and as the open editor would have it. */
+const commentBodies = {
+  edit: "The plan as the open editor would have it.",
+  first: "The plan as alice first wrote it.",
+  other: "The plan as alice changed it from another session.",
+} as const;
+
+const bodyReadMs =
+  NO_ROUTE_RETRY_DELAYS_MS.reduce((total, wait) => total + wait, 0) * 1.25 + expectTimeout;
+
+/** Why the comment edit rows cannot run with the B this run was given, or undefined where they
+ *  can. Each needs a build before the comment body routes, whose editor saves with PATCH
+ *  /api/v1/comments/{id}. Without DISPATCH_E2E_BINARY_B, B runs this tree. A page of B that holds
+ *  "comment-body-save" already carries the body routes and takes the save back to its editor. */
+const noPreviousBuild =
+  binaryB === undefined
+    ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page or " +
+      "server of a build before the comment body routes takes part in the comment edit rows"
+    : assetsContain(webDistOf("b"), "comment-body-save")
+      ? "Dispatch B already carries the comment body routes and takes a kept body save back to its " +
+        "editor. The comment edit rows need a build before those routes."
+      : undefined;
+
+/** Project XB, an issue in it called `title`, and alice's comment on the issue as she first wrote
+ *  it, each written through the server of `process`. */
+async function seedCommentEdit(process: DispatchProcess, title: string) {
+  const on = { process };
+  await createProject({ key: "XB", name: "Cross build" }, on);
+  const issue = await createIssue({ project: "XB", title }, on);
+  const comment = await createComment(issue.key, { body: commentBodies.first }, on);
+  return { comment, issue };
+}
+
+/** Comment `id`'s card on its issue's Conversation, as both builds' own suites name it. */
+function commentCard(page: Page, id: string): Locator {
+  return page.locator(`[data-turn="comment:${id}"]`);
+}
+
+/** The routes of comment `id` in both versions of the API, under which every route of it lies,
+ *  its body's among them. */
+function commentRoutes(id: string): string[] {
+  return [`/api/v1/comments/${id}`, `/api/v2/comments/${id}`];
+}
+
+/** Comment `id`'s body as each build's server reads it. */
+async function storedBodies(id: string) {
+  const [a, b] = await Promise.all(
+    dispatchProcesses.map(async (process) => (await getComment(id, { process })).comment.body)
+  );
+  return { a, b };
+}
+
+/** One answer the page got to a read: its status, and the words of a refusal. */
+interface ReadAnswer {
+  readonly error: string | undefined;
+  readonly status: number;
+}
+
+/** The reads the page makes from here on of `path`: each attempt counted as it goes out
+ *  (`sent`), and the answer to each, in order (`answers`). An answer is listed once its body has
+ *  been read, after the response event, so a row polls `answers` up to `sent`. */
+function watchReads(page: Page, path: string): { answers: ReadAnswer[]; sent: string[] } {
+  const reads = { answers: [] as ReadAnswer[], sent: [] as string[] };
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === path) {
+      reads.sent.push(request.url());
+    }
+  });
+  page.on("response", async (response) => {
+    const request = response.request();
+    if (request.method() !== "GET" || new URL(request.url()).pathname !== path) return;
+    const body: unknown = await response.json().catch(() => null);
+    reads.answers.push({
+      error:
+        body !== null && typeof body === "object" && "error" in body
+          ? String(body.error)
+          : undefined,
+      status: response.status(),
+    });
+  });
+  return reads;
+}
+
+// (a) This tree's page against the previous build's server. The editor's read of the body as it
+// opens is refused no route, and so is the read a Save press makes in its place: no save goes out
+// over a body the editor did not read. Another session changes the body meanwhile, and both
+// servers still hold that body after the press, with the edit in the editor.
+// SLOW(>=2s): a Conversation page load and two reads of the body, each sent again after each of
+// the rolling-release waits (1, 2 and 4 s, jittered) where B answers no route as `NOT_FOUND`, as
+// the first-rollout build does.
+test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  await holdToTheFirstRollout();
+  const { comment, issue } = await seedCommentEdit("b", "A comment edit with no body route");
+  const bodyPath = `/api/v2/comments/${comment.id}/body`;
+
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const writes = watchWritesUnder(page, commentRoutes(comment.id));
+    const reads = watchReads(page, bodyPath);
+    // Without its live socket the page does not learn of the other session's save, so its editor
+    // reads the body only as it opens and as Save is pressed: every read counted below is one of
+    // those. The route counts each socket it closed, so a matcher that missed it fails here.
+    let intercepted = 0;
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      intercepted += 1;
+      return route.close({ code: 1011, reason: "test network drop" });
+    });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect
+      .poll(() => intercepted, { message: "the live socket the route closed" })
+      .toBeGreaterThan(0);
+    await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const card = commentCard(page, comment.id);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    const field = card.getByLabel("Edit comment");
+    await expect(field).toHaveValue(commentBodies.first);
+    // Save waits while the editor's read as it opens is out, and says so in its label meanwhile:
+    // a Save named Save is that read ended, after every attempt the page makes of it.
+    const save = card.getByRole("button", { exact: true, name: "Save" });
+    await expect(save).toBeVisible({ timeout: bodyReadMs });
+    const perRead = reads.sent.length;
+
+    // Alice changes the body through the API, outside the page.
+    await editComment(comment.id, { body: commentBodies.other }, { process: "b" });
+
+    await field.fill(commentBodies.edit);
+    await save.click();
+    // The press reads the body again, in as many attempts as the read as the editor opened made,
+    // where a page that saves sends a write of the comment instead.
+    await expect
+      .poll(() => writes.length > 0 || (perRead > 0 && reads.sent.length >= 2 * perRead), {
+        timeout: bodyReadMs,
+      })
+      .toBe(true);
+    expect(writes, "no PATCH and no PUT of the comment left the page").toEqual([]);
+    await expect.poll(() => reads.answers.length, { timeout: bodyReadMs }).toBe(reads.sent.length);
+    expect(await storedBodies(comment.id), "the body each server holds").toEqual({
+      a: commentBodies.other,
+      b: commentBodies.other,
+    });
+    expect(perRead, "the attempts of the read as the editor opened").toBeGreaterThan(0);
+    expect(reads.sent.length, "the press read the body again").toBeGreaterThan(perRead);
+    expect(
+      reads.answers.map(({ error, status }) => ({
+        noRoute: error?.startsWith(`${NO_ROUTE_MESSAGE_PREFIX}GET ${bodyPath}`) === true,
+        status,
+      })),
+      "every read of the body was answered 404 no route"
+    ).toEqual(reads.answers.map(() => ({ noRoute: true, status: 404 })));
+    expect(
+      (await proxiedRequests())
+        .filter((request) => request.path === bodyPath)
+        .map((request) => request.upstream),
+      `every read of the body went to ${builds.b}'s server`
+    ).toEqual(reads.sent.map(() => "b"));
+    // The editor says the read failed, with a Retry that reads again, and keeps the edit in the
+    // field as the reader typed it.
+    const readFailed = card
+      .getByRole("alert")
+      .filter({ hasText: "Couldn't read this comment, so Save waits until it can." });
+    await expect(readFailed.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(save).toBeVisible();
+    await expect(field).toHaveValue(commentBodies.edit);
+    await expect(field).toBeEditable();
+  } finally {
+    await context.close();
+  }
+});
+
+// (b) An edit the previous build's page kept in the tab, its request never having reached
+// Dispatch. The tab's page then comes from this tree, reloaded: it reads the comment, finds that
+// it does not hold the edit, sends nothing under the edit's key or of the comment at all, and shows
+// the edit beside the body. The tab's page then comes from the previous build again, reloaded: it
+// finds the kept write as its own, its record byte for byte as it wrote it, and makes it.
+// SLOW(>=2s): three page loads in one tab - the previous build's page, this tree's and the
+// previous build's again - with the browser's own "leave this page?" prompt before the first
+// reload, and the kept save's round trip after the last.
+test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sent by a page of ${builds.a} reloaded in the same tab, which shows it beside the body, and a page of ${builds.b} reloaded after it finds the record as it wrote it and makes the edit`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  await holdToTheFirstRollout();
+  const { comment, issue } = await seedCommentEdit("b", "A comment edit kept unsent");
+  const editPath = `/api/v1/comments/${comment.id}`;
+  const bodyPath = `/api/v2/comments/${comment.id}/body`;
+
+  // The previous release, before the roll: the tab's page and its API are both B's.
+  const context = await splitContext(browser, "b", "b");
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const patches = watchWrites(page, "PATCH", editPath);
+    const apiWrites = watchWritesUnder(page, ["/api"]);
+    const commentWrites = watchWritesUnder(page, commentRoutes(comment.id));
+    await keepTabEntriesAtLoad(page, "dispatch.write:");
+    // The outage: the save's request is held away from Dispatch, unanswered, until the page that
+    // made it is gone, so it never reaches Dispatch and that page makes no other attempt of it.
+    const reloaded = Promise.withResolvers<void>();
+    const held = holdFirstRequest(page, `**${editPath}`, "PATCH", reloaded.promise);
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    const card = commentCard(page, comment.id);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    const field = card.getByLabel("Edit comment");
+    await expect(field).toHaveValue(commentBodies.first);
+    await field.fill(commentBodies.edit);
+    await card.getByRole("button", { exact: true, name: "Save" }).click();
+    await held;
+    await expect.poll(() => patches.length).toBe(1);
+    const key = patches[0]?.key;
+    expect(patches[0], `${builds.b}'s page saves the edit with PATCH, under a key`).toEqual({
+      input: expect.objectContaining({ body: commentBodies.edit }),
+      key: expect.any(String),
+    });
+    const keptName = `dispatch.write:${key}`;
+    await expect
+      .poll(async () => Object.keys(await tabEntries(page, keptName)))
+      .toEqual([keptName]);
+    expect(await keptEntry(page, keptName)).toMatchObject({
+      detail: { mutationKey: ["comment-edit", comment.id], request: { edit: { id: comment.id } } },
+      key,
+      kind: "composer",
+      login: "alice",
+    });
+    expect(await storedBodies(comment.id), "no server holds the edit").toEqual({
+      a: commentBodies.first,
+      b: commentBodies.first,
+    });
+    expect(
+      (await proxiedRequests()).filter(
+        (request) => request.method === "PATCH" && request.path === editPath
+      ),
+      "the save reached neither server"
+    ).toEqual([]);
+
+    // The roll: the same tab, its page and its API now this tree's, reloaded.
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const checked = answerTo(page, "GET", bodyPath);
+    const rolled = {
+      api: apiWrites.length,
+      comment: commentWrites.length,
+      proxied: (await proxiedRequests()).length,
+    };
+    await page.reload();
+    reloaded.resolve();
+    await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const kept = (await tabEntriesAtLoad(page))[keptName];
+    expect(kept, `the record ${builds.b}'s page left in the tab`).toEqual(expect.any(String));
+    // This tree's page reads the comment for the kept edit, from its own server, finds that it
+    // does not hold the edit, and offers the edit beside the body as it reads now.
+    expect((await checked).status()).toBe(200);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await expect(
+      card.getByRole("status").filter({
+        hasText:
+          "An earlier version of this page kept your edit, and this comment does not hold it",
+      })
+    ).toContainText(commentBodies.edit);
+    await expect(field).toHaveValue(commentBodies.first);
+    await expect(field).not.toBeEditable();
+    await expect(card.getByRole("button", { name: "Use my edit" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
+    expect(
+      apiWrites.slice(rolled.api).filter((write) => write.key === key),
+      `${builds.a}'s page sent nothing under the kept edit's key`
+    ).toEqual([]);
+    expect(
+      commentWrites.slice(rolled.comment),
+      `${builds.a}'s page sent no write of the comment`
+    ).toEqual([]);
+    const checks = (await proxiedRequests())
+      .slice(rolled.proxied)
+      .filter((request) => request.path === bodyPath);
+    expect(checks.length, `${builds.a}'s page read the comment's body`).toBeGreaterThan(0);
+    expect(
+      checks.filter((request) => request.upstream !== "a"),
+      `every read of the body went to ${builds.a}'s server`
+    ).toEqual([]);
+
+    // The rollback: the same tab, its page and its API the previous build's again, reloaded.
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "b" },
+      { name: apiPinCookie, url: baseUrl, value: "b" },
+    ]);
+    const made = answerTo(page, "PATCH", editPath);
+    const rolledBack = commentWrites.length;
+    await page.reload();
+    await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    expect(
+      (await tabEntriesAtLoad(page))[keptName],
+      `the record as ${builds.b}'s page wrote it, under its own name`
+    ).toBe(kept);
+    // B's page finds the kept write as its own and makes it, under its key, with the body it sent
+    // first, and Dispatch makes it on that attempt: its answer is no replay.
+    const landed = await made;
+    expect({
+      key: landed.request().headers()["idempotency-key"],
+      replayed: landed.headers()["idempotency-replayed"] ?? null,
+      status: landed.status(),
+    }).toEqual({ key, replayed: null, status: 200 });
+    expect(
+      commentWrites.slice(rolledBack),
+      `${builds.b}'s page made the kept write, under its key`
+    ).toEqual([{ key, method: "PATCH", path: editPath }]);
+    expect(patches.at(-1), "with the body it sent first").toEqual(patches[0]);
+    expect(await storedBodies(comment.id), "the body each server holds").toEqual({
+      a: commentBodies.edit,
+      b: commentBodies.edit,
+    });
+    await expect.poll(() => tabEntries(page, keptName), "the made write left the tab").toEqual({});
+  } finally {
+    await context.close();
+  }
+});
+
+// (c) As (b), but the save's request reached Dispatch, which stored the edit, and only its answer
+// was lost. The tab's page then comes from this tree, reloaded: it reads the comment, finds that
+// it holds the edit, and ends the write as made, sending nothing, and the record leaves the tab.
+// SLOW(>=2s): two page loads in one tab, the previous build's page and this tree's, with the
+// browser's own "leave this page?" prompt between them.
+test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stored it, its answer lost, is ended as made by a page of ${builds.a} reloaded in the same tab, which sends nothing`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  await holdToTheFirstRollout();
+  const { comment, issue } = await seedCommentEdit("b", "A comment edit stored, its answer lost");
+  const editPath = `/api/v1/comments/${comment.id}`;
+  const bodyPath = `/api/v2/comments/${comment.id}/body`;
+
+  // The previous release, before the roll: the tab's page and its API are both B's.
+  const context = await splitContext(browser, "b", "b");
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const patches = watchWrites(page, "PATCH", editPath);
+    const apiWrites = watchWritesUnder(page, ["/api"]);
+    const commentWrites = watchWritesUnder(page, commentRoutes(comment.id));
+    // The save reaches Dispatch, which stores the edit; its answer is held until the page that
+    // asked is gone, as a connection lost on the way back loses it.
+    const reloaded = Promise.withResolvers<void>();
+    const reached = dropFirstAnswer(page, `**${editPath}`, "PATCH", reloaded.promise);
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    const card = commentCard(page, comment.id);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    const field = card.getByLabel("Edit comment");
+    await expect(field).toHaveValue(commentBodies.first);
+    await field.fill(commentBodies.edit);
+    await card.getByRole("button", { exact: true, name: "Save" }).click();
+    expect(await reached, "Dispatch made the save").toBe(200);
+    await expect.poll(() => patches.length).toBe(1);
+    const key = patches[0]?.key;
+    expect(patches[0], `${builds.b}'s page saves the edit with PATCH, under a key`).toEqual({
+      input: expect.objectContaining({ body: commentBodies.edit }),
+      key: expect.any(String),
+    });
+    const keptName = `dispatch.write:${key}`;
+    await expect
+      .poll(async () => Object.keys(await tabEntries(page, keptName)))
+      .toEqual([keptName]);
+    expect(await storedBodies(comment.id), "both servers hold the edit").toEqual({
+      a: commentBodies.edit,
+      b: commentBodies.edit,
+    });
+
+    // The roll: the same tab, its page and its API now this tree's, reloaded.
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const checked = answerTo(page, "GET", bodyPath);
+    const rolled = {
+      api: apiWrites.length,
+      comment: commentWrites.length,
+      proxied: (await proxiedRequests()).length,
+    };
+    await page.reload();
+    reloaded.resolve();
+    await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    // This tree's page reads the comment for the kept edit, from its own server, finds the edit
+    // there, and ends the write as made: its record leaves the tab.
+    const read = await checked;
+    expect({ body: (await read.json()).body, status: read.status() }).toEqual({
+      body: commentBodies.edit,
+      status: 200,
+    });
+    await expect
+      .poll(() => tabEntries(page, keptName), "the write ended as made, its record gone")
+      .toEqual({});
+    expect(
+      apiWrites.slice(rolled.api).filter((write) => write.key === key),
+      `${builds.a}'s page sent nothing under the kept edit's key`
+    ).toEqual([]);
+    expect(
+      commentWrites.slice(rolled.comment),
+      `${builds.a}'s page sent no write of the comment`
+    ).toEqual([]);
+    const checks = (await proxiedRequests())
+      .slice(rolled.proxied)
+      .filter((request) => request.path === bodyPath);
+    expect(checks.length, `${builds.a}'s page read the comment's body`).toBeGreaterThan(0);
+    expect(
+      checks.filter((request) => request.upstream !== "a"),
+      `every read of the body went to ${builds.a}'s server`
+    ).toEqual([]);
+    expect(
+      (await proxiedRequests()).filter(
+        (request) => request.method === "PATCH" && request.path === editPath
+      ),
+      "the one save that reached Dispatch, before the roll"
+    ).toHaveLength(1);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await expect(card).toContainText(commentBodies.edit);
+    await expect(field).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Use my edit" })).toHaveCount(0);
+    expect(await storedBodies(comment.id), "the body each server holds").toEqual({
+      a: commentBodies.edit,
+      b: commentBodies.edit,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+/** One save of a comment's body the page sent: the If-Match it carried, `undefined` where it
+ *  carried none, and its body. */
+interface BodySave {
+  readonly body: unknown;
+  readonly ifMatch: string | undefined;
+}
+
+/** Every save of the body at `path` the page sends from here on, in order - one a route fails at
+ *  the connection included, since the request event fires before any route answers. */
+function watchBodySaves(page: Page, path: string): BodySave[] {
+  const saves: BodySave[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === path) {
+      saves.push({ body: request.postDataJSON(), ifMatch: request.headers()["if-match"] });
+    }
+  });
+  return saves;
+}
+
+/** The writes the tab keeps (`dispatch.write:<key>`) whose request saves the body at `path`, as
+ *  the page wrote them. A PUT sends no key, so a row finds its save by its request. */
+async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
+  return Object.values(await tabEntries(page, "dispatch.write:"))
+    .map((json): unknown => JSON.parse(json))
+    .filter(
+      (kept) =>
+        typeof kept === "object" &&
+        kept !== null &&
+        "request" in kept &&
+        typeof kept.request === "object" &&
+        kept.request !== null &&
+        "path" in kept.request &&
+        kept.request.path === path
+    );
+}
+
+// (d) A save of a comment edit this tree's page keeps, held to the ETag its editor read, through a
+// rollback and a roll back to this tree. Every attempt of the save fails at the connection, so it
+// reaches Dispatch nowhere, until the reader stops it once it is late. The tab's page then comes
+// from the previous build, its API from this tree's server, reloaded: its Pending changes lists
+// the save with Retry and Discard, and sends nothing of it. That build keeps no request headers,
+// so its Retry sends the kept PUT with no If-Match, which this tree's server refuses 400
+// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. Another session
+// then changes the body, and the tab's page comes from this tree again, reloaded: it takes the
+// save up and sends it held to the ETag the edit was made against, which the save kept through
+// the previous build's rewrite of its record. Dispatch refuses it 409 PRECONDITION_FAILED, the
+// other session's body stays, and the editor shows the edit beside it.
+// SLOW(>=2s): three page loads in one tab, and the save's deadline (`SEND_DEADLINE_MS`, 30 s) of
+// real time, tried again and again, before the reader's Stop trying.
+test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  const firstRolloutReason =
+    "The first-rollout build's page drops kept composer writes whose drafts have no mentions array. " +
+    "Builds since then omit that array, so its Pending changes lists none of their composer writes. " +
+    "Row (d) checks the previous release.";
+  if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
+  test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
+  const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
+  const bodyPath = `/api/v2/comments/${comment.id}/body`;
+  const proxiedSaves = async () =>
+    (await proxiedRequests()).filter(
+      (request) => request.method === "PUT" && request.path === bodyPath
+    );
+
+  // This tree's release: the tab's page and its API are both A's.
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const saves = watchBodySaves(page, bodyPath);
+    // The outage: every attempt of the save fails at the connection, as on a network that is
+    // down, so none of them reaches Dispatch.
+    const down = await outage(page, `**${bodyPath}`, "PUT");
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const card = commentCard(page, comment.id);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    // The editor's read as it opens, whose ETag the save is held to.
+    const opening = answerTo(page, "GET", bodyPath);
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    const field = card.getByLabel("Edit comment");
+    await expect(field).toHaveValue(commentBodies.first);
+    const read = await opening;
+    const etag = read.headers().etag;
+    expect({ etag, status: read.status() }, "the editor read the body and its ETag").toEqual({
+      etag: expect.any(String),
+      status: 200,
+    });
+    const save = card.getByRole("button", { exact: true, name: "Save" });
+    await expect(save).toBeVisible();
+    await field.fill(commentBodies.edit);
+    await save.click();
+    // Past its deadline the save is late, and the reader stops trying it.
+    const stop = card.getByRole("button", { name: "Stop trying" });
+    await expect(stop).toBeVisible({ timeout: SEND_DEADLINE_MS + expectTimeout });
+    await stop.click();
+    await expect
+      .poll(() => keptBodySaves(page, bodyPath), { message: "the save the tab keeps, stopped" })
+      .toEqual([
+        expect.objectContaining({ state: { refusal: { kind: "stopped" }, status: "refused" } }),
+      ]);
+    expect(
+      (await keptBodySaves(page, bodyPath))[0],
+      `the save ${builds.a}'s page keeps, as a write the previous build's Pending changes lists`
+    ).toMatchObject({
+      detail: {
+        mutationKey: ["comment-body-save", "comment-edit", comment.id],
+        request: {
+          edit: { base: commentBodies.first, id: comment.id },
+          editSave: { ifMatch: etag },
+        },
+      },
+      kind: "composer",
+      login: "alice",
+      presentation: "indicator",
+      request: { ifMatch: etag, method: "PUT", path: bodyPath },
+    });
+    expect(saves.length, "the save was tried").toBeGreaterThan(0);
+    expect(
+      saves.map(({ ifMatch }) => ifMatch),
+      "every attempt was held to the ETag the editor read"
+    ).toEqual(saves.map(() => etag));
+    expect(await proxiedSaves(), "no attempt of the save reached either server").toEqual([]);
+    expect(await storedBodies(comment.id), "no server holds the edit").toEqual({
+      a: commentBodies.first,
+      b: commentBodies.first,
+    });
+
+    // The rollback: the same tab, its page now the previous build's and its API this tree's
+    // server, reloaded, the network back.
+    down.end();
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "b" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const rolledBack = saves.length;
+    await page.reload();
+    await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    // Its Pending changes lists the save as not saved, with Retry and Discard.
+    const listed = pendingWrites(page).locator("li").filter({ hasText: "Not saved: Comment" });
+    const retry = listed.getByRole("button", { exact: true, name: "Retry" });
+    const discard = listed.getByRole("button", { exact: true, name: "Discard" });
+    await expect(retry).toBeVisible();
+    await expect(discard).toBeVisible();
+    expect(
+      saves.slice(rolledBack),
+      `${builds.b}'s page sent nothing of the save before its Retry`
+    ).toEqual([]);
+
+    // That build keeps no request headers, so its Retry sends the kept PUT with no If-Match, and
+    // this tree's server refuses it.
+    const retried = answerTo(page, "PUT", bodyPath);
+    await retry.click();
+    const refusal = await retried;
+    expect(
+      {
+        code: (await refusal.json()).code,
+        ifMatch: refusal.request().headers()["if-match"],
+        status: refusal.status(),
+      },
+      `${builds.b}'s Retry, refused by ${builds.a}'s server`
+    ).toEqual({ code: "PRECONDITION_REQUIRED", ifMatch: undefined, status: 400 });
+    expect(
+      saves.slice(rolledBack),
+      "the Retry's one attempt, the kept PUT with no If-Match"
+    ).toEqual([
+      { body: expect.objectContaining({ body: commentBodies.edit }), ifMatch: undefined },
+    ]);
+    expect(
+      (await proxiedSaves()).map((request) => request.upstream),
+      `the Retry went to ${builds.a}'s server`
+    ).toEqual(["a"]);
+    expect(await storedBodies(comment.id), "the body stays as it was stored").toEqual({
+      a: commentBodies.first,
+      b: commentBodies.first,
+    });
+    // The save stays listed, with Discard.
+    await expect(listed).toContainText("Not saved: Comment");
+    await expect(discard).toBeVisible();
+
+    // Alice changes the body from another session, through the API.
+    await editComment(comment.id, { body: commentBodies.other }, { process: "a" });
+
+    // The roll: the same tab, its page and its API this tree's again, reloaded. It takes the save
+    // up and sends it held to the ETag the edit was made against, which Dispatch refuses.
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const rolled = saves.length;
+    const takenUp = answerTo(page, "PUT", bodyPath);
+    await page.reload();
+    await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const made = await takenUp;
+    expect(
+      {
+        code: (await made.json()).code,
+        ifMatch: made.request().headers()["if-match"],
+        status: made.status(),
+      },
+      `${builds.a}'s page sent the save held to the ETag its edit was made against`
+    ).toEqual({ code: "PRECONDITION_FAILED", ifMatch: etag, status: 409 });
+    expect(saves.slice(rolled), "the one save it sent, with the edit").toEqual([
+      { body: expect.objectContaining({ body: commentBodies.edit }), ifMatch: etag },
+    ]);
+    expect(await storedBodies(comment.id), "the other session's body stays").toEqual({
+      a: commentBodies.other,
+      b: commentBodies.other,
+    });
+    // The editor shows the newer body read only, with the edit beside it.
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    const changedNote = "This comment changed since you wrote your edit.";
+    const beside = card.getByRole("status").filter({ hasText: changedNote });
+    await expect(beside).toContainText(commentBodies.edit);
+    await expect(field).toHaveValue(commentBodies.other);
+    await expect(field).not.toBeEditable();
+    await expect(card.getByRole("button", { name: "Use my edit" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
+  } finally {
+    await context.close();
   }
 });

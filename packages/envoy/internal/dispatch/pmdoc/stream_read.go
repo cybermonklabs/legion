@@ -57,12 +57,12 @@ func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth 
 		return true
 	})
 	if len(attrs) > 0 {
-		n.Attrs = treeAttrs(e.NodeName, attrs)
+		n.Attrs = decodeNodeAttrs(e.NodeName, attrs, true, false)
 	}
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs = withWrittenDefaults(typ, n.Attrs)
+		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
 	}
 	children, err := readChildrenInTransaction(txn, &e.YXmlFragment, depth+1)
 	if err != nil {

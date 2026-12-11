@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A Final schema outside the strict structured-output subset is a request the loop will not
@@ -298,13 +297,44 @@ func chainSchema(n int, extra string) string {
 		`"additionalProperties":false,"$defs":{` + chainLinks(n, `{"type":"string"}`) + extra + `}}`
 }
 
+// schemaNodes is how many schema nodes schema holds, counted from its JSON alone: the root, and
+// each object at a value of properties, at items and at a value of $defs. A $ref is no way into a
+// node here, so each node counts once however many $refs name it.
+func schemaNodes(t *testing.T, schema string) int {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal([]byte(schema), &root); err != nil {
+		t.Fatalf("the fixture is no JSON: %v", err)
+	}
+	var count func(node any) int
+	count = func(node any) int {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return 0
+		}
+		n := 1 + count(m["items"])
+		for _, keyword := range []string{"properties", "$defs"} {
+			members, _ := m[keyword].(map[string]any)
+			for _, member := range members {
+				n += count(member)
+			}
+		}
+		return n
+	}
+	return count(root)
+}
+
 // A chain of definitions each of which names the next twice is walked once for each definition,
-// not once for each way through it: twenty-four links, which a walk that went on at every $ref
-// each time would read 2^24 times over, are checked well inside a second, and get the verdict
-// two links get, accepted, or refused with the same error where a definition after the chain is
-// out of the subset.
+// not once for each way through it: the walk checks each node of the schema once, as many nodes as
+// the schema holds, for two links and for twenty-four, which a walk that went on at every $ref
+// each time would read 2^24 times over. Both get the verdict two links get, accepted, or refused
+// with the same error where a definition after the chain is out of the subset.
 func TestAChainOfDefinitionsIsWalkedOnceForEachDefinition(t *testing.T) {
 	t.Parallel()
+	// The root, first, the three links and their four properties.
+	if n := schemaNodes(t, chainSchema(2, "")); n != 9 {
+		t.Fatalf("a chain of 2 links holds %d schema nodes by schemaNodes' count, want 9", n)
+	}
 	for _, c := range []struct {
 		name  string
 		extra string
@@ -317,17 +347,20 @@ func TestAChainOfDefinitionsIsWalkedOnceForEachDefinition(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			for _, n := range []int{2, 24} {
-				start := time.Now()
-				err := strictFinal(json.RawMessage(chainSchema(n, c.extra)))
-				if took := time.Since(start); took > 2*time.Second {
-					t.Errorf("a chain of %d links took %s to check, want well under a second", n, took)
-				}
+				schema := chainSchema(n, c.extra)
+				var s strictSchema
+				err := s.walk(json.RawMessage(schema))
 				got := ""
 				if err != nil {
 					got = err.Error()
 				}
 				if got != c.want {
 					t.Errorf("a chain of %d links gets the error %q, want %q", n, got, c.want)
+				}
+				// Fatal, so a walk that went on at every $ref fails here at two links and is
+				// never made to walk twenty-four.
+				if want := schemaNodes(t, schema); s.checked != want {
+					t.Fatalf("a chain of %d links had %d nodes checked, want %d: each node of the schema once", n, s.checked, want)
 				}
 			}
 		})
@@ -349,19 +382,23 @@ func heldChainSchema(n int) string {
 }
 
 // A chain of definitions each of which names the next twice is walked once for each definition
-// also where its last link names a definition that names the node holding it: twenty-four links,
-// which a walk that read the chain again each time it came to it would read 2^24 times over, are
-// accepted well inside a second, as two links are.
+// also where its last link names a definition that names the node holding it: the walk checks
+// each node of the schema once, as many nodes as the schema holds, for two links and for
+// twenty-four, which a walk that read the chain again each time it came to it would read 2^24
+// times over, and accepts both.
 func TestAChainThatEndsAtADefinitionNamingItsHolderIsWalkedOnceForEachDefinition(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{2, 24} {
-		start := time.Now()
-		err := strictFinal(json.RawMessage(heldChainSchema(n)))
-		if took := time.Since(start); took > 2*time.Second {
-			t.Errorf("a chain of %d links took %s to check, want well under a second", n, took)
-		}
+		schema := heldChainSchema(n)
+		var s strictSchema
+		err := s.walk(json.RawMessage(schema))
 		if err != nil {
 			t.Errorf("a chain of %d links was refused: %v", n, err)
+		}
+		// Fatal, so a walk that read the chain again at every $ref fails here at two links and
+		// is never made to walk twenty-four.
+		if want := schemaNodes(t, schema); s.checked != want {
+			t.Fatalf("a chain of %d links had %d nodes checked, want %d: each node of the schema once", n, s.checked, want)
 		}
 	}
 }

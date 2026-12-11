@@ -23,6 +23,9 @@ type seedRun struct {
 
 	plan   *seedPlan
 	random *rand.Rand
+	// The expert-press profile plans deliveries before asks: their actual count decides how
+	// many filler events precede the ask openings. The legacy profile plans at write time.
+	expertPressDeliveries []delivery
 
 	// progressAt is when the last progress line was written, so a phase reports often enough to
 	// be watched and seldom enough to be read.
@@ -34,6 +37,23 @@ type seedRun struct {
 	// tableRow is the block id of the first table's first body row, which every latest version
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
+
+	// searchItems, excerptFreshness and excerptOwed are whether the schema carries
+	// search_items_queue (20261201082432), reference_excerpt_freshness (20261204150510) and
+	// reference_excerpt_owed (20261205112557), read once from the catalogue before the run writes
+	// anything (schemaCarriesTable): the measurement protocol seeds with --no-migrate a database
+	// another commit migrated, which can predate any of them. A schema with no search_items_queue
+	// has neither the queue nor the search table it feeds, so nothing is owed there
+	// (settleOwedWork, checkNoOwedWork). One with no reference_excerpt_freshness records each
+	// document's excerpts with that release's statement (writeDocument,
+	// recordExcerptsBeforeFreshness), whatever else it carries, since both later statements name
+	// that table, and counts its stale mentions by that release's rule (checkNoOwedWork,
+	// staleExcerptCountsBeforeFreshness). One with reference_excerpt_freshness and no
+	// reference_excerpt_owed records them with the statement of the releases between the two
+	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
+	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
+	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
+	searchItems, excerptFreshness, excerptOwed bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -71,8 +91,25 @@ func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
@@ -94,6 +131,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
 		{"event counters", r.settleEventCounters},
+		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},

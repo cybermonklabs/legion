@@ -243,10 +243,10 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 	var live bool
 	var enr enrollmentRow
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
@@ -1348,16 +1348,22 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 	return state, nil
 }
 
+// getRequestQuery is Get's read of request $1 with its record's approver and its unrevoked grant,
+// which it reads by request_id through grants_request. A request has at most one grant (insertGrant
+// writes one, once, for the request it decides), so `limit 1` picks among at most that one.
+const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
+		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
+
 // Get reads one request by id. Its Approver is the approver column of its credential-request
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
-// judge holds it now: pending, with its judge_until ahead.
+// judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
+// grant (getRequestQuery).
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
-	err := m.Store.Pool.QueryRow(ctx, `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
-		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`, id).
+	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
 		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding)
 	if err != nil {
 		return Request{}, err
@@ -1466,14 +1472,17 @@ type Grant struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
+// liveGrantsQuery is LiveGrants' statement: enrollment $1's live grants (grantUnexpiredIndexed).
+var liveGrantsQuery = `select id, request_id, approver, expires_at from grants g
+		where enrollment_id=$1 and revoked_at is null and ` + grantUnexpiredIndexed("g") + ` order by expires_at nulls last, created_at`
+
 // LiveGrants lists this enrollment's own live (not revoked, not expired) grants, soonest to
 // expire first and those that last until the session ends last.
 // The lookup is the grants row's own enrollment_id, which an adoption rewrites, so a grant that
 // followed its session to another box is listed under the enrollment the session proves now and
 // under no other.
 func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant, error) {
-	rows, err := m.Store.Pool.Query(ctx, `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and `+grantUnexpired("g")+` order by expires_at nulls last, created_at`, enrollmentID)
+	rows, err := m.Store.Pool.Query(ctx, liveGrantsQuery, enrollmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1489,18 +1498,30 @@ func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant,
 	return grants, rows.Err()
 }
 
-// grantUnexpired is the SQL predicate that grant alias's expiry has not passed: true for a grant
-// with no expiry, which lasts until its session ends. Every read and state transition that asks
-// whether a grant is live uses it beside revoked_at is null.
-func grantUnexpired(alias string) string {
-	return "(" + alias + ".expires_at is null or " + alias + ".expires_at > now())"
+// grantUnexpiredIndexed is the SQL predicate that grant alias's expiry has not passed, written as
+// grants_enrollment_live_expiry (store/migrations/0056_grants_live_expiry.up.sql) keys a grant's
+// expiry: a grant with no expiry, which lasts until its session ends, reads as expiring at
+// infinity. Every read and state transition that asks whether a grant is live now writes it beside
+// revoked_at is null, but the broker-wide read of a person's grants (grantsForApproverQuery). The
+// planner matches an expression index only to the same expression, so this text and the
+// migration's are the same, and an enrollment's live grants are one range of that index, where
+// `expires_at is null or expires_at > now()` cannot be one index condition.
+//
+// The broker's live grants are read through grants_live_expiry
+// (store/migrations/0057_grants_request_and_live_expiry.up.sql), which keys the plain column so
+// that no read writing this text can match it: an index on this expression alone is one the
+// planner took to read every live grant of the broker and filter it by enrollment (the migration
+// says when).
+func grantUnexpiredIndexed(alias string) string {
+	return "coalesce(" + alias + ".expires_at, 'infinity'::timestamptz) > now()"
 }
 
 // grantAndEnrollmentLive is the SQL predicate that grant alias g and its enrollment alias e are
-// both live: the grant not revoked and unexpired (grantUnexpired), and the enrollment not revoked
-// and its lease not lapsed. A grant's release and every read of the proxy port ask it alike.
+// both live: the grant not revoked and unexpired (grantUnexpiredIndexed), and the enrollment not
+// revoked and its lease not lapsed. A grant's release and every read of the proxy port ask it
+// alike.
 func grantAndEnrollmentLive(g, e string) string {
-	return g + ".revoked_at is null and " + grantUnexpired(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
+	return g + ".revoked_at is null and " + grantUnexpiredIndexed(g) + " and " + e + ".revoked_at is null and enrollment_lease_live(" + e + ".lease_expires_at)"
 }
 
 // insertGrant writes a grant that lasts lifetimeSeconds from now, or, when nil, until its session
@@ -1623,8 +1644,8 @@ type liveMatch struct {
 // reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
 // It reads every row and closes them before it returns, so no connection is held open while the
 // caller checks each match, which reads and writes on connections of its own.
-// Which column $1 is compared against is the query's own; every query here names the requests
-// row's own enrollment_id, the column an adoption rewrites.
+// Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
+// row's and the requests row's own enrollment_id, the columns an adoption rewrites.
 func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
 	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
 	if err != nil {
@@ -1659,6 +1680,31 @@ func writtenBeforeMigration13(alias string) string {
 	return "(" + alias + ".lifetime_seconds = 43200 and " + alias +
 		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
 }
+
+// reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
+// revoked, not expired) of enrollment $1, newest first, each with its request, where that request
+// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
+// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
+// live grants alone (grantUnexpiredIndexed), then each grant's request by requests' primary key,
+// and that request's names by request_secrets'. A request with no request_secrets row answers no
+// row (n.names is not null), as a join of request_secrets would. It is built once, rather than on
+// each call, since writtenBeforeMigration13 is spliced into it.
+//
+// The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
+// plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
+// every request of the enrollment through requests_enrollment and hashes them against the
+// grants, which is the read of every request this statement exists to avoid.
+var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+	cross join lateral (
+		select r.id from requests r
+		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
+			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
+		)
+		offset 0
+	) r
+	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
+	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
+	order by g.created_at desc`
 
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
@@ -1720,18 +1766,17 @@ func writtenBeforeMigration13(alias string) string {
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
-// The lookup reads the requests row's own enrollment_id, which an adoption rewrites, so a session
-// that enrolled on another box gets back the grant that moved with it instead of asking a person
-// a second time for names it already holds
-// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack).
+// The lookup (reuseLookupQuery) keeps a grant only where both its grants row and its requests row
+// name the caller's enrollment. An adoption rewrites both rows in one transaction (enroll's
+// moveHeld), so a session that enrolled on another box gets back the grant that moved with it
+// instead of asking a person a second time for names it already holds
+// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack). No writer leaves the two rows naming
+// different enrollments: insertGrant is given the request's own enrollment (Create, and
+// ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
+// row names another enrollment than the caller's is one its release refuses the caller anyway
+// (checkRelease, ErrNotYours).
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
-	matches, err := matchingRequests(ctx, m.Store.Pool, `select r.id, g.id::text, array_agg(s.name) from requests r
-		join request_secrets s on s.request_id=r.id
-		join grants g on g.request_id=r.id
-		where r.enrollment_id=$1 and (
-			r.lifetime_seconds is not distinct from $2 or ($2::int is null and `+writtenBeforeMigration13("r")+`)
-		) and r.state='granted' and g.revoked_at is null and `+grantUnexpired("g")+`
-		group by r.id, g.id order by g.created_at desc`, enr.ID, lifetime, sorted)
+	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -2008,14 +2053,21 @@ const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
 // credentialColumns are the enrollment's columns namedProjects reads, over a left join aliased
-// enr, in the order a scan into enrollmentRow's Kind, Operator, Subject and Projects takes them. A
-// record no enrollment asked answers an empty kind, which names no project.
-const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, coalesce(enr.projects, '{}')`
+// enr, in the order a scan into enrollmentRow's Kind, Operator, Subject, Issuer and Projects takes
+// them (credentialDest). A record no enrollment asked answers an empty kind, which names no
+// project.
+const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')`
 
 // currentCredentialColumns are credentialColumns over a left join aliased cur: the enrollment a
 // request hangs off now, where enr is the one that asked. A record with no request (a machine
 // login) answers an empty kind, which names no project.
-const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, coalesce(cur.projects, '{}')`
+const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')`
+
+// credentialDest is where a scan of credentialColumns or currentCredentialColumns puts each of
+// its columns: e's Kind, Operator, Subject, Issuer and Projects, in that order.
+func (e *enrollmentRow) credentialDest() []any {
+	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects}
+}
 
 // pendingForApproverQuery is PendingForApprover's statement for a caller that asks for no state
 // (PendingStates' zero value): every record of the approver still pending by what is stored,
@@ -2147,9 +2199,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		var createdAt, expiresAt time.Time
 		var dispatchScopes *[]string
 		var asked, current enrollmentRow
-		if err := rows.Scan(&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes,
-			&asked.Kind, &asked.Operator, &asked.Subject, &asked.Projects,
-			&current.Kind, &current.Operator, &current.Subject, &current.Projects); err != nil {
+		if err := rows.Scan(slices.Concat([]any{&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes},
+			asked.credentialDest(), current.credentialDest())...); err != nil {
 			return nil, err
 		}
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
@@ -2770,21 +2821,19 @@ func kindScope(rules proxyrules.Rules, name string) (hosts []string, allow []pro
 	return kind.Hosts, kind.Allow
 }
 
-// ApproverGrant is one live grant a person may revoke, for GET /v1/grants?approver=<login>.
+// ApproverGrant is one live grant on a person's grant list (GrantsForApprover).
 // Granted is policy.Automatic for a grant the policy gave the session without asking, which has no
-// RecordID and an empty Approver, and policy.Approval for one a person approved, whose RecordID is
-// the record the approval rests on and whose Approver is that person's login, which for an
-// operator's own list can be another login. ExpiresAt is nil for a grant that lasts until its
-// session ends.
+// RecordID and an empty Approver, and policy.Approval for an approved grant, whose RecordID is the
+// record the approval rests on. Approver names the person or group whose approval it rests on,
+// or record.AnyoneApprover for a shared secret the judge approved. The session's operator can list
+// a grant someone else approved. ExpiresAt is nil for a grant that lasts until its session ends.
 //
-// Approver and DecidedBy are two different facts and a judged grant tells them apart. Approver is
-// the grant's own column: whose grant it is, which is what this list filters by and what
-// mayRevoke reads, and for a grant the model judge approved it is the record's own approver — the
-// owner, or record.AnyoneApprover for a shared secret — since the judge decides in their stead
-// (D1, decider.grantApprover). DecidedBy is who decided the request the grant rests on
-// (requests.decided_by): that same person for a person's own approval, and record.JudgeActor for
-// the judge's, so a surface that says who decided this grant names the judge rather than a person
-// who never saw the request. It is empty for an automatic grant, which nobody decided.
+// Approver and DecidedBy are different facts. The model judge acts for the record's approver under
+// the key's policy (decider.grantApprover), so a judged grant names that person or group as
+// Approver, or record.AnyoneApprover for a shared secret. DecidedBy names who actually decided the
+// request (requests.decided_by): the person who approved it or record.JudgeActor for the judge.
+// It is empty for an automatic grant, which nobody decided. An anyone-approved grant appears on
+// this list only through a current-session relationship, not through its approver.
 type ApproverGrant struct {
 	GrantID    string
 	Granted    string
@@ -2797,98 +2846,61 @@ type ApproverGrant struct {
 	CreatedAt  time.Time
 }
 
-// GrantsForApprover lists every live grant approver may revoke, newest first: each grant of a
-// session approver operates, approved or automatic, each grant approver approved on anyone's
-// session, and each grant a group approver approved whose group's last good read lists approver,
-// however old that read is (grantApprover records the group, and mayRevoke admits the same
-// members, so a member sees every grant they may end, a judged one of a stale group included).
+// grantsForApproverQuery is GrantsForApprover's statement: the live grants whose approver is $1,
+// the canonical login, or one of $2, the group approvers whose last good read lists it
+// (groupApprovers), and the live grants of the sessions whose enrollment records $1 as its
+// operator. A grant's approver and its enrollment's operator are not keyed together by any index
+// of grants, so it reads the broker's live grants rather than all of grants. Its expiry test is
+// the plain-column form, which grants_live_expiry (migration 0057) serves as two ranges; an
+// enrollment-keyed read writes grantUnexpiredIndexed instead, so it can never match that
+// broker-wide index. The operator an enrollment records is not always the person it acts for now
+// (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
+const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
+		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
+		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, ` + credentialColumns + `
+		from grants g
+		join requests r on r.id=g.request_id
+		join enrollments e on e.id=g.enrollment_id
+		left join credential_requests cr on cr.id=r.record_id
+		left join enrollments enr on enr.id=cr.enrollment_id
+		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		and (g.approver=$1 or e.operator=$1 or g.approver = any($2::text[]))
+		order by g.created_at desc`
+
+// GrantsForApprover lists live grants, neither revoked nor expired, newest first, through three
+// relationships: the recorded approver is approver's canonical login; it is a group whose last
+// good read lists that login, however old (groupApprovers); or the holding session acts for that
+// person now (operatorOf). A person or the model judge can have decided a personal or group
+// approval: the judge acts for the record's approver under the key's policy, and the grant records
+// that approver rather than the judge (decider.grantApprover).
 //
-// It also lists every live grant that is on no other person's page at all: one a service's machine
-// login holds, with no approver because the policy gave it without asking and no operator because
-// the pod it enrolled acts for no person. That is a pod whose login carried no person
-// (enrollments.operator), and a person's pod that BROKER_POD_OPERATORS no longer maps to the
-// person its login carried (operatorOf). Without this a pod could take a shared agent-tier secret
-// and nobody would see it. Every signed-in person the person rule shows such a grant to sees it.
-// Who may end it is a separate rule, the machine login's: a service's login every signed-in person
-// lists and revokes, which no person approved (enroll.Service.LiveCredentials, record.MayDecide),
-// while a person's pod login is the person's BROKER_POD_OPERATORS maps the account to now, and
-// theirs alone to revoke, whatever the grant names. The sentinel record.AnyoneApprover and an
-// empty login are no signed-in person and list nothing. No row that already belongs to somebody
-// moves: a grant with a person's approver, or on a person's own session (a mapped person's pod
-// included), is listed for that person and no one else.
+// It lists no other grant. A grant whose recorded approver is anyone or another person appears
+// only through a current-session relationship. An automatic grant of a session that acts for nobody
+// appears on no person's list, including a service pod and a person's pod BROKER_POD_OPERATORS no
+// longer maps to the person its login carried (unmappedPersonPod). The session still holds it.
+// The statement finds a formerly mapped pod by its recorded operator, but the loop drops its
+// grants unless the person or one of their groups is the recorded approver. Revocation by id is
+// a separate rule (RevokeByApprover). An empty login and record.AnyoneApprover list nothing.
 //
-// It lists, to every signed-in person in the same way, every live grant whose approver is the
-// sentinel record.AnyoneApprover: the model judge approved it in anyone's stead, so the grant
-// records anyone as its approver and names no person at all, and such a grant of a shared secret
-// can sit on a service's pod, whose enrollment has no operator either. Without this nobody would
-// see what the judge had approved. That is the reasoning the paragraph above already gives —
-// every signed-in person sees these — over the grants anyone may approve in the first place, so
-// the people who see one are the people who could have approved it themselves.
+// A person Dispatch calls a restricted member gets only the grants of sessions that act for them
+// now, not grants selected through their approval or a group. While Dispatch cannot say what
+// kind of member they are, the read likewise lists only their current sessions' grants
+// (listApprovesSecrets).
 //
-// A person Dispatch calls a restricted member is no approver of a secret (restricted_approver.go)
-// and sees nothing beyond their own projects, so their list holds the grants of the sessions that
-// act for them now (operatorOf), which they end as the operator, and no other: no grant it would
-// hold them as an approver of, whichever of its own login, record.AnyoneApprover or a group would,
-// no grant a service's pod took without asking, though the person rule shows those to anyone, and
-// no grant of a person's pod BROKER_POD_OPERATORS no longer maps to them. While Dispatch cannot say
-// what kind of member they are, it holds none of those grants either, failing closed for that read
-// alone (listApprovesSecrets).
-//
-// A pod whose account BROKER_POD_OPERATORS maps to a person is that person's own session here:
-// its enrollment's operator is the person its login was made for, so its grants are listed to
-// that person alone. The list selects a pod's grants by the enrollment row's operator, so the
-// person still finds them after the setting drops the entry or maps it to another person, but from
-// then on the pod acts for no person (unmappedPersonPod), so the grant no longer names them as its
-// operator (operatorOf): they see each such grant they may see, and end it only as its approver or,
-// where its approver is anyone, as any signed-in person may, and a grant of a private project they
-// are not on is hidden from them as from anyone outside it.
-//
-// The enrollment each grant is listed under is joined on the grants row's own enrollment_id, so a
-// grant that followed its session to another box is listed once, naming the box the session runs
-// on now. A grant is listed to its approver and to the person that enrollment acts for whatever
-// project it touches (namedOnGrant, operatorOf), as RevokeByApprover lets them end it whatever
-// Dispatch answers: a grant
-// of a secret no project tags goes on releasing after its person leaves a project its session
-// names, and its own people must still see it to end it. Whether any other reader may see it reads
-// the projects of both credentials its request has had, that one and the enrollment that asked
-// (credentialsProjects), as every reader of whose request this is does.
+// A grant is listed to its named approver and current operator whatever project it touches
+// (namedOnGrant): they must still find it to end it after leaving a project its session names.
+// A group member not named in either way must pass maySeeRecord, which hides a private project's
+// grant from a person outside it and reads both the holding credential and the credential that
+// asked (credentialsProjects). These visibility reads run after the database rows are closed.
+// Each grant joins the enrollment its own enrollment_id names, so a grant that followed its
+// session to another box is listed once, naming the box the session runs on now.
 func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]ApproverGrant, error) {
 	login := record.CanonicalLogin(approver)
 	if login == "" || login == record.AnyoneApprover {
 		return nil, nil
 	}
-	// The everyone arm takes a grant with no approver of a session a service's machine login
-	// enrolled that acts for no person: one with no operator, or a person's pod BROKER_POD_OPERATORS
-	// no longer maps to the operator its login carried (unmappedPersonPod). The mapping is the
-	// broker's setting, not a table, so it goes in as two parameters, each mapped account and the
-	// person it maps to, folded as record.CanonicalLogin folds them; the enrollment's operator is
-	// stored folded (a launcher credential's operator is written through CanonicalLogin, and an
-	// enrollment takes its credential's), and translate folds it again as fold.ASCII does, so the
-	// query and operatorOf agree on which pods are mapped, and the loop below drops no row it
-	// returns.
-	var mappedAccounts, mappedPersons []string
-	for account, person := range m.PodOperators {
-		if person = record.CanonicalLogin(person); person != "" {
-			mappedAccounts = append(mappedAccounts, account)
-			mappedPersons = append(mappedPersons, person)
-		}
-	}
-	rows, err := m.Store.Pool.Query(ctx, `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
-		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, r.reason, `+credentialColumns+`
-		from grants g
-		join requests r on r.id=g.request_id
-		join enrollments e on e.id=g.enrollment_id
-		join launcher_credentials c on c.id=e.launcher_credential_id
-		left join credential_requests cr on cr.id=r.record_id
-		left join enrollments enr on enr.id=cr.enrollment_id
-		where g.revoked_at is null and `+grantUnexpired("g")+`
-		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
-			or (g.approver is null and c.service is not null and (e.operator is null
-				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
-					where mapped.account=e.subject
-					and mapped.person=translate(e.operator, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))))))
-		order by g.created_at desc`, login, record.AnyoneApprover, mappedAccounts, mappedPersons, m.groupApprovers(login, false))
+	groups := m.groupApprovers(login, false)
+	rows, err := m.Store.Pool.Query(ctx, grantsForApproverQuery, login, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -2899,8 +2911,8 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		reason          string
 		operator        *string
 		// notOwn is a grant of a session that does not act for login now (operatorOf, not the
-		// enrollment's record): one login is listed only as its approver, one of a service's pod,
-		// and one of a person's pod BROKER_POD_OPERATORS no longer maps to login.
+		// enrollment's record). It can stay on this list only through its approver: login itself
+		// or a group listing login.
 		notOwn bool
 	}
 	var reads []seen
@@ -2908,23 +2920,29 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var g ApproverGrant
 		var s seen
 		var current, asked enrollmentRow
-		if err := rows.Scan(&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
-			&current.Projects, &current.Subject, &s.reason,
-			&asked.Kind, &asked.Operator, &asked.Subject, &asked.Projects); err != nil {
+		if err := rows.Scan(slices.Concat([]any{&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
+			&current.Projects, &current.Subject, &current.Issuer, &s.reason}, asked.credentialDest())...); err != nil {
 			return nil, err
 		}
 		current.Kind = g.Enrollment.Kind
 		if g.Enrollment.Operator != "" {
 			current.Operator = &g.Enrollment.Operator
 		}
-		s.sessionProjects = m.credentialsProjects(asked, current)
 		s.operator = m.operatorOf(current)
 		s.notOwn = record.CanonicalLogin(deref(s.operator)) != login
+		// The statement selected this row by the enrollment's recorded operator alone where login
+		// neither approved it nor holds it through a group: a person's pod BROKER_POD_OPERATORS no
+		// longer maps to login, which acts for no one now, so the grant is not login's.
+		// The g.Enrollment.Operator == login test keeps this drop to that one row. Every other row
+		// is the statement's to answer, so a statement that selects too much fails the grant-list
+		// relationship test rather than this loop hiding it.
+		if s.notOwn && g.Enrollment.Operator == login && g.Approver != login && !slices.Contains(groups, g.Approver) {
+			continue
+		}
+		s.sessionProjects = m.credentialsProjects(asked, current)
 		// The row names the operator the revoke decides by (operatorOf), not the enrollment's
 		// record: a person's pod BROKER_POD_OPERATORS no longer maps names none, so the page
-		// offers Revoke only where the broker would take it, and an automatic grant of such a pod
-		// reads as one that ends with its machine login. The selection above still reads the
-		// record, so the pod's former person keeps finding the pod's grants.
+		// offers Revoke only where the broker would take it.
 		g.Enrollment.Operator = deref(s.operator)
 		g.Granted = policy.Approval
 		if g.RecordID == nil {

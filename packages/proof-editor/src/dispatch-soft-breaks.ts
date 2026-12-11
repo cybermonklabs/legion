@@ -28,17 +28,19 @@ type MdastNode = {
   children?: MdastNode[];
 };
 
-/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset, so it runs before
- *  this transform) has already split each soft break out of its text node into a
- *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. */
+/** Milkdown's own `remarkLineBreak` (registered by the commonmark preset), where a parse runs it
+ *  before this transform, has already split each soft break out of its text node into a
+ *  `break` node tagged `data.isInline`; a real hard break is a `break` without that tag. This
+ *  package's parses run the one list of `./remark-plugins`, whose soft-break step is this one or
+ *  that reading (`'inline'`), never both, so a soft break this one sees is a text's "\n". */
 function isSoftBreak(node: MdastNode): boolean {
-  return node.type === 'break' && node.data?.isInline === true;
+  return node.type === "break" && node.data?.isInline === true;
 }
 
 function visit(node: MdastNode): void {
-  if (node.type === 'code' || node.type === 'inlineCode') return;
-  if (node.type === 'text') {
-    if (typeof node.value === 'string') node.value = node.value.replace(/\n/g, ' ');
+  if (node.type === "code" || node.type === "inlineCode") return;
+  if (node.type === "text") {
+    if (typeof node.value === "string") node.value = node.value.replace(/\n/g, " ");
     return;
   }
   if (!node.children) return;
@@ -46,16 +48,22 @@ function visit(node: MdastNode): void {
   for (const child of node.children) {
     if (isSoftBreak(child)) {
       const previous = joined[joined.length - 1];
-      if (previous && previous.type === 'text' && typeof previous.value === 'string') {
-        previous.value += ' ';
+      if (previous && previous.type === "text" && typeof previous.value === "string") {
+        previous.value += " ";
       } else {
-        joined.push({ type: 'text', value: ' ' });
+        joined.push({ type: "text", value: " " });
       }
       continue;
     }
     visit(child);
     const previous = joined[joined.length - 1];
-    if (child.type === 'text' && previous && previous.type === 'text' && typeof previous.value === 'string' && typeof child.value === 'string') {
+    if (
+      child.type === "text" &&
+      previous &&
+      previous.type === "text" &&
+      typeof previous.value === "string" &&
+      typeof child.value === "string"
+    ) {
       previous.value += child.value;
       continue;
     }
@@ -77,18 +85,18 @@ export function remarkSoftBreakAsSpace() {
  *  commonmark preset's hardbreak parser then takes, so the lines stay lines. Code keeps its
  *  newlines as code, as above. */
 function splitSoftBreaks(node: MdastNode): void {
-  if (node.type === 'code' || node.type === 'inlineCode' || !node.children) return;
+  if (node.type === "code" || node.type === "inlineCode" || !node.children) return;
   const split: MdastNode[] = [];
   for (const child of node.children) {
-    if (child.type !== 'text' || typeof child.value !== 'string' || !child.value.includes('\n')) {
+    if (child.type !== "text" || typeof child.value !== "string" || !child.value.includes("\n")) {
       splitSoftBreaks(child);
       split.push(child);
       continue;
     }
-    const lines = child.value.split('\n');
+    const lines = child.value.split("\n");
     lines.forEach((line, index) => {
-      if (index > 0) split.push({ type: 'break' });
-      if (line !== '') split.push({ type: 'text', value: line });
+      if (index > 0) split.push({ type: "break" });
+      if (line !== "") split.push({ type: "text", value: line });
     });
   }
   node.children = split;

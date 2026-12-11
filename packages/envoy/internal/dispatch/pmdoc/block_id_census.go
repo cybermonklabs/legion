@@ -210,10 +210,7 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 		if isInlineNodeType(e.name()) {
 			return nil
 		}
-		id := ""
-		if value, held := e.attribute(BlockIDAttr); held {
-			id, _ = value.(string)
-		}
+		id := e.id()
 		if id == "" || strings.IndexByte(id, 0) >= 0 {
 			// An id an ask row or an anchor cannot be stored under is minted again, as a missing
 			// one is (storedBlockID).

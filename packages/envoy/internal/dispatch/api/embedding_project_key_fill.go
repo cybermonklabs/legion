@@ -34,7 +34,7 @@ const embeddingProjectKeyFillRetry = 5 * time.Minute
 
 // RunEmbeddingProjectKeyFill makes store.FillEmbeddingProjectKeys' pass under
 // embeddingProjectKeyFillLease, and keeps trying for that lease until the labelling is over,
-// whichever process finishes it. The boot starts it in the background (cmd/dispatch/main.go),
+// whichever process finishes it. The boot starts it in the background (cmd/dispatch/startup_store_loops.go),
 // which is where what it does and why it does not block the boot is written; this is the lease
 // around it. It lives here beside the other leased passes over the store rather than in store
 // itself, because duty's own tests read the store package, so a store that imported duty would
@@ -53,8 +53,7 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 // runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
 // a test moves a fake to the next try.
 func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, c, leases, leasedFill{
-		lease:          embeddingProjectKeyFillLease,
+	runLeasedFill(ctx, c, leases, embeddingProjectKeyFillLease, fillLoop{
 		fill:           database.FillEmbeddingProjectKeys,
 		done:           database.EmbeddingProjectKeyFillDone,
 		retry:          embeddingProjectKeyFillRetry,

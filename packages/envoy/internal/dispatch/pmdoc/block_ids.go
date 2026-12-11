@@ -199,9 +199,6 @@ func ensureBlockIDsSeen(tree *Node, seen map[string]struct{}, mint func() string
 				return true
 			}
 		}
-		if node.Attrs == nil {
-			node.Attrs = Attrs{}
-		}
 		var id string
 		for {
 			id = mint()
@@ -209,7 +206,7 @@ func ensureBlockIDsSeen(tree *Node, seen map[string]struct{}, mint func() string
 				break
 			}
 		}
-		node.Attrs[BlockIDAttr] = id
+		node.Attrs = node.Attrs.withID(id)
 		seen[id] = struct{}{}
 		stamped++
 		return true
@@ -225,7 +222,7 @@ func ensureBlockIDsSeen(tree *Node, seen map[string]struct{}, mint func() string
 // or anchor stored under such an id is found by it. A typed block's markdown writes any such id so
 // that it reads back (TypedBlockIDAttribute).
 func storedBlockID(node *Node) (string, bool) {
-	id, _ := node.Attrs[BlockIDAttr].(string)
+	id := node.ID()
 	return id, id != "" && strings.IndexByte(id, 0) < 0
 }
 

@@ -1,20 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import * as Y from "yjs";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  type ConnectionState,
-  colorForLogin,
-  connectionLabel,
-  type DocumentConnection,
-  isSchemaReadOnly,
-  loadDocumentTransport,
-  pendingNotice,
-  wsUrl,
-} from "./connection";
 import {
   artifactId,
   authenticatedFrame,
@@ -33,9 +17,27 @@ import {
   syncStep2Frame,
   typeInto,
   typeParagraph,
-} from "./pending-fixture";
-import * as pendingSyncModule from "./pending-sync";
-import { type PendingState, startPendingSync } from "./pending-sync";
+  Y,
+} from "@legion/proof-editor/testing";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import * as transport from "@legion/proof-editor/transport";
+import { render, waitFor } from "@testing-library/react";
+import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { createElement } from "react";
+
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { ConnectionDot } from "./ConnectionDot";
+import {
+  type ConnectionState,
+  colorForLogin,
+  connectionLabel,
+  loadDocumentTransport,
+  pendingNotice,
+  wsUrl,
+} from "./connection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -60,10 +62,22 @@ test("colorForLogin assigns each login a stable, valid CSS presence color", () =
   }
 });
 
-test("a read-only Hocuspocus admission signals a schema reload", () => {
-  expect(isSchemaReadOnly("readonly")).toBe(true);
-  expect(isSchemaReadOnly("read-write")).toBe(false);
-  expect(isSchemaReadOnly(undefined)).toBe(false);
+// A peer accepts only a 6-digit hex (`collab-cursors.ts`'s `normalizeColor`), so each of the six
+// presence slots reads its `--color-presence-*` token as exactly its `#rrggbb` value.
+// One login per slot, in slot order, by `colorForLogin`'s hash: `(hash * 31 + code) | 0` over
+// the login's characters, slot `Math.abs(hash) % 6`.
+test("colorForLogin maps each of the six slots to its exact base #rrggbb hex from --color-presence-* tokens", () => {
+  const slots: [login: string, hex: string][] = [
+    ["alice", "#0284c7"],
+    ["bob", "#7c3aed"],
+    ["dave", "#c2410c"],
+    ["walter", "#047857"],
+    ["erin", "#be123c"],
+    ["heidi", "#4338ca"],
+  ];
+  const drawn = slots.map(([login]) => [login, colorForLogin(login)]);
+  expect(drawn).toEqual(slots);
+  for (const [, color] of drawn) expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
 });
 
 test("pending document labels describe retained, read-only, rebuilt, and unretained edits", () => {
@@ -74,7 +88,7 @@ test("pending document labels describe retained, read-only, rebuilt, and unretai
     stored: true,
   };
   expect(connectionLabel("offline", pendingNotice("offline", retained))).toBe(
-    "offline · 2 edits saved in this browser, not sent yet."
+    "offline · 2 edits saved in this browser, not confirmed by Dispatch yet."
   );
   expect(pendingNotice("connected", { ...retained, readOnly: true })).toBe(
     "2 edits saved in this browser can't be sent: this document is read-only."
@@ -88,7 +102,7 @@ test("pending document labels describe retained, read-only, rebuilt, and unretai
   expect(pendingNotice("connected", retained)).toBeUndefined();
   expect(connectionLabel("connected", pendingNotice("connected", retained))).toBe("connected");
   expect(pendingNotice("offline", { ...retained, count: 1 })).toBe(
-    "1 edit saved in this browser, not sent yet."
+    "1 edit saved in this browser, not confirmed by Dispatch yet."
   );
 });
 
@@ -141,6 +155,8 @@ interface ProviderHarness {
   admissions: boolean[];
   /** Each pending state the host was told of, in order. */
   pending: PendingState[];
+  /** Each connection status the host was told of, in order. */
+  statuses: ConnectionState[];
   /** Whether the host was told that the first admission's restore finished. */
   synced(): boolean;
   /** The `index`th socket the provider opened, once the provider has written to it. */
@@ -172,11 +188,12 @@ async function withProvider(
     let synced = false;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
+    const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
       onAdmission: (readOnly) => admissions.push(readOnly),
       onOutsideSchema() {},
       onPending: (state) => pending.push(state),
-      onStatus() {},
+      onStatus: (status) => statuses.push(status),
       onSynced: () => {
         synced = true;
       },
@@ -193,6 +210,7 @@ async function withProvider(
         return OpenSocket.opened[index] as OpenSocket;
       },
       synced: () => synced,
+      statuses,
     });
   } finally {
     connection?.destroy();
@@ -292,6 +310,89 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
   });
 });
 
+const ONE_EDIT_NOT_CONFIRMED = "1 edit saved in this browser, not confirmed by Dispatch yet.";
+
+test("unknown outcome: an edit typed while the socket is down is named at once", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, pending, socket: opened, statuses, synced }) => {
+        const socket = await opened(0);
+        serveInYgoOrder(socket, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        await onFakeClock(async () => {
+          socket.drop();
+          expect(statuses).toContain("offline");
+          typeInto(connection.doc, "typed while offline");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          expect(OpenSocket.opened).toHaveLength(1);
+
+          const dot = render(
+            createElement(ConnectionDot, { connection: "offline", pending: pending.at(-1) })
+          );
+          try {
+            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+            dot.rerender(
+              createElement(ConnectionDot, { connection: "connecting", pending: pending.at(-1) })
+            );
+            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+          } finally {
+            dot.unmount();
+          }
+        });
+      },
+      0.999
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("unknown outcome: a connected edit is named at the deadline and cleared by its acknowledgement", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(artifact, async (harness) => {
+      const { connection, pending, statuses, synced } = harness;
+      const socket = await harness.socket(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
+
+      await onFakeClock(async () => {
+        const indicator = () =>
+          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+        const dot = render(indicator());
+        try {
+          typeInto(connection.doc, "sent without acknowledgement");
+          expect(syncPayloads(socket, artifact, 2)).toHaveLength(1);
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the sent edit is kept");
+          dot.rerender(indicator());
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+
+          // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
+          await jump(SEND_DEADLINE_MS - 2);
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+          await jump(0);
+          expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+
+          answerUpdates(socket, server, artifact);
+          await onRealTurns(() => pending.at(-1)?.count === 0, "the acknowledged edit clears");
+          dot.rerender(indicator());
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+        } finally {
+          dot.unmount();
+        }
+      });
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
 test("a reconnect's writable admission restores another tab's row only once that reconnect's sync has applied", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -311,9 +412,10 @@ test("a reconnect's writable admission restores another tab's row only once that
   const reconnectRestores: boolean[] = [];
   const running: Promise<void>[] = [];
   let syncDelivered = false;
-  // The transport imports the pending sync itself, so its sync is wrapped where it is started.
-  const realStart = startPendingSync;
-  const started = spyOn(pendingSyncModule, "startPendingSync").mockImplementation((options) => {
+  // The transport starts the pending sync itself, so its sync is wrapped where it is started: a
+  // spy on the transport entry's binding, which is the pending-sync module's own.
+  const realStart = transport.startPendingSync;
+  const started = spyOn(transport, "startPendingSync").mockImplementation((options) => {
     const sync = realStart(options);
     return {
       ...sync,
@@ -781,20 +883,34 @@ test("a writable page's stamp the server acknowledges is never counted or stored
   }
 });
 
-test("a document whose browser keeps no edits says so, and still connects", async () => {
+test("unknown outcome: a connected document says when IndexedDB refuses to keep edits", async () => {
   const realStorage = globalThis.indexedDB;
+  const artifact = artifactId();
+  const server = new Y.Doc();
   const logged = quietConsoleError();
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
   try {
-    await withProvider(artifactId(), async ({ pending }) => {
-      await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
+    await withProvider(artifact, async ({ pending, socket: opened, statuses, synced }) => {
+      const socket = await opened(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
       await waitFor(() =>
         expect(pending).toEqual([
           { count: 0, readOnly: false, rebuiltAt: undefined, stored: false },
         ])
       );
+      const dot = render(
+        createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) })
+      );
+      try {
+        expect(dot.getByText("Edits typed now will not survive a reload.")).toBeVisible();
+      } finally {
+        dot.unmount();
+      }
     });
   } finally {
+    server.destroy();
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
     logged.mockRestore();
   }
@@ -848,5 +964,67 @@ test("a document's first connect opens at once, and each reconnect after a serve
     );
   } finally {
     jest.useRealTimers();
+  }
+});
+
+test("unknown outcome: a connected document whose every edit is acknowledged within half a second names no unconfirmed edit through 35 s of typing", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(artifact, async (harness) => {
+      const { connection, pending, statuses, synced } = harness;
+      const socket = await harness.socket(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
+
+      await onFakeClock(async () => {
+        // The host draws the indicator again at each pending state it is told of, as the
+        // document page does.
+        const seen: string[] = [];
+        const indicator = () =>
+          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+        const dot = render(indicator());
+        const drawn = (at: number) => {
+          dot.rerender(indicator());
+          const text = dot.getByRole("status").textContent ?? "";
+          if (text !== "connected") seen.push(`${at} ms: ${text}`);
+        };
+        try {
+          // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
+          // no edit goes unacknowledged for more than half a second, though one always is.
+          let answered = 0;
+          for (let step = 0; step < 175; step += 1) {
+            const at = step * 201;
+            typeInto(connection.doc, "x");
+            const updates = syncPayloads(socket, artifact, 2);
+            expect(updates).toHaveLength(step + 1);
+            await onRealTurns(
+              () => pending.at(-1)?.count === updates.length - answered,
+              "the keystroke is kept"
+            );
+            drawn(at);
+            if (answered < updates.length - 2) {
+              Y.applyUpdate(server, updates[answered] as Uint8Array);
+              socket.receive(syncStatusFrame(true, artifact));
+              answered += 1;
+              await onRealTurns(
+                () => pending.at(-1)?.count === updates.length - answered,
+                "the acknowledged keystroke clears"
+              );
+              drawn(at);
+            }
+            await jump(200);
+          }
+          answerUpdates(socket, server, artifact);
+          await onRealTurns(() => pending.at(-1)?.count === 0, "every edit is acknowledged");
+          expect(seen).toEqual([]);
+        } finally {
+          dot.unmount();
+        }
+      });
+    });
+  } finally {
+    server.destroy();
   }
 });

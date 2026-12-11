@@ -9,14 +9,14 @@
  * own route from that attribute. Any other scheme is left to the sanitizer alone.
  */
 
-import { linkAttr } from '@milkdown/preset-commonmark';
-import type { Ctx } from '@milkdown/kit/ctx';
+import type { Ctx } from "@milkdown/kit/ctx";
+import { linkAttr } from "@milkdown/preset-commonmark";
 
 const DISPATCH_HREF = /^\s*dispatch:\/\//i;
 
 export function dispatchHrefAttribute(href: unknown): Record<string, string> {
-  if (typeof href !== 'string' || !DISPATCH_HREF.test(href)) return {};
-  return { 'data-dispatch-href': href.trim() };
+  if (typeof href !== "string" || !DISPATCH_HREF.test(href)) return {};
+  return { "data-dispatch-href": href.trim() };
 }
 
 /** Configures the commonmark link mark's extra DOM attributes; call inside `.config()` (browser)

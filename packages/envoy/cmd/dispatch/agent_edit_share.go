@@ -24,8 +24,7 @@ import (
 // and `stored-order` write theirs.
 const agentEditShareLabel = "agent-edit-share"
 
-// The bounds the measurement reads a request's states between (dispatch://INFRA-7453, the plan's
-// section 18).
+// The clock bounds used to attribute recorded states to requests.
 const (
 	// agentEditClockSkew widens each end of a request's span, for the clock difference between
 	// the pod that wrote the line and the database that stamped the rows.
@@ -100,8 +99,7 @@ var agentEditResidue = []string{
 // A build that comes to record one reads it here and posts the longest.
 const agentEditSettlementDuration = "no log of the server records a settlement's duration"
 
-// agentEditShare is `envoy-dispatch agent-edit-share`, the measurement of Verification document
-// v19's `c-edit-cost` (dispatch://INFRA-7453, the plan's section 18): the share of a day's agent
+// agentEditShare is `envoy-dispatch agent-edit-share`, the measurement of the share of a day's agent
 // edits whose document held, at the edit, text that the seventh case of R1 names - the text the
 // layout flags with pmdoc.VerbatimTextCause, which makes an edit render the document whole.
 //
@@ -275,8 +273,7 @@ type agentEditRequest struct {
 	// causes are the causes the request's flagged states hold, each once.
 	causes []string
 	// narrowed is the same reading at the narrowed flag of R1's seventh case, which changes no
-	// class, share or verdict above: the diagnostic the architect asked for before R1's
-	// narrowed words go up (dispatch://INFRA-7453's plan, section 19).
+	// class, share or verdict above: it reports the narrower writer rule separately.
 	narrowed agentEditNarrowed
 }
 
@@ -705,7 +702,7 @@ type agentEditNarrowedState struct {
 // refuses, markdown the parse refuses and a state nothing read are uncertain.
 //
 // The folded answer stands on the same states, and under the same uncertainty, as that flag
-// (the architect's decision dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207):
+// above:
 //
 //   - a state the fold read as a tree is folded where the labels its blocks' own parses define
 //     hold two spellings the parser reads as one, which is what NarrowedVerbatimBlocks answers
@@ -757,7 +754,7 @@ func agentEditNarrowedFlag(state docs.StoredTree) agentEditNarrowedState {
 // or `<textarea>` tag is 1, `<!--` 2, `<?` 3, `<!` and an ASCII letter 4 and `<![CDATA[` 5. A
 // block holding one reads back alone and can still swallow the block after it, which the gap in
 // the narrowed seventh case names
-// (dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b): the count `c-edit-cost`
+// above: the count `c-edit-cost`
 // asks for is the states holding one of kinds 1, 2, 3 and 5, and kind 4, a declaration, stands
 // beside that sum and not in it.
 //
@@ -785,7 +782,8 @@ func agentEditHTMLBlockStart(tree *pmdoc.Node) int {
 		if node.Type != "html" {
 			return true
 		}
-		value, _ := node.Attrs["value"].(string)
+		attrs, _ := node.Attrs.Core.(pmdoc.HTMLAttrs)
+		value := attrs.Value.Value()
 		switch kind := pmdoc.HTMLBlockStartOutlivingABlankLine(value); {
 		case kind == agentEditHTMLDeclarationKind:
 			declaration = true
@@ -931,7 +929,7 @@ func (r *agentEditRequest) exactToTheFold() bool {
 }
 
 // The reading at the narrowed flag of R1's seventh case, which stands beside the reading above
-// and changes no class, share or verdict of it (dispatch://INFRA-7453's plan, section 19). The
+// and changes no class, share or verdict of it. The
 // narrowing marks a block the writer rule marks only where that block's rendering, read at its
 // place, is refused or does not read back as the block as written, and the measurement posts
 // the share of the window's agent edits it would hold before R1's narrowed words go up.
@@ -996,8 +994,7 @@ const (
 // agentEditFoldReasonNames name the reasons on the bracket's `undecided` line, in their order.
 // `markdown_changed` stood as `markdown_only` and `refused` as `compacted` while a markdown
 // state showing no folded pair, and every request on a compacted document, were undecided on
-// their own: neither reason exists under the refinement of the fold's own count (the
-// architect's decision dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207).
+// their own: neither reason exists under the refinement of the fold's own count.
 var agentEditFoldReasonNames = [agentEditFoldReasons]string{"markdown_changed", "no_state", "refused"}
 
 // readNarrowed takes the states the request could have read at the narrowed flag, with the
@@ -1335,8 +1332,8 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 const agentEditFoldedBound = 0.01
 
 // reportNarrowed prints what the run made of the same agent edits at the narrowed flag of R1's
-// seventh case, which changes no line above it and no verdict (dispatch://INFRA-7453's plan,
-// section 19): the edits and shares the narrowed flag gives, the states behind them, the
+// seventh case, which changes no line above it and no verdict: the edits and shares the narrowed
+// flag gives, the states behind them, the
 // two-by-two of the stored markdown's class against the exact narrowed class with the
 // dangerous cell apart, the share by the documents' current stored trees, and, apart, the
 // folded-label bracket, which counts R1's first case - two labels the parser reads as one -
@@ -1346,8 +1343,7 @@ const agentEditFoldedBound = 0.01
 // The bracket's low share is the requests a reading proved folded and its high share adds
 // every request no reading can decide, counted by its reason (agentEditFoldReasonNames); its
 // own `current trees` line is the same fold over each edited document's current stored tree,
-// which the fold of the stored history reads exactly, as the narrowed share posts its own
-// (the architect's decision dispatch://INFRA-7453/comment/e850bf81-3860-41de-9bcd-ba734bffb207).
+// which the fold of the stored history reads exactly, as the narrowed share posts its own.
 func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 	var flagged, notFlagged, uncertain int
 	var reasons [agentEditReasons]int
@@ -1453,10 +1449,7 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
 }
 
 // agentEditDiagnostic is what a run's diagnostic counted, which the architect's decisions on the
-// first measurement's `inconclusive` verdict ask of it
-// (dispatch://INFRA-7453/comment/018bb0cd-0044-4da7-a9cf-ca9ae2cdb7f1,
-// dispatch://INFRA-7453/comment/da07355f-7dfb-4fb9-9519-b82106c91f72 and
-// dispatch://INFRA-7453/comment/32bbf57d-18d5-4d2f-9355-078d1eb7b1b3): what the stored version
+// first measurement's `inconclusive` verdict ask of it: what the stored version
 // markdown and the document's current state say of the states the fold cannot read, how far
 // that markdown agrees with the states the fold does read - the table the rule of
 // `c-edit-cost` reads (marksMarkdownUnsure) - and which writers of R1's seventh case flag the
@@ -1562,7 +1555,8 @@ func agentEditCompleteHTML(tree *pmdoc.Node) bool {
 	complete := true
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "html" {
-			value, _ := node.Attrs["value"].(string)
+			attrs, _ := node.Attrs.Core.(pmdoc.HTMLAttrs)
+			value := attrs.Value.Value()
 			complete = complete && agentEditCompleteHTMLValue(value)
 		}
 		return complete
@@ -1626,8 +1620,8 @@ func (d agentEditDiagnostic) report(out io.Writer) {
 		agentEditShareLabel, d.completeInlineHTML)
 }
 
-// agentEditNarrowedRun is what a run counted at the narrowed flag of R1's seventh case
-// (dispatch://INFRA-7453's plan, section 19), beside every count of the lines above and
+// agentEditNarrowedRun is what a run counted at the narrowed flag of R1's seventh case,
+// beside every count of the lines above and
 // changing none of them: the states it classed, the two-by-two of the stored markdown's class
 // against the exact narrowed class, and the documents' current stored trees.
 type agentEditNarrowedRun struct {
@@ -1648,8 +1642,7 @@ type agentEditNarrowedRun struct {
 	otherRendererFlagged int
 	// htmlBlockStarts counts the flagged states by the kind of block of HTML outliving a
 	// blank line their inline html values open, under the kind's own index: the count the gap
-	// in the narrowed seventh case asks for
-	// (dispatch://INFRA-7453/comment/3c870971-f4b0-4d4f-8cba-87ddd1dc6c9b). Each state counts
+	// in the narrowed seventh case asks for. Each state counts
 	// once (agentEditHTMLBlockStart), so the counts of kinds 1, 2, 3 and 5 sum to the states
 	// `c-edit-cost` names and kind 4 stands beside that sum.
 	htmlBlockStarts [agentEditHTMLStartKindCount]int
@@ -1781,7 +1774,7 @@ func agentEditShareOf(part, whole int) float64 {
 
 // agentEditTally is `agent-edit-share --tally`: the `dispatch: agent edit` lines of the serving
 // pods, of which it keeps the `path` and the `whole_causes` alone, counted as `c-production`
-// counts them (dispatch://INFRA-7453, the plan's section 18). It prints the agent edits, the
+// counts them. It prints the agent edits, the
 // edits by path, the edits by each cause of a whole render - an edit whose line names two causes
 // counted once under each - and the share with the cause the seventh case of R1 names, whose
 // denominator counts each edit once. It opens no database and prints nothing else.

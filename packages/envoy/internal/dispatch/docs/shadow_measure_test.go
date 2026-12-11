@@ -90,7 +90,7 @@ func aRepairBetweenTwoWindowCommits(t *testing.T) {
 	service, artifactID := threeParagraphService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
 		t.Fatal("the document's first block has no id to repeat")
 	}
@@ -296,7 +296,7 @@ func aBackfillRowAboveTheWritesRows(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	first := liveTree(t, service, artifactID).Children[0].ID()
 	if first == "" {
 		t.Fatal("the document's first block has no id to repeat")
 	}

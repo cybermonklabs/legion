@@ -137,10 +137,9 @@ var replayRooms = []string{"warm", "cold"}
 // trees. This is a parity test: a pass in both trees. The assertions it makes itself are the ones
 // both trees keep - each row's two digests over its own bytes, an edit that answered an error
 // where its row expects none, and a run that wrote no row at all.
-//
-// Not parallel: the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the
-// process's.
 func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
+	// Not parallel: the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the
+	// process's.
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	// Nothing settles under the replay: a settlement writing a version between an edit and the
@@ -586,7 +585,7 @@ func replayCorpusEdits(seed *pmdoc.Node) []replayEdit {
 func replayTopLevelIDs(seed *pmdoc.Node) []string {
 	var ids []string
 	for _, child := range seed.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			ids = append(ids, id)
 		}
 	}
@@ -648,7 +647,7 @@ func replayTableID(seed *pmdoc.Node) (string, bool) {
 		if child.Type != "table" {
 			continue
 		}
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			return id, true
 		}
 	}
@@ -661,14 +660,17 @@ func replayTreeCopy(tree *pmdoc.Node) *pmdoc.Node {
 	if tree == nil {
 		return nil
 	}
-	copied := &pmdoc.Node{Type: tree.Type, Text: tree.Text}
-	if tree.Attrs != nil {
-		copied.Attrs = maps.Clone(tree.Attrs)
+	copied := &pmdoc.Node{Type: tree.Type, Text: tree.Text, Attrs: tree.Attrs}
+	copied.Attrs.Block = maps.Clone(tree.Attrs.Block)
+	if cell, ok := copied.Attrs.Core.(pmdoc.TableCellAttrs); ok {
+		if widths, held := cell.Colwidth.Get(); held {
+			cell.Colwidth = pmdoc.Some(append([]float64(nil), widths...))
+			copied.Attrs.Core = cell
+		}
 	}
 	if tree.Marks != nil {
 		copied.Marks = make([]pmdoc.Mark, 0, len(tree.Marks))
 		for _, mark := range tree.Marks {
-			mark.Attrs = maps.Clone(mark.Attrs)
 			copied.Marks = append(copied.Marks, mark)
 		}
 	}
@@ -858,15 +860,15 @@ func replayNamedShapes() []replayShape {
 				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 					{
 						Type:     "paragraph",
-						Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000001"},
+						Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000001")},
 						Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}},
 					},
 					{
 						Type:  "callout",
-						Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "c\x00d", "kind": "note", "title": ""},
+						Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("c\x00d"), Block: pmdoc.BlockValues{"kind": "note", "title": ""}},
 						Children: []*pmdoc.Node{{
 							Type:     "paragraph",
-							Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000002"},
+							Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000002")},
 							Children: []*pmdoc.Node{{Type: "text", Text: "The callout stands untouched."}},
 						}},
 					},
@@ -908,15 +910,15 @@ func replayNamedShapes() []replayShape {
 			name: "named/leading-empty-paragraph",
 			tree: func() *pmdoc.Node {
 				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-					{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000011"}},
+					{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000011")}},
 					{
 						Type:     "paragraph",
-						Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000012"},
+						Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000012")},
 						Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}},
 					},
 					{
 						Type:     "paragraph",
-						Attrs:    pmdoc.Attrs{pmdoc.BlockIDAttr: "seed-90000013"},
+						Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("seed-90000013")},
 						Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}},
 					},
 				}}

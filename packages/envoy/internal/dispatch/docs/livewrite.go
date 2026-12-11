@@ -164,6 +164,14 @@ type liveWrite struct {
 	// anchorsTree is the tree the transaction's anchors were last refreshed against, so the
 	// version write does not refresh the same tree's anchors a second time.
 	anchorsTree *pmdoc.Node
+	// readTree is the document as the transaction's read of it found it, the tree its first
+	// operation started from (applyLiveOperation), nil until one ran: the tree a version of the
+	// write compares with the block index for the room's removals no settlement holds
+	// (roomReadTree, holdRoomRemovals), since what the transaction's own operations took out is
+	// theirs to hold or refuse (answerDroppedAnsweredAsks). It outlives a fork an operation
+	// abandons (releaseFork), since the transaction's later versions still compare against it, and
+	// goes when the write ends (finishLiveWrite).
+	readTree *pmdoc.Node
 	// credits are the authors of the transaction's content changes no version the transaction
 	// wrote lists (Ledger.recordVersion takes out each author a version lists), and creditedBy the
 	// append that recorded each one's latest change, which its pending row names; actor made the
@@ -338,7 +346,10 @@ func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {
 // updates durable (flushOtherRooms), then takes the document owner's lock, refuses a failed room,
 // and then takes the writer slot (see liveWrite). The read beside that lock says whether the
 // document's issue is closed, which the write keeps (liveWrite.ownerClosed) for its fork read: a
-// comment's anchor on a closed issue forks cold (closedIssueCommentMark, readFork).
+// comment's anchor on a closed issue forks cold (closedIssueCommentMark, readFork). It also says
+// whether the document is retired (artifactOwner.Retired), which takes no new text
+// (RetireDocument): such a write is refused with a RetiredDocumentError (retiredWriteRefusal)
+// before it takes the writer slot.
 func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
@@ -348,8 +359,11 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if err := s.flushOtherRooms(ctx, ledger.tx, artifactID); err != nil {
 		return nil, err
 	}
-	_, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
+	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
 	if err != nil {
+		return nil, err
+	}
+	if err := retiredWriteRefusal(ctx, ledger.tx, artifactID, owner); err != nil {
 		return nil, err
 	}
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
@@ -678,19 +692,11 @@ func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
 	return nil
 }
 
-// coldFork reads the document of a write no room holds, or whose room stands behind head
-// (readFork): the stored document, which is all of it then, decoded into the private document
-// that write's operations speculate on (writeDocument). It loads no room, which would hold a
-// second copy of the document for as long as the write runs, and the publish loads none
-// (publishLiveWrite): a room that loads later loads from the store, which by then holds the
-// write. A browser's room load takes no lock the write holds (onLoadDocument), so a room can
-// load while this reads the store: a room found once the read is done, and not behind head, is
-// the one the write speculates on instead (warmPoint), and the copy read from the store is
-// dropped undecoded, so the document is never held both in a room and in a document read from
-// the store. A room that loads after that meets the write at its publish. A comment's anchor on
-// a closed issue keeps the store's copy whatever room it finds (closedIssueCommentMark), as
-// readFork sent it here for: a warm read point would make it store the room's own updates, which
-// the gate refuses on a closed issue.
+// coldFork reads the document of a write no room holds, or whose room stands behind head:
+// the stored document, decoded into the private document its operations speculate on.
+// It loads no room, and its publish only arms settlement when no room is held (roomHeld).
+// A room found after the store read takes the write instead, unless the owner is a closed
+// issue whose comment mark must leave that room's pending updates alone (closedIssueCommentMark).
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
@@ -1152,11 +1158,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	if s.beforePublish != nil {
 		s.beforePublish(write)
 	}
-	// Committed, the write has no more use for its rendering, so it goes before the publish. The
-	// publish loads no room: where no room holds the document, it schedules the settlement of the
-	// write's updates and returns (coldFork). The room's shadow keeps the write's prefix
-	// (newShadow) and rebuilds the state the write was made on from it as it measures the room's
-	// later commits, so from the commit on that prefix is the shadow's.
+	// The write no longer needs its rendering. Its shadow keeps the update prefix, not a
+	// document copy, and rebuilds the state it measures only where a later commit needs it.
+	// A publish into no held room arms settlement without loading a room for the write.
 	write.releaseFork()
 	if !s.roomHeld(write.artifactID) {
 		if len(write.updates) > 0 {
@@ -1247,10 +1251,10 @@ func (s *Service) publishLiveUpdate(room string, update []byte, version persiste
 
 // finishLiveWrite releases write's room: its writer slot, and the settlement it suppressed, which
 // is armed again when opening the write took one over (takeOverSettlementLocked) or a settlement
-// was asked for while it was open. It drops what the write held for its transaction's
-// operations - its rendering, the read point's, a cold write's private document, the read
-// point's parked bytes, its updates and the renderings beside them - keeping the verdict LostOps
-// reads.
+// was asked for while it was open. It drops the operation rendering, read-point rendering,
+// private document, parked bytes, updates and readTree, keeping the verdict LostOps reads.
+// The ledger can outlive the request in a pooled connection's context, so retaining any of
+// those values would retain the document after the write ends.
 func (s *Service) finishLiveWrite(write *liveWrite) {
 	if write.finished {
 		return
@@ -1265,6 +1269,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.storedState, write.touched = nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
+	write.readTree = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

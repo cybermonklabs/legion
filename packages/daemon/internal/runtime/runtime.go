@@ -95,9 +95,11 @@ type Runtime interface {
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). This release's
-	// shim adopts the issue's own working copy alone and refuses a task's branch, and its daemon
-	// sends none (shimwire.AdoptWorkingCopy).
+	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
+	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
+	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
+	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
+	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
@@ -263,11 +265,14 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // exchange identity only where a launch into the pod is refused until its round replaces it (spec
 // v26 of #5285, DriftExchangeIdentity; any other drift of it, DriftExchangeIdentityServed, drains),
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
-// that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
-// has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
+// that cannot be read, a pod below the floor, a pod built from a repository the issue's record
+// has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift),
+// and a pod whose shim and launcher ignore a workspace read's merged heads where the
+// issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
+// mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
+// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -452,42 +457,140 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
-// ErrAwaitsPodUpdate is a launch of a role into its issue's live pod that was built before the
-// deployment defined that role: the pod has no launcher, Secret or volume of the role, and a
-// launch that replaced it would end every role in it and delete the issue's disk with everything
-// a role did not push. The launch writes nothing and answers this; the pod's update round, which
-// asks each role in it to push first and replaces the pod only once its read of the workspace finds
-// nothing that origin does not hold, or its release replaces it, and the role starts in the new
-// pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
-// AwaitingPodRound naming the pod.
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role, and only its update round or its release replaces it")
+// CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
+// (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
+// issue's exact key, read from the pod's own provisioning command, not from its issue label,
+// which past 63 characters is shortened and hashed; the controller's pod is the controller's; a
+// pod of neither kind, such as a repository cache, names no claim.
+type CallerPod struct {
+	UID        string
+	Issue      string
+	Controller bool
+}
 
-// AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
-// built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
-// AwaitingPodRound whose Pod is pod, the locator a process of the launch's claim in that pod would
-// have had. The AwaitingPodRound's Reason names the pod, the issue and the role alone, since
-// ErrAwaitsPodUpdate's sentence before it says why the launch waits. A launch with no start row
-// to wait on reaches the runtime this way — a resume, a retry, the boot's launch of an unfinished
-// claim — and the supervisor then charges nothing, tries again every minute and keeps the pod on
-// the claim (supervise's startWaitsForPodRound), so the daemon reads the pod's drift through that
-// claim for its own role, a reason of DriftRoles, and opens the pod's update round as it does for
-// a start that waits on its row. Charged as a launch failure, the claim would spend its launch
-// budget on a pod a round can repair, record no pod, and open no round.
-func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
+// ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
+// slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
+// that slot, or none of that role's own resources, and a launch that replaced it would end every
+// role in it and delete the issue's disk with everything a role did not push. The launch writes
+// nothing and answers this; the pod's update round, which asks each role in it to push first and
+// replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
+// its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
+// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
+// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
+// taskBranchWaitsForItsPod).
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
+
+// AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
+// without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
+// the role of its step, or both): an error that is ErrAwaitsPodUpdate, and also an AwaitingPodRound
+// whose Pod is pod, the locator a process of the launch's claim in that pod would have had. The
+// AwaitingPodRound's Reason names the pod, the issue and lacks, since ErrAwaitsPodUpdate's sentence
+// before it says why the launch waits. A launch with no start row to wait on reaches the runtime
+// this way — a resume, a retry, the boot's launch of an unfinished claim — and the supervisor then
+// charges nothing, tries again every minute and keeps the pod on the claim (supervise's
+// startWaitsForPodRound), so the daemon reads the pod's drift through that claim, a reason of
+// DriftRoles, and opens the pod's update round as it does for a start that waits on its row.
+// Charged as a launch failure, the claim would spend its launch budget on a pod a round can repair,
+// record no pod, and open no round.
+func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
 	uid := ""
 	if pod.Sandbox != nil {
 		uid = pod.Sandbox.PodUID
 	}
 	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
 		Pod:    pod,
-		Reason: fmt.Sprintf("the pod %s of %s, for the role %s", uid, issue, role),
+		Reason: fmt.Sprintf("the pod %s of %s, built without %s", uid, issue, lacks),
 	})
 }
 
-// IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
-// without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
+// PodLack is what an issue pod was built without of a launch whose claim runs in a slot on a step
+// of a role (PodLacks): Slot is whether the pod lacks the slot of the claim's agent, a name no role
+// need have (`implementer-2`), and Role whether it lacks the role of the step. For a claim named
+// for its role, whose slot and role are one name, only Role is ever set.
+type PodLack struct {
+	Slot bool
+	Role bool
+}
+
+// Any reports whether the pod lacks either name, so the launch waits for the pod's update round.
+func (l PodLack) Any() bool { return l.Slot || l.Role }
+
+// Names what the pod was built without, for a wait's text, given the slot and role it was asked of:
+// the role's name alone where slot is that role; "<slot>, the slot of the claim's agent" and/or
+// "<role>, the role of its step" where the two differ; and "" where it lacks neither.
+func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
+	if claim.Role(slot) == role {
+		if l.Role {
+			return string(role)
+		}
+		return ""
+	}
+	switch {
+	case l.Slot && l.Role:
+		return string(slot) + ", the slot of the claim's agent, and " + string(role) + ", the role of its step"
+	case l.Role:
+		return string(role) + ", the role of its step"
+	case l.Slot:
+		return string(slot) + ", the slot of the claim's agent"
+	}
+	return ""
+}
+
+// PodLacks is PodLack for a pod whose lacks answers, for a name, whether it was built without it
+// (the sandbox runtime's lackedRoles over builtRoles of the live pod's spec): the slot of the
+// claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
+// agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
+// on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
+// each naming what it answers.
+func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
+	l := PodLack{Role: lacks(role)}
+	if claim.Role(slot) != role {
+		l.Slot = slot != "" && lacks(claim.Role(slot))
+	}
+	return l
+}
+
+// IssuePodRoles answers what the issue's live pod lacks of a launch, from one observation of the
+// pod: PodLacks is what the pod was built without of a launch whose claim runs in slot on a step
+// of role (PodLacks, the package rule), and that pod's uid, so a replacement between two reads
+// cannot pair an old pod's missing names with another pod's uid. A runtime with no pods (tmux)
+// does not implement it.
 type IssuePodRoles interface {
-	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
+}
+
+// PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
+// decides rather than the configuration: a plan that names an agent whose name no role has, such
+// as `implementer-2`, whose slot the issue's live pod was built without (PodSlotsDrift), a reason
+// of the kind DriftRoles, which drains and opens a round at once (DriftKind.StartWaits): the agent
+// cannot start in that pod, and the round's read keeps a pod that holds work. It is asked by the
+// issue and the uid of the pod the round reads (podUID), as IssuePodDrift is, and binds its answer
+// to that pod: it answers nothing where the live pod's uid is not podUID, so a replacement between
+// the round's read and this one does not carry a gone pod's slots onto the new one. It reads the
+// plan from the store, so the daemon's sweep and its boot readings ask it once for each issue's
+// pod; a read that fails is returned, and the caller reads the pod as unread, as it does any failed
+// drift read. A runtime with no pods (tmux) does not implement it.
+type PlanSlotsDrift interface {
+	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
+}
+
+// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
+// adopt the working copy of a task's own branch, since the pod records a maker below the first
+// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
+// nothing. A runtime with no pods (tmux) does not implement it.
+type IssuePodTaskBranches interface {
+	PodLacksTaskBranch(issue string) (pod string, lacks bool)
+}
+
+// IssuePodMergedHeads answers whether the issue's Sandbox holds a live pod whose shim and launcher
+// ignore the merged heads of a workspace read (WorkspaceWork.MergedHeads), since the pod records a
+// maker below the first contract whose shim and launcher leave them out, or records none, and that
+// pod's uid; the image the pod runs decides nothing. The daemon gives such a pod a reason of
+// DriftMergedHeads where the issue's record names a merged head. A runtime with no pods (tmux)
+// does not implement it.
+type IssuePodMergedHeads interface {
+	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -595,44 +698,115 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
-// WorkspaceWorkReader asks one live role's process whether the issue workspace every role of the
+// WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
-// each replacement it makes through a role, and replaces the pod only over a read that found
+// each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
 // exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
-// named must be one whose process runs in the issue's pod:
+// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
+// is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
+// and its process must run in the issue's pod:
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
-// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
-// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
-// nothing of the work; the one thing it writes is jj's snapshot of the working copy
-// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
+// clone of its own, which holds none of that workspace's work, so a read through a reviewer's
+// claim is made by another reader of the pod its process runs in. The read keeps nothing of the
+// work; the one thing it writes is jj's snapshot of the working copy
+// (Conn.WorkspaceWork). mergedHeads are the final heads of the issue's merged pull requests that
+// the issue's record names (internal/store's MergedHeads), which the read leaves out with their
+// ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
+// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working copy
+// left on it would otherwise read as work. More heads than shimwire.MaxWorkspaceWorkMergedHeads, or
+// a head that is not a commit id, is the read's error, never an answer of no work. A runtime whose
+// processes share no workspace implements nothing here.
+//
+// A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
+// the runtime reads through the pod's launcher where its hello said it reads a workspace, with the
+// same mergedHeads. All roles of a pod run one image, so after that refusal no shim of another role
+// is asked. A read through the reviewer, which asks no shim of its own, also asks the shim of
+// another role whose process runs in that pod, with the same mergedHeads. The answer names the pod
+// it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod can read
+// it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be made,
+// and the caller asks again later.
 type WorkspaceWorkReader interface {
-	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
+	WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (WorkspaceWork, error)
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
 // process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
 // allHeads asks instead for the read of a disk a project's pause holds unused
 // (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
-// an error.
+// an error. Either read leaves out mergedHeads and their ancestors, as WorkspaceWorkReader's does.
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
-// (internal/runtime/sandbox's launchTaken). The pod read
-// is the one the runtime holds for the issue now; a pod with no launcher
-// that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are
-// each an error, never an answer of no work. A runtime whose processes run in no pod implements
-// nothing here.
+// (internal/runtime/sandbox's launchTaken), with the heads its spec carries
+// (SpawnSpec.MergedHeads). The pod read
+// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
+// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
+// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
+// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
+// implements nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
+
+// ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
+// built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
+// refused the frame in a `response` frame with `success: false`. The type of that frame is the
+// answer, never the words in it (internal/stream's Conn.WorkspaceWork). The connection keeps that
+// answer: each later read on the same connection fails at once with this error, and sends no
+// frame. A new connection of the same claim is asked again once.
+//
+// A shim that knows the frame and refuses in a `workspace-work-result` frame (its jj read failed)
+// is not this. Neither is a malformed answer, a timeout, a closed connection or a cancelled
+// context. Each of those is a read that could not be made, and the caller asks again later.
+var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
+
+// ErrNoWorkspaceReader is a read of the issue workspace that no reader of the issue's pod can
+// make: no launcher of the pod said in its hello that it reads a workspace, and no role's shim in
+// the pod can read it. All roles of a pod run one image, so a shim of the pod that refused the
+// read by its frame (ErrShimCannotReadWorkspace) speaks for every shim of the pod. Where none did
+// (a read through the reviewer, whose shim reads its own clone), the pod has no shim that reads
+// only when no other role's claim records a process in it. Each NoWorkspaceReaderError is this
+// (errors.Is).
+var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
+
+// NoWorkspaceReaderError is ErrNoWorkspaceReader for the pod it is about. Issue is the issue whose
+// workspace was to be read, and PodUID the pod in which no reader can read it. Evidence has one
+// sentence for each reader that the runtime could not use: each role's shim that refused the
+// read by its frame (its claim and Oh My Pi's words), and each connected, ready launcher of the
+// pod whose hello said nothing of reading a workspace (its token). A connected launcher of the
+// pod is what tells the runtime that the pod has no reader: where none is connected and ready, the
+// runtime cannot tell yet, and the read is an ordinary error. So is a read in which no shim
+// refused by its frame while a role's process in the pod has a shim the runtime cannot ask, for
+// example one with no connection yet.
+//
+// ShimRefused is whether a role's shim of the pod refused the read by its frame, so that Evidence
+// holds that shim's refusal: the shims of the pod are older than the read. Where it is false, no
+// shim was asked: no role process runs in the pod, or the read went through the reviewer and no
+// other role's process runs in the pod. A start of a role of the issue in that pod then reads the
+// workspace through that role's shim, where that shim knows the read.
+type NoWorkspaceReaderError struct {
+	Issue       string
+	PodUID      string
+	Evidence    []string
+	ShimRefused bool
+}
+
+// Error names the issue, the pod and each sentence of the evidence.
+func (e *NoWorkspaceReaderError) Error() string {
+	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
+}
+
+// Is makes every NoWorkspaceReaderError an ErrNoWorkspaceReader: errors.Is(err,
+// ErrNoWorkspaceReader) holds for an err that is or wraps one.
+func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
 // PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds. A commit with no change and no description is no work, and
+// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
+// ancestor of one. A commit with no change and no description is no work, and
 // neither is a commit a fetch left visible or a side head that no working copy and no bookmark
 // reaches (workspace.WorkRevset says why).
 type WorkspaceWork struct {
@@ -645,11 +819,18 @@ type WorkspaceWork struct {
 	Commits []string
 	// Count is how many work commits there are in all, those Commits lists included.
 	Count int
-	// PodUID is the pod whose workspace the read was made in, which a read through the pod's
-	// launcher names (PodWorkspaceReader), with its error too once it has chosen the pod; "" where
-	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
-	// holds another disk (R6 of #5285, Sol's point 2).
+	// PodUID is the pod whose workspace the read was made in. A read through the pod's launcher
+	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
+	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
+	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
+	// another disk.
 	PodUID string
+	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
+	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets
+	// them on a read that succeeded, from the heads it sent (internal/daemon's readWithMergedHeads),
+	// so a line that names what the read found names the heads it was weighed against too
+	// (declineReason and workspaceRead.attrs); no reader sets them.
+	MergedHeads []string
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
@@ -661,14 +842,14 @@ type WorkspaceWork struct {
 const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
-// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
-// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
-// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
-// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
-// merged head: without it the start cannot tell that pull request's commits from work only the
-// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
-// no start.
+// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
+// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
+// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
+// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
+// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
+// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
+// without it the start cannot tell that pull request's commits from work only the workspace holds,
+// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
@@ -898,7 +1079,13 @@ func (k Known) Validate() error {
 // its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
 // model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code.
+// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
+// requests that the issue's record names at the launch (internal/daemon's specs reads them from
+// internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
+// pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
+// workspace-taken notice names no merged head as work the replacement took; nil where the record
+// names none. The daemon reads them only for a runtime that makes that read (PodWorkspaceReader),
+// so under any other, tmux's among them, which replaces no pod, a launch carries none.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -922,6 +1109,7 @@ type SpawnSpec struct {
 	Backend           Backend
 	ReviewHead        string
 	Model             string
+	MergedHeads       []string
 }
 
 // OhMyPiDefaultModel is `@default`, Oh My Pi's own name for its `default` model role: the model an
@@ -1089,14 +1277,18 @@ const (
 // concatenates them into exactly one text (ComposePrompt), which the agent reads from the one
 // file its one `--append-system-prompt` names — one, because a second occurrence of the flag
 // replaces the first rather than adding to it: the role prompt files, the
-// sentence that tells the agent which claim it is, the operator's deployment instructions, and
-// the instructions of each variant the launch runs in. VariantInstructionsPaths are the daemon's
-// own copies of those files, one per variant that names one, in the order the project's file
-// declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name none
-// and for every launch in no experiment, whose prompt ends at the deployment's own.
+// sentence that tells the agent which claim it is, an owner's plan guidance, the operator's
+// deployment instructions, and the instructions of each variant the launch runs in.
+// PlanGuidancePath is the daemon's own copy of the deployment's plan guidance
+// (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for every
+// launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies of
+// the variants' instructions files, one per variant that names one, in the order the project's
+// file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
+// none and for every launch in no experiment, whose prompt ends at the deployment's own.
 type PromptParts struct {
 	RolePromptPaths            []string
 	Addressing                 string
+	PlanGuidancePath           string
 	DeploymentInstructionsPath string
 	VariantInstructionsPaths   []string
 }

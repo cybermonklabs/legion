@@ -67,7 +67,7 @@ func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys
 // own values, copying nothing, and the next mark may reuse what it holds. A node's marks arrive in
 // the order a read of that node puts them in (sortMarks), so the sequence is the one a walk of the
 // document's nodes over their Marks gives.
-type MarkVisitor func(markType string, attrs Attrs)
+type MarkVisitor func(markType string, attrs MarkAttrs)
 
 // StreamDocumentTokenAndMarks is StreamDocumentToken and, in the same pass, every mark the
 // document's text carries, handed to visit in document order: a write that weighs its anchor
@@ -286,7 +286,7 @@ type tokenStream struct {
 	// enc encodes the nodes and values a stream does not write itself; its own scratch is reused
 	// by every node of the pass.
 	enc     tokenEncoder
-	entries []tokenEntry
+	entries []attrEntry
 	marks   []Mark
 	// collect is the one closure the attribute walk is handed, made once.
 	collect func(key string, value any) bool
@@ -305,7 +305,7 @@ func newTokenStream() *tokenStream {
 		buf:    make([]byte, 0, tokenStreamBuffer+6*tokenEscapeChunk),
 	}
 	stream.collect = func(key string, value any) bool {
-		stream.entries = append(stream.entries, tokenEntry{name: key, value: value})
+		stream.entries = append(stream.entries, attrEntry{name: key, value: value})
 		return true
 	}
 	return stream
@@ -496,9 +496,12 @@ func (s *tokenStream) openChild() {
 func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) error {
 	s.entries = s.entries[:0]
 	txn.EachXMLAttribute(e, s.collect)
-	for name, null := range liveNulls[e.NodeName] {
+	for _, declaration := range nodeAttrCodecs[e.NodeName].decls {
+		if declaration.liveNone == nil {
+			continue
+		}
 		for index := range s.entries {
-			if s.entries[index].name == name && s.entries[index].value == null {
+			if s.entries[index].name == declaration.name && s.entries[index].value == declaration.liveNone {
 				s.entries[index].value = nil
 			}
 		}
@@ -513,14 +516,14 @@ func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) err
 				continue
 			}
 			if value, ok := writtenDefault(typ, attr); ok {
-				s.entries = append(s.entries, tokenEntry{name: attr.Name, value: value})
+				s.entries = append(s.entries, attrEntry{name: attr.Name, value: value})
 			}
 		}
 	}
-	server := serverAttributes(e.NodeName)
+	server := typedAttributesOf(e.NodeName)
 	kept := s.entries[:0]
 	for _, entry := range s.entries {
-		if tokenAttrKept(server, entry.name, entry.value) {
+		if tokenAttrKept(server, entry.name, entry.value != nil) {
 			kept = append(kept, entry)
 		}
 	}
@@ -528,9 +531,7 @@ func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) err
 	if len(s.entries) == 0 {
 		return nil
 	}
-	slices.SortFunc(s.entries, func(left, right tokenEntry) int {
-		return strings.Compare(left.name, right.name)
-	})
+	slices.SortFunc(s.entries, compareAttrEntries)
 	s.writeString(`,"attrs":`)
 	s.writeByte('{')
 	for index, entry := range s.entries {

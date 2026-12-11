@@ -8,6 +8,7 @@ import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
@@ -18,6 +19,10 @@ import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 /** The Dispatch token the hook is handed, in its environment or in envoy.json. */
@@ -393,19 +398,20 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
 
 test("reports an unreachable Dispatch as unavailable, still exits 0, and still records the session id", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-down-"))
-  const closed = Bun.serve({ port: 0, fetch: () => new Response() })
-  const port = closed.port
-  closed.stop(true)
+  // A port this row holds bound and never listens on (`refusingOrigin`), so the hook's request is
+  // refused, and no other process can bind it to give an answer of its own.
   try {
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${port}`,
+      DISPATCH_URL: refusingOrigin(),
       DISPATCH_TOKEN,
     })
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith("Dispatch authored-ask summary unavailable: ")
+    // The refusal itself, so any other failure to answer reads as a failure here.
+    expect(result.stdout).toContain("ECONNREFUSED")
     expect(
       await readFile(
         join(scratch, "plugin-data", "sessions", String(process.pid), "session-id"),
@@ -585,7 +591,6 @@ test("says nothing of the unread old user file when a checkout's enabled: false 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toBe("")
 
-    // The same session without the old file prints the same.
     await rm(old)
     const withoutOld = await runHook({ ...hookInput, cwd: checkout }, { HOME: scratch })
     expect(withoutOld.exitCode).toBe(0)
@@ -647,8 +652,6 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     expect(result.stdout.split(rename)).toHaveLength(2)
     expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open`])
 
-    // With no user file the checkout's old file is all that ever configured Dispatch here: the
-    // hook still names it, beside the missing file's quiet off.
     await rm(join(scratch, ".config", "legion", "envoy.json"))
     const off = await runHook(
       { ...hookInput, cwd: checkout },
@@ -683,7 +686,7 @@ test("names Claude Code as the dispatch host and hands on the session's envoy.js
       [
         "export FROM_ANOTHER_HOOK=1",
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
         "",
       ].join("\n"),
     )
@@ -708,7 +711,7 @@ test("hands on the CLAUDE_CONFIG_DIR envoy.json, single-quoted so the shell read
     expect(result.exitCode).toBe(0)
     const file = join(configDirectory, "envoy.json")
     expect(await readFile(envFile, "utf8")).toBe(
-      `export DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE='${file.replaceAll("'", "'\\''")}'\n`,
+      `export DISPATCH_HOST=claude\nexport ENVOY_CONFIG_FILE=${shellQuote(file)}\n`,
     )
     const sourced = Bun.spawnSync([
       "bash",
@@ -774,7 +777,7 @@ test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FI
     expect(result.exitCode).toBe(0)
     expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open?author_session=s-1`])
     expect(await readFile(envFile, "utf8")).toContain(
-      `export ENVOY_CONFIG_FILE='${join(configDirectory, "envoy.json")}'`,
+      `export ENVOY_CONFIG_FILE=${shellQuote(join(configDirectory, "envoy.json"))}`,
     )
   } finally {
     server.stop(true)
@@ -820,7 +823,7 @@ test("writes the host and envoy.json lines once however many SessionStarts write
       [
         "export FROM_ANOTHER_HOOK=1",
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
         "",
       ].join("\n"),
     )
@@ -875,7 +878,7 @@ async function hangingJjDirectory(scratch: string): Promise<string> {
   const pidDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-hook-jj-pid-"))
   hangingJjPidDirectories.push(pidDirectory)
   const pidFile = join(pidDirectory, "pid")
-  return jjDirectory(scratch, `echo $$ > ${JSON.stringify(pidFile)} && exec sleep 600`)
+  return jjDirectory(scratch, `echo $$ > ${shellQuote(pidFile)} && exec sleep 600`)
 }
 
 /** A Dispatch answering one empty open-asks snapshot, so a test can see the summary the hook
@@ -897,8 +900,9 @@ function openAsksServer() {
 }
 
 /** The overlay's unscoped `[templates]` table for `hookInput`'s session, written out line by line:
- * the session line, then the role line when `role` is given, in each of the three templates. */
-function unscopedTable(role?: string): string {
+ * the session line, then the role line when `role` is given, in each of the three templates, and
+ * the duplicate template's test of the source's author against `email` when it is given. */
+function unscopedTable(role?: string, email?: string): string {
   const withRole = role !== undefined
   return [
     "[templates]",
@@ -916,7 +920,9 @@ function unscopedTable(role?: string): string {
     "duplicate_description = '''",
     "concat(",
     "  description,",
-    "  if(description, concat(",
+    email === undefined
+      ? '  if(description && trailers.any(|t| t.key() == "Legion-Role"), concat('
+      : `  if(description && (trailers.any(|t| t.key() == "Legion-Role") || author.email() == "${email}"), concat(`,
     `    if(!trailers, "\\n"),`,
     `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "s-1"), "Omp-Session: s-1\\n"),`,
     ...(withRole
@@ -945,7 +951,7 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
   const workspace = join(scratch, "workspace")
   await mkdir(join(workspace, ".jj", "repo"), { recursive: true })
   const userConfig = join(scratch, "jj-user.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const envFile = join(scratch, "session-env.sh")
   try {
     const result = await runHook(hookInput, {
@@ -963,8 +969,8 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
     expect(await readFile(envFile, "utf8")).toBe(
       [
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
-        `export JJ_CONFIG='${userConfig}:${overlay}'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
+        `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}`,
         "",
       ].join("\n"),
     )
@@ -987,7 +993,7 @@ test("writes the pane's role after the session line, in the unscoped table and t
   const workspace = join(scratch, "workspace")
   await mkdir(join(workspace, ".jj", "repo"), { recursive: true })
   const userConfig = join(scratch, "jj-user.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const envFile = join(scratch, "session-env.sh")
   try {
     const result = await runHook(hookInput, {
@@ -1004,12 +1010,45 @@ test("writes the pane's role after the session line, in the unscoped table and t
     expect(result.exitCode).toBe(0)
     const overlay = join(stateDir, "omp-attribution-s-1.toml")
     expect(await readFile(envFile, "utf8")).toContain(
-      `export JJ_CONFIG='${userConfig}:${overlay}'\n`,
+      `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable("implementer") +
         `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n[--scope.templates]\n` +
         `commit_trailers = '"Omp-Session: s-1\\nLegion-Role: implementer\\nDispatch: ACME-7"'\n`,
+    )
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+// A pane's JJ_EMAIL is the identity jj stamps on its commits, so a duplicate of a commit the pane
+// authored takes the pair even when that commit holds no trailer of Legion's.
+test("writes the pane's JJ_EMAIL into the duplicate template's author test", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-email-"))
+  const stateDir = join(scratch, "state")
+  await mkdir(stateDir)
+  const userConfig = join(scratch, "jj-user.toml")
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
+  const envFile = join(scratch, "session-env.sh")
+  try {
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+      CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+      CLAUDE_ENV_FILE: envFile,
+      LEGION_STATE_DIR: stateDir,
+      LEGION_ROLE: "implementer",
+      JJ_EMAIL: "pane@example.invalid",
+    })
+
+    expect(result.exitCode).toBe(0)
+    const overlay = join(stateDir, "omp-attribution-s-1.toml")
+    expect(await readFile(envFile, "utf8")).toContain(
+      `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
+    )
+    expect(await readFile(overlay, "utf8")).toBe(
+      unscopedTable("implementer", "pane@example.invalid"),
     )
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -1023,7 +1062,7 @@ test("writes the session line alone when the pane names no workspace", async () 
   const stateDir = join(scratch, "state")
   await mkdir(stateDir)
   const userConfig = join(scratch, "jj-user.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const envFile = join(scratch, "session-env.sh")
   try {
     const result = await runHook(hookInput, {
@@ -1047,7 +1086,7 @@ test("writes the session line alone when the daemon named no issue key", async (
   const stateDir = join(scratch, "state")
   await mkdir(stateDir)
   const userConfig = join(scratch, "jj-user.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const envFile = join(scratch, "session-env.sh")
   try {
     const result = await runHook(hookInput, {
@@ -1061,7 +1100,7 @@ test("writes the session line alone when the daemon named no issue key", async (
     expect(result.exitCode).toBe(0)
     const overlay = join(stateDir, "omp-attribution-s-1.toml")
     expect(await readFile(envFile, "utf8")).toContain(
-      `export JJ_CONFIG='${userConfig}:${overlay}'\n`,
+      `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
     )
     expect(await readFile(overlay, "utf8")).toBe(unscopedTable())
   } finally {
@@ -1075,7 +1114,7 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-off-"))
   const bin = await jjDirectory(
     scratch,
-    `printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
+    `printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
   const envFile = join(scratch, "session-env.sh")
   const server = openAsksServer()
@@ -1094,7 +1133,7 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
     expect(await readFile(envFile, "utf8")).toBe(
       [
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
         "",
       ].join("\n"),
     )
@@ -1118,10 +1157,10 @@ test("keeps one JJ_CONFIG export, naming the chain this run resolved, when the s
   await mkdir(stateDir)
   const userConfig = join(scratch, "jj-user.toml")
   const laterConfig = join(scratch, "jj-user-later.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const laterBin = await jjDirectory(
     join(scratch, "later"),
-    `printf '%s\\n' ${JSON.stringify(laterConfig)}`,
+    `printf '%s\\n' ${shellQuote(laterConfig)}`,
   )
   const envFile = join(scratch, "session-env.sh")
   await writeFile(envFile, "export FROM_ANOTHER_HOOK=1\n")
@@ -1143,8 +1182,8 @@ test("keeps one JJ_CONFIG export, naming the chain this run resolved, when the s
       [
         "export FROM_ANOTHER_HOOK=1",
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
-        `export JJ_CONFIG='${laterConfig}:${join(stateDir, `omp-attribution-${hookInput.session_id}.toml`)}'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
+        `export JJ_CONFIG=${shellQuote(`${laterConfig}:${join(stateDir, `omp-attribution-${hookInput.session_id}.toml`)}`)}`,
         "",
       ].join("\n"),
     )
@@ -1159,7 +1198,7 @@ test("single-quotes the chain, so a shell sourcing the file reads a state direct
   const stateDir = join(scratch, "it's a state dir")
   await mkdir(stateDir)
   const userConfig = join(scratch, "jj-user.toml")
-  const bin = await jjDirectory(scratch, `printf '%s\\n' ${JSON.stringify(userConfig)}`)
+  const bin = await jjDirectory(scratch, `printf '%s\\n' ${shellQuote(userConfig)}`)
   const envFile = join(scratch, "session-env.sh")
   try {
     const result = await runHook(hookInput, {
@@ -1196,7 +1235,7 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
   const answersAfter = (4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000
   const bin = await jjDirectory(
     scratch,
-    `sleep ${answersAfter}; printf '%s\\n' ${JSON.stringify(late)}`,
+    `sleep ${answersAfter}; printf '%s\\n' ${shellQuote(late)}`,
   )
   const envFile = join(scratch, "session-env.sh")
   const server = openAsksServer()
@@ -1217,7 +1256,7 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
     expect(await readFile(envFile, "utf8")).toBe(
       [
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
         "",
       ].join("\n"),
     )
@@ -1254,11 +1293,11 @@ test("keeps the session's own export when a later run of the same id has no jj t
     const overlay = join(stateDir, "omp-attribution-s-1.toml")
     const working = await jjDirectory(
       join(scratch, "working"),
-      `printf '%s\\n' ${JSON.stringify(userConfig)}`,
+      `printf '%s\\n' ${shellQuote(userConfig)}`,
     )
     expect((await runHook(hookInput, env(working))).exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).toContain(
-      `export JJ_CONFIG='${userConfig}:${overlay}'\n`,
+      `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
     )
 
     // The resume: same session id, same file, and a jj that never answers.
@@ -1268,8 +1307,8 @@ test("keeps the session's own export when a later run of the same id has no jj t
     expect(await readFile(envFile, "utf8")).toBe(
       [
         "export DISPATCH_HOST=claude",
-        `export ENVOY_CONFIG_FILE='${scratch}/.config/legion/envoy.json'`,
-        `export JJ_CONFIG='${userConfig}:${overlay}'`,
+        `export ENVOY_CONFIG_FILE=${shellQuote(`${scratch}/.config/legion/envoy.json`)}`,
+        `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}`,
         "",
       ].join("\n"),
     )
@@ -1311,9 +1350,7 @@ test("the hook's start-up and its jj, token command and Dispatch bounds end insi
   expect(total, JSON.stringify(spent)).toBeLessThan((timeouts[0] ?? 0) * 1000)
 })
 
-/** The census of the hook's timed waits and starts, preloaded into its process. */
 const timedWaitsPreload = resolve(import.meta.dir, "hook-timed-waits.ts")
-/** The repository's root, which the census's and the scan's file names are given against. */
 const repositoryRoot = resolve(import.meta.dir, "..", "..", "..")
 
 /** A wait or start the census must hold: the file of the hook's code that made it, its kind, the
@@ -1329,7 +1366,6 @@ type CensusEntry = {
   readonly cut?: true
 } & ({ readonly ms: number } | { readonly atMost: number; readonly inside?: CensusEntry })
 
-/** `wait`'s file, from the frame of the hook's code that made it, against the repository's root. */
 function madeIn(wait: TimedWait): string {
   const path = /\(?(\/[^():]+):\d+:\d+\)?$/.exec(wait.at)?.[1]
   if (path === undefined) return wait.at
@@ -1344,7 +1380,6 @@ function madeIn(wait: TimedWait): string {
   return relative(realpathSync(repositoryRoot), real)
 }
 
-/** The key an expected entry and a census entry are compared by. */
 function censusKey(entry: CensusEntry): string {
   const bound =
     "ms" in entry
@@ -1394,7 +1429,6 @@ async function runToItsTimedWaits(
   })
   // Written by this package's own preload in the hook's process, a step ago.
   const census: Census = JSON.parse(recorded)
-  // Every entry but a zero-length one: a start, or a wait with no bound (-1), counts too.
   const counted = census.waits.filter((wait) => wait.ms !== 0)
   const key = (wait: TimedWait): string => {
     const plain = {
@@ -1424,7 +1458,6 @@ async function runToItsTimedWaits(
         return censusKey(cut === true && wait.outcome !== "fired" ? { ...bare, cut } : bare)
       }
     }
-    // A wait the row expects cut keeps the mark only while it did not run to its bound.
     const cut = expected.some(
       ({ cut, ...bare }) => cut === true && censusKey(bare) === censusKey(plain),
     )
@@ -1455,7 +1488,6 @@ async function runToItsTimedWaits(
   return { ...result, census }
 }
 
-/** The jj start and its wait, which every row below makes the hook run to its bound. */
 const JJ_START: CensusEntry = {
   file: "packages/pi-shared/src/jj-attribution.ts",
   kind: "Bun.spawn",
@@ -1486,8 +1518,6 @@ const POOL_CPU_CEILING_MS = 10_000
 const COMMAND_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 5, cpuMs: HOOK_CPU_CEILING_MS }
 const READ_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
 const SUCCESS_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
-/** The Dispatch read's deadline, and its credential's, which `credentialDeadline` (bearer.ts)
- *  computes from the read's time left less a reserve of min(1 s, half the deadline). */
 const DISPATCH_READ: CensusEntry = {
   file: "packages/envoy-client/src/dispatch-http.ts",
   kind: "AbortSignal.timeout",
@@ -1516,7 +1546,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
   await mkdir(stateDir)
   const bin = await jjDirectory(
     scratch,
-    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
+    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
   const requests: string[] = []
   const dispatch = Bun.serve({
@@ -1571,7 +1601,6 @@ test("a hook whose jj and token command each run out their time waits on exactly
       COMMAND_ROW_CEILINGS,
     )
 
-    // It met both waits: it gave up on jj, and its token command ran out its time.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).not.toContain("export JJ_CONFIG=")
     expect(result.stdout).toContain(`did not finish within ${COMMAND_TIMEOUT_MS / 1000} s`)
@@ -1588,9 +1617,8 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
   await mkdir(stateDir)
   const bin = await jjDirectory(
     scratch,
-    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
+    `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
-  // A Dispatch that takes the read and never answers it.
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
@@ -1618,7 +1646,6 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
       READ_ROW_CEILINGS,
     )
 
-    // It met both waits: it gave up on jj, and its read reached Dispatch and was never answered.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).not.toContain("export JJ_CONFIG=")
     expect(reads.length).toBeGreaterThan(0)
@@ -1642,7 +1669,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
   await mkdir(stateDir)
   const bin = await jjDirectory(
     scratch,
-    `printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
+    `printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
   )
   const reads: string[] = []
   const dispatch = Bun.serve({
@@ -1694,7 +1721,6 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
       SUCCESS_ROW_CEILINGS,
     )
 
-    // It took both answers: jj's chain is in the env file, and the summary names the ask.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).toContain("export JJ_CONFIG=")
     expect(reads).toEqual([`Bearer ${DISPATCH_TOKEN}`])
@@ -1749,11 +1775,6 @@ test("the census sees each child a script starts through node:child_process", as
   }
 })
 
-// The hook's other ways to end, each under the census: a machine with no Dispatch configured and no
-// Legion pane (no env file, so no exports and no jj), one whose only envoy.json is an old profile's
-// file the hook names (an env file, no Legion state, so its exports but no jj), and input the hook
-// cannot read, which it throws on before any wait. Each makes no start and no timed wait, so a wait
-// added on any of these paths fails its row by name.
 const OTHER_EXIT_PATHS: readonly {
   readonly name: string
   readonly setUp: (scratch: string) => Promise<Record<string, string>>
@@ -1948,9 +1969,7 @@ const BROKER_ROUTES: readonly {
   readonly name: string
   readonly env: (scratch: string, silent: string) => Promise<Record<string, string>>
   readonly preloads?: (scratch: string) => Promise<string[]>
-  /** The route's CPU ceiling where it is not `HOOK_CPU_CEILING_MS`. */
   readonly cpuMs?: number
-  /** What the row checks beyond the census, from the hook's own records and what it left. */
   readonly check?: (census: Census, scratch: string) => Promise<void>
   readonly expected: readonly CensusEntry[]
   /** The route's own clock reads (no zero-length timer on any route), with room for four more. */
@@ -2031,7 +2050,6 @@ const BROKER_ROUTES: readonly {
         ms: TRADE_ATTEMPT_MS,
         cut: true,
       },
-      // pool-identity.ts:39's POOL_TIMEOUT_MS, at :191.
       {
         file: "packages/cipher-client/src/pool-identity.ts",
         kind: "AbortSignal.timeout",
@@ -2138,7 +2156,6 @@ async function writeDeviceLogin(file: string, broker: string): Promise<string> {
   return file
 }
 
-/** A pod's projected token file under `scratch`, random as a real token is. */
 async function projectedTokenFile(scratch: string): Promise<string> {
   const file = join(scratch, "projected-token")
   await writeFile(file, `${fixtureSecret("proj")}\n`)
@@ -2168,7 +2185,7 @@ for (const route of BROKER_ROUTES) {
     await mkdir(stateDir)
     const bin = await jjDirectory(
       scratch,
-      `printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
+      `printf '%s\\n' ${shellQuote(join(scratch, "jj-user.toml"))}`,
     )
     const silent = neverAnswers()
     const dispatch = openAsksServer()
@@ -2257,8 +2274,20 @@ const REVIEWED_WAIT_SITES: readonly {
     text: 'fetchImpl(input, { ...init, redirect: "manual" })',
     count: 1,
     bound:
-      "the fetch behind the client's #fetch, whose every request is made in #sendOnce or #attempt with a " +
-      "signal this scan traces to AbortSignal.timeout; `init` is that request's own",
+      "the fetch behind the client's #fetch, whose every request is made in #sendOnce with a signal " +
+      "this scan traces to AbortSignal.timeout, or in #attempt, reviewed below; `init` is that " +
+      "request's own",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "this.#fetch(url, { method, signal: AbortSignal.any([limit, cut.signal])",
+    count: 1,
+    bound:
+      "#attempt's fetch of one write attempt, under the `limit` #sendWrite passes it: the client's " +
+      "#signal (requestSignal's AbortSignal.timeout of the client's deadline), taken again after " +
+      "#extendOnce, so a `let` this scan does not trace. #extendOnce returns at once for a client " +
+      "whose maker named a deadline, and the hook's DispatchClient names OPEN_ASKS_TIMEOUT_MS, so " +
+      "#signal stays AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS); openAsks makes no write in any case",
   },
   {
     file: "packages/envoy-client/src/process-group.ts",
@@ -2319,7 +2348,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce or #attempt under a signal this scan traces to AbortSignal.timeout",
+      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
   },
   {
     file: "packages/envoy-client/src/dispatch-http.ts",
@@ -2362,6 +2391,30 @@ const REVIEWED_WAIT_SITES: readonly {
       "caller is the dispatch command's entry (bin/dispatch.ts:21). The hook reaches this module " +
       "only through stored-text.ts:17, for fileTextBytes and unstorableBytes, and never calls " +
       "readFileText: the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-command.ts",
+    text: '"/dev/stdin"',
+    kind: "stream read",
+    count: 1,
+    bound:
+      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
+      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
+      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
+      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
+      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-command.ts",
+    text: '"/dev/fd/0"',
+    kind: "stream read",
+    count: 1,
+    bound:
+      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
+      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
+      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
+      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
+      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
   },
   {
     file: "packages/envoy-client/src/dispatch-cwd.ts",
@@ -2432,7 +2485,6 @@ const REVIEWED_WAIT_SITES: readonly {
  *  (infra-1580-t27-j5-lqlps). */
 const SCAN_ROW_LIMIT_MS = 240_000
 
-/** claude-envoy's TypeScript settings, which the scan reads the hook's modules with. */
 const packageTsconfig = resolve(import.meta.dir, "..", "tsconfig.json")
 
 // The census sees only waits made through a timer or a process start. So every place the hook's
@@ -2455,7 +2507,6 @@ test(
       .flatMap((group) => group.hooks)
       .find((hook) => hook.args?.at(-1) === "open-asks")?.timeout
     expect(budgetSeconds).toBeGreaterThan(0)
-    // The scan runs in a process of its own, which is ended at this row's limit as the row is.
     const sites = await waitSites(
       modules,
       repositoryRoot,
@@ -2463,7 +2514,6 @@ test(
       (budgetSeconds ?? 0) * 1000,
       SCAN_ROW_LIMIT_MS,
     )
-    // The scan read the hook's code: the read's fetch and the pool identity's are in it, bounded.
     expect(
       sites
         .filter((site) => site.boundedBy !== undefined)
@@ -2483,8 +2533,6 @@ test(
           (entry.kind === undefined || entry.kind === site.kind),
       )
     const named = (site: WaitSite) => `${site.file}:${site.line} ${site.kind}: ${site.text}`
-    // One verdict names every site by its line: each one no entry reviews, and each site of an
-    // entry whose count changed, so a new site beside a reviewed one is named too.
     expect(
       {
         unreviewed: unbounded.filter((site) => reviewedBy(site) === undefined).map(named),

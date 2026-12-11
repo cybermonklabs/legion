@@ -5,6 +5,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
@@ -27,6 +28,7 @@ import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
   DeliveryPR,
+  DeliveryRun,
   DeliverySessionGroup,
   DeliverySettings,
   DeliveryTimelineWithMeasures,
@@ -646,9 +648,69 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
   );
   expect(within(details).getByText("ACME-1 — Ship widgets")).toBeDefined();
   expect(within(details).getByText("Public API")).toBeDefined();
-  expect(within(details).getByText("70 min")).toBeDefined();
+  // A 70-minute lead time, written by the same rule as the list's Lead time cell.
+  expect(within(details).getByText("1.2h")).toBeDefined();
   await user.click(within(details).getByRole("button", { name: "Close details" }));
   expect(screen.queryByRole("dialog", { name: "Details" })).not.toBeInTheDocument();
+});
+
+test("the deploy drill-down writes job durations in minutes and hours beside their conclusions", async () => {
+  const user = userEvent.setup();
+  const completedAt = "2024-06-01T03:10:00Z";
+  const run: DeliveryRun = {
+    id: 500,
+    url: "https://github.com/acme/widgets/actions/runs/500",
+    head_sha: "abc123",
+    head_at: "2024-06-01T01:00:00Z",
+    started_at: "2024-06-01T01:10:00Z",
+    completed_at: completedAt,
+    conclusion: "success",
+    production: { conclusion: "success", completed_at: completedAt },
+    failed_jobs: [],
+    root_failing_job: null,
+    prs: [{ id: listedPR.id, title: listedPR.title }],
+  };
+  const getDeliveryRun = spyOn(api, "getDeliveryRun").mockResolvedValue({
+    id: run.id,
+    url: run.url,
+    jobs: [
+      {
+        name: "Build",
+        started_at: run.started_at,
+        completed_at: "2024-06-01T01:15:00Z",
+        conclusion: "success",
+      },
+      {
+        name: "Deploy",
+        started_at: run.started_at,
+        completed_at: run.completed_at,
+        conclusion: "success",
+      },
+    ],
+  });
+  try {
+    renderPage();
+    await answered({
+      ...emptyTimeline,
+      prs: [
+        {
+          ...listedPR,
+          deploy_run: run.id,
+          deployed_at: run.completed_at,
+          deployed_status: "deployed",
+        },
+      ],
+      runs: [run],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    const details = within(await screen.findByRole("dialog", { name: "Details" }));
+    expect(await details.findByText("success (5.0m)")).toBeInTheDocument();
+    expect(details.getByText("success (2.0h)")).toBeInTheDocument();
+    expect(getDeliveryRun).toHaveBeenCalledWith(500);
+  } finally {
+    getDeliveryRun.mockRestore();
+  }
 });
 
 test("the measures panel sits between the freshness row and the view controls and shows the timeline's own measures, subscribing no second view", async () => {
@@ -1081,7 +1143,7 @@ test("the freshness row says Live with the last change while the socket is open,
   );
 
   act(() => socket.drop(1006));
-  expect(prs?.textContent).toMatch(/^PRs Reconnecting, \d+ s$/);
+  expect(prs?.textContent).toMatch(/^PRs Reconnecting · lost \d+ s ago$/);
 });
 
 /** happy-dom has no canvas, and ECharts throws without a 2D context: a context that accepts every
@@ -1191,8 +1253,12 @@ test("a facet's trigger names the facet and what is picked", async () => {
     "aria-label",
     "Repository: Any repository"
   );
-  // A picked value is a chip of the row, which takes it off again.
-  await user.click(screen.getByRole("button", { name: "Remove Component: Public API filter" }));
+  // A picked value is a chip of the bar, which takes it off again.
+  await user.click(
+    within(controlBar("the Delivery page")).getByRole("button", {
+      name: "Remove Component: Public API filter",
+    })
+  );
   await waitFor(() => expect(currentSearch().has("component")).toBe(false));
 });
 
@@ -1359,9 +1425,11 @@ const everyFacet: DeliveryTimelineWithMeasures = {
   prs: [listedPR],
 };
 
-/** The trigger and every chip of the page's control row, by the name each is read out as. */
+/** The trigger and every chip of the page's control bar, by the name each is read out as: read
+ *  in the bar itself, since a chip is drawn there and, while the Filter panel is open, again at
+ *  the panel's top, which is portalled outside the bar. */
 function rowControls(): string[] {
-  return screen
+  return within(controlBar("the Delivery page"))
     .getAllByRole("button", { name: /^(Filter(?: · \d+)?|Remove .* filter)$/ })
     .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
 }
@@ -1447,7 +1515,8 @@ test("in the List a value picked on a column's header draws its chip in the row,
   await user.click(screen.getByRole("button", { name: "Remove Author: octocat filter" }));
   await waitFor(() => expect(currentSearch().has("author")).toBe(false));
   expect(screen.getByRole("button", { name: "Filter Author" })).toBeDefined();
-  expect(rowControls()).toEqual(["Filter · 0"]);
+  // In the control bar's look the trigger says its count only while a narrowing is on.
+  expect(rowControls()).toEqual(["Filter"]);
   // In the List the five stay on their headers: the panel holds the four that are no column.
   await openFilterPanel(user);
   expect(

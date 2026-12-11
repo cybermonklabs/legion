@@ -1,11 +1,12 @@
-/** The agent component as the page draws one fixed answer: the ask card's asker on a phone,
+/** @stack stub
+ *  The agent component as the page draws one fixed answer: the ask card's asker on a phone,
  *  the width a claimed Conversation keeps, the keys and taps that open a claimed issue or its
  *  agent, and a name with no space in it.
  *
  *  Each reads what the browser does - a box, a width, an address - so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  The rows that read the margin on the live document, that count the registry's reads, and
- *  that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). The rows that read the margin on the live document, that count the registry's reads,
+ *  and that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 import {
@@ -72,10 +73,14 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
+  // The asker's chevron opens a popover holding the session's handles.
   await asker.tap();
+  const handles = page.getByRole("dialog");
   await expect(
-    card.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
+    handles.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(handles).toHaveCount(0);
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });

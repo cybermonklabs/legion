@@ -48,9 +48,8 @@ const editIndexAllocAttempts = 2
 // 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. This is a test of new
 // behaviour: at the base, where the index pass reads every stored row of the document, the first
 // row fails through the EDITCOST-EXPECTED marker.
-//
-// Not parallel: it measures allocation.
 func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
+	// Not parallel: it measures allocation.
 	warm := map[int]uint64{}
 	for _, paragraphs := range editIndexAllocSizes {
 		warm[paragraphs] = editIndexAllocMeasure(t, paragraphs, false)
@@ -173,7 +172,7 @@ func (stand editIndexAllocStand) inTransaction(tb testing.TB, run func(ctx conte
 // planBlockIndex through the rows it writes.
 func (stand editIndexAllocStand) index(tb testing.TB, ctx context.Context, tx pgx.Tx) {
 	tb.Helper()
-	if _, _, err := stand.fixture.service.indexRenderedVersion(ctx, tx, stand.artifactID, stand.version, stand.versionAt, stand.markdown, stand.blocks, nil); err != nil {
+	if _, _, err := stand.fixture.service.indexRenderedVersion(ctx, tx, stand.artifactID, stand.version, stand.versionAt, stand.markdown, stand.blocks, nil, nil); err != nil {
 		tb.Fatalf("index version %d of the %d-paragraph document: %v", stand.version, stand.paragraphs, err)
 	}
 }
@@ -366,7 +365,7 @@ func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil); err != nil {
+		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil); err != nil {
 			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
 		}
 		var indexed bool

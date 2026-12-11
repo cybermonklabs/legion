@@ -1,7 +1,7 @@
 package pmdoc
 
-// What a render records of each top-level block beside its end and its flags (INFRA-7453's plan,
-// section 5, P8 and P8b): the weight, the node count and the table padding its bytes make, which
+// What a render records of each top-level block beside its end and its flags:
+// the weight, the node count and the table padding its bytes make, which
 // the document's own measure is the sum of (Layout.Measure), the cells the parser pads reading
 // the block's own rendering, which a read-back's budget is seeded with (blockPaddingCounts),
 // the task items it holds, the footnote labels it defines and the elements it holds that this
@@ -25,6 +25,11 @@ type blockRecord struct {
 	// tasks and checked are the task items the block holds and the checked ones (CountTasks).
 	tasks, checked int32
 	flags          blockRecordFlags
+	// hw and c retain the canonical written shape and the number of nodes its exact bytes
+	// read as. Identity names unpaired blocks without reading sparse stand-ins.
+	hw      storedFingerprint
+	c       int32
+	id, typ string
 }
 
 // blockRecordFlags is what the measurement parse of one block's bytes says of them.
@@ -40,12 +45,15 @@ const (
 	// blockCounted: that parse built the whole tree, so weight is what the block's bytes weigh
 	// (MeasureDocument's Counted, for one block).
 	blockCounted
+	blockReadsOneNode
+	blockReadsAsWritten
 )
 
 // emptyBlockRecord is the record of the one empty paragraph a document with no content holds,
 // which the render writes as nothing: it weighs nothing, reads back and is counted.
 func emptyBlockRecord() blockRecord {
-	return blockRecord{flags: blockReadsBack | blockCounted}
+	return blockRecord{flags: blockReadsBack | blockCounted | blockReadsOneNode | blockReadsAsWritten,
+		c: 1, typ: "paragraph", hw: fingerprint(&Node{Type: "paragraph"}, true)}
 }
 
 // blockLabels is the footnote labels one top-level block defines (FootnoteDefinitionLabels), kept
@@ -75,6 +83,7 @@ type blockElements struct {
 // state is how a block-local read of it stands where the document's own read stands.
 func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSet) {
 	l.measuredBlocks = true
+	l.emptyRootAttrs = len(writtenAttrs(written)) == 0
 	for _, flags := range l.flags {
 		if flags&blockVerbatimText != 0 {
 			l.measuredBlocks = false
@@ -93,7 +102,9 @@ func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSe
 	carry := blockCarry{}
 	for index, block := range written.Children {
 		own := string(markdown[l.start(index):l.ends[index]])
-		l.blocks[index] = measureBlock(block, own, index == 0, keys)
+		record, stored := measureBlock(block, own, index == 0, keys)
+		l.blocks[index] = record
+		l.appendStored(index, stored)
 		l.recordUncreatable(index, block)
 		l.recordApproval(index, block)
 		carry = l.recordCarry(index, carry, own)
@@ -107,7 +118,9 @@ func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSe
 func (s *splicer) measure(written *Node, start int) {
 	index := len(s.next.ends) - 1
 	own := string(s.r.b.Bytes()[start:])
-	s.next.blocks = append(s.next.blocks, measureBlock(written, own, index == 0, s.footnotes.keys))
+	record, stored := measureBlock(written, own, index == 0, s.footnotes.keys)
+	s.next.blocks = append(s.next.blocks, record)
+	s.next.appendStored(index, stored)
 	s.next.recordUncreatable(index, written)
 	s.next.recordApproval(index, written)
 	s.scan = s.next.recordCarry(index, s.scan, own)
@@ -120,16 +133,29 @@ func (s *splicer) measure(written *Node, start int) {
 //
 // The labels are read through a cursor (atLabels) rather than a scan of every definition block:
 // a splice carries its kept blocks in document order, and the layout keeps the labels in that
-// order too, so a document defining thousands of them costs each kept block one step
-// (INFRA-7453's plan, P4).
+// order too, so a splice carries a document defining thousands of them in one pass.
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
+	for s.atStored < len(s.l.stored) && s.l.stored[s.atStored].block < int32(old) {
+		s.atStored++
+	}
+	var stored blockStored
+	if s.atStored < len(s.l.stored) && s.l.stored[s.atStored].block == int32(old) {
+		stored = s.l.stored[s.atStored]
+		s.atStored++
+	}
 	if old < len(s.l.blocks) {
 		record := s.l.blocks[old]
 		if (old == 0) != (index == 0) {
-			record = measured(record, markdown, index == 0, s.footnotes.keys)
+			for _, moved := range s.moved {
+				if moved.index == int(index) {
+					record, stored = measured(record, moved.written, markdown, index == 0, s.footnotes.keys)
+					break
+				}
+			}
 		}
 		s.next.blocks = append(s.next.blocks, record)
+		s.next.appendStored(int(index), stored)
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
@@ -146,28 +172,35 @@ func (s *splicer) carry(old int, markdown string) {
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))
+	for s.atCarry < len(s.l.carryUnits) && s.l.carryUnits[s.atCarry].block < int32(old) {
+		s.atCarry++
+	}
+	if s.atCarry < len(s.l.carryUnits) && s.l.carryUnits[s.atCarry].block == int32(old) {
+		s.next.carryUnits = append(s.next.carryUnits, blockCarryUnit{block: index, unit: s.l.carryUnits[s.atCarry].unit})
+		s.atCarry++
+	}
 }
 
 // measureBlock is the record of one top-level block: its task items, the cells the parser pads
 // reading its own rendering, and what one parse of markdown, the bytes the render wrote for it,
 // counts of them. first says the block opens the document, where front matter is recognised,
 // and labels are the document's footnote labels.
-func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) blockRecord {
+func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	progress := CountTasks(block)
 	spanless, written := blockPaddingCounts(block)
 	return measured(blockRecord{
 		spanless: int32(spanless), written: int32(written),
 		tasks: int32(progress.Total), checked: int32(progress.Done),
-	}, markdown, first, labels)
+	}, block, markdown, first, labels)
 }
 
 // measured is record with what one parse of markdown, one block's bytes standing where first
 // says, counts of them: the counts a block's place in its document gives it, which the rest of
 // the record does not depend on.
-func measured(record blockRecord, markdown string, first bool, labels FootnoteLabelKeys) blockRecord {
-	_, measure := readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
+func measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
+	nodes, measure := readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
 	record.weight, record.nodes, record.padding = int32(measure.weight), int32(measure.nodes), int32(measure.padding)
-	record.flags &^= blockReadsBack | blockPaddingRefused | blockCounted
+	record.flags &^= blockReadsBack | blockPaddingRefused | blockCounted | blockReadsOneNode | blockReadsAsWritten
 	if measure.read == nil {
 		record.flags |= blockReadsBack
 	} else if measure.paddingRefused {
@@ -176,7 +209,11 @@ func measured(record blockRecord, markdown string, first bool, labels FootnoteLa
 	if measure.counted {
 		record.flags |= blockCounted
 	}
-	return record
+	if measure.read == nil {
+		stored := recordStored(block, nodes, &record)
+		return record, stored
+	}
+	return record, blockStored{}
 }
 
 // recordUncreatable records the elements block holds that this build reads but cannot create, if

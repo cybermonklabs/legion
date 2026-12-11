@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "authored_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DecisionEntryNode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/DecisionEntryNode"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "node",
+    "artifact_id",
+    "block_id",
+    "text",
+    "authored_by"
+  ],
+  "type": "object"
+}

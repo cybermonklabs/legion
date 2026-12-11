@@ -26,6 +26,10 @@ func ParseSelector(selector string) (importPath, name string, err error) {
 	return path, test, nil
 }
 
+// ModelsPackagePrefix starts the package a models check's test is of in a job's report:
+// models:<model id>, as MatchTests matches a models selector.
+const ModelsPackagePrefix = "models:"
+
 // MatchTests picks report entries with the exact package and test of a go selector or the
 // exact model and property of a models selector. An unknown runner or invalid selector
 // gives an error wrapping ErrSelector.
@@ -37,7 +41,7 @@ func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
 		path, name, err = ParseSelector(t.Selector)
 	case "models":
 		path, name, err = ParseModelSelector(t.Selector)
-		path = "models:" + path
+		path = ModelsPackagePrefix + path
 	default:
 		return nil, runnerSelectorError(t.Runner)
 	}

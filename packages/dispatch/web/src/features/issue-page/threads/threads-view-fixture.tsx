@@ -9,7 +9,7 @@
  */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -93,9 +93,16 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(repliesUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
-    // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the
-    // read, and the edit then carries no block ids (`MentionComposer`).
-    http.get("/api/v1/comments/:id/blocks", () => new Response(null, { status: 404 })),
+    // An edit reads its comment's body as it opens (`GET /api/v2/comments/{id}/body`), and Save
+    // waits for that read: the captured comment's body, none of its blocks indexed, under the
+    // ETag of revision 0, which the edit's save sends in If-Match (`useEditBlocks`). A comment the
+    // captures do not hold is answered 404, as Dispatch answers one it does not have.
+    http.get("/api/v2/comments/:id/body", ({ params }) => {
+      const id = String(params.id);
+      const body = capturedCommentBody(id);
+      if (body === undefined) return new Response(null, { status: 404 });
+      return Response.json({ blocks: [], body, id, indexed: false }, { headers: { ETag: '"0"' } });
+    }),
     // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
     // No capture holds that read, so it answers as every picker's test does: no agent on the
     // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
@@ -104,6 +111,30 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     )
   );
   return sent;
+}
+
+/** The body of comment `id` as the captured comment pages hold it, a reply's included, or
+ *  `undefined` where none holds it. */
+function capturedCommentBody(id: string): string | undefined {
+  interface CapturedPost {
+    readonly body: string;
+    readonly id: string;
+  }
+  interface CapturedPage {
+    readonly threads?: readonly {
+      readonly comment: CapturedPost;
+      readonly replies?: readonly CapturedPost[];
+    }[];
+  }
+  const pages = [commentsInBody, commentsInBeforeBody] as unknown as readonly CapturedPage[];
+  for (const page of pages) {
+    for (const thread of page.threads ?? []) {
+      for (const post of [thread.comment, ...(thread.replies ?? [])]) {
+        if (post.id === id) return post.body;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** What the router holds as a case reads it: its own navigation, which a case moves the address
@@ -125,6 +156,22 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
 
+/** Threads as `drawThreads` drew them, as a case drives them. Written out, since the type the
+ *  returned object infers names `@testing-library/dom`, which this package does not depend on,
+ *  so the declaration could not be written (TS2742). */
+interface DrawnThreads {
+  /** The address the router holds now. */
+  address(): string | undefined;
+  /** Returns to the entry before, as the browser's Back does. */
+  back(): void;
+  client: QueryClient;
+  /** Moves the address to `to`, as a link the reader follows does. */
+  go(to: string): void;
+  view: RenderResult;
+  /** Unmounts the page and restores what the draw stubbed. */
+  done(): void;
+}
+
 /** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
  *  the names the page published of what the texts cite. */
 export function drawThreads(
@@ -133,7 +180,7 @@ export function drawThreads(
     client = signedInAsReader(newQueryClient()),
     published,
   }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
-) {
+): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -150,18 +197,15 @@ export function drawThreads(
     </MemoryRouter>
   );
   return {
-    /** The address the router holds now. */
     address(): string | undefined {
       return held.pathname;
     },
-    /** Returns to the entry before, as the browser's Back does. */
     back(): void {
       act(() => {
         void held.navigate?.(-1);
       });
     },
     client,
-    /** Moves the address to `to`, as a link the reader follows does. */
     go(to: string): void {
       act(() => {
         void held.navigate?.(to);

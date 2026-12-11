@@ -8,6 +8,10 @@ body: |-
   token it needs from streamed passes that hold no block; and it renders the blocks it changed
   into the rendering the room already holds and writes only those blocks back.
 
+  Streamed edit lookups keep the document edit's existing quote precedence and marked-span
+  guards. A markdown match reads its spelling from the selected text alone, including a link's
+  URL and title, without flattening the rest of the document.
+
   The version the edit's settlement writes is written from that same rendering, and each step of
   the write reads the blocks the edit touched: the document's block index is compared against the
   stored rows as they stream rather than read whole, the version's mentions are resolved in the

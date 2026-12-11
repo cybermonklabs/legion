@@ -51,7 +51,8 @@ func tablePads(block *Node) bool {
 			}
 			width = len(row.Children)
 			for _, cell := range row.Children {
-				if tableSpan(cell.Attrs["colspan"]) > 1 || tableSpan(cell.Attrs["rowspan"]) > 1 {
+				spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+				if IntOr(spans.Colspan, 1) > 1 || IntOr(spans.Rowspan, 1) > 1 {
 					pads = true
 					return false
 				}
@@ -338,7 +339,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 			if changed {
 				dropUnwrittenHalves(child)
 			}
-			if changed && !slices.Contains(written, child) && blockIDOf(child) == "" {
+			if changed && !slices.Contains(written, child) && child.ID() == "" {
 				dropped++
 				continue
 			}
@@ -357,7 +358,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	}
 	held := map[string]*Node{}
 	Walk(before, func(node *Node) bool {
-		if id := blockIDOf(node); id != "" {
+		if id := node.ID(); id != "" {
 			held[id] = node
 		}
 		return true
@@ -367,14 +368,11 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		window := &Node{Type: "doc", Children: []*Node{out.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
 		spreadDifferences(window, back, 0, 0, func(node, read *Node) {
-			id := blockIDOf(node)
+			id := node.ID()
 			if previous, found := held[id]; found && previous.Equal(node) && (!known || stale[id]) {
 				return
 			}
-			if node.Attrs == nil {
-				node.Attrs = Attrs{}
-			}
-			node.Attrs["spread"] = read.Attrs["spread"]
+			setListSpread(node, listSpread(read))
 		})
 	}
 	return out, true
@@ -447,7 +445,7 @@ func (l *Layout) staleSpreadsIn(before *Node, first, last int) (map[string]bool,
 		window := &Node{Type: "doc", Children: []*Node{before.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
 		spreadDifferences(window, back, 0, 0, func(node, _ *Node) {
-			stale[blockIDOf(node)] = true
+			stale[node.ID()] = true
 		})
 	}
 	return stale, true

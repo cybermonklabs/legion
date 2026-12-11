@@ -280,7 +280,9 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-const POST_WRITES: ReadonlySet<string> = new Set(POST_WRITE_TYPES);
+// Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
+// locally rather than asking those builds to filter it.
+const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
 
 /** The event types the history's read of the log leaves out (`exclude_types`): the post writes,
  *  so a page of the log holds 200 events the history can draw, and a log of thousands of

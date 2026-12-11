@@ -1,6 +1,3 @@
-//ci:reads .ryl.toml the ryl integration fixture uses the report's rules
-//ci:reads tools/quality/npm/package.json ryl integration installs the pinned npm tools
-//ci:reads tools/quality/npm/bun.lock ryl integration installs the pinned npm tools
 package tools
 
 import (

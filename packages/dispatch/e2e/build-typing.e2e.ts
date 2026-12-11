@@ -1,5 +1,7 @@
+/** @stack real its rows open the live document editor; the key rows also read back the markdown
+ *  the server stored */
 // Keys pressed in a document as its editor is built, read back from the document the server
-// stores. This file holds two rows.
+// stores, and the name of the editor when its first batch takes edits. This file holds three rows.
 //
 // The editor is built a batch of blocks at a time and the binding adopts what the batches made
 // (`packages/proof-editor/src/progressive-build.ts`). The first row opens a document long enough
@@ -18,8 +20,12 @@
 // where the key found it (`readThePage` in progressive-build.ts). The row holds the build to
 // leaving the stored text and the caret where the same keys leave them with no build running.
 //
-// The rows read the text from the markdown the server holds: the store is what the reader loses.
-// The first row also reads the editor's text, but only to wait for the typed word to reach it.
+// The key rows read the text from the markdown the server holds: the store is what the reader
+// loses. The first row also reads the editor's text, but only to wait for the typed word to reach it.
+//
+// The third row records the editor's name and multiline state in the page as its first batch
+// becomes live, before the rest of the blocks arrive. A lookup from the row itself could reach
+// the editor only after its build, when a name installed too late would already be there.
 import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
@@ -31,12 +37,14 @@ import { asUser } from "./users";
 /** Every fact these rows poll for lands in milliseconds once the write is on its way. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** How long a wait on the first row's build may run before it reads as a hang. Sized for a
- *  build with nothing throttling the renderer: 120 short paragraphs (`BLOCKS`), built a batch
- *  at a time after the page's own load and draw. 30 s is half a row's own budget
- *  (`testTimeout`, e2e/playwright.config.ts), so a wait that runs it out fails by its own name
- *  inside the row rather than at the row's timeout. */
+/** How long a wait on the first or third row's short-document build may run before it reads as
+ *  a hang: 30 s. Sized for a build with nothing throttling the renderer: 120 short paragraphs
+ *  (`BLOCKS`), built a batch at a time after the page's own load and draw. */
 const BUILD_TIMEOUT_MS = 30_000;
+
+/** The mark the page's document carries once its editor has built every block and the build has
+ *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
+const DOCUMENT_DRAWN = "data-document-drawn";
 
 /** The paragraph at `index` of a seeded document, each with words of its own so a row can name
  *  one and the markdown it is in can be compared whole. */
@@ -156,6 +164,14 @@ test("a word typed into a block the reader has just made is stored as typed", as
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toBeVisible({ timeout: BUILD_TIMEOUT_MS });
+    // The editor is named from its first batch on (the third row), so its name is no sign that
+    // the build has ended. This row types into the editor the whole build leaves, so it waits
+    // for the document's drawn mark as the second row does.
+    await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
+      DOCUMENT_DRAWN,
+      "true",
+      { timeout: BUILD_TIMEOUT_MS }
+    );
 
     await theReaderMakesABlockAndTypes(page, { quote: paragraph(0), word: WORD });
     await expect
@@ -263,7 +279,7 @@ async function theServerIsDoneWith(artifactId: string): Promise<void> {
  *  `afterEach` waits for the server to finish with it (`theServerIsDoneWith`). The wait is in the
  *  hook rather than at the row's end because the hook runs after a throw in the row's body too,
  *  so a failed try leaves the stack as quiet as a passed one for the retry and the next row. The
- *  first row sets nothing, so the hook does nothing after it. */
+ *  first and third rows set nothing, so the hook does nothing after either. */
 let artifactToWaitOut: string | undefined;
 
 // The server's wait on the second row's document (`artifactToWaitOut`). The hook clears the id
@@ -335,10 +351,6 @@ function ledger(...typedIn: number[]): string {
   return `${blocks.join("\n\n")}\n`;
 }
 
-/** The mark the page's document carries once its editor has built every block and the build has
- *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
-const DOCUMENT_DRAWN = "data-document-drawn";
-
 /** A key the reader pressed in a document's editor, read in the page at its keydown: whether the
  *  document stood drawn then, and how many blocks its editor held. */
 interface KeyAtTheBuild {
@@ -347,9 +359,22 @@ interface KeyAtTheBuild {
   key: string;
 }
 
-// What this file's init script keeps on the page's window.
+/** The document's textbox when its first batch becomes live, recorded in the page before the
+ *  build can place another batch. Its accessible name comes from its `aria-label`. */
+interface FirstUsableEditor {
+  built: number;
+  drawn: boolean;
+  editable: boolean;
+  multiline: string | null;
+  name: string;
+  visible: boolean;
+}
+
+// What this file's init scripts keep on the page's window.
 declare global {
   interface Window {
+    /** The document's textbox at its first live batch, before any later batch can change it. */
+    __firstUsableEditor?: FirstUsableEditor;
     /** Every key pressed in a document's editor since the page loaded (`recordTheKeys`). */
     __keysThroughTheBuild?: KeyAtTheBuild[];
   }
@@ -559,6 +584,69 @@ test("keys pressed through the build of a long document leave its text and caret
     // Read from the store, both paragraphs at once: a write of the build that dropped or moved a
     // typed character could still leave the caret where the keys leave it.
     await theServerHolds(issue.primary_artifact_id, ledger(DURING_THE_BUILD, WITH_NO_BUILD));
+  } finally {
+    await alice.close();
+  }
+});
+
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+// The fast unit regression still runs on pull requests.
+// SLOW(>=2s): a real sign-in and a 120-block document loaded through its first usable batch.
+test("the document editor is named and multiline from its first usable batch", async ({
+  browser,
+}) => {
+  const issue = await makeIssue();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // Like `recordTheKeys`, record in the page, not a Node round trip after the transition.
+    // `EDITOR` selects by the live write path and role, never by the name under test.
+    await page.addInitScript(
+      ({ drawnMark, editorSelector }) => {
+        const observer = new MutationObserver(() => {
+          const editor = document.querySelector<HTMLElement>(editorSelector);
+          if (editor === null) return;
+          const box = editor.getBoundingClientRect();
+          window.__firstUsableEditor = {
+            built: editor.childElementCount,
+            drawn: editor.closest("article")?.hasAttribute(drawnMark) === true,
+            editable: editor.isContentEditable,
+            multiline: editor.getAttribute("aria-multiline"),
+            name: editor.getAttribute("aria-label") ?? "",
+            visible:
+              box.width > 0 && box.height > 0 && getComputedStyle(editor).visibility === "visible",
+          };
+          observer.disconnect();
+        });
+        observer.observe(document, {
+          attributeFilter: ["data-write-path"],
+          attributes: true,
+          subtree: true,
+        });
+      },
+      { drawnMark: DOCUMENT_DRAWN, editorSelector: EDITOR }
+    );
+    await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
+    await page.waitForFunction(() => window.__firstUsableEditor !== undefined, undefined, {
+      timeout: BUILD_TIMEOUT_MS,
+    });
+    const first = await page.evaluate(() => window.__firstUsableEditor);
+    expect(
+      first,
+      "the first live textbox must be visible and editable before the build ends"
+    ).toMatchObject({
+      drawn: false,
+      editable: true,
+      visible: true,
+    });
+    expect(first?.built, "the first usable batch must contain document blocks").toBeGreaterThan(0);
+    expect(
+      first?.built,
+      "the first usable batch must leave more document blocks to build"
+    ).toBeLessThan(BLOCKS);
+    expect(first?.name, "the accessible name of the first usable textbox").toBe("Document editor");
+    expect(first?.multiline, "aria-multiline on the first usable textbox").toBe("true");
   } finally {
     await alice.close();
   }

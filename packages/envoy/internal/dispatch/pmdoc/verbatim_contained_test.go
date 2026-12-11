@@ -333,12 +333,12 @@ func narrowedFoldedCaller() *Node {
 
 // narrowedReference is a footnote reference of label, which the renderer writes `[^label]`.
 func narrowedReference(label string) *Node {
-	return &Node{Type: "footnote_reference", Attrs: Attrs{"label": label}}
+	return &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}}
 }
 
 // narrowedBreak is a hard break, as every parse of one reads it.
 func narrowedBreak() *Node {
-	return &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 }
 
 // narrowedMiddle is a document of block between two plain paragraphs: the middle block, which
@@ -354,12 +354,12 @@ func narrowedParagraph(inline *Node) *Node {
 
 // narrowedHTML is an inline html node of value.
 func narrowedHTML(value string) *Node {
-	return &Node{Type: "html", Attrs: Attrs{"value": value}}
+	return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
 }
 
 // narrowedLink is linked text whose title is title.
 func narrowedLink(title string) *Node {
-	return textOf("the link", Mark{Type: "link", Attrs: Attrs{"href": "https://example.com", "title": title}})
+	return textOf("the link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com"), Title: Some(title)}}})
 }
 
 // narrowedRendering is what the rows render as, which a failure prints.

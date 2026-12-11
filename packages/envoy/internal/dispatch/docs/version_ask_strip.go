@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The version's ask strip over a rendering (dispatch://INFRA-7453, section 6, the
-// `holdsStoredAskAttribute`, `storableVersionTree` row). A version written without settling the
+// The version's ask strip works from its rendering. A version written without settling the
 // document first takes the stored attributes off each ask block a version may not keep them on
 // (storableVersionTree). The base decides that by walking the whole tree for an ask block
 // carrying one, reads every ask block of the document to tell which of them has an ask, and
@@ -67,12 +66,12 @@ func renderedAskBlocks(offsets []pmdoc.BlockOffset) []renderedAskBlock {
 		}
 		block := renderedAskBlock{id: offset.ID, from: offset.From, to: offset.To}
 		for _, attribute := range offset.Attributes {
-			if !slices.Contains(storedAskAttributes(), attribute.Name) {
+			if !slices.Contains(pmdoc.ServerAttributesInMarkdown(offset.Type), attribute.Name) {
 				continue
 			}
 			block.stored = true
 			switch {
-			case slices.Contains(answerWords[:], attribute.Name):
+			case attribute.Name == "answer" || attribute.Name == "selected":
 				block.unkept = true
 			case attribute.Name == "state" && attribute.Value == asks.StateOpen:
 				block.unkept = true
@@ -193,8 +192,8 @@ func (s *Service) strippedAskBlocks(
 		if source == nil {
 			source = held.holder
 		}
-		next, took := withBlocksOfTypeChanged(source, askBlockType, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != block.id {
+		next, took := withBlocksOfTypeChanged(source, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+			if id := node.ID(); id != block.id {
 				return node, false
 			}
 			taken := attributesOf(node)
@@ -303,7 +302,7 @@ func (s *Service) readTopLevelBlocks(write *liveWrite, tree *pmdoc.Node, tops ma
 			if err != nil {
 				return documentSchemaError(err)
 			}
-			id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+			id := block.ID()
 			currentBlockWork().readBlock(id)
 			read[top] = block
 		}
@@ -348,7 +347,7 @@ func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 		if found != nil || child.Type != askBlockType {
 			return found == nil
 		}
-		if held, _ := child.Attrs[pmdoc.BlockIDAttr].(string); held == id {
+		if held := child.ID(); held == id {
 			found = child
 		}
 		return found == nil
@@ -389,7 +388,7 @@ func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (
 	}
 	for index := range tree.Children {
 		if _, changed := stripped[index]; changed {
-			id, _ := tree.Children[index].Attrs[pmdoc.BlockIDAttr].(string)
+			id := tree.Children[index].ID()
 			currentBlockWork().renderedBlock(id, "")
 		}
 	}
@@ -483,7 +482,7 @@ func (s *Service) copiedAskBlocks(
 // the same text encodes its own lengths and so digests differently.
 //
 // It is the comparison the strip's copy match is to run on once the layout keeps a digest for
-// each ask block it writes (dispatch://INFRA-7453's plan, section 5, P8 to P10): until it does,
+// each ask block it writes: until then,
 // the match reads the blocks it has no row for and compares their wordings field by field
 // (copiedAskBlocks, readCopiedAskSources), and this is reached through AskWordingDigestForTest,
 // which holds the two against each other.
@@ -519,9 +518,6 @@ func askWordingDigest(wording model.AskEditPrevious) [sha256.Size]byte {
 // model.AskEditPrevious, as askWordingDigest takes it: two wordings the exact comparison calls
 // equal answer one digest. The edit-cost tests reach it by reflection, so no test file of this
 // package names a symbol only this tree has.
-//
-// dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks` with
-// no-op twins.
 func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
 	var decoded model.AskEditPrevious
 	if err := json.Unmarshal(wording, &decoded); err != nil {

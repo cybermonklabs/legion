@@ -1,3 +1,5 @@
+/** @stack real facet counts come from the server; a reconcile error must arrive from the server
+ *  mid-gesture; the title says it: the server narrows */
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
@@ -22,9 +24,12 @@ const FAILURE_501 = { series: "Pipeline failures", x: 0.85, at: "2024-06-01T12:2
 /** One reading of the chart the page made: where a point of a series stands on the page, and
  *  whether the chart has taken the size of its host. Both answers come from ECharts' own
  *  instance, because the chart draws on a canvas and a deploy dot or a failure triangle has no
- *  element to click: the page loads the echarts chunk once, so importing the same URL here hands
- *  back that module, whose `getInstanceByDom` finds the chart. `x` and `at` name the point;
- *  without them it is the series' first data point (a merge dot's x carries a per-PR jitter).
+ *  element to click. The page loads ECharts through one module,
+ *  `features/delivery/echarts-parts.ts`, whose chunk the build names `echarts-parts-<hash>.js`
+ *  and whose exports hold `getInstanceByDom`. The page loads that chunk once, so importing the
+ *  same URL here hands back that module, whose `getInstanceByDom` finds the chart. `x` and `at`
+ *  name the point; without them it is the series' first data point (a merge dot's x carries a
+ *  per-PR jitter).
  *  Null until the chart exists, and `position` is null on its own until the chart has painted
  *  the series, the moments it holds an instance that has drawn nothing included: `Timeline.tsx`
  *  registers the chart with `echarts.init` in its mount effect and pushes the first `setOption`
@@ -48,7 +53,7 @@ async function chartReading(
     const chunks = performance
       .getEntriesByType("resource")
       .map((resource) => resource.name)
-      .filter((name) => /\/assets\/index-[\w-]+\.js$/.test(name));
+      .filter((name) => /\/assets\/echarts-parts-[\w-]+\.js$/.test(name));
     let chart: Chart | undefined;
     for (const chunk of chunks) {
       // The page's own chunks, found by URL at run time: no specifier is known in advance.
@@ -79,6 +84,74 @@ async function shapePosition(
   shape: { series: string; x?: number; at?: string }
 ): Promise<{ x: number; y: number } | null> {
   return (await chartReading(page, shape))?.position ?? null;
+}
+
+/** The colours the chart draws with, as its own `getOption()` holds them: its time axis's line,
+ *  labels and split lines, each run shape's fill and outline, the waiting line, and the first
+ *  merge dot's fill. The chart draws on a canvas, so these are the values `Timeline.tsx` read from
+ *  its `styles.css` tokens, with each 3-digit hex the build shortened (`#ffffff` to `#fff`) written
+ *  out to 6 digits, as the tokens are written. The chart is found as `chartReading` finds it; null
+ *  until it exists and has taken its first option. */
+function chartColours(page: Page): Promise<Record<string, string | undefined> | null> {
+  return page.evaluate(async () => {
+    interface Style {
+      borderColor?: string;
+      color?: string;
+    }
+    interface Chart {
+      getOption: () =>
+        | {
+            series?: {
+              data?: { itemStyle?: Style }[];
+              itemStyle?: Style;
+              lineStyle?: Style;
+              name?: string;
+            }[];
+            yAxis?: {
+              axisLabel?: Style;
+              axisLine?: { lineStyle?: Style };
+              splitLine?: { lineStyle?: Style };
+            }[];
+          }
+        | undefined;
+    }
+    const host = document.querySelector<HTMLElement>("[data-testid=delivery-chart]");
+    if (host === null) return null;
+    const chunks = performance
+      .getEntriesByType("resource")
+      .map((resource) => resource.name)
+      .filter((name) => /\/assets\/echarts-parts-[\w-]+\.js$/.test(name));
+    let chart: Chart | undefined;
+    for (const chunk of chunks) {
+      // The page's own chunks, found by URL at run time: no specifier is known in advance.
+      const loaded = (await import(chunk)) as {
+        getInstanceByDom?: (element: HTMLElement) => Chart | undefined;
+      };
+      chart = loaded.getInstanceByDom?.(host);
+      if (chart !== undefined) break;
+    }
+    const option = chart?.getOption();
+    if (option === undefined) return null;
+    const axis = option.yAxis?.[0];
+    const series = (name: string) => option.series?.find((candidate) => candidate.name === name);
+    const colours = {
+      axis: axis?.axisLine?.lineStyle?.color,
+      deploy: series("Deploys")?.itemStyle?.color,
+      deployOutline: series("Deploys")?.itemStyle?.borderColor,
+      failure: series("Pipeline failures")?.itemStyle?.color,
+      failureOutline: series("Pipeline failures")?.itemStyle?.borderColor,
+      label: axis?.axisLabel?.color,
+      merge: series("PR merges")?.data?.[0]?.itemStyle?.color,
+      split: axis?.splitLine?.lineStyle?.color,
+      waiting: series("Waiting to deploy")?.lineStyle?.color,
+    };
+    return Object.fromEntries(
+      Object.entries(colours).map(([part, colour]) => [
+        part,
+        colour?.toLowerCase().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, "#$1$1$2$2$3$3"),
+      ])
+    );
+  });
 }
 
 /** Opens the seeded timeline and waits for its chart to paint run 500's deploy and to have taken
@@ -196,7 +269,7 @@ test("hovering a deploy names its run, and clicking it lists what it shipped and
   await expect(details.getByRole("heading", { name: "Deploy: run #500" })).toBeVisible();
   await expect(details.getByText("acme/widgets#1 — feat: a shipped widget")).toBeVisible();
   await expect(details.getByText("widgets-release / widgets-release")).toBeVisible();
-  await expect(details.getByText("success (480s)")).toBeVisible();
+  await expect(details.getByText("success (8.0m)")).toBeVisible();
   await details.getByRole("button", { name: "Close details" }).click();
   await expect(details).toHaveCount(0);
   await context.close();
@@ -220,6 +293,43 @@ test("clicking a pipeline failure shows its failed job in red and every job's re
   await expect(details.getByRole("heading", { name: "Pipeline failure: run #501" })).toBeVisible();
   await expect(details.getByText(/^integration tests at /)).toBeVisible();
   await expect(details.getByText("skipped")).toBeVisible();
+  await context.close();
+});
+
+// The chart draws on a canvas, so no class follows the scheme for it: it reads each colour from
+// its `styles.css` token, and reads them again and redraws when the scheme changes. Each colour is
+// the 6-digit hex its token holds; a merge dot is one of the twelve series hexes.
+test("delivery timeline reads theme tokens and updates colours on scheme change", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  await openTimeline(page);
+
+  const fixed = { deploy: "#22c55e", failure: "#ef4444", waiting: "#f59e0b" };
+  const merge = expect.stringMatching(
+    /^#(?:38bdf8|f472b6|a3e635|fb923c|c084fc|facc15|2dd4bf|f87171|818cf8|4ade80|64748b|a8a29e)$/
+  );
+  const light = { axis: "#cbd5e1", label: "#64748b", outline: "#ffffff", split: "#e2e8f0" };
+  const dark = { axis: "#334155", label: "#94a3b8", outline: "#0f172a", split: "#1e293b" };
+  for (const [scheme, { outline, ...axis }] of [
+    ["light", light],
+    ["dark", dark],
+    ["light", light],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    // The scheme's change reaches the chart as a redraw after it, so the colours are polled.
+    await expect
+      .poll(() => chartColours(page))
+      .toEqual({
+        ...axis,
+        ...fixed,
+        deployOutline: outline,
+        failureOutline: outline,
+        merge,
+      });
+  }
   await context.close();
 });
 
@@ -488,7 +598,7 @@ test("the freshness row shows a named reconcile failure, distinct from mere stal
 
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
   await expect(
-    page.getByText(/^PRs \d+ h ago: the installation lacks Actions: read on acme\/widgets$/)
+    page.getByText(/^PRs \d+ d ago: the installation lacks Actions: read on acme\/widgets$/)
   ).toBeVisible();
   // Never the never-checked wording once a pass has succeeded.
   await expect(page.getByText("PRs never checked")).toHaveCount(0);

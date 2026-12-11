@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import { putTheBoxAt } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { atLiveEnd } from "./use-live-follow";
+import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
 
 /** How much shorter than the screen the visual viewport must be before the view reads it as an
  *  on-screen keyboard: more than a browser's toolbars change the height as they collapse and come
@@ -79,7 +79,8 @@ function layOverVisualViewport(element: HTMLElement, viewport: VisualViewport): 
         element.style.top = `${viewport.offsetTop}px`;
         element.style.height = `${viewport.height}px`;
         if (!shown && thread !== null && kept !== null) {
-          putTheBoxAt(thread, kept.atEnd ? thread.scrollHeight : kept.top);
+          if (kept.atEnd) restoreKeyboardLiveEnd(thread);
+          else putTheBoxAt(thread, kept.top);
         }
       } else {
         clear();

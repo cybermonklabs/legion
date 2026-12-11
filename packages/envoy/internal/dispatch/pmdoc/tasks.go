@@ -68,19 +68,20 @@ func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
 
 // CountTasks counts the document's task items as its rendering carries them, nested lists and
 // lists inside callouts and quotes included. A task item is a list item whose `checked` attribute
-// is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and that
-// holds text: the renderer writes an item emptied of its text as a plain `- ` (render.go), so a
-// blank checkbox a browser has just added is not a task until it has words, and the count of a
-// live tree equals the count of the markdown its version stores. Code is never a list, so nothing
-// inside a code block counts.
+// is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and whose
+// first paragraph holds text: the renderer writes an item whose first paragraph is empty as a
+// plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a browser has just added is
+// not a task until it has words, nor is a task emptied of its words above blocks of its own, and
+// the count of a live tree equals the count of the markdown its version stores. Code is never a
+// list, so nothing inside a code block counts.
 func CountTasks(doc *Node) TaskProgress {
 	var progress TaskProgress
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "list_item" {
 			return true
 		}
-		checked, task := node.Attrs["checked"].(bool)
-		if !task || holdsOnlyAnEmptyParagraph(node) {
+		checked, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
+		if !task || opensWithEmptyParagraph(node) {
 			return true
 		}
 		progress.Total++
@@ -115,10 +116,12 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
-	// The path copy gave the item its own attributes, as it gave every node it copied.
 	out, item := pathCopy(doc, path)
-	item.Attrs["checked"] = checked
-	if err := out.Validate(); err != nil {
+	core := attrsOf[ListItemAttrs](item.Attrs.Core)
+	core.Checked = Some(checked)
+	item.Attrs.Core = core
+	item.Attrs = item.Attrs.withoutCarried("checked")
+	if err := validateRemoval(doc, out, path); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -134,7 +137,7 @@ func taskItemPathAt(doc *Node, position int) []int {
 			return false
 		}
 		parent := nodeAtPath(doc, path[:len(path)-1])
-		if _, task := parent.Attrs["checked"].(bool); parent.Type == "list_item" && task {
+		if _, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get(); parent.Type == "list_item" && task {
 			item = slices.Clone(path[:len(path)-1])
 		}
 		return false

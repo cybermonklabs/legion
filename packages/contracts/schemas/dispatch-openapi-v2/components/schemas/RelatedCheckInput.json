@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "exclude_issue": {
+      "type": "string"
+    },
+    "exclude_issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "keywords_only": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

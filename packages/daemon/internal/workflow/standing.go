@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -25,17 +26,20 @@ import (
 // and which a task places last of what it composes, after every line of the daemon's, inside a
 // fence (ownersText), so a line of that text shaped like one of the daemon's labels is never read
 // as the daemon's; the queue adds the two sentences of a reviewer's round after the fence
-// (namingTheReviewRound, queuedRow). It has a type of its own, so a caller of task passes the one
-// writer's part and no other string in its place. A package outside this one gets a value of it
-// from WorkingCopy alone.
+// (namingTheReviewRound, queuedRow). Its pull requests are the task's own and, for the task that
+// works the issue's links, each it links (pull), as one line, which a resume names
+// (resumeText); links is the second half of that line alone, the links, which a start names after
+// the pull request its report names (startReport, taskReported). It has a type of its own, so a
+// caller of task passes the one writer's part and no other string in its place. A package outside
+// this one gets a value of it from WorkingCopy alone.
 type Standing struct {
-	workingCopy, lines, owners string
+	workingCopy, lines, pull, links, owners string
 }
 
-// String is the standing as one text, its working copy line, its lines, then its owners part: a
-// task places the three apart (task, resumeText), so this is for a reader that holds a standing
-// alone, such as a test of WorkingCopy.
-func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
+// String is the standing as one text, its working copy line, its lines, its pull requests, then
+// its owners part: a task places them apart (task, resumeText), so this is for a reader that holds
+// a standing alone, such as a test of WorkingCopy.
+func (s Standing) String() string { return s.workingCopy + s.lines + s.pull + s.owners }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
 // alone: `Working copy: branch legion/<KEY>, directory <dir>.`, with the directory dir gives the
@@ -63,12 +67,12 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 // copy line alone: WorkingCopy's for "" and for the issue's own branch, the line of today, and for
 // the branch of a task of its own `Working copy: branch legion/<KEY>.<part>, directory <dir>.`,
 // with the directory dir gives the name of that task's working copy, <KEY>.<part>
-// (workingCopyName), on the repository the issue's record holds for the worker of the issue's
-// phase, as WorkingCopy asks it: the directory the runtime places that working copy at, beside the
-// issue's in the same directory of workspaces (workspace.Location), or of reviewers' clones for the
-// reviewer (workspace.ReviewLocation). A branch of another issue, or of no task, is refused, naming
-// it: no task's row holds one, since record.Store.AssignTaskBranch gives each task a name of its
-// own issue's.
+// (workingCopyName), on the repository the issue's record holds: the directory the runtime places
+// that working copy at, beside the issue's in the same directory of workspaces
+// (workspace.Location), for the reviewer too, since the reviewer's adoption of a task's branch
+// takes that task's working copy in the issue's clone and nothing is built on the reviewer's own
+// clone. A branch of another issue, or of no task, is refused, naming it: no task's row holds one,
+// since record.Store.AssignTaskBranch gives each task a name of its own issue's.
 func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil
@@ -362,10 +366,11 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them; and the task of the owner's acceptance an owner-step notice carries as its Reason
-// (tellOwner), rewritten at the outbox's publish of the notice. A task that holds text already,
-// as a task composed after the version does, and a task that holds no owners part
-// (HoldsTaskText), are answered as they are, with no copy made.
+// them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),
+// rewritten at the outbox's publish of the notice; and a task a send reads by its own plan task
+// (SentTask), which gives it the text of that task alone. A task that holds text already, as a
+// task composed after the version does, and a task that holds no owners part (HoldsTaskText), are
+// answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
 	if !ok {
@@ -444,16 +449,17 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
-// The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
-// before it composes the task, and w is the walk of its run as the caller read it, after any move
+// The phase the worker starts in is the phase of s's copy, which each caller has put there before
+// it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows. workers is the issue's phases rows where the caller read them in this fact
 // (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
 // read here only where none were passed.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, workers *stepWorkers) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
-	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
+	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
 		if workers != nil {
 			rows = workers.rows
 		} else {
@@ -463,46 +469,184 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 			}
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return Standing{}, err
+	}
+	pull, links, err := e.pullRequestText(ctx, tx, s, pr)
+	if err != nil {
+		return Standing{}, err
+	}
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, pull)
+	at.links = links
+	return at, err
+}
+
+// pullRequestText is what a step of s's task is told of its pull requests (pullRequestPart): own,
+// the task's own pull request (nil for none), and, for the task that works the issue's links
+// (worksLinks), the linked pull requests beside it (issuePullRequests); and links, those linked
+// pull requests alone (linkedPart).
+func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
+	if !worksLinks(s) {
+		return pullRequestPart(s.issue, own, scopedPulls{}), "", nil
+	}
+	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
+	if err != nil {
+		return "", "", err
+	}
+	return pullRequestPart(s.issue, own, pulls), linkedPart(s.issue, pulls), nil
+}
+
+// acceptancePart is the `Pull request:` line of the phase-finished notice that hands the architect
+// its acceptance of issue (transition, dispatch://INFRA-5910 decision 21): each open pull request
+// of the issue's set (pullRequestSet), each named as owner/name#number at its head, own first where
+// it is open, and a pull request the issue links marked so; then each link that holds the issue's
+// close with no row to name a head of (setHolds). "" where it names none.
+func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error) {
+	set, err := e.pullRequestSet(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	at := func(pr record.PullRequest) string {
+		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
+		if pr.Linked {
+			named += " (linked on the issue)"
+		}
+		return named
+	}
+	var named []string
+	if own != nil && own.State == record.PullRequestOpen {
+		named = append(named, at(*own))
+	}
+	for _, pr := range set {
+		if pr.State == record.PullRequestOpen && (own == nil || !e.samePullRequest(pr, *own)) {
+			named = append(named, at(pr))
+		}
+	}
+	for _, held := range holds {
+		if held.row == nil {
+			named = append(named, held.named())
+		}
+	}
+	if len(named) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; ")), nil
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
-// run, the directory dir gives each working copy, and its phases rows, which only a step's text
-// reads.
-func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow) (Standing, error) {
+// run, the directory dir gives each working copy, its phases rows, and pull, what it is told of
+// its pull requests (pullRequestPart), "" for none.
+func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, pull string) (Standing, error) {
 	at, err := taskWorkingCopy(issue, w.Branch, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, issue.Phase, w.Task, err)
 	}
 	if !w.Stored {
+		at.pull = pull
 		return at, nil
 	}
-	place, ok := w.PlaceOf(issue.Phase)
+	place, ok := w.placeIn(issue.Phase)
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
-	lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
+	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words)}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), pull: pull}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), pull: pull, owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words) + reportsBefore(rows, w, words, place.Position)
-	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
+	lines += stepsLine(words, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
+	return Standing{workingCopy: at.workingCopy, lines: lines, pull: pull, owners: ownersText(strings.TrimSpace(w.Text))}, nil
+}
+
+// pullRequestPart is what the worker of issue's phase is told of its pull requests (Standing.pull),
+// pr being its task's own and pulls the linked ones beside it (issuePullRequests): each pull
+// request named as owner/name#number (dispatch://INFRA-5910 decision 21). After its own, or
+// `none of its own` where it has none, come each open linked pull request, `(linked on the issue)`,
+// and then each holding link with no open row. In merging, each open linked pull request also says
+// whether an approval stands at its head (approvalStands).
+func pullRequestPart(issue record.Issue, pr *record.PullRequest, pulls scopedPulls) string {
+	var named []string
+	switch {
+	case pr != nil && pr.Number != 0:
+		named = append(named, prName(pr.Repo, pr.Number))
+	case len(pulls.scoped) > 0 || len(pulls.holding) > 0:
+		named = append(named, "none of its own")
+	}
+	named = append(named, linkedNames(issue, pulls)...)
+	if len(named) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; "))
+}
+
+// linkedPullRequestsLabel is the label of the line of a start's task that names the pull requests
+// the issue links beside the one its report names (linkedPart).
+const linkedPullRequestsLabel = "Linked pull requests"
+
+// linkedPart is what a start of a step tells of pulls, the pull requests its issue links beside
+// the task's own, which the start's report names (startReport, Standing.links): each of them
+// (linkedNames) after `Linked pull requests:`, "" for none.
+func linkedPart(issue record.Issue, pulls scopedPulls) string {
+	named := linkedNames(issue, pulls)
+	if len(named) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" %s: %s.", linkedPullRequestsLabel, strings.Join(named, "; "))
+}
+
+// linkedNames is each of pulls as pullRequestPart names it: each open linked pull request,
+// `(linked on the issue)`, which in merging also says whether an approval stands at its head
+// (approvalStands), then each holding link with no open row.
+func linkedNames(issue record.Issue, pulls scopedPulls) []string {
+	var named []string
+	for _, linked := range pulls.scoped {
+		clause := "linked on the issue"
+		if issue.Phase == phase.Merging {
+			clause += "; no approval stands at its head, so do not merge it"
+			if approvalStands(linked) {
+				clause = "linked on the issue; an approval stands at its head, so merge it too"
+			}
+		}
+		named = append(named, fmt.Sprintf("%s (%s)", prName(linked.Repo, linked.Number), clause))
+	}
+	for _, held := range pulls.holding {
+		named = append(named, held.named())
+	}
+	return named
+}
+
+// approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
+// dispatch://INFRA-5910 decision 7) approves the code at pr's head (classify.ApprovalStands): what
+// the merger is told before it merges a linked pull request (pullRequestPart).
+func approvalStands(pr record.PullRequest) bool {
+	d := pr.ReviewDecision
+	return d != nil && d.State == "approved" && classify.ApprovalStands(pr, d.Head)
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
 // task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them.
-func stepsLine(words []string) string {
+// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them. A
+// run of the retro beside the merge (besideMerge) ends it ` then Legion's merge, with Legion's
+// retro beside it.`: the last step's pass starts both, and the merge waits for no retro.
+func stepsLine(words []string, besideMerge bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
 	}
-	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+	after := "Legion's retro and merge"
+	if besideMerge {
+		after = "Legion's merge, with Legion's retro beside it"
+	}
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's

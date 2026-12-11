@@ -98,11 +98,12 @@ func insertedBlocks(t *testing.T, doc *Node, mint func() string) []*Node {
 	t.Helper()
 	text := "Inserted text naming [^x]"
 	for _, definition := range collect(doc, func(n *Node) bool { return n.Type == "footnote_definition" }) {
-		if label, ok := definition.Attrs["label"].(string); ok {
+		footnote, _ := definition.Attrs.Core.(FootnoteAttrs)
+		if label, ok := footnote.Label.Get(); ok {
 			text += " and [^" + label + "]"
 		}
 	}
-	blocks := []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: mint()}, Children: []*Node{{Type: "text", Text: text}}}}
+	blocks := []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some(mint())}, Children: []*Node{{Type: "text", Text: text}}}}
 	for _, markdown := range []string{"- inserted item\n", "1. inserted item\n", ":::callout{kind=\"note\" title=\"Inserted\"}\nInserted body.\n:::\n"} {
 		parsed, err := ParseWithBlockIDs(markdown, mint)
 		if err != nil || len(parsed.Children) != 1 {
@@ -234,7 +235,7 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", corpus.name, err)
 		}
-		tally.documents++
+		tally.countDocument()
 		for _, change := range blockChangesOf(t, doc, mint) {
 			name := corpus.name + ": " + change.name
 			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, change.next, change.runs)
@@ -279,7 +280,12 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 	// Markdown carries no span: the first body cell spans two columns, as a table pasted from HTML
 	// holds.
 	body := spanned.Children[1].Children[1]
-	body.Children[0].Attrs = withAttr(body.Children[0].Attrs, "colspan", float64(2))
+	cell, ok := body.Children[0].Attrs.Core.(TableCellAttrs)
+	if !ok {
+		t.Fatalf("the first body cell holds attributes %#v, want a table cell's", body.Children[0].Attrs.Core)
+	}
+	cell.Colspan = Some(2.0)
+	body.Children[0].Attrs.Core = cell
 	body.Children = body.Children[:2]
 	for _, row := range []struct {
 		name, guard string

@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/dispatch-results/* TestIssueResultsReadsEachCheckState and TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead read Dispatch's captured answers
-
 import (
 	"context"
 	"errors"

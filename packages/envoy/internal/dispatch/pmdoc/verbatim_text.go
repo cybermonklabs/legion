@@ -124,18 +124,18 @@ func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
 	case "html":
 		held |= writesInlineHTML
 	case "code_block":
-		if language, _ := node.Attrs["language"].(string); breaksOrOpensAFence(language) {
+		if language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value(); breaksOrOpensAFence(language) {
 			held |= writesAttribute
 		}
 	case "image":
-		if title, _ := node.Attrs["title"].(string); breaksOrOpensAFence(title) {
+		if title := attrsOf[ImageAttrs](node.Attrs.Core).Title.Value(); breaksOrOpensAFence(title) {
 			held |= writesAttribute
 		}
 	}
 	for _, mark := range node.Marks {
 		switch mark.Type {
 		case "link":
-			if title, _ := mark.Attrs["title"].(string); breaksOrOpensAFence(title) {
+			if title := attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value(); breaksOrOpensAFence(title) {
 				held |= writesAttribute
 			}
 		case "inlineCode":

@@ -4,7 +4,7 @@
  * A row which drives no browser does not belong in this suite: it takes no page fixture, it runs
  * in one project because every other would repeat it, and it makes the browser run wait for work
  * no browser does. Its home is the layer that owns the claim, `e2e/__tests__/` or a Go test
- * (`packages/dispatch/README.md`, "End-to-end tests"). This module is that rule's machine check,
+ * (`docs/testing.md`, "A Dispatch browser row"). This module is that rule's machine check,
  * and `e2e/__tests__/no-browser-rows.test.ts` is what runs it over the real suite.
  *
  * A row is read from its source rather than from `playwright test --list` because the listing
@@ -407,9 +407,10 @@ function rowOfCall(
   };
 }
 
-/** The compiler options the scan's program is built with: the package's own `tsconfig.json`,
- *  read from the nearest one above `directory` and parsed as `tsc` parses it, so this program
- *  resolves what the package resolves.
+/** The compiler options the scan's program is built with: the e2e program's own
+ *  (`e2e/tsconfig.json`, which extends the package's `tsconfig.base.json`), read from the
+ *  nearest `tsconfig.json` above `directory` and parsed as `tsc` parses it, so this program
+ *  resolves what the e2e program resolves.
  *
  * They are taken whole rather than picked, because an option left out is read here as a type
  * this module could not work out. Without `jsx` a `.tsx` import does not resolve (TS6142), and
@@ -419,8 +420,8 @@ function rowOfCall(
  * `test.skip(!process.env.CI, process.env.SKIP_REASON)` reads as a title and a body and is
  * reported as a row. Each of those costs a real row its fixtures or makes a marking call
  * a row, which is noise on correct code. The program is built to bind names rather than to
- * type-check the suite — no diagnostic of it is read, and `bunx tsc --noEmit` does the checking
- * from this same configuration. */
+ * type-check the suite — no diagnostic of it is read, and `bun run typecheck` (`tsc -b`) does the
+ * checking from this same configuration. */
 function scanOptions(directory: string): ts.CompilerOptions {
   const path = ts.findConfigFile(directory, ts.sys.fileExists);
   if (path === undefined) throw new Error(`no tsconfig.json stands above ${directory}`);

@@ -478,7 +478,7 @@ func editIndexRows() []editIndexRow {
 			markdown: mentions,
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
 				editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-					tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "renamed-by-the-browser"
+					tree.Children[1].SetID("renamed-by-the-browser")
 					return tree
 				})
 			},

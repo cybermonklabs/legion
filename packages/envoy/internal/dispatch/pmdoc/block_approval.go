@@ -43,7 +43,10 @@ type checkBlockMarks struct {
 // (schema/blocks.json), which declares no flag for a mark, so they are spelled here, once for
 // the fleet: this package reads them off a block it records (checkMarked) and docs reads them
 // off the blocks a carry neutralises (its withoutGainedCheckMarks and checkBlockMarked).
-const checkBlockType = "check"
+const (
+	askBlockType = "ask"
+	checkBlockType = "check"
+)
 
 // CheckMarkNames are the two marks of a check block, in the schema's order.
 var CheckMarkNames = [...]string{"subject", "program"}
@@ -53,7 +56,7 @@ var CheckMarkNames = [...]string{"subject", "program"}
 // null mark, which is how docs' checkBlockMarked reads it too.
 func checkMarked(node *Node) bool {
 	for _, name := range CheckMarkNames {
-		if value, _ := node.Attrs[name].(string); value != "" {
+		if value, _ := node.Attrs.Block[name].(string); value != "" {
 			return true
 		}
 	}
@@ -75,13 +78,13 @@ func (l *Layout) recordApproval(index int, block *Node) {
 				if at >= askAttributeBits {
 					break
 				}
-				if _, carries := node.Attrs[attr.Name]; carries {
+				if _, carries := node.Attrs.Block[attr.Name]; carries {
 					held |= 1 << at
 				}
 			}
 		case checkBlockType:
 			if checkMarked(node) {
-				id, _ := node.Attrs[BlockIDAttr].(string)
+				id := node.ID()
 				ids = append(ids, id)
 			}
 		}

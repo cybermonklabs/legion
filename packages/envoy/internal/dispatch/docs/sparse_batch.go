@@ -146,7 +146,7 @@ func (b *sparseBatch) fill(index int) error {
 		return err
 	}
 	b.filled++
-	id, _ := stand.Attrs[pmdoc.BlockIDAttr].(string)
+	id := stand.ID()
 	currentBlockWork().readBlock(id)
 	return nil
 }
@@ -236,7 +236,7 @@ func (b *sparseBatch) fillBlock(doc *pmdoc.Node, blockID string, last bool) erro
 func holdsBlockID(doc *pmdoc.Node, blockID string) bool {
 	found := false
 	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+		if id := node.ID(); id == blockID {
 			found = true
 			return false
 		}
@@ -293,7 +293,7 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) operationTouch {
 	out := operationTouch{ids: map[string]struct{}{}}
 	name := func(block *pmdoc.Node) {
-		if id, _ := block.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := block.ID(); id != "" {
 			out.ids[id] = struct{}{}
 		}
 	}
@@ -351,13 +351,13 @@ func touchedTopLevel(before, after *pmdoc.Node) operationTouch {
 	}
 	was := make(map[string]*pmdoc.Node, len(before.Children))
 	for _, child := range before.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			was[id] = child
 		}
 	}
 	stands := make(map[string]struct{}, len(after.Children))
 	for index, child := range after.Children {
-		id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
+		id := child.ID()
 		if id == "" {
 			out.children = true
 			continue
@@ -416,7 +416,7 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
 					}
 				}
 				if run.Edit == pmdoc.BlockChanged {
-					id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+					id := block.ID()
 					currentBlockWork().copiedBlock(id)
 				}
 				index++
@@ -441,7 +441,7 @@ func touchedBlockIDs(doc *pmdoc.Node, runs []pmdoc.BlockRun) map[string]struct{}
 		default:
 			for range run.Blocks {
 				if index >= 0 && index < len(doc.Children) {
-					if id, _ := doc.Children[index].Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+					if id := doc.Children[index].ID(); id != "" {
 						touched[id] = struct{}{}
 					}
 				}
@@ -478,15 +478,9 @@ func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (strin
 // finder (pmdoc.LiveFinder), which answers what a finder over the whole document answers and
 // reads no block of its own, and over a tree read whole that tree's own finder (wholeLocator).
 type editLocator interface {
-	// Quote is the range of a quote's match, as pmdoc.QuoteFinder.Find answers it.
-	Quote(quote string, occurrence, near *int) (pmdoc.Range, error)
-	// QuoteBare is Quote's range for a match, and for a miss or an occurrence out of range the
-	// refusal alone, with none of the words a whole read of the document names it with: the
-	// caller that tries another locator next asks for it rather than paying for a miss it
-	// throws away (resolveEditQuote).
-	QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error)
-	// ListItem is the range of the item a quote opening with a list marker selects.
-	ListItem(quote string, occurrence *int) (pmdoc.Range, error)
+	FindWritten(quote string, occurrence *int) (pmdoc.Range, error)
+	FindSpelling(quote string, occurrence, near *int) (pmdoc.Range, pmdoc.Spelling, error)
+	FindListItem(quote string, occurrence *int) (pmdoc.Range, pmdoc.Spelling, error)
 	// Heading is the range of the heading a `heading:` anchor names.
 	Heading(title string, occurrence *int) (pmdoc.Range, error)
 }
@@ -498,19 +492,15 @@ type wholeLocator struct {
 	quotes *pmdoc.QuoteFinder
 }
 
-// QuoteBare is QuoteFinder.Find over the whole tree, which the tree already holds: the finder
-// names the miss from the tree it has, at no cost of its own.
-func (w wholeLocator) QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error) {
-	return w.quotes.Find(quote, occurrence, near)
+func (w wholeLocator) FindWritten(quote string, occurrence *int) (pmdoc.Range, error) {
+	return w.quotes.FindWritten(quote, occurrence)
 }
 
-// Quote is QuoteFinder.Find over the whole tree.
-func (w wholeLocator) Quote(quote string, occurrence, near *int) (pmdoc.Range, error) {
-	return w.quotes.Find(quote, occurrence, near)
+func (w wholeLocator) FindSpelling(quote string, occurrence, near *int) (pmdoc.Range, pmdoc.Spelling, error) {
+	return w.quotes.FindSpelling(quote, occurrence, near)
 }
 
-// ListItem is QuoteFinder.FindListItem over the whole tree.
-func (w wholeLocator) ListItem(quote string, occurrence *int) (pmdoc.Range, error) {
+func (w wholeLocator) FindListItem(quote string, occurrence *int) (pmdoc.Range, pmdoc.Spelling, error) {
 	return w.quotes.FindListItem(quote, occurrence)
 }
 
@@ -542,11 +532,13 @@ func countLocatorWholeRead(reads int) {
 type sparseLocator struct {
 	finder  *pmdoc.LiveFinder
 	counted *int
+	batch   *sparseBatch
+	doc     *pmdoc.Node
 }
 
 // newSparseLocator is the locator over the document doc stands for.
 func (b *sparseBatch) locator(doc *pmdoc.Node) sparseLocator {
-	return sparseLocator{finder: b.finder(doc), counted: new(int)}
+	return sparseLocator{finder: b.finder(doc), counted: new(int), batch: b, doc: doc}
 }
 
 // count records the whole reads the finder has made since the last count.
@@ -557,26 +549,48 @@ func (l sparseLocator) count() {
 	}
 }
 
-// QuoteBare is the range of a quote's match, with no whole read for a miss or an occurrence out
-// of range.
-func (l sparseLocator) QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error) {
-	r, err := l.finder.QuoteBare(quote, occurrence, near)
+func (l sparseLocator) FindWritten(quote string, occurrence *int) (pmdoc.Range, error) {
+	r, err := l.finder.FindWritten(quote, occurrence)
 	l.count()
 	return r, err
 }
 
-// Quote is the range of a quote's match over the document the finder answers over.
-func (l sparseLocator) Quote(quote string, occurrence, near *int) (pmdoc.Range, error) {
-	r, err := l.finder.Quote(quote, occurrence, near)
+func (l sparseLocator) FindSpelling(quote string, occurrence, near *int) (pmdoc.Range, pmdoc.Spelling, error) {
+	r, needle, err := l.finder.FindSpelling(quote, occurrence, near)
 	l.count()
-	return r, err
+	if err != nil {
+		return r, pmdoc.Spelling{}, err
+	}
+	return l.spelled(r, needle)
 }
 
-// ListItem is the range of the item a quote opening with a list marker selects.
-func (l sparseLocator) ListItem(quote string, occurrence *int) (pmdoc.Range, error) {
-	r, err := l.finder.ListItem(quote, occurrence)
+func (l sparseLocator) FindListItem(quote string, occurrence *int) (pmdoc.Range, pmdoc.Spelling, error) {
+	r, needle, err := l.finder.FindListItem(quote, occurrence)
 	l.count()
-	return r, err
+	if err != nil {
+		return r, pmdoc.Spelling{}, err
+	}
+	return l.spelled(r, needle)
+}
+
+// spelled fills only the selected block. Written matches carry no markdown needle
+// and need no read here; the operation reads their block when it uses the range.
+func (l sparseLocator) spelled(r pmdoc.Range, needle string) (pmdoc.Range, pmdoc.Spelling, error) {
+	if needle == "" {
+		return r, pmdoc.Spelling{}, nil
+	}
+	if err := l.batch.fillRange(l.doc, r); err != nil {
+		return pmdoc.Range{}, pmdoc.Spelling{}, err
+	}
+	at, ok := pmdoc.ContainingTextblock(l.doc, r.From)
+	if !ok {
+		return pmdoc.Range{}, pmdoc.Spelling{}, fmt.Errorf("%w: streamed markdown match has no textblock", pmdoc.ErrSchema)
+	}
+	spelling, ok := at.SpellingOf(r, needle)
+	if !ok {
+		return pmdoc.Range{}, pmdoc.Spelling{}, fmt.Errorf("%w: streamed markdown match has no spelling", pmdoc.ErrSchema)
+	}
+	return r, spelling, nil
 }
 
 // Heading is the range of the heading a `heading:` anchor names.

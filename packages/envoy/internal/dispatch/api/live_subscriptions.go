@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -32,10 +33,10 @@ import (
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
 
 // liveSubscription is one events or agent subscription, running on a goroutine of its own. stop
-// ends it: it cancels the subscription's context and returns once the goroutine has returned. The
-// socket calls it once, beside its read loop when the page unsubscribes or replaces the sub, or as
-// the socket ends, once the context start was given has ended; the subscription may already have
-// ended on its own.
+// ends it: it cancels the subscription's context and returns once the goroutine has returned,
+// unless the server has reached its exit deadline and the subscription is an agent view. The
+// socket calls stop once, beside its read loop when the page unsubscribes or replaces the sub, or
+// as the socket ends; the subscription may already have ended on its own.
 type liveSubscription interface{ stop() }
 
 // liveStreamer is what an events or agent subscription writes through.
@@ -51,17 +52,50 @@ type liveStreamer interface {
 }
 
 // runningSubscription is an events or agent subscription whose whole life runs on a goroutine of
-// its own. stop cancels the subscription's own context, which ends the goroutine wherever it waits,
-// and returns once the goroutine has: the socket stops a subscription while it stays open (an
-// unsubscribe, a replacement) as well as when it ends.
+// its own. The socket stops it while it stays open (unsubscribe or replacement) as well as when
+// it ends. An agent subscription still in a NATS call can outlive the shutdown's wait for it.
 type runningSubscription struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	agentExit *natsExitWait
 }
 
 func (running *runningSubscription) stop() {
 	running.cancel()
-	<-running.done
+	if running.agentExit == nil {
+		<-running.done
+		return
+	}
+	select {
+	case <-running.done:
+	case <-running.agentExit.ctx.Done():
+		// If both are ready, the subscription has returned and is not left running.
+		select {
+		case <-running.done:
+		default:
+			running.agentExit.abandonedSubscriptions.Add(1)
+		}
+	}
+}
+
+// natsExitWait is the shutdown-only cutoff for agent subscriptions and queued-message
+// publishes. It stays armed after the background joins: a synchronous request can still be
+// running when those joins return.
+type natsExitWait struct {
+	ctx                    context.Context
+	expire                 context.CancelFunc
+	abandonedSubscriptions atomic.Int64
+}
+
+func (exit *natsExitWait) arm(deadline time.Time) {
+	if deadline.IsZero() {
+		return
+	}
+	if left := time.Until(deadline); left > 0 {
+		time.AfterFunc(left, exit.expire)
+		return
+	}
+	exit.expire()
 }
 
 // runSubscription runs life on a goroutine of its own, on a context of its own derived from ctx,
@@ -236,7 +270,7 @@ func (s *server) unsubscribeLive(socket *liveSocket, sub string) {
 
 // endLive ends the subscription the socket holds under sub. The hub drops a delivery view's. An
 // events or agent subscription stops beside the read loop, which does not wait for it: its frames
-// still queued are no longer written, and the socket waits for it to return once it ends.
+// still queued are no longer written, and the socket joins the stop when it ends.
 func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 	delete(socket.subs, sub)
 	if held.streamed == nil {
@@ -252,8 +286,9 @@ func (s *server) endLive(socket *liveSocket, sub string, held *liveSub) {
 }
 
 // endLiveSubscriptions stops every events and agent subscription the socket holds, once it has
-// ended, and returns when each, and each it stopped earlier, has returned. The hub drops the
-// delivery views' (deliveryHub.Close).
+// ended, and waits for each, including any stopped earlier. At shutdown only, an agent view
+// still in its NATS call can outlive this wait (natsExitWait). The hub drops the
+// delivery views' subscriptions (deliveryHub.Close).
 func (s *server) endLiveSubscriptions(socket *liveSocket) {
 	for sub, held := range socket.subs {
 		if held.streamed != nil {

@@ -9,13 +9,12 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"weak"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The block-work recorder (dispatch://INFRA-7453, section 4): what one agent edit read, copied,
+// The block-work recorder counts what one agent edit read, copied,
 // rendered, streamed and loaded, by top-level block id, which the edit-cost tests read as JSON
 // through Service.BlockWorkForTest. An edit is meant to work in proportion to the blocks it
 // changes, and the recorder is what says whether it did: it counts at the primitives every path
@@ -59,10 +58,12 @@ import (
 
 // recordsBlockWork reports whether this process records block work: a test binary running tests,
 // never a server and never a benchmark run, whose allocation measure the recorder's own rows
-// would join (the plan's gap finding 15). It is read once: the flags a test binary registers are
-// set before the first test runs.
+// would join (the plan's gap finding 15). A test binary is known by the `test.v` flag the testing
+// package registers; this file does not import that package itself, since importing it would
+// register the `-test.*` flags in the server too. It is read once: the flags a test binary
+// registers are set before the first test runs.
 var recordsBlockWork = sync.OnceValue(func() bool {
-	if !testing.Testing() {
+	if flag.Lookup("test.v") == nil {
 		return false
 	}
 	bench := flag.Lookup("test.bench")
@@ -268,9 +269,6 @@ func (s *Service) startBlockWork() {
 // service, as JSON: the contract is the doc comment of blockWork in edit_cost_helpers_test.go,
 // which the edit-cost tests decode it with. It answers an empty record where this process
 // records nothing and where no edit has run yet.
-//
-// dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks` with
-// no-op twins, so the recorder stands in a file of its own.
 func (s *Service) BlockWorkForTest() []byte {
 	return s.blockWork().encode()
 }

@@ -1,6 +1,8 @@
+/** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
@@ -20,6 +22,7 @@ import {
   firstWritePerKey,
   runClockUntil,
   watchStoredPuts,
+  watchWrites,
 } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -126,13 +129,24 @@ test("a person sets a project's default repository in Settings, a new issue of t
       resolved_repo: "acme/gadgets",
     });
     await page.goto(`/issues/${inheriting.key}`);
+    // The trigger shows the inherited value as a muted badge and describes it as inherited.
     await openIssueDetails(page);
-    const repository = page.getByLabel(`Repository of ${inheriting.key}`, { exact: true });
-    await expect(repository).toHaveValue("");
-    await expect(repository).toHaveAttribute("placeholder", "acme/widgets");
+    const repositoryLabel = `Repository of ${inheriting.key}`;
+    const repository = listTrigger(page, repositoryLabel);
+    const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
+    await expect(inheritedBadge).toBeVisible();
+    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
+    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
     await expect(repository).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
+    // Inherit represents an empty issue repository. No repository option is picked, and the
+    // list's text box starts empty.
+    await repository.click();
+    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveValue("");
+    await expect(
+      listOf(page, repositoryLabel).getByRole("option", { selected: true })
+    ).toHaveAccessibleName("Inherit");
 
     // The page read again from the server holds the default. Clear sends null: the box is empty
     // and reads None again, and the issue that took the default resolves to no repository.
@@ -159,6 +173,49 @@ test("a person sets a project's default repository in Settings, a new issue of t
       { input: { repo: "acme/widgets" }, key: expect.any(String) },
       { input: { repo: null }, key: expect.any(String) },
     ]);
+  } finally {
+    await context.close();
+  }
+});
+
+// The box holds what it sends to the rule the server reads a repository by
+// (`parseGitHubRepository`): `-owner/name` is one slash between two halves, and GitHub holds no
+// owner that begins with a hyphen, so the box refuses it and the browser sends nothing. A name
+// GitHub could hold, typed into the same box next, is sent, so the watch below sees what this box
+// writes: a write of the refused name would stand before it.
+// SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+test("a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const box = page.getByRole("textbox", { exact: true, name: "Default repository of CORE" });
+  const save = page.getByRole("button", {
+    exact: true,
+    name: "Save the default repository of CORE",
+  });
+
+  try {
+    const writes = watchWrites(page, "PUT", coreDefaultRepository);
+    await page.goto("/settings");
+    await expect(box).toHaveValue("");
+
+    await box.fill("-owner/name");
+    await save.click();
+    // The refusal is drawn under the box, in the box's own cell, and the box keeps what was typed.
+    await expect(page.getByRole("cell").filter({ has: box }).getByRole("alert")).toHaveText(
+      "Write the repository as owner/name."
+    );
+    await expect(box).toHaveValue("-owner/name");
+    await expect(box).toHaveAttribute("aria-invalid", "true");
+
+    const set = answerTo(page, "PUT", coreDefaultRepository);
+    await box.fill("acme/widgets");
+    await save.click();
+    expect((await set).status()).toBe(200);
+    expect(writes.map(({ input }) => input)).toEqual([{ repo: "acme/widgets" }]);
+    await expect(box).toHaveValue("acme/widgets");
   } finally {
     await context.close();
   }
@@ -286,7 +343,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/Legion/Arch") &&
+        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();
@@ -330,6 +387,57 @@ test("an architecture source saves after the GitHub App access check, fails inli
       .click();
     await expect(page.getByText("No architecture sources yet.")).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).not.toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// The server stores a typed `owner/x.git.git` as `owner/x.git`, and a route reads the name in its
+// path with one trailing `.git` trimmed, so the save, the refresh and the delete of that source
+// each address `x.git.git`.
+// SLOW(>=2s): A load of Settings, a save, the import a refresh runs, and a delete.
+test("an architecture source typed owner/x.git.git is listed as owner/x.git, and its refresh and delete reach that source", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const files = {
+    "api.md": "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API surface.\n",
+    "store.md": "---\ntitle: Store\n---\nThe durable state.\n",
+  };
+  await seedFakeGithub({ "owner/x.git": { contents: "read", files, installation_id: 101 } });
+  const commit = createHash("sha1").update(JSON.stringify(files)).digest("hex");
+  const sourcePath = "/api/v1/projects/CORE/architecture-sources/owner/x.git.git";
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  /** The ok answer to the `method` request whose URL ends with `path`. */
+  const answered = (method: string, path: string) =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === method && response.url().endsWith(path) && response.ok()
+    );
+
+  try {
+    await page.goto("/settings");
+    await pick(page, "Source project", "CORE · Core");
+    await page.getByLabel("Source repository").fill("owner/x.git.git");
+    const saved = answered("PUT", sourcePath);
+    await page.getByRole("button", { name: "Add source" }).click();
+    await saved;
+    await expect(page.getByRole("cell", { exact: true, name: "owner/x.git" })).toBeVisible();
+
+    const synced = answered("POST", `${sourcePath}/sync`);
+    await page
+      .getByRole("button", { name: "Refresh architecture source owner/x.git for CORE" })
+      .click();
+    await synced;
+    await expect(page.getByText(`Synced ${commit.slice(0, 12)} · 2 components`)).toBeVisible();
+
+    const deleted = answered("DELETE", sourcePath);
+    await page
+      .getByRole("button", { name: "Delete architecture source owner/x.git for CORE" })
+      .click();
+    await deleted;
+    await expect(page.getByText("No architecture sources yet.")).toBeVisible();
   } finally {
     await context.close();
   }
@@ -458,6 +566,11 @@ test("a person sets and changes a project's default assignee, and no write clear
     await expect(
       page.getByText("Every project names a default assignee, and it cannot be cleared")
     ).toBeVisible();
+    await expect(
+      page.getByText("Every project names a default assignee, and it cannot be cleared")
+    ).toContainText(
+      "A question without an explicit recipient also reaches that person when its issue is unassigned or it is on a project document."
+    );
     // Each project names the person who created it until somebody moves it.
     await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();

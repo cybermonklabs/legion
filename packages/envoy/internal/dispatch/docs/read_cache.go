@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentStamp names one stored state of a document: Version is the head Load folds the stored
@@ -50,7 +51,7 @@ const documentStampSQL = `
 		left join doc_updates u on u.artifact_id = $1 and u.version = h.version`
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
-func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentStamp, error) {
+func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
 	var stamp DocumentStamp
 	if err := q.QueryRow(ctx, documentStampSQL, room).Scan(&stamp.Version, &stamp.Row); err != nil {
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)
@@ -58,20 +59,24 @@ func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentSta
 	return stamp, nil
 }
 
-// documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
-// process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
-// An entry heavier than an eighth of the budget is never stored.
-const documentReadBudget = 256 << 20
+const (
+	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
+	ColdReadBudgetDefault = 256 << 20
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
+	ColdReadBudgetDivisor = 16
+	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
+	ColdReadBudgetMin = 64 << 20
+	// ColdReadBudgetMax is the ceiling in bytes.
+	ColdReadBudgetMax = 1 << 30
+)
 
-// readBudgetFor is the cold reads' cache budget for a process whose Go memory limit is memoryLimit
-// (debug.SetMemoryLimit(-1), math.MaxInt64 when none is set): a sixteenth of the limit, so the
-// cache follows the memory the process is given, at least 64 MiB, so the cache still stores a
-// document of 8 MiB, and at most 1 GiB; documentReadBudget with no limit.
+// readBudgetFor returns the cold-read cache budget in bytes for a process with this
+// Go memory limit. math.MaxInt64 means no limit is configured.
 func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
-		return documentReadBudget
+		return ColdReadBudgetDefault
 	}
-	return min(max(memoryLimit/16, 64<<20), 1<<30)
+	return min(max(memoryLimit/ColdReadBudgetDivisor, ColdReadBudgetMin), ColdReadBudgetMax)
 }
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
@@ -175,11 +180,6 @@ func (r *documentReads) removeLocked(element *list.Element) {
 // own struct with its list element and its slot in the cache's map; and a path's slot in the paths
 // map, its key and value and the slot's control byte, at the load a map's table holds just after it
 // grows (7/16 of its slots), so no map is counted as holding fewer slots than it allocated.
-// TestADocumentReadWeighsAboutTheHeapItHolds (read_cache_weight_test.go) holds the weight they make
-// within 0.97-1.25x of the heap a read holds. The LEGION-530 replay measured the cache's heap at
-// 1.04-1.14x its weight under production's documents, at d91051ba, before a table's headers, its
-// ordinals and a block's DescendantIDs were counted
-// (dispatch://LEGION-530/artifact/replay-before-after-md).
 const (
 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
@@ -196,6 +196,11 @@ func (read *documentRead) measure() int64 {
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
+		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
+		for index := range block.Attributes {
+			attribute := &block.Attributes[index]
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))
 		}
@@ -216,78 +221,29 @@ func (read *documentRead) measure() int64 {
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
-// Overheads treeWeight counts: a node's struct; a mark's slot; a child's slot; an attribute map's
-// header, and each group of eight slots its table holds, each slot a string key and an interface
-// value, beside the group's control word; and the header of a string or a list an interface value
-// boxes.
+// Overheads treeWeight counts besides attribute heaps: a node's struct, a mark's slot
+// and a child's slot.
 const (
 	treeNodeOverhead  = int64(unsafe.Sizeof(pmdoc.Node{}))
 	treeMarkOverhead  = int64(unsafe.Sizeof(pmdoc.Mark{}))
 	treeChildOverhead = int64(unsafe.Sizeof((*pmdoc.Node)(nil)))
-	treeMapOverhead   = 48
-	treeGroupOverhead = 8 + 8*int64(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
-	treeStringBoxed   = int64(unsafe.Sizeof(""))
-	treeListBoxed     = int64(unsafe.Sizeof([]any(nil)))
 )
 
-// treeWeight is the heap a kept tree holds (documentRead.tree): each node's struct, its type and
-// its text, its marks and its children's slots, and its attributes and its marks' attributes
-// (attrsWeight). A nil tree holds none.
+// treeWeight estimates the retained heap of a tree. A nil tree holds none.
 func treeWeight(node *pmdoc.Node) int64 {
 	if node == nil {
 		return 0
 	}
-	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + attrsWeight(node.Attrs)
+	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + node.Attrs.HeapBytes()
 	weight += int64(cap(node.Marks)) * treeMarkOverhead
 	for _, mark := range node.Marks {
-		weight += int64(len(mark.Type)) + attrsWeight(mark.Attrs)
+		weight += int64(len(mark.Type)) + mark.Attrs.HeapBytes()
 	}
 	weight += int64(cap(node.Children)) * treeChildOverhead
 	for _, child := range node.Children {
 		weight += treeWeight(child)
 	}
 	return weight
-}
-
-// attrsWeight is the heap an attribute map holds: its header and groups - one for up to eight
-// attributes, and past that a table of a power of two slots at most 7/8 full - each key's bytes,
-// and what each value boxes (boxedWeight).
-func attrsWeight(attrs pmdoc.Attrs) int64 {
-	if attrs == nil {
-		return 0
-	}
-	slots := int64(8)
-	for slots*7 < int64(len(attrs))*8 && len(attrs) > 8 {
-		slots *= 2
-	}
-	weight := treeMapOverhead + slots/8*treeGroupOverhead
-	for name, value := range attrs {
-		weight += int64(len(name)) + boxedWeight(value)
-	}
-	return weight
-}
-
-// boxedWeight is what value, an attribute's, boxes beside its interface slot: a string's header
-// and bytes, and a list's header, its slots and what each holds. A bool, a number or a nil boxes
-// nothing Go allocates for a value that small.
-func boxedWeight(value any) int64 {
-	switch value := value.(type) {
-	case string:
-		return treeStringBoxed + int64(len(value))
-	case []string:
-		weight := treeListBoxed + int64(cap(value))*treeStringBoxed
-		for _, item := range value {
-			weight += int64(len(item))
-		}
-		return weight
-	case []any:
-		weight := treeListBoxed + int64(cap(value))*int64(unsafe.Sizeof(any(nil)))
-		for _, item := range value {
-			weight += boxedWeight(item)
-		}
-		return weight
-	}
-	return 0
 }
 
 // blockTableWeight is the bytes a table block's rows hold beside the strings they name: a cell's

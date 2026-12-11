@@ -67,6 +67,7 @@ func freeTheSlot(t *testing.T, pool *pgxpool.Pool) {
 // a cap of 1 the root would take the only slot and the child would start nowhere.
 // (Round 1, standard P2 and adversarial P2-2.)
 func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 2)
 	seedReleasedChild(t, pool)
@@ -94,6 +95,7 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 // the root waiting with its gate open. The resume task says how the spec stands, so no
 // design-approved notice is queued beside it. (Round 1, adversarial P2-1 and P3-1, outside-whole P3-2.)
 func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
+	t.Parallel()
 	approvedAt := fixedNow.Add(-time.Minute)
 	for _, tc := range []struct {
 		name   string
@@ -103,7 +105,7 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 	}{
 		{"an approval recorded before the hand-back, applied after it", config.DesignGateRootIssues,
 			intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3,
-				Mark: record.EventMark{Seq: 4, At: approvedAt}},
+				Mark: record.EventMark{Seq: 4, At: approvedAt}, Actor: alice},
 			"was approved"},
 		{"a registration that reads an approval", config.DesignGateRootIssues,
 			intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3, ApprovedVersion: 3,
@@ -207,6 +209,7 @@ func startText(t *testing.T, pool *pgxpool.Pool, key string, policy config.Desig
 // the resume alone; read with no sequence, it answers nothing and is neither told nor recorded, so
 // its live event decides. Either way the architect hears the request once. (Round 3, standard P3-1.)
 func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
+	t.Parallel()
 	for _, seq := range []int64{7, 0} {
 		t.Run(map[int64]string{7: "sequenced read", 0: "unsequenced read"}[seq], func(t *testing.T) {
 			pool, admission := waitingRoot(t, config.DesignGateRootIssues)
@@ -252,10 +255,16 @@ func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
 // running root. The window this case needs — answered, not yet resumed — is held open by the
 // boot catch-up's hold, which is the one thing that stops a pass promoting a root it could.
 func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
+	t.Parallel()
 	at := fixedNow.Add(-30 * time.Second)
 	review := func(kind intake.DispatchArtifactKind, seq int64, reason string) intake.DispatchArtifact {
-		return intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
+		fact := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
 			Mark: record.EventMark{Seq: seq, At: at.Add(time.Duration(seq) * time.Second)}}
+		if kind == intake.DispatchArtifactApproved {
+			// Only a person's approval answers.
+			fact.Actor = alice
+		}
+		return fact
 	}
 	for _, tc := range []struct {
 		name     string
@@ -305,6 +314,7 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 // open gate is said as open, not approved. (Round 3, adversarial P3-2, standard and outside-whole
 // wording P3s.)
 func TestTheResumeUnderGateOffSaysNoPersonApproved(t *testing.T) {
+	t.Parallel()
 	pool, admission := waitingRoot(t, config.DesignGateOff)
 	admission.HoldForCatchUp("LEGION-208")
 	applyFact(t, pool, admission, "changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
@@ -333,6 +343,7 @@ func TestTheResumeUnderGateOffSaysNoPersonApproved(t *testing.T) {
 // ahead of a root that never ran, rather than waiting for the next fact or tick while that root
 // takes it.
 func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
 	putIssue(t, pool, record.Issue{
@@ -340,6 +351,7 @@ func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 		Generation: 1, Status: "in_progress", Rank: "Z", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 5}},
 	})
+	seedLifecycle(t, pool, "LEGION-100")
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 3})
 	seedWaiting(t, pool, "LEGION-NEXT", "A")
 	tick(t, pool, admission, "tick-1")
@@ -363,6 +375,7 @@ func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 // links say, and the state's blocked list and the free-slot count agree with promotion. Round 1's
 // standard P3-2 read this as missing; the run it carries already exempts it, and this pins that.
 func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	tick(t, pool, admission, "tick-1")
