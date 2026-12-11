@@ -13,7 +13,7 @@ import (
 // enrollment cancels its pending requests through this package's PendingEnder.
 func enrollments(t testing.TB, st *store.Store) *enroll.Service {
 	t.Helper()
-	svc, err := enroll.New(enroll.Service{Store: st}, PendingEnder{})
+	svc, err := enroll.New(&enroll.Service{Store: st}, PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

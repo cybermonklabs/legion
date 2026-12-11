@@ -168,7 +168,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

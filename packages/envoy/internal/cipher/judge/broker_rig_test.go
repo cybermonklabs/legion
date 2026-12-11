@@ -57,7 +57,7 @@ func newBrokerRig(t *testing.T, st *store.Store, local *memory.Store, cur *polic
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+	service, err := enroll.New(&enroll.Service{Store: st}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)
 	}

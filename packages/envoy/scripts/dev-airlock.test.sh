@@ -48,6 +48,8 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-airlock.sh"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
@@ -370,7 +372,7 @@ run_stack() {
 
 wait_for_ready() {
   for _ in $(seq 1 300); do
-    grep -q '^dev-airlock: ready\.$' "$log" 2>/dev/null && return 0
+    rig_banner_complete "$log" "${DEV_AIRLOCK_BANNER[@]}" && return 0
     kill -0 "$driver_pid" 2>/dev/null || break
     sleep 0.1
   done
@@ -390,11 +392,13 @@ stop_stack() {
   driver_pid=""
 }
 
-# exported reads one "export NAME=value" line of dev-airlock.sh's own banner: the last such
-# line in the log, since dev-broker.sh's banner, printed first, exports some of the same names
-# for its own broker.
+# exported reads one "export NAME=value" line of dev-airlock.sh's own banner, from that banner's own
+# block of the log alone (lib/rig-banner.sh): dev-broker.sh's banner, printed first, exports some of
+# the same names for its own broker, and the stack's processes print lines of their own. Both
+# banners print each path with printf %q, so the reader decodes each value without eval rather than
+# cutting at its "=".
 exported() {
-  grep -oE "export $1=[^[:space:]]+" "$log" | tail -n1 | cut -d= -f2- || true
+  rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }
 
 # --- The default run: two brokers. ---

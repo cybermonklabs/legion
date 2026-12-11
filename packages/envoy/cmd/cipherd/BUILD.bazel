@@ -188,6 +188,7 @@ go_test(
         "lock_classes_multiprocess_test.go",
         "logs_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "migrate_disposal_target_test.go",
         "migrate_test.go",
         "migration_disposal_multiprocess_test.go",

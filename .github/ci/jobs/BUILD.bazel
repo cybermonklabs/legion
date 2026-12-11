@@ -823,6 +823,8 @@ job_steps_test(
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
 # reads .squawk.toml from the checkout. The walk does not reach those directories, OpenAPI entries
 # or configuration, so they are named here.
+# The full Envoy tree below holds the declarations that the link gate reads and the Go closure of
+# the server the README guard's job builds, so an unlinked operating_limits.go selects the job.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -843,7 +845,9 @@ job_steps_test(
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:github_workflows",
+        "//:go_work",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/envoy:tree",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",

@@ -262,9 +262,9 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 }
 
 // deliveryTimelineWithMeasures is the timeline's wire shape: delivery.DeliveryTimelineResponse
-// with the window's measures beside it (packages/contracts/src/dispatch-api.ts's
-// DeliveryTimelineResponse.measures). The measures' type lives in this package, since the
-// measures package imports delivery, so the field is added here rather than in delivery/model.go.
+// with the window's measures. The contracts package generates DeliveryTimelineWithMeasures
+// from this Go type (packages/contracts/scripts/gen-api.ts).
+// The measures type stays here because the measures package imports delivery.
 type deliveryTimelineWithMeasures struct {
 	delivery.DeliveryTimelineResponse
 	Measures deliveryMeasuresResponse `json:"measures"`

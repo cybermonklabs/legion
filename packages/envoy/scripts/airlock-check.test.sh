@@ -139,7 +139,9 @@ AIRLOCK_GWS_TIER_KEY="operator.with space's [key]"
 AIRLOCK_PROFILES_FILE="$work/k7-profiles.json"
 printf '{"kinds":[{"name":"stest","hosts":["s.airlock.test"],"ways":["swap"]}],"profiles":[]}\n' >"$AIRLOCK_PROFILES_FILE"
 STACK_SECRETS_PREFIX=k7-fixture-
-K7_CONSUMER_WORK_DIR="$work/k7"
+# The consumers' work directory's name holds a space, a '?', a '#' and a '%', each of which a file:
+# URL of it must encode (the Cloud KMS stack's state URL, below).
+K7_CONSUMER_WORK_DIR="$work/k7 dir?q#f%41"
 k7_consumer_add_fixtures
 # The fixtures are in the kinds form: the stack's own kind kept, one kind per consumer with the
 # hosts it calls and the way its value takes, no profile and no proxy object, and each consumer's
@@ -149,7 +151,7 @@ jq -e '(.kinds | map(.name)) == ["stest", "slack", "github", "tailscale", "gclou
    and any(.kinds[]; .name == "gwsread" and .hosts == ["www.googleapis.com", "oauth2.googleapis.com"] and .ways == ["mint"])
    and any(.kinds[]; .name == "gwsadmin" and .hosts == ["admin.googleapis.com"] and .ways == ["mint"])
    and any(.kinds[]; .name == "github" and .hosts == ["api.github.com", "github.com"] and .ways == ["swap"])
-   and .profiles == [] and ([.. | objects | select(has("proxy"))] | length) == 0' "$work/k7/profiles.json" >/dev/null
+   and .profiles == [] and ([.. | objects | select(has("proxy"))] | length) == 0' "$K7_CONSUMER_WORK_DIR/profiles.json" >/dev/null
 [[ "$(sort "$work/k7-tags")" == "$(printf '%s\n' 'k7-fixture-gcloud-example-login gcloud' 'k7-fixture-github-admin-pat github' \
   'k7-fixture-gws-example-admin-2 gwsadmin' 'k7-fixture-gws-example-view-2 gwsread' 'k7-fixture-slack-bot-token slack' \
   'k7-fixture-tailscale-api-key tailscale' | sort)" ]]
@@ -191,7 +193,7 @@ output="$status:$(grep -A1 -x -- '--data' "$work/ca-post" 2>/dev/null | tail -n 
 label="k7_consumer_ca_policy posts the ca stand the names of k7's file's hosts, the stack's and the consumers'"
 check test "$output" = '0:{"names":["admin.googleapis.com","api.github.com","api.tailscale.com","cloudkms.googleapis.com","cloudresourcemanager.googleapis.com","github.com","oauth2.googleapis.com","s.airlock.test","slack.com","www.googleapis.com"]}:http://ca.airlock.test/policy'
 consumer="$work/k7-consumer"
-mkdir -p "$consumer/gws" "$work/k7/pulumi"
+mkdir -p "$consumer/gws" "$K7_CONSUMER_WORK_DIR/pulumi"
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \
   '{($key):{tiers:{read:{command:["agent-secrets","GWS_EXAMPLE_VIEW_2","--reason","gws operator read","--"]}}}}' >"$consumer/gws/accounts.json"
 mkdir -p "$work/consumer-bin"
@@ -249,9 +251,11 @@ case "$*" in
 esac
 printf 200
 CURL
-# Pulumi's gcpkms provider is given the gcloud login as its access token.
+# Pulumi's gcpkms provider is given the gcloud login as its access token. The stand-in also keeps
+# the state URL the stack init was given, beside the program it ran in.
 cat >"$work/consumer-bin/pulumi" <<'PULUMI'
 #!/usr/bin/env bash
+[[ "$1 $2" == 'stack init' ]] && printf '%s' "${PULUMI_BACKEND_URL:-unset}" >backend-url
 [[ "$1 $2" == 'stack init' ]] && printf 'error: token %s\n' "${GOOGLE_OAUTH_ACCESS_TOKEN:-unset}"
 PULUMI
 chmod +x "$work/consumer-bin/gcloud" "$work/consumer-bin/agent-secrets" "$work/consumer-bin/curl" "$work/consumer-bin/pulumi" \
@@ -265,7 +269,7 @@ chmod +x "$work/consumer-bin/gcloud" "$work/consumer-bin/agent-secrets" "$work/c
 # environment's; K7_TEST_CLIENT_CALLS collects what each nested agent-secrets call was given.
 run_consumers() {
   status=0
-  K7_DOTFILES="$consumer" K7_GH_DIR="$gh_dir" k7_consumer_preamble "$work/k7" >"$work/preamble.sh"
+  K7_DOTFILES="$consumer" K7_GH_DIR="$gh_dir" k7_consumer_preamble "$K7_CONSUMER_WORK_DIR" >"$work/preamble.sh"
   if [[ -n "${PREAMBLE_EDIT:-}" ]]; then sed -i "$PREAMBLE_EDIT" "$work/preamble.sh"; fi
   # shellcheck disable=SC2016 # These variables expand in bash -c after the fake environment is set.
   output="$(env -u BASH_ENV PATH="$work/consumer-bin:$PATH" K7_TEST_GCLOUD_DIRS="$work/gcloud-dirs" K7_TEST_CLIENT_CALLS="$work/client-calls" \
@@ -299,6 +303,17 @@ if [[ "$(wc -l <"$work/gcloud-dirs")" -eq 1 ]]; then
   [[ "$gcloud_dir" == /* && ! -e "$gcloud_dir" ]] && removed=true
 fi
 check "$removed"
+
+# The Cloud KMS stack's state directory reaches Pulumi as one file: URL, whatever the work
+# directory's name holds: a raw '?' or '#' would start a query or a fragment, and Pulumi refuses
+# the rest of such a path ("invalid query parameter"). Decoded, the URL is the directory. The work
+# directory's name holds a space, '?', '#' and '%41', so a raw file:// of the path holds a '?' and a
+# '#', and decodes to a name with 'A' where the directory's holds '%41'.
+backend="$(cat "$K7_CONSUMER_WORK_DIR/pulumi/backend-url")"
+printf -v decoded '%b' "$(printf '%s' "${backend#file://}" | sed 's/\\/\\\\/g; s/%/\\x/g')"
+label='the Cloud KMS stack init is given its state directory as a file: URL'; check test "${backend#file://}" != "$backend"
+label='that URL holds no raw ? or #'; check test "${backend//[?#]/}" = "$backend"
+label='that URL decodes to the state directory'; check test "$decoded" = "$K7_CONSUMER_WORK_DIR/pulumi/state"
 
 # Control: the preamble with the read and administrator logins swapped. The read call is then sent
 # the administrator's login and the administrator call the read login, which the fake curl refuses.

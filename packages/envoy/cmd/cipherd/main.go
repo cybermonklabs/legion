@@ -548,7 +548,7 @@ func main() {
 	// An enrollment's end cancels its pending requests through the requests package, the one
 	// writer of the credential-request tables (requests.PendingEnder); enroll.New refuses a
 	// Service with no such writer.
-	enr, err := enroll.New(enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
@@ -1987,6 +1987,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
+// endSessionsCommand and versionsCommand name the database-only subcommands defined in this file.
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"

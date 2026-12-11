@@ -76,6 +76,8 @@ check() { # <label> <command>...
 
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$script_dir/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$script_dir/lib/rig-banner.sh"
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$script_dir/lib/check-stack.sh"
@@ -256,22 +258,26 @@ check "under bash -x, broker_env_of and with_broker_env trace no line holding a 
   test -z "$traced"
 [[ -z "$traced" ]] || printf 'trace lines holding the password: %s\n' "$traced"
 
-# --- (f) stack_start, on a stand-in dev-airlock.sh that prints the banner's shape: dev-broker.sh's
-# export block, two brokers, the judge, the ready line and the airlock's own exports, then waits as
-# the real one waits. ---
+# --- (f) stack_start, on a stand-in dev-airlock.sh that prints the banners' shape: a process's own
+# line that looks like an export, dev-broker.sh's banner, the airlock's ready line, two brokers,
+# the judge and the airlock's own exports, then waits as the real one waits. ---
 mkdir -p "$work/stack-scripts"
 cat >"$work/stack-scripts/dev-airlock.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'options: %s\n' "$*" >"${0%/*}/options"
 cat <<'BANNER'
+  export DECOY_OF_A_PROCESS=in-the-log-outside-any-banner
+dev-broker: ready.
   export DEV_BROKER_DIR=/stand-in/broker-dir
   export AIRLOCK_PROXY_URL=http://dev-broker-front:1
+  drives both through dispatch api, as its header says.
 dev-airlock: ready.
 
   broker 1:            api 127.0.0.1:4001, proxy 127.0.0.1:5001, pid 101, log /stand in/broker-1.log
   broker 2:            api 127.0.0.1:4002, proxy 127.0.0.1:5002, pid 102, log /stand in/broker-2.log
   judge: pid 103, log /stand in/judge.log
   export AIRLOCK_PROXY_URL=http://127.0.0.1:13381
+  airlock's stack and the one to export.
 BANNER
 exec sleep 60
 EOF
@@ -288,8 +294,10 @@ stack_read="$(IFS='|'; echo "${#BROKER_API_ADDRS[@]} ${BROKER_API_ADDRS[*]}/${#B
 check "stack_start reads each broker's API and proxy address, pid and log, a log path with a space whole, and the broker binary" \
   test "$stack_read" = "2 127.0.0.1:4001|127.0.0.1:4002/2 127.0.0.1:5001|127.0.0.1:5002/2 101|102/2 /stand in/broker-1.log|/stand in/broker-2.log//stand-in/broker-dir/bin/broker"
 [[ "$stack_read" == "2 127.0.0.1:4001|"* && "$stack_read" == *"/2 /stand in/broker-1.log|"* ]] || printf 'stack_start read: %s\n' "$stack_read"
-check "stack_start evaluates every export, the airlock's last, so it wins where both name one" \
+check "stack_start exports what each banner names, the airlock's last, so it wins where both name one" \
   test "${AIRLOCK_PROXY_URL:-}" = "http://127.0.0.1:13381"
+check "stack_start reads each banner from its own block, so an export line a process printed outside it runs nothing" \
+  test -z "${DECOY_OF_A_PROCESS:-}"
 check "stack_start reads the judge line's pid and log, a log path with a space whole" \
   test "${AIRLOCK_JUDGE_PID:-}|${AIRLOCK_JUDGE_LOG:-}" = "103|/stand in/judge.log"
 
