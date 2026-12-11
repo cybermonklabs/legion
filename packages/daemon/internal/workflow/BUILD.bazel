@@ -195,6 +195,7 @@ go_test(
         "fact_repository_test.go",
         "facts_of_a_task_test.go",
         "finished_member_handover_test.go",
+        "first_message_wake_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
         "gate_basis_events_test.go",

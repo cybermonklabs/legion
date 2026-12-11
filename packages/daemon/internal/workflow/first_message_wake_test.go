@@ -1,0 +1,37 @@
+package workflow
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			rig := newWakeRig(t)
+			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration, planTask{
+				id: "a", steps: []string{"implementer", "tester", "reviewer"},
+				agents: []claim.Agent{"implementer", "tester", "reviewer"},
+				state: record.TaskRunning, place: stepPlace(1),
+			})
+			token := wakeToken(t, role)
+			var fact intake.ListenerWake
+			wire := fmt.Appendf(nil, `{"Kind":"role_message","Role":%q,"Report":"first-message","Kept":true}`, token)
+			if err := json.Unmarshal(wire, &fact); err != nil {
+				t.Fatalf("read the wake report: %v", err)
+			}
+			fact.At = wakeAt
+			rig.apply("first-message", fact)
+			starts := wakeStarts(t, rig.pool)
+			if len(starts) != 1 || starts[0].Role != role || starts[0].Task != "" {
+				t.Fatalf("start rows = %+v, want one taskless start of %s", starts, role)
+			}
+		})
+	}
+}
