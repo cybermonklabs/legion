@@ -136,7 +136,7 @@ jobs:
       # and the family's arm64 leg compiles that data with typecheck's `go vet -tags e2e ./...`.
       # On an empty build cache each load compiled the module's whole closure: the claims walk took
       # 333 s at the median and the go list target 227 s, of the Bazel step's 465 s, on 40
-      # pull-request runs of 2026-12-11. Go keys each object by its inputs, so an older entry
+      # pull-request runs. Go keys each object by its inputs, so an older entry
       # holds the objects of each package that did not change, and the load compiles the rest.
       # Before setup-bazel, whose export-go-env runs `go env`, and before the module download
       # below, since go makes the module files it writes read-only and tar cannot replace them.

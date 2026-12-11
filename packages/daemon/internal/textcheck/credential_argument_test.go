@@ -443,8 +443,8 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 	// Each file is read alone, so the files are read on every CPU at once; the results are taken
 	// in the listing's order, so the offences, and the first file the check could not read, are
 	// named as a reading of one file after another names them. Read one file after another, this
-	// test took 319 s at the median of the text-checks job's 40 pull-request runs of 2026-12-11,
-	// the longest of the job's tests.
+	// test took 319 s at the median of the text-checks job's 40 pull-request runs, the longest of
+	// the job's tests.
 	scans := make([]credentialFileScan, len(files))
 	var next atomic.Int64
 	var readers sync.WaitGroup
