@@ -379,7 +379,7 @@ def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
         if trees is None or excluded is None:
             return None
         return trees, [glob_regex(pattern) for pattern in excluded]
-    except Exception:  # whatever the read, the decode, the parse or a pattern's compile raises
+    except Exception:
         return None
 
 
