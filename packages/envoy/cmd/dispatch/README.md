@@ -1519,6 +1519,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   That client uses `_INBOX_envoy._dispatch_ci_evidence` (`natsgrant.DispatchCIEvidenceInbox`) for evidence leader reads, write acknowledgements and watches, so a holder of `_INBOX.>` receives none of their payloads.
   It uses the main client's URLs, credential and options otherwise, and closes at shutdown; `envoy_ci_state` stays on the existing connection.
   A bucket that is absent, whose lookup the process's NATS user may not make, or whose settings differ from its row is logged once at WARN for each reason, `dispatch: CI evidence bucket not ready: the CI writer answers no read request of the contract, and the CI reconcile and verify go on`, with the reason, and looked up again at a pass a minute later; meanwhile the writer answers no read request of the contract, and the reconcile and the verify go on as before.
+  The first successful bind in a process logs `dispatch: CI evidence bucket ready` at INFO, even when no earlier lookup failed.
+  Recovery after a refusal also logs `dispatch: CI evidence bucket ready: the CI writer answers the read requests of the contract again`.
   `/healthz` has no member for the CI writer, so the log is where it is said.
 
 - **A head an event left unread.**

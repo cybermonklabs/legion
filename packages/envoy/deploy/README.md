@@ -343,6 +343,22 @@ Evidence leader reads, write acknowledgements and watch deliveries stay on that 
 Revision publishes also use it; their publish acknowledgements carry no evidence payload.
 The listener's other connections still use `_INBOX.`, except an edge listener's machine-specific prefix.
 
+When the fold seeds a head's legacy CI guard, it logs one INFO line `ci legacy guard seeded` with `repo`, `sha`, `reason` and `series` (`internal/cistore/evidence_guard.go`, `logGuardSeeded`).
+It logs once per guard episode, after the winning write commits.
+A crash between that commit and the log can lose the line, but the guard's timestamp and unreadable flag remain in the evidence bucket.
+
+The GitHub webhook listener exposes three unlabelled gauges on `/metrics` from the revision loop's index (`RevisionLoop.LegacyGuardStats`):
+
+- `envoy_ci_legacy_guard_heads`: heads with an actionable guard, waiting for a read that clears it.
+
+- `envoy_ci_legacy_guard_oldest_age_seconds`: whole seconds since the oldest actionable guard began, or `0` when none remain.
+
+- `envoy_ci_legacy_guard_unreadable_heads`: unreadable guarded heads, excluded from the actionable count and age.
+
+The gauges are absent on a listener with no GitHub webhook route, before the revision loop starts, and while its evidence watcher cannot serve its copy.
+Once the watcher can serve, an empty count is `0`, not an absent sample.
+The index reconstructs the guard statistics from the bucket after a restart and removes expired series from the counts.
+
 ## Recreating a listener's durable
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
