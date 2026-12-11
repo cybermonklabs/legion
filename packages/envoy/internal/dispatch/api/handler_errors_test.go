@@ -477,7 +477,7 @@ func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {
 		t.Fatalf("parse = %v, want a refusal quoting the stored value", refusal)
 	}
-	if parsed := footnoteParseOf(markdown, "privacy-footnotes", renderingRead{}, true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
+	if parsed := footnoteParseOf(markdown, "privacy-footnotes", docs.RenderingRead{}, true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
 		t.Fatalf("the refused footnote read returned %+v, want no parsed document", parsed)
 	}
 	if logged := logs.String(); strings.Contains(logged, address) {

@@ -289,13 +289,13 @@ func visitTypedBlocks(blockType string, tree *pmdoc.Node, texts map[string]rende
 		seen[id] = struct{}{}
 		var blockTree typedBlockTree
 		if trees {
-			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), read: renderingRead{rendered: true}}
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), read: docs.RenderingRead{Rendered: true}}
 			var content string
 			if whole, held := texts[id]; held {
 				content = blockTextContent(whole.text, true, fencePrefix(whole.text), whole.read)
 				source.read = whole.read
 			} else {
-				content, source.read.math = blockContent(node)
+				content, source.read.Math = blockContent(node)
 			}
 			blockTree = typedBlockTree{markdown: content, source: source}
 		}
@@ -332,7 +332,7 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 					continue
 				}
 				if _, held := texts[block.ID]; !held {
-					texts[block.ID] = renderingText{text: sliceMarkdown(markdown, block.From, block.To), read: renderingRead{rendered: true, math: math}}
+					texts[block.ID] = renderingText{text: sliceMarkdown(markdown, block.From, block.To), read: docs.RenderingRead{Rendered: true, Math: math}}
 				}
 			}
 			return markdown, texts, math, nil

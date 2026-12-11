@@ -80,7 +80,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 				if err := rows.Scan(&id, &text, &stamp); err != nil {
 					return err
 				}
-				texts[id] = renderingText{text: text, read: renderingRead{rendered: true, math: pmdoc.StampReadsMath(stamp)}}
+				texts[id] = renderingText{text: text, read: docs.RenderingRead{Rendered: true, Math: pmdoc.StampReadsMath(stamp)}}
 			}
 			return rows.Err()
 		})
@@ -179,7 +179,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []mo
 	}
 	holders := make(map[textKey][]string, len(recorded))
 	for id, text := range recorded {
-		key := keyOf(text.text, text.read.readsMath())
+		key := keyOf(text.text, text.read.ReadsMath())
 		holders[key] = append(holders[key], id)
 	}
 	at := elementsOf(place)

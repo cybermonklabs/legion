@@ -8,6 +8,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// RenderingRead is how a text is read back: as request input, the zero value, which
+// pmdoc.ParseRendering reads in this build's input grammar (pmdoc.WritesMath(nil)), or as a
+// rendering (Rendered), a server render's or a stored row's, which pmdoc.ParseRendered reads in
+// the rendering's grammar (Math). A stored row's grammar is its stamp's (pmdoc.StampReadsMath),
+// so the row reads as pmdoc.ParseStoredRendering reads it. The text's display tree is read in
+// the same grammar (Grammar).
+type RenderingRead struct {
+	Rendered, Math bool
+}
+
+// Parse reads markdown in this read's grammar.
+func (read RenderingRead) Parse(markdown string) (*pmdoc.Node, error) {
+	if read.Rendered {
+		return pmdoc.ParseRendered(markdown, read.Math)
+	}
+	return pmdoc.ParseRendering(markdown)
+}
+
+// ReadsMath reports whether this read uses the math grammar.
+func (read RenderingRead) ReadsMath() bool {
+	if read.Rendered {
+		return read.Math
+	}
+	return pmdoc.WritesMath(nil)
+}
+
+// Grammar is the grammar this read uses for a display tree.
+func (read RenderingRead) Grammar() pmdoc.DisplayGrammar {
+	if read.Rendered {
+		return pmdoc.DisplayRenderingGrammar(read.Math)
+	}
+	return pmdoc.DisplayGrammarNow()
+}
+
 // RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
 // token of the tree the version's markdown was rendered from, which a read answers beside that
 // markdown, and the renderer version of that rendering, which a later build compares with its

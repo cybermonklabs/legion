@@ -138,14 +138,7 @@ func TestSetAskBlockTextKeepsAnUnchangedFormulaOnABuildThatOnlyReadsMath(t *test
 	}
 	requireFormulas := func(where string, tree *pmdoc.Node) {
 		t.Helper()
-		formulas := 0
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "math_inline" && pmdoc.MathSource(node) == "x" {
-				formulas++
-			}
-			return true
-		})
-		if formulas != 2 {
+		if formulas := formulasIn(tree, "x"); formulas != 2 {
 			rendered, _ := pmdoc.Render(tree)
 			t.Fatalf("%s holds %d formulas x, want the option's and the reading's:\n%s", where, formulas, rendered)
 		}
@@ -174,80 +167,45 @@ func TestSetAskBlockTextKeepsAnUnchangedFormulaOnABuildThatOnlyReadsMath(t *test
 	requireFormulas("the saved version", tree)
 }
 
-// A rewrite's markdown question is the model's rewrite of the block's question as a render wrote
-// it (AskBlockQuestionMarkdown), so it is read back in the grammar that render wrote
-// (AskBlockEdit.QuestionRendered, AskBlockEdit.QuestionMath): on a build that only reads math,
-// the formula the rewrite keeps stays a formula, which the block's question already holds. The
-// same markdown sent as request input is read in this build's input grammar, which reads its
-// dollars as text.
-func TestSetAskBlockTextReadsARewrittenQuestionInTheGrammarItsRenderWrote(t *testing.T) {
+// A rewrite's markdown question is read in the grammar its render wrote
+// (AskBlockEdit.QuestionRead), so a formula the rewrite keeps stays a formula on a build that
+// only reads math. The same markdown sent as request input is read in this build's input
+// grammar, which reads its dollars as text. Equal bytes holding a `$` ask the block's question
+// only in the grammar its render wrote (asksQuestion); dollar-free bytes ask the same question
+// in either grammar. A question already asked keeps the document, its inner block ids included.
+func TestSetAskBlockTextReadsQuestionsInTheirGrammarAndKeepsThoseAlreadyAsked(t *testing.T) {
 	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest, which changes the process-wide
 	// creation policy.
 	actor := model.Actor{Kind: "system", ID: "dispatch-reviewer"}
-	service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
-		"Pay $x$ now?\n\n- Low: Pay less\n- High: Pay more\n:::\n")
-	formulas := func() int {
-		count := 0
-		pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
-			if node.Type == "math_inline" && pmdoc.MathSource(node) == "x" {
-				count++
-			}
-			return true
-		})
-		return count
-	}
+	// Each row seeds its own block, sends question read as read says, and checks the row's stored
+	// question, whether the document is kept block ids and all, and its formulas. An empty
+	// formulaSource counts every formula; otherwise only that source is counted.
 	for _, row := range []struct {
-		name, question string
-		rendered       bool
-		formulas       int
+		name, blockQuestion, question, stored string
+		read                                  RenderingRead
+		kept                                  bool
+		formulas                              int
+		formulaSource                         string
 	}{
-		{"a rewrite of the rendered question", "Pay $x$ today?", true, 1},
-		{"request input", "Pay $x$ tomorrow?", false, 0},
-	} {
-		question := row.question
-		edit := AskBlockEdit{Question: &question, QuestionMarkdown: true, QuestionRendered: row.rendered, QuestionMath: row.rendered}
-		if err := joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.SetAskBlockText(ctx, artifactID, "price", edit, actor)
-			return err
-		}); err != nil {
-			t.Fatalf("%s: the write of %q: %v", row.name, question, err)
-		}
-		if got := formulas(); got != row.formulas {
-			t.Fatalf("%s: the block holds %d formulas x after %q, want %d:\n%s", row.name, got, question, row.formulas, liveMarkdownOf(t, service, artifactID))
-		}
-	}
-}
-
-// A markdown question whose bytes equal the markdown the block's question renders to asks the
-// block's question only where the edit reads it in the grammar that render wrote (asksQuestion).
-// On a build that only reads math the block asks `Pay `, the formula `y` and `.`, which renders
-// `Pay $y$.` in the math grammar. A rewrite of a base-grammar render that sends those bytes, and
-// request input that sends them, read in this build's input grammar, which is the base grammar,
-// each ask the text `Pay $y$.`, so each writes that text over the formula. A retry of the
-// math-grammar render, the idempotent retry the comparison keeps, asks what the block asks, so it
-// leaves the block as it was, its inner block ids included.
-func TestSetAskBlockTextKeepsAQuestionOfEqualBytesOnlyInTheGrammarItsRenderWrote(t *testing.T) {
-	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest, which changes the process-wide
-	// creation policy.
-	actor := model.Actor{Kind: "system", ID: "dispatch-reviewer"}
-	// A row's question is the block's and the edit's, stored the question the row takes after the
-	// write, kept whether the document is then the one before it, block ids and all, and formulas
-	// how many formulas the block then holds.
-	for _, row := range []struct {
-		name, question, stored string
-		rendered, math, kept   bool
-		formulas               int
-	}{
-		{"a rewrite of a base-grammar render", "Pay $y$.", "Pay $y$.", true, false, false, 0},
-		{"request input, read in the base input grammar", "Pay $y$.", "Pay $y$.", false, false, false, 0},
-		{"a retry of the math-grammar render", "Pay $y$.", "Pay y.", true, true, true, 1},
+		{"a rewrite of the rendered question", "Pay $x$ now?", "Pay $x$ today?", "Pay x today?",
+			RenderingRead{Rendered: true, Math: true}, false, 1, "x"},
+		{"request input", "Pay $x$ now?", "Pay $x$ tomorrow?", "Pay $x$ tomorrow?",
+			RenderingRead{}, false, 0, "x"},
+		{"a rewrite of a base-grammar render", "Pay $y$.", "Pay $y$.", "Pay $y$.",
+			RenderingRead{Rendered: true}, false, 0, ""},
+		{"request input, read in the base input grammar", "Pay $y$.", "Pay $y$.", "Pay $y$.",
+			RenderingRead{}, false, 0, ""},
+		{"a retry of the math-grammar render", "Pay $y$.", "Pay $y$.", "Pay y.",
+			RenderingRead{Rendered: true, Math: true}, true, 1, ""},
+		{"a dollar-free rewrite of a math-grammar render", "Pay now.", "Pay now.", "Pay now.",
+			RenderingRead{Rendered: true, Math: true}, true, 0, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
-				row.question+"\n\n- Low: Pay less\n- High: Pay more\n:::\n")
+				row.blockQuestion+"\n\n- Low: Pay less\n- High: Pay more\n:::\n")
 			before := liveTree(t, service, artifactID)
 			question := row.question
-			edit := AskBlockEdit{Question: &question, QuestionMarkdown: true, QuestionRendered: row.rendered, QuestionMath: row.math}
+			edit := AskBlockEdit{Question: &question, QuestionMarkdown: true, QuestionRead: row.read}
 			var stored AskBlockText
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
 				stored, err = service.SetAskBlockText(ctx, artifactID, "price", edit, actor)
@@ -256,22 +214,28 @@ func TestSetAskBlockTextKeepsAQuestionOfEqualBytesOnlyInTheGrammarItsRenderWrote
 				t.Fatalf("the write of %q: %v", question, err)
 			}
 			after := liveTree(t, service, artifactID)
-			formulas := 0
-			pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-				if node.Type == "math_inline" {
-					formulas++
-				}
-				return true
-			})
+			formulas := formulasIn(after, row.formulaSource)
 			if formulas != row.formulas || stored.Question != row.stored {
-				t.Fatalf("after %q the block holds %d formulas and the row takes %q, want %d and %q:\n%s",
-					question, formulas, stored.Question, row.formulas, row.stored, liveMarkdownOf(t, service, artifactID))
+				t.Fatalf("after %q the block holds %d formulas (source %q) and the row takes %q, want %d and %q:\n%s",
+					question, formulas, row.formulaSource, stored.Question, row.formulas, row.stored, liveMarkdownOf(t, service, artifactID))
 			}
 			if kept := after.EqualWithBlockIDs(before); kept != row.kept {
 				t.Fatalf("after %q the document is the one before it, block ids and all: %t, want %t", question, kept, row.kept)
 			}
 		})
 	}
+}
+
+// formulasIn counts inline formulas in tree with source, or every formula when source is empty.
+func formulasIn(tree *pmdoc.Node, source string) int {
+	formulas := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "math_inline" && (source == "" || pmdoc.MathSource(node) == source) {
+			formulas++
+		}
+		return true
+	})
+	return formulas
 }
 
 // An options edit reparses the merged list in its render's grammar without converting an

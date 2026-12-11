@@ -307,7 +307,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	}
 	// The model rewrote the question as the record holds it: for a decision block, the block's
 	// question as a render wrote it, whose rewrite is read back in that render's grammar.
-	questionRead := renderingRead{rendered: record.Text.BodyRendered, math: record.Text.BodyMath}
+	questionRead := docs.RenderingRead{Rendered: record.Text.BodyRendered, Math: record.Text.BodyMath}
 	if reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, questionRead, edit); err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
 		slog.Warn("dispatch: write an ask's rewrite", "ask", run.askID, "error", err)
@@ -475,7 +475,7 @@ func (s *server) askAddress(ctx context.Context, id string) string {
 // path, the document's or the route's own (askRewriteRefusal), is a reason too. Everything up to
 // Commit is the read phase (Docs.Join): the edit and the run's row queue their writes on the
 // ledger, and Commit sends them as one batch.
-func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, questionRead renderingRead, record model.AskRewriteEdit) (string, error) {
+func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, questionRead docs.RenderingRead, record model.AskRewriteEdit) (string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return "", err
@@ -567,7 +567,7 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // context of tx's ledger (docs.API.Join), whose writes the rewrite queues on ledger, and the caller
 // has taken the ask's owner's lock and read the ask under it; it publishes the event once its
 // Commit has run the write phase.
-func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, questionRead renderingRead, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
+func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, questionRead docs.RenderingRead, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}

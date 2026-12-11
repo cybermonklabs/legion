@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// baseGrammar is the grammar of the unstamped versions these tests write.
+const baseGrammar = false
+
 // refsUpdate is one row recorded by the clone-local after-update trigger on refs.
 type refsUpdate struct {
 	FromKind       string
@@ -1272,7 +1275,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefs(ctx, tx, candidate, 2, false, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, baseGrammar, at, located, nil, test.excerpts, true)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -1325,7 +1328,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 				return write(ctx, tx, func(b *store.WriteBatch) error {
 					replacement.SettlingForms().Queue(b)
 					if test.excerpts != nil {
-						refs.QueueRecordExcerpts(b, twin, 2, false, test.excerpts)
+						refs.QueueRecordExcerpts(b, twin, 2, baseGrammar, test.excerpts)
 					} else {
 						refs.OweExcerpts(b, twin, 2)
 						if test.byRow {
@@ -1410,7 +1413,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefs(ctx, tx, candidate, 3, false, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, baseGrammar, at, located, nil, test.excerpts, true)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1554,7 +1557,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefs(ctx, tx, document, version, false, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefs(ctx, tx, document, version, baseGrammar, at, located, nil, cuts[i], true)
 					if err != nil {
 						return err
 					}
@@ -1563,7 +1566,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, false, replacement.Held(), cuts[i])
+						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, baseGrammar, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
@@ -1581,7 +1584,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 						if excerpts == nil {
 							refs.OweExcerpts(b, document, version)
 						} else {
-							refs.QueueRecordExcerpts(b, document, version, false, excerpts)
+							refs.QueueRecordExcerpts(b, document, version, baseGrammar, excerpts)
 						}
 						return nil
 					}); err != nil {
