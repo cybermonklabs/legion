@@ -37,3 +37,15 @@ A target's package deadlines are not extra steps outside that 900-second bound.
 The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
 If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.
+
+## Files read by host Go
+
+The listener's test targets declare `//:go_work` for the workspace and module files their host `go build` and `go list` calls read.
+Their existing `//packages/envoy:tree` input supplies the module's sources and fixtures.
+`natscallout_test` declares `publishers_go_srcs` over the config and natsgrant libraries for its host `go list -deps -export` calls, plus `//:go_work`.
+The source group depends on those libraries, not on the test that reads it, so it creates no test dependency cycle.
+
+The forced-order harnesses declare the `all_files` inputs of the packages whose `odatrace` sources they compile.
+`go_srcs` alone cannot supply those files when Bazel's Go configuration excludes them.
+The refusal harness also declares the hooktest and skiponly fixtures that its host Go invocations run.
+These file declarations change no target's tags or cache eligibility.

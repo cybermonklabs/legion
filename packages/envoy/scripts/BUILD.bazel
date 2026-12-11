@@ -297,6 +297,9 @@ harness_test(
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
+        # The host go's odatrace build reads test files the default go_srcs leaves out.
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
     ],
     tags = [
         "no-sandbox",
@@ -565,6 +568,7 @@ harness_test(
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -599,6 +603,7 @@ harness_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -632,6 +637,7 @@ harness_test(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
