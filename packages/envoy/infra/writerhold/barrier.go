@@ -381,7 +381,8 @@ func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of s
 }
 
 // lastBySubject is the last record of key in bucket, read with STREAM.MSG.GET, which the stream's
-// leader alone answers, under the held grant.
+// leader alone answers. The held grant names that read for the session consumers' bucket and for
+// each copied bucket (natsgrant.Operator's held phase), the buckets ReadBucket barrier-reads.
 func lastBySubject(ctx context.Context, nc *nats.Conn, bucket, key string) (string, error) {
 	var answer struct {
 		Message *struct {

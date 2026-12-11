@@ -1376,7 +1376,8 @@ func operatorPrepare() []string {
 // update); the info, create and update of the Legion task bucket (legiontasks.Bucket), a declared
 // stream that envoy-infra streams update makes and raises and the hold does not protect; the
 // session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
-// create, update, delete, snapshot and restore with its chunks, and its per-bucket barrier key;
+// create, update, delete, snapshot and restore with its chunks, its barrier key and the read of
+// that key back (STREAM.MSG.GET, which writes nothing and reads no more than its snapshot does);
 // envoy-infra streams update's creates and updates of every protected stream; the census's
 // removals of every undeclared stream and consumer; and the snapshot and restore of every other
 // protected stream. Every snapshot is here, since its requester chooses where its chunks go.
@@ -1409,6 +1410,7 @@ func operatorHeld() []string {
 			jsAPI+"STREAM.RESTORE."+stream,
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 			kvSubjects+bucket+".hold.barrier",
+			jsAPI+"STREAM.MSG.GET."+stream,
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {

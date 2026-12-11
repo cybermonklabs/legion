@@ -6285,7 +6285,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
   `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot
   and restore; each copied bucket's create, update, delete, snapshot and restore with its chunks,
-  and its barrier key `$KV.<bucket>.hold.barrier`; the create and update of
+  its barrier key `$KV.<bucket>.hold.barrier` and that key's read back,
+  `$JS.API.STREAM.MSG.GET.KV_<bucket>`; the create and update of
   `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
   `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
   `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; and the snapshot and
