@@ -16,27 +16,35 @@ import (
 // for the key: nkeys derives an account key's ed25519 private key from its seed at every Sign, and
 // its public key at every PublicKey, which jwt's Encode asks for each claim it signs; and it
 // computes the curve25519 shared key of the service's curve key and the server's at every Open
-// and every Seal. A request answered with an admission is opened once and sealed once and signs
-// two claims, so four curve25519 scalar multiplications and four ed25519 key derivations of its
-// cost were that repeated work: 37% of the service's CPU in the restart storm at the broker
-// container's 500m limit (TestACalloutStormAfterAServerRestartAdmitsEveryConnection, a CPU profile
-// of its returning service), where that limit had the service refuse requests past their budget at
-// the wait for a decision slot in 2 of 20 runs. issuerKey and curveKey keep each result once.
+// and every Seal. Each admitted request needs two service-side shared-key scalar multiplications
+// (one box.Open and one box.Seal) and four repeated issuer key derivations (two JWT encodes, each
+// calling PublicKey and Sign). issuerKey and curveKey cache those results until Wipe, after which
+// each answers as its nkeys key, wiped, does.
 
 // issuerKey is the account key the service signs every answer with, its ed25519 private key and
-// its public key derived once (newIssuerKey); every other method is the nkeys key's own.
+// its public key derived once (newIssuerKey); every other method but Wipe is the nkeys key's own.
+// Once Wipe has erased the private key, which it leaves nil, Sign and PublicKey are the nkeys
+// key's own too, and answer what nkeys answers for a wiped key.
 type issuerKey struct {
 	nkeys.KeyPair
 	public  string
 	private ed25519.PrivateKey
 }
 
-func newIssuerKey(key nkeys.KeyPair) (*issuerKey, error) {
+func rawSeed(key nkeys.KeyPair) ([]byte, error) {
 	seed, err := key.Seed()
 	if err != nil {
 		return nil, err
 	}
 	_, raw, err := nkeys.DecodeSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func newIssuerKey(key nkeys.KeyPair) (*issuerKey, error) {
+	raw, err := rawSeed(key)
 	if err != nil {
 		return nil, err
 	}
@@ -47,19 +55,44 @@ func newIssuerKey(key nkeys.KeyPair) (*issuerKey, error) {
 	return &issuerKey{KeyPair: key, public: public, private: ed25519.NewKeyFromSeed(raw)}, nil
 }
 
-// PublicKey is the key's public key, as nkeys encodes it.
-func (k *issuerKey) PublicKey() (string, error) { return k.public, nil }
+// PublicKey is the key's public key, as nkeys encodes it; once the key is wiped, it is the nkeys
+// key's own answer.
+func (k *issuerKey) PublicKey() (string, error) {
+	if k.private == nil {
+		return k.KeyPair.PublicKey()
+	}
+	return k.public, nil
+}
 
-// Sign signs input as nkeys signs it: ed25519 over input with the key's private key.
-func (k *issuerKey) Sign(input []byte) ([]byte, error) { return ed25519.Sign(k.private, input), nil }
+// Sign signs input as nkeys signs it: ed25519 over input with the key's private key; once the
+// key is wiped, it is the nkeys key's own answer.
+func (k *issuerKey) Sign(input []byte) ([]byte, error) {
+	if k.private == nil {
+		return k.KeyPair.Sign(input)
+	}
+	return ed25519.Sign(k.private, input), nil
+}
+
+// Wipe wipes the nkeys key as nkeys' own Wipe does, which randomizes its seed and drops it (nkeys
+// v0.4.16 keypair.go:69-72), so that its Sign and PublicKey answer the error of a seed that does
+// not decode, and erases the private key derived from that seed. Like nkeys' own Wipe, it is not
+// safe beside the key's other methods.
+func (k *issuerKey) Wipe() {
+	k.KeyPair.Wipe()
+	clear(k.private)
+	k.private = nil
+}
 
 // curveKey is the service's curve key, which opens every request the server seals to it and seals
 // every answer to the server's curve key, with the shared key of each server key it meets computed
-// once (shared); every other method is the nkeys key's own. Open and Seal read and write nkeys'
-// own format: the version "xkv1", the nonce and the nacl box.
+// once (shared); every other method but Wipe is the nkeys key's own. Open and Seal read and write
+// nkeys' own format: the version "xkv1", the nonce and the nacl box. Once Wipe has erased the raw
+// private key and the shared keys, and set wiped, Open and Seal are the nkeys key's own too,
+// which open and seal as the new key nkeys' Wipe leaves.
 type curveKey struct {
 	nkeys.KeyPair
 	private [curveKeyBytes]byte
+	wiped   bool
 
 	mu     sync.Mutex
 	shared map[string]*[curveKeyBytes]byte
@@ -89,11 +122,7 @@ const curveSharedBound = 16
 // nkeys.FromCurveSeed, which nkeys.FromSeed makes every curve key pair of a seed with, refuses any
 // other (nkeys v0.4.16 xkeys.go:65), and CreateCurveKeys makes one of 32.
 func newCurveKey(key nkeys.KeyPair) (*curveKey, error) {
-	seed, err := key.Seed()
-	if err != nil {
-		return nil, err
-	}
-	_, raw, err := nkeys.DecodeSeed(seed)
+	raw, err := rawSeed(key)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +190,9 @@ func (k *curveKey) Seal(input []byte, recipient string) ([]byte, error) {
 
 // SealWithRand is Seal with the nonce read from random.
 func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader) ([]byte, error) {
+	if k.wiped {
+		return k.KeyPair.SealWithRand(input, recipient, random)
+	}
 	shared, err := k.sharedWith(recipient)
 	if err != nil {
 		return nil, nkeys.ErrInvalidRecipient
@@ -176,6 +208,9 @@ func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader
 
 // Open opens input, sealed by sender, a curve public key, as nkeys' Open does.
 func (k *curveKey) Open(input []byte, sender string) ([]byte, error) {
+	if k.wiped {
+		return k.KeyPair.Open(input, sender)
+	}
 	header := len(nkeys.XKeyVersionV1) + curveNonceBytes
 	if len(input) <= header {
 		return nil, nkeys.ErrInvalidEncrypted
@@ -194,4 +229,20 @@ func (k *curveKey) Open(input []byte, sender string) ([]byte, error) {
 		return nil, nkeys.ErrCouldNotDecrypt
 	}
 	return opened, nil
+}
+
+// Wipe wipes the nkeys key as nkeys' own Wipe does, which leaves it a new curve key of a random
+// seed (nkeys v0.4.16 xkeys.go:177-179), and erases the raw private key and the shared keys
+// computed from the old one, so that Open and Seal open and seal as the key PublicKey then
+// reports. Like nkeys' own Wipe, it is not safe beside the key's other methods.
+func (k *curveKey) Wipe() {
+	k.KeyPair.Wipe()
+	k.wiped = true
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	clear(k.private[:])
+	for _, shared := range k.shared {
+		clear(shared[:])
+	}
+	clear(k.shared)
 }

@@ -37,17 +37,22 @@ import (
 //   - sleep moves the clock on, runs FAKE/hook with $now and $d set, and ends the script once the
 //     clock reaches FAKE/limit.
 //   - date prints the fake clock for +%s; timeout logs its bound and runs the rest.
+//
+// They read their files with the shell's read, not cat: each program a step of the fake clock
+// starts costs wall time, and a slow runner multiplies it.
 const fakeTailnetTailscale = `#!/bin/sh
 d=FAKE
 a="$*"
 case "$1" in --socket=*) a=${a#"$1 "} ;; esac
 r=
 [ -e READY ] && r=" [ready]"
-echo "$(cat "$d/clock") tailscale $*$r" >>"$d/calls"
+IFS= read -r now <"$d/clock"
+echo "$now tailscale $*$r" >>"$d/calls"
 case "$a" in
 "status --json --peers=false")
   [ -s "$d/self-id" ] || exit 1
-  printf '{\n  "Version": "1.104.1",\n  "BackendState": "Running",\n  "Self": {\n    "ID": "%s",\n    "HostName": "example-host-a",\n' "$(cat "$d/self-id")"
+  IFS= read -r id <"$d/self-id"
+  printf '{\n  "Version": "1.104.1",\n  "BackendState": "Running",\n  "Self": {\n    "ID": "%s",\n    "HostName": "example-host-a",\n' "$id"
   printf '    "Capabilities": [\n      "example-cap",\n      "service-host"\n    ],\n'
   printf '    "CapMap": {\n      "example-cap": [\n        {\n          "SVC": []\n        }\n      ],\n'
   printf '      "service-host": [\n        {\n          "SVC-two": [\n            "100.100.100.1"\n          ]'
@@ -60,7 +65,9 @@ case "$a" in
 "serve advertise SVC") touch "$d/advertised" ;;
 "serve drain SVC") rm -f "$d/advertised" ;;
 "cert --cert-file=- --key-file=- CERT")
-  case "$(cat "$d/cert-mode" 2>/dev/null)" in
+  mode=
+  { IFS= read -r mode <"$d/cert-mode"; } 2>/dev/null
+  case "$mode" in
   ok) echo "-----BEGIN CERTIFICATE-----" ;;
   fail) echo "acme: authorization for CERT failed" >&2; exit 1 ;;
   *) echo '500 Internal Server Error: invalid domain "CERT"; must be one of ["example-host-a.example-tailnet.ts.net"]' >&2; exit 1 ;;
@@ -72,28 +79,39 @@ esac
 
 const fakeTailnetSleep = `#!/bin/sh
 d=FAKE
-now=$(( $(cat "$d/clock") + ${1%%.*} ))
+IFS= read -r now <"$d/clock"
+now=$(( $now + ${1%%.*} ))
 echo $now >"$d/clock.$$" && mv "$d/clock.$$" "$d/clock"
 r=no
 [ -e READY ] && r=yes
 echo "$now sleep $1 ready=$r" >>"$d/calls"
 [ -f "$d/hook" ] && . "$d/hook"
-[ "$now" -lt "$(cat "$d/limit")" ] || kill -TERM $PPID
+IFS= read -r limit <"$d/limit"
+[ "$now" -lt "$limit" ] || kill -TERM $PPID
 exit 0
 `
 
 const fakeTailnetDate = `#!/bin/sh
-case "$*" in *+%s*) cat FAKE/clock ;; *) exec REALDATE "$@" ;; esac
+case "$*" in *+%s*) IFS= read -r now <FAKE/clock; printf '%s\n' "$now" ;; *) exec REALDATE "$@" ;; esac
 `
 
 const fakeTailnetTimeout = `#!/bin/sh
-echo "$(cat FAKE/clock) timeout $1" >>FAKE/calls
+IFS= read -r now <FAKE/clock
+echo "$now timeout $1" >>FAKE/calls
 shift
 exec "$@"
 `
 
 // tailnetRigStart is the clock every rig starts at.
 const tailnetRigStart = 1000
+
+// tailnetRigStuckSeconds is the first stuck bound the stuck-advertisement test renders
+// (tailnetServiceHost.stuckSeconds); production keeps tailnetAdvertiseStuckSeconds, 120 s. That
+// test's wall time is its fake-clock steps, and each step starts programs, which a slow runner
+// starts slowly: 5 s, one period of the advertiser, makes 17 fake-clock steps across the test's
+// two runs where production's 120 s makes 134. At 10 s the second run's limit would fall inside
+// a third recovery, between its drain and its log line.
+const tailnetRigStuckSeconds = 5
 
 const (
 	tailnetRigService     = "example"
@@ -365,20 +383,21 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 	}
 }
 
-// While the node stays unapproved the advertiser leaves the advertisement alone up to
-// tailnetAdvertiseStuckSeconds after it advertised (the negative control), then drains, pauses
-// tailnetDrainPauseSeconds and advertises again, logging the attempt, and waits twice as long
-// before the next. It never writes the ready file.
+// While the node stays unapproved the advertiser leaves the advertisement alone up to its first
+// stuck bound, rendered here as tailnetRigStuckSeconds, after it advertised (the negative
+// control), then drains, pauses tailnetDrainPauseSeconds and advertises again, logging the
+// attempt, and waits twice as long before the next. It never writes the ready file.
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
-	r := newTailnetRig(t, tailnetRigNode)
-	ev, out := r.run(t, tailnetAdvertiseStuckSeconds)
+	bound := func(h *tailnetServiceHost) { h.stuckSeconds = tailnetRigStuckSeconds }
+	r := newTailnetRig(t, tailnetRigNode, bound)
+	ev, out := r.run(t, tailnetRigStuckSeconds)
 	if tailnetIndexOf(ev, 0, tailnetAdvertiseCall) < 0 || tailnetIndexOf(ev, 0, "serve drain") >= 0 {
 		t.Errorf("within the bound: want an advertisement and no drain:\n%s\n%s", tailnetDump(ev), out)
 	}
 
-	r = newTailnetRig(t, tailnetRigNode)
-	ev, out = r.run(t, 4*tailnetAdvertiseStuckSeconds+2*tailnetDrainPauseSeconds+60)
+	r = newTailnetRig(t, tailnetRigNode, bound)
+	ev, out = r.run(t, 4*tailnetRigStuckSeconds+2*tailnetDrainPauseSeconds+60)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
 	drain := tailnetIndexOf(ev, advertise, tailnetDrainCall)
 	again := tailnetIndexOf(ev, drain, tailnetAdvertiseCall)
@@ -386,12 +405,12 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	switch {
 	case advertise < 0 || drain < 0 || again < 0 || next < 0:
 		t.Fatalf("want advertise, drain, advertise, drain: %d %d %d %d:\n%s\n%s", advertise, drain, again, next, tailnetDump(ev), out)
-	case ev[drain].at-ev[advertise].at <= tailnetAdvertiseStuckSeconds:
-		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetAdvertiseStuckSeconds)
+	case ev[drain].at-ev[advertise].at <= tailnetRigStuckSeconds:
+		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetRigStuckSeconds)
 	case ev[again].at-ev[drain].at < tailnetDrainPauseSeconds:
 		t.Errorf("advertised again %ds after the drain, want at least %d", ev[again].at-ev[drain].at, tailnetDrainPauseSeconds)
-	case ev[next].at-ev[again].at <= 2*tailnetAdvertiseStuckSeconds:
-		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetAdvertiseStuckSeconds)
+	case ev[next].at-ev[again].at <= 2*tailnetRigStuckSeconds:
+		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetRigStuckSeconds)
 	}
 	if logged := strings.Count(out, ": drained and advertised again;"); logged != tailnetCount(ev, 0, len(ev), "serve drain") || !strings.Contains(out, "| recovery 2: not approved") {
 		t.Errorf("want one log line per recovery:\n%s", out)
@@ -399,6 +418,14 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	if tailnetExists(r.host.paths.ready()) || tailnetReadyWhile(ev, 0, len(ev)) >= 0 {
 		t.Error("an unapproved host wrote the ready file")
 	}
+}
+
+// A host that sets no first stuck bound renders production's 120 s; only a test renders a smaller
+// one (tailnetRigStuckSeconds).
+func TestTailnetServiceFirstStuckBoundIs120sUnlessSet(t *testing.T) {
+	t.Parallel()
+	h := tailnetServiceHost{paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService}
+	require.Contains(t, tailnetAdvertiserScript(h), "\nstuck_first=120\n", "a host that sets no bound")
 }
 
 // While the preStop hook's draining file names the node and is younger than the grace period,

@@ -138,7 +138,7 @@ type hubConnection struct {
 
 // hubVerdicts is what the server's record says became of its requests: the connection the server
 // sent the request on each nonce for and the inbox its answer goes to, the inboxes the service
-// published an answer to, and the reason the server refused each connection it refused with.
+// published an answer to, and the reason of each refusal.
 type hubVerdicts struct {
 	connection map[string]hubConnection
 	inbox      map[string]string
@@ -147,8 +147,8 @@ type hubVerdicts struct {
 }
 
 // read reads the server's record once the replica that answered its requests is gone: it closes
-// that replica (closeAnswerer), whose connection server lists under the name answerer, and waits
-// until server lists no connection under that name any more.
+// that replica (closeAnswerer), whose connection server lists under connectionName, and waits
+// until server lists no connection under connectionName any more.
 //
 // That is the fact the answers wait for. The server reads a connection's messages in order and
 // passes each answer on to the record as it reads it, and it closes the connection only once it has
@@ -163,17 +163,17 @@ type hubVerdicts struct {
 // requests and the events on its one queue of internal messages, which one goroutine sends in order
 // (server/events.go:713-751, internalSendLoop :499-673), so once that event has arrived every
 // request and every refusal the server queued before it has arrived too.
-func (r *hubRecord) read(t *testing.T, server monitoredHub, answerer string, closeAnswerer func()) hubVerdicts {
+func (r *hubRecord) read(t *testing.T, server monitoredHub, closeAnswerer func()) hubVerdicts {
 	t.Helper()
 	// One context bounds every read of the server's connections below, so a monitor read that
 	// stalls, in the request or in its body, fails by name at testwait's margin before the test
 	// binary's deadline, as the poll around it does.
 	ctx := testwait.Context(t)
-	require.Positive(t, connectionsNamed(t, ctx, server, answerer),
-		"the server lists no connection named %q, so the wait for its close would see nothing", answerer)
+	require.Positive(t, connectionsNamed(t, ctx, server, connectionName),
+		"the server lists no connection named %q, so the wait for its close would see nothing", connectionName)
 	closeAnswerer()
-	testwait.Until(t, "the server to close its connection named "+answerer, func() (int, bool) {
-		open := connectionsNamed(t, ctx, server, answerer)
+	testwait.Until(t, "the server to close its connection named "+connectionName, func() (int, bool) {
+		open := connectionsNamed(t, ctx, server, connectionName)
 		return open, open == 0
 	})
 	require.NoError(t, r.conn.FlushTimeout(hubRecordStep(t)), "the record's flush behind the answers")
@@ -238,14 +238,10 @@ func connectionsNamed(t *testing.T, ctx context.Context, server monitoredHub, na
 	require.NoError(t, err, "read the server's connections")
 	defer response.Body.Close()
 	require.Equal(t, http.StatusOK, response.StatusCode, "the server's /connz")
-	var connz struct {
-		Connections []struct {
-			Name string `json:"name"`
-		} `json:"connections"`
-	}
+	var connz natsserver.Connz
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&connz), "decode the server's connections")
 	named := 0
-	for _, connection := range connz.Connections {
+	for _, connection := range connz.Conns {
 		if connection.Name == name {
 			named++
 		}

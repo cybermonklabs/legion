@@ -23,6 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// timedDecide wraps Decide and calls observe with every decision's request, error, and elapsed
+// duration, including decisions that returned an error: a decision past its budget that failed is
+// still past it.
+func timedDecide(observe func(req Request, err error, took time.Duration)) decideFunc {
+	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		began := time.Now()
+		decision, err := Decide(ctx, deps, services, req)
+		observe(req, err, time.Since(began))
+		return decision, err
+	}
+}
+
 // The restart storm (TestACalloutStormAfterAServerRestartAdmitsEveryConnection) runs its hub and
 // its returning service each in a process of its own: this test binary run again as one of the two
 // helper tests below (testnats.Process). Each helper checks its own variable first and skips
@@ -157,20 +169,13 @@ func TestHelperProcessStormService(t *testing.T) {
 		},
 		Log: slog.New(slog.NewTextHandler(log, nil)),
 	}
-	// Every decision is timed, one that returned an error too, as the first service's are (timed in
-	// TestACalloutStormAfterAServerRestartAdmitsEveryConnection): a decision past its budget that
-	// failed is still past it.
-	decide := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		began := time.Now()
-		decision, err := Decide(ctx, deps, services, req)
-		took := int64(time.Since(began))
+	decide := timedDecide(func(req Request, err error, took time.Duration) {
 		if err == nil {
-			write("decided %s %d\n", req.Nonce, took)
+			write("decided %s %d\n", req.Nonce, int64(took))
 		} else {
-			write("failed %d\n", took)
+			write("failed %d\n", int64(took))
 		}
-		return decision, err
-	}
+	})
 	service := startService(t, files.URL, files.Keys, deps, decide)
 	fmt.Println(testnats.ProcessReady + "the storm's service is subscribed")
 	testnats.AwaitStop()

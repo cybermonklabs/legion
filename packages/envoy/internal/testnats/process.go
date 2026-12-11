@@ -3,7 +3,8 @@
 package testnats
 
 import (
-	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,45 +14,134 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ProcessReady opens the line a helper process prints once it serves (StartProcess): what follows
 // it on that line is the helper's answer to the test that started it, a URL say.
 const ProcessReady = "testnats helper process ready: "
 
+var processReadyPrefix = []byte(ProcessReady)
+
 // processRunnerEnv names, where it is set, a program that runs each helper in this process's
 // place (StartProcess): `<program> <helper> <binary> <the helper's arguments>`, with the helper's
 // environment. The program runs the helper where it chooses, a container with a CPU limit of its
-// own say, hands it the program's stdin and hands back its output, and exits as the helper does.
-// It is the seam INFRA-8088's fr1137 control and its 500m CPU measurement of the restart storm run
-// each helper through, each in a container of its own at a limit of its own; no test sets it.
+// own say, hands it the program's stdin and hands back its output, forwards the helper's real exit
+// status, and owns cancellation and teardown of any remote process or container it started:
+// killing the local runner does not by itself prove that a remote helper stopped.
 const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 
 // Process is this test binary run again as one test of its own, a helper, in a process of its own
 // (StartProcess). A test runs part of its rig there when that part must not share this process's
-// Go scheduler: in a reconnect storm, nats-server's reading of the auth service's answers, the
-// service's decisions and the storm's own clients all wait for the same few threads here, and the
-// hub gave up on answers that had already reached it.
+// Go scheduler, such as a hub or an authorization service beside a reconnect storm's clients.
 //
-// The helper runs until its stdin closes, which Stop does and which this process's end does
-// whatever ends it, so a helper never outlives the test binary that started it.
+// Stop closes the helper's stdin and waits for the owned command to exit and for its output to
+// drain; if this process ends without calling Stop, the kernel closes the parent's write end of
+// stdin as well. A helper that does not stop on stdin EOF, or a runner that does not tear down its
+// remote helper when its stdin closes or it is killed, can outlive this process.
 type Process struct {
-	name string
-	cmd  *exec.Cmd
-	// ended closes once the helper's output has ended, which it does as the helper exits.
-	ended chan struct{}
+	name    string
+	program string
+	cmd     *exec.Cmd
 
-	mu      sync.Mutex
-	out     strings.Builder
-	stdin   io.WriteCloser
-	waited  bool
+	stdin   *os.File
+	outputR *os.File
+
+	output     *processOutput
+	outputDone chan struct{}
+
+	// reaped closes once the sole reaper goroutine's cmd.Wait returns; waitErr is written before
+	// that close and read only after reaped closes.
+	reaped  chan struct{}
 	waitErr error
+
+	// shutdownOnce owns closing stdin, waiting/killing, and joining the reaper and output reader so
+	// failed startup, Stop, overlapping Stop calls and t.Cleanup share one shutdown completion.
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// processOutput captures every byte a helper process writes, a last line with no trailing newline
+// included, in its logCapture, which String reads while the helper still writes, and signals the
+// first ProcessReady line on ready.
+// Its one writer is StartProcess's output reader, so partial and readySent are that writer's
+// alone; the capture's own mutex guards the bytes, and nothing holds it while waiting for process
+// exit.
+type processOutput struct {
+	logCapture
+	// partial is the line read for ProcessReady since the last newline; nil once ready is sent.
+	partial   []byte
+	ready     chan string
+	readySent bool
+}
+
+func newProcessOutput() *processOutput {
+	return &processOutput{ready: make(chan string, 1)}
+}
+
+// Write appends all bytes of p to the captured output, then checks each line they complete for
+// ProcessReady, so a caller woken by ready can read that line through String.
+func (o *processOutput) Write(p []byte) (int, error) {
+	n, err := o.logCapture.Write(p)
+	if !o.readySent {
+		rest := p[:n]
+		for {
+			line, after, complete := bytes.Cut(rest, []byte{'\n'})
+			o.partial = append(o.partial, line...)
+			if !complete {
+				break
+			}
+			o.deliverReady(o.partial)
+			if o.readySent {
+				o.partial = nil
+				break
+			}
+			o.partial, rest = o.partial[:0], after
+		}
+	}
+	return n, err
+}
+
+func (o *processOutput) deliverReady(line []byte) {
+	answer, ok := bytes.CutPrefix(line, processReadyPrefix)
+	if !ok {
+		return
+	}
+	o.readySent = true
+	o.ready <- string(answer)
+}
+
+// helperTimeoutArg formats an explicit -test.timeout for the helper process from t's remaining
+// deadline, or explicit 0 when the parent test has no deadline, so the helper never falls back to
+// Go's unrelated ten-minute default.
+func helperTimeoutArg(t testing.TB) string {
+	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if deadline, bounded := timed.Deadline(); bounded {
+			remaining := max(time.Until(deadline), time.Millisecond)
+			return "-test.timeout=" + remaining.String()
+		}
+	}
+	return "-test.timeout=0"
+}
+
+// cleanupBound returns a bounded deadline inside the reserved cleanup share for post-deadline reap
+// and output-reader joins so cleanup work never runs unboundedly or past go test's alarm.
+func cleanupBound(t testing.TB) waitEnd {
+	share := testwait.CleanupShare
+	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if deadline, bounded := timed.Deadline(); bounded {
+			remaining := time.Until(deadline)
+			share = min(share, max(remaining/3, 100*time.Millisecond))
+		}
+	}
+	return waitEnd{end: time.Now().Add(share), bounded: true}
 }
 
 // StartProcess runs helper, a test of binary, alone in a process of its own, with env added to
@@ -63,151 +153,193 @@ type Process struct {
 // the helper and all it printed.
 func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process, string) {
 	t.Helper()
-	p := &Process{name: helper, ended: make(chan struct{})}
-	program, args := binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v"}
+	program, args := binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}
 	if runner := os.Getenv(processRunnerEnv); runner != "" {
 		program, args = runner, append([]string{helper, binary}, args...)
 	}
-	p.cmd = exec.Command(program, args...)
-	p.cmd.Env = append(os.Environ(), env...)
-	stdin, err := p.cmd.StdinPipe()
+
+	inR, inW, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("the helper process %s: %v", helper, err)
+		t.Fatalf("the helper process %s: create stdin pipe: %v", helper, err)
 	}
-	p.stdin = stdin
-	stdout, err := p.cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("the helper process %s: %v", helper, err)
+		_ = inR.Close()
+		_ = inW.Close()
+		t.Fatalf("the helper process %s: create output pipe: %v", helper, err)
 	}
-	p.cmd.Stderr = p.cmd.Stdout
-	if err := p.cmd.Start(); err != nil {
+
+	cmd := exec.Command(program, args...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	cmd.Stderr = outW
+	if err := cmd.Start(); err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
 		t.Fatalf("start the helper process %s: %v", helper, err)
 	}
-	t.Cleanup(func() { p.stop(t) })
-	ready := make(chan string, 1)
+	// Close the parent's copies of the child-owned ends immediately after Start so EOF is observed
+	// once the helper (and any descendant inheriting the pipe) closes them.
+	_ = inR.Close()
+	_ = outW.Close()
+
+	p := &Process{
+		name:       helper,
+		program:    program,
+		cmd:        cmd,
+		stdin:      inW,
+		outputR:    outR,
+		output:     newProcessOutput(),
+		outputDone: make(chan struct{}),
+		reaped:     make(chan struct{}),
+	}
+	// One sole reaper calls cmd.Wait independently of output completion.
 	go func() {
-		defer close(p.ended)
-		lines := bufio.NewScanner(stdout)
-		for lines.Scan() {
-			line := lines.Text()
-			p.mu.Lock()
-			p.out.WriteString(line + "\n")
-			p.mu.Unlock()
-			if answer, ok := strings.CutPrefix(line, ProcessReady); ok {
-				select {
-				case ready <- answer:
-				default:
-				}
-			}
-		}
-		// A line past the scanner's limit stops it: the rest of the output is read and dropped, so
-		// the helper never blocks on a full pipe, and ended closes only as the helper exits.
-		_, _ = io.Copy(io.Discard, stdout)
+		p.waitErr = p.cmd.Wait()
+		close(p.reaped)
 	}()
-	var deadline <-chan time.Time
+	// One output reader drains every byte of the combined stdout/stderr pipe.
+	go func() {
+		defer close(p.outputDone)
+		_, _ = io.Copy(p.output, outR)
+	}()
+	t.Cleanup(func() { p.Stop(t) })
+
 	bound := boundOf(t)
+	var deadline <-chan time.Time
 	if bound.bounded {
 		timer := time.NewTimer(time.Until(bound.end))
 		defer timer.Stop()
 		deadline = timer.C
 	}
+	var reason string
 	select {
-	case answer := <-ready:
+	case answer := <-p.output.ready:
 		return p, answer
-	case <-p.ended:
-		select {
-		case answer := <-ready:
-			return p, answer
-		default:
-		}
-		p.forget()
-		t.Fatalf("the helper process %s (pid %d) ended before it was ready (%v); it printed:\n%s", helper, p.cmd.Process.Pid, p.wait(), p.output())
+	case <-p.reaped:
+		// Give the reader a bounded chance to finish draining any ready line buffered before exit.
+		_ = receivedBy(p.outputDone, bound)
+		reason = "ended before it was ready"
+	case <-p.outputDone:
+		reason = "closed its output before it was ready"
 	case <-deadline:
-		_ = p.cmd.Process.Kill()
-		<-p.ended
-		p.forget()
-		t.Fatalf("the helper process %s (pid %d) was not ready by %s, short of the test's deadline, and was killed (%v); it printed:\n%s", helper, p.cmd.Process.Pid, bound, p.wait(), p.output())
+		reason = fmt.Sprintf("was not ready by %s, short of the test's deadline", bound)
 	}
+	// Check readiness once more so an arrival simultaneous with exit, output close, or deadline
+	// expiry is taken.
+	select {
+	case answer := <-p.output.ready:
+		return p, answer
+	default:
+	}
+	_, shutdownErr := p.shutdown(t, bound)
+	t.Fatalf("the helper process %s (pid %d) %s (%v); it printed:\n%s", helper, p.cmd.Process.Pid, reason, shutdownErr, p.output.String())
 	return nil, ""
 }
 
-// forget drops the helper's stdin, so that the cleanup's stop of a helper the start already
-// failed on reports nothing more: the start's failure named it.
-func (p *Process) forget() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.stdin = nil
-}
-
-// wait is the helper's exit, once its output has ended (ended): exec.Cmd.Wait closes the output
-// pipe, so it runs only after the last read, and once.
-func (p *Process) wait() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.waited {
-		p.waited, p.waitErr = true, p.cmd.Wait()
-	}
-	return p.waitErr
-}
-
-// output is all the helper has printed so far.
-func (p *Process) output() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.out.String()
-}
-
-// endedBy reports whether the helper's output ended (ended) by bound, the end of the caller's
-// wait, read once before it (boundOf); an end that came beside bound's is taken. With no deadline
-// (bounded false) it waits for the end.
-func (p *Process) endedBy(bound waitEnd) bool {
+// receivedBy reports whether ch closes by bound, checking ch once more beside deadline expiry so a
+// completion simultaneous with the timer is taken. With no deadline it waits until ch closes.
+func receivedBy(ch <-chan struct{}, bound waitEnd) bool {
 	if !bound.bounded {
-		<-p.ended
+		<-ch
 		return true
 	}
-	timer := time.NewTimer(time.Until(bound.end))
+	timer := time.NewTimer(max(time.Until(bound.end), 0))
 	defer timer.Stop()
 	select {
-	case <-p.ended:
+	case <-ch:
 		return true
 	case <-timer.C:
 	}
 	select {
-	case <-p.ended:
+	case <-ch:
 		return true
 	default:
 		return false
 	}
 }
 
-// Stop closes the helper's stdin, which ends it, and returns once it has exited. A helper that
-// fails, or that has not exited by the end of a wait on a server's own fact (boundOf), fails the
-// test naming it. Stopping a stopped helper does nothing.
-func (p *Process) Stop(t testing.TB) {
-	t.Helper()
-	p.stop(t)
+// shutdown executes the single shutdown sequence once and shares its completion across failed
+// startup, Stop, overlapping Stop calls and t.Cleanup. It returns whether this call ran shutdown
+// and the shutdown error.
+func (p *Process) shutdown(t testing.TB, bound waitEnd) (bool, error) {
+	owned := false
+	p.shutdownOnce.Do(func() {
+		owned = true
+		p.shutdownErr = p.finish(t, bound)
+	})
+	return owned, p.shutdownErr
 }
 
-func (p *Process) stop(t testing.TB) {
+func (p *Process) finish(t testing.TB, bound waitEnd) error {
+	_ = p.stdin.Close()
+	if receivedBy(p.reaped, bound) {
+		if receivedBy(p.outputDone, bound) {
+			_ = p.outputR.Close()
+			return p.waitErr
+		}
+		// The process exited, but something (such as an inherited descendant) kept the output pipe
+		// write end open past bound. Force-close the read end to release the reader within the
+		// reserved cleanup share; forced output closure is always a named failure.
+		_ = p.outputR.Close()
+		drained := receivedBy(p.outputDone, cleanupBound(t))
+		var problems []string
+		if p.waitErr != nil {
+			problems = append(problems, fmt.Sprintf("exited with %v", p.waitErr))
+		} else {
+			problems = append(problems, "exited")
+		}
+		if drained {
+			problems = append(problems, fmt.Sprintf("its output stayed open past %s and was forcibly closed", bound))
+		} else {
+			problems = append(problems, fmt.Sprintf("its output stayed open past %s, was forcibly closed, and its reader did not stop within cleanup", bound))
+		}
+		return errors.New(strings.Join(problems, "; "))
+	}
+
+	// The owned command did not exit by bound: kill only the owned command, bound the remaining
+	// reap, and close the owned output read end so the reader cannot block on an inherited writer.
+	killErr := p.cmd.Process.Kill()
+	reaped := receivedBy(p.reaped, cleanupBound(t))
+	_ = p.outputR.Close()
+	drained := receivedBy(p.outputDone, cleanupBound(t))
+
+	var problems []string
+	if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+		problems = append(problems, fmt.Sprintf("had not exited by %s, short of the test's deadline, and killing it failed (%v)", bound, killErr))
+	} else {
+		problems = append(problems, fmt.Sprintf("had not exited by %s, short of the test's deadline, and was killed", bound))
+	}
+	if reaped {
+		if p.waitErr != nil {
+			problems = append(problems, fmt.Sprintf("reaped (%v)", p.waitErr))
+		} else {
+			problems = append(problems, "reaped")
+		}
+	} else {
+		problems = append(problems, fmt.Sprintf("was not reaped within cleanup (program %q, pid %d)", p.program, p.cmd.Process.Pid))
+	}
+	if !drained {
+		problems = append(problems, "its output reader did not stop after forced closure within cleanup")
+	}
+	return errors.New(strings.Join(problems, "; "))
+}
+
+// Stop closes the helper's stdin, which asks it to exit, and returns once it has been reaped and
+// its output has drained. A helper that fails, whose output must be forcibly closed, or that has
+// not exited by the end of a wait on a server's own fact (boundOf) fails the test naming it.
+// Overlapping or repeated Stop calls wait for the shared shutdown completion without reporting
+// twice.
+func (p *Process) Stop(t testing.TB) {
 	t.Helper()
-	p.mu.Lock()
-	stdin := p.stdin
-	p.stdin = nil
-	p.mu.Unlock()
-	if stdin == nil {
+	owned, err := p.shutdown(t, boundOf(t))
+	if !owned || err == nil {
 		return
 	}
-	_ = stdin.Close()
-	bound := boundOf(t)
-	if !p.endedBy(bound) {
-		_ = p.cmd.Process.Kill()
-		<-p.ended
-		t.Errorf("the helper process %s (pid %d) had not exited by %s, short of the test's deadline, and was killed (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, bound, p.wait(), p.output())
-		return
-	}
-	if err := p.wait(); err != nil {
-		t.Errorf("the helper process %s (pid %d) failed (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output())
-	}
+	t.Errorf("the helper process %s (pid %d) failed to stop cleanly (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output.String())
 }
 
 // AwaitStop returns once the test that started this helper (StartProcess) stops it, or ends.
@@ -238,15 +370,21 @@ type HubProcess struct {
 // its client URL once the hub admits the service's own user.
 func StartCalloutHubProcess(t testing.TB, binary, helper string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	ip := testport.LoopbackIP()
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
 	if err != nil {
-		t.Fatalf("choose the hub process's address: %v", err)
+		t.Fatalf("reserve the hub process's address: %v", err)
 	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("free the hub process's address: %v", err)
+	// Register reservation cleanup before launching any child process so LIFO cleanup stops the
+	// last child before releasing the reserved port.
+	t.Cleanup(func() { _ = syscall.Close(reservation) })
+	address := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+	h := &HubProcess{
+		binary: binary,
+		helper: helper,
+		dir:    t.TempDir(),
+		url:    "nats://" + address,
 	}
-	h := &HubProcess{binary: binary, helper: helper, dir: t.TempDir(), url: "nats://" + address}
 	if err := os.WriteFile(filepath.Join(h.dir, "address"), []byte(address), 0o600); err != nil {
 		t.Fatalf("write the hub process's address: %v", err)
 	}
@@ -288,9 +426,9 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 
 // ServeHubProcess serves the hub of a HubProcess when this binary runs as one (hubProcessEnv), and
 // skips otherwise. A package whose tests start a HubProcess names a test of its own that calls it,
-// and passes that test's name to StartCalloutHubProcess. The hub runs as start runs one, behind no
-// relay: it listens on the hub's own client address. It is never reloaded, so the race
-// outliveResponseTimers keeps a reloaded server from does not arise in it.
+// and passes that test's name to StartCalloutHubProcess. Unlike start's servers, it listens on the
+// hub's own client address with no relay. It is never reloaded, so the race outliveResponseTimers
+// keeps a reloaded server from does not arise in it.
 func ServeHubProcess(t *testing.T) {
 	dir := os.Getenv(hubProcessEnv)
 	if dir == "" {
@@ -317,10 +455,14 @@ func ServeHubProcess(t *testing.T) {
 	}
 	log := &logCapture{}
 	srv.SetLoggerV2(log, opts.Debug, opts.Trace, false)
-	go srv.Start()
-	if err := awaitReady(t, srv, log); err != nil {
+	// Register shutdown before Start and awaitReady so a fatal wait or startup error always shuts
+	// down the server cleanly before the helper exits.
+	t.Cleanup(func() {
 		srv.Shutdown()
 		srv.WaitForShutdown()
+	})
+	go srv.Start()
+	if err := awaitReady(t, srv, log); err != nil {
 		t.Fatalf("the hub did not accept connections: %v: %s", err, log.String())
 	}
 	monitor := srv.MonitorAddr()
@@ -329,6 +471,4 @@ func ServeHubProcess(t *testing.T) {
 	}
 	fmt.Println(ProcessReady + "http://" + monitor.String())
 	AwaitStop()
-	srv.Shutdown()
-	srv.WaitForShutdown()
 }
