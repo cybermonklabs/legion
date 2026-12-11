@@ -183,6 +183,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/port-file.sh](docs/lib/port-file.md)
 
+## [lib/report-port.sh](docs/lib/report-port.md)
+
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
