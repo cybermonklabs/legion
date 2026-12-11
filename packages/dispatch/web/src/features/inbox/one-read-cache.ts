@@ -281,10 +281,15 @@ function entryKey(entry: MeInboxEntry): string {
 }
 
 /** What `dropMeInboxThreads` took out of one page of a view - the Inbox answer is one page, the
- *  Dismissed view one for each **Show more**. The Inbox answer also keeps its entry keys in order
- *  to restore each row to its former position. */
+ *  Dismissed view one for each **Show more**. The Inbox answer keeps its entry keys in order to
+ *  restore each row to its former position. Only a Dismissed page this write took rows from keeps
+ *  its answers before and after the write (`saved`) for an exact rollback. */
 interface MeInboxDroppedPage {
   readonly order: readonly string[];
+  readonly saved?: {
+    readonly before: MeInboxResponse;
+    readonly written: MeInboxResponse | undefined;
+  };
   readonly taken: readonly { readonly at: number; readonly entry: MeInboxEntry }[];
 }
 
@@ -319,16 +324,21 @@ export function dropMeInboxThreads(
     dropped.push(thread);
     return undefined;
   };
-  queryClient.setQueryData(key, (data: unknown) => editRead(data, edit, undefined) as never);
+  const written = answersOf(
+    queryClient.setQueryData(key, (data: unknown) => editRead(data, edit, undefined) as never)
+  );
   const taken = new Set(dropped);
-  const pages = before.map((page): MeInboxDroppedPage => {
+  const pages = before.map((page, index): MeInboxDroppedPage => {
     const entries = page.entries ?? [];
+    const pageTaken = entries.flatMap((entry, at) => {
+      const thread = inboxEntryThread(entry);
+      return thread !== undefined && taken.has(thread) ? [{ at, entry }] : [];
+    });
     return {
       order: dismissed ? [] : entries.map(entryKey),
-      taken: entries.flatMap((entry, at) => {
-        const thread = inboxEntryThread(entry);
-        return thread !== undefined && taken.has(thread) ? [{ at, entry }] : [];
-      }),
+      saved:
+        dismissed && pageTaken.length > 0 ? { before: page, written: written[index] } : undefined,
+      taken: pageTaken,
     };
   });
   const unread = dropped.filter((thread) => thread.unread).length;
@@ -358,10 +368,12 @@ function dismissedOrder(left: MeInboxEntry, right: MeInboxEntry): number {
  * putting it in again would draw it twice - and every other entry as it stands. Each goes back on
  * the page it was taken from. In the Inbox answer it goes before the first entry that stood after
  * it there and stands still, else at the end: the place it held, whichever entries another write
- * has taken out or put back since, and the Inbox orders its rows again as it draws them. The
- * Dismissed view draws its pages in their own order, so there it goes where that order puts it
- * (`dismissedOrder`). The unread count rises by the unread rows put back in the Inbox answer, and
- * by no more than the drop took off it (`raiseUnreadCount`).
+ * has taken out or put back since, and the Inbox orders its rows again as it draws them. A
+ * Dismissed page that is still the very object this write cached, with none of its taken rows
+ * brought back on any page, goes back to its saved answer. Otherwise only the missing rows return,
+ * in the view's order (`dismissedOrder`), so another write or a newer read keeps its changes. The
+ * unread count rises by the unread rows put back in the Inbox answer, and by no more than the drop
+ * took off it (`raiseUnreadCount`).
  */
 export function undropMeInboxThreads(queryClient: QueryClient, drop: MeInboxDrop): void {
   if (drop.dismissed) {
@@ -370,9 +382,14 @@ export function undropMeInboxThreads(queryClient: QueryClient, drop: MeInboxDrop
     if (read === undefined) return;
     const held = new Set(read.pages.flatMap((page) => (page.entries ?? []).map(entryKey)));
     const pages = read.pages.map((page, index) => {
-      const taken = drop.pages[index]?.taken ?? [];
+      const dropped = drop.pages[index];
+      const saved = dropped?.saved;
+      const taken = dropped?.taken ?? [];
       const back = taken.filter(({ entry }) => !held.has(entryKey(entry)));
       if (back.length === 0) return page;
+      if (saved !== undefined && page === saved.written && back.length === taken.length) {
+        return saved.before;
+      }
       const entries = [...(page.entries ?? [])];
       for (const { entry } of back) {
         const next = entries.findIndex((standing) => dismissedOrder(standing, entry) > 0);

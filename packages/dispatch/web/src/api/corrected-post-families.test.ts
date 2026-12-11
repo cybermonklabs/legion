@@ -1818,7 +1818,7 @@ test("the margin's read after its own save of an edit is neither given up nor as
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
   client.setQueryData(["comments", "CORE-1"], [commentOf()]);
-  client.setQueryData(["inbox"], []);
+  client.setQueryData(openAsksQuery().queryKey, []);
   client.setQueryData(["user-state"], {});
   const read = Promise.withResolvers<CommentWithTrees[]>();
   const listComments = spyOn(api, "listComments").mockReturnValue(read.promise);
