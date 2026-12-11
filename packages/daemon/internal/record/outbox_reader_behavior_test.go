@@ -105,6 +105,10 @@ func TestUnreadableRecordReadersKeepTheirRows(t *testing.T) {
 				t.Fatalf("look starts = %#v, opaque %v, %v", starts, opaque, err)
 			}
 		})
+		var unchanged bool
+		if err := st.Pool().QueryRow(ctx, `select payload = $2::jsonb from outbox where id = $1`, badID, string(bad.Payload)).Scan(&unchanged); err != nil || !unchanged {
+			t.Fatalf("unreadable start unchanged = %v, %v", unchanged, err)
+		}
 	})
 	t.Run("queuedChanges", func(t *testing.T) {
 		st := migratedStore(t)
@@ -114,9 +118,10 @@ func TestUnreadableRecordReadersKeepTheirRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		bad := unreadableCriticalRow(t, row)
-		var goodID int64
+		var goodID, badID int64
 		inTx(t, st, func(tx pgx.Tx) {
-			if _, err := records.EnqueueID(ctx, tx, bad); err != nil {
+			badID, err = records.EnqueueID(ctx, tx, bad)
+			if err != nil {
 				t.Fatal(err)
 			}
 			goodID, err = records.EnqueueID(ctx, tx, row)
@@ -130,6 +135,10 @@ func TestUnreadableRecordReadersKeepTheirRows(t *testing.T) {
 				t.Fatalf("queued changes = %#v, %v; want only %d", got, err, goodID)
 			}
 		})
+		var unchanged bool
+		if err := st.Pool().QueryRow(ctx, `select payload = $2::jsonb from outbox where id = $1`, badID, string(bad.Payload)).Scan(&unchanged); err != nil || !unchanged {
+			t.Fatalf("unreadable change unchanged = %v, %v", unchanged, err)
+		}
 	})
 	t.Run("countIntakeGiveUp", func(t *testing.T) {
 		for _, opaque := range []bool{false, true} {

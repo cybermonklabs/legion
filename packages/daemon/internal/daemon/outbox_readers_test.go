@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,50 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		wakes, err = pacedCatchUps(t.Context(), nil, unreadableWaitingStore{rows: []record.OutboxRow{row}}, "legion", "LEGION", now, nil)
 		if err != nil || len(wakes) != 0 {
 			t.Fatalf("unreadable waiting notice = %v, %v; want no wake and no error", wakes, err)
+		}
+	})
+	t.Run("state-route-with-unreadable-waiting-notice", func(t *testing.T) {
+		r := newStateRig(t)
+		issue := stateIssue()
+		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutIssue(ctx, tx, issue)
+		})
+		now := time.Now()
+		due := now.Add(time.Hour)
+		row, err := record.NewOutboxRow(issue.Key, record.Notice{
+			Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: due, PacedFrom: now,
+			CatchUp: &record.CatchUp{Generation: 1, Launch: 1},
+		}, due)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enqueueOutbox(t, r.pool, r.records, row)
+		r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: now})
+		readWakes := func() []struct {
+			Issue string `json:"issue"`
+		} { var state struct {
+			Wakes []struct {
+				Issue string `json:"issue"`
+			} `json:"wakesWaiting"`
+		}; if err := json.Unmarshal(r.getState(t), &state); err != nil {
+			t.Fatal(err)
+		}; return state.Wakes }
+		if wakes := readWakes(); len(wakes) != 1 || wakes[0].Issue != issue.Key {
+			t.Fatalf("readable waiting notice is listed as %#v", wakes)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["crit"] = json.RawMessage(`["probeKey"]`)
+		fields["probeKey"] = json.RawMessage(`1`)
+		row.Payload, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enqueueOutbox(t, r.pool, r.records, row)
+		if wakes := readWakes(); len(wakes) != 1 || wakes[0].Issue != issue.Key {
+			t.Fatalf("state with unreadable notice lists %#v, want only the readable notice", wakes)
 		}
 	})
 	t.Run("releaseWaiting", func(t *testing.T) {
@@ -291,13 +336,27 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			return err
 		}
 		relative = strings.TrimPrefix(filepath.ToSlash(relative), "internal/")
-		for _, declaration := range file.Decls {
-			fn, ok := declaration.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
+		jsonAliases := map[string]bool{}
+		for _, imported := range file.Imports {
+			name, err := strconv.Unquote(imported.Path.Value)
+			if err != nil {
+				return err
 			}
-			key := relative + ":" + fn.Name.Name
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if name == "encoding/json" {
+				alias := "json"
+				if imported.Name != nil {
+					alias = imported.Name.Name
+				}
+				jsonAliases[alias] = true
+			}
+		}
+		for _, declaration := range file.Decls {
+			name := "<package>"
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				name = fn.Name.Name
+			}
+			key := relative + ":" + name
+			ast.Inspect(declaration, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -306,11 +365,14 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 				switch fun := call.Fun.(type) {
 				case *ast.Ident:
 					name = fun.Name
+					if jsonAliases["."] && (name == "Unmarshal" || name == "NewDecoder") {
+						name = "json." + name
+					}
 				case *ast.SelectorExpr:
 					if fun.Sel.Name == "DecodeOutboxPayload" {
 						name = "DecodeOutboxPayload"
-					} else if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "json" {
-						name = pkg.Name + "." + fun.Sel.Name
+					} else if pkg, ok := fun.X.(*ast.Ident); ok && jsonAliases[pkg.Name] {
+						name = "json." + fun.Sel.Name
 					}
 				}
 				match := name == "DecodeOutboxPayload"
