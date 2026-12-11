@@ -38,9 +38,9 @@
 #                      line, the one socket listening there read from the kernel (lib/rig.sh's
 #                      listening_holders) and held by the held-port.py keeper that names that file,
 #                      whose command line is kept, and the server behind it answering /healthz
-#   natsd's log        its client and monitor ports (lib/rig.sh's report_port, with the patterns
-#                      the harness reads), both sockets held by the one natsd process whose command
-#                      line is kept, its /healthz, and its /varz, whose max_payload must be M
+#   natsd's log        its client and monitor HOST:PORT addresses (lib/rig.sh's report_address,
+#                      with the patterns the harness reads), both exact loopback IPv4 sockets held
+#                      by the one natsd process, its command line, /healthz, and /varz, whose max_payload must be M
 # M is 1,048,576 bytes, natsd's default max payload, which the harness's natsd does not change.
 # Then lib/relay-capture-sizes.go, built from this checkout with `go build -overlay` inside
 # packages/envoy, prints for each session the stream, the session's agent subject, its consumer
@@ -204,11 +204,13 @@ done < <(compgen -e)
 # The manifest names the commit each part of the stack is built from (sources), so the harness
 # builds every part itself: a prebuilt part is its caller's build, from a commit this run cannot
 # tell. The harness reads an empty one as none.
-for variable in SESSION_DELIVERY_NATSD_BIN SESSION_DELIVERY_DISPATCH_BIN SESSION_DELIVERY_OIDC_ISSUER_BIN \
-  SESSION_DELIVERY_LISTENER_BIN SESSION_DELIVERY_LEGION_BIN SESSION_DELIVERY_WEB_DIST; do
-  [ -z "${!variable:-}" ] ||
-    refuse "$variable is set: this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
-done
+prebuilt_reason="this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
+[ -z "${SESSION_DELIVERY_NATSD_BIN:-}" ] || refuse "SESSION_DELIVERY_NATSD_BIN is set: $prebuilt_reason"
+[ -z "${SESSION_DELIVERY_DISPATCH_BIN:-}" ] || refuse "SESSION_DELIVERY_DISPATCH_BIN is set: $prebuilt_reason"
+[ -z "${SESSION_DELIVERY_OIDC_ISSUER_BIN:-}" ] || refuse "SESSION_DELIVERY_OIDC_ISSUER_BIN is set: $prebuilt_reason"
+[ -z "${SESSION_DELIVERY_LISTENER_BIN:-}" ] || refuse "SESSION_DELIVERY_LISTENER_BIN is set: $prebuilt_reason"
+[ -z "${SESSION_DELIVERY_LEGION_BIN:-}" ] || refuse "SESSION_DELIVERY_LEGION_BIN is set: $prebuilt_reason"
+[ -z "${SESSION_DELIVERY_WEB_DIST:-}" ] || refuse "SESSION_DELIVERY_WEB_DIST is set: $prebuilt_reason"
 # The listeners take ENVOY_CONSUMER_NAMES from the harness, which reads it from its caller, so the
 # run gives the harness fixed (command.harness.env), whatever the run's own caller set: the sizes
 # helper names each session's consumer s-<session> (bus.SessionConsumerName), the fixed mode's
@@ -228,8 +230,8 @@ done
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
-# lib/rig.sh for report_port (natsd's reported ports, the reading the harness makes of them) and
-# listening_holders (the one socket listening on a loopback port and the processes holding it),
+# lib/rig.sh for report_address (natsd's reported addresses, the reading the harness makes of them)
+# and listening_holders (the one socket listening on HOST:PORT and the processes holding it),
 # and, through it, lib/port-file.sh's read_port_file, the wait the harness's own await_port_file
 # makes, and lib/process-tree.sh's proc_start (harness_alive). It reads root at its sourcing;
 # evidence and timeout_hook are its other inputs, which only helpers this run does not call read.
@@ -246,12 +248,16 @@ tracked_changes=$(git -C "$repo_root" status --porcelain --untracked-files=no) |
   refuse "git status failed in $repo_root"
 [ -z "$tracked_changes" ] ||
   refuse "the checkout has changes to tracked files (git status names them), so $head_sha is not the source it would run"
-for flag in build_from plugins_from; do
-  [ -n "${!flag}" ] || continue
-  resolved=$(git -C "$repo_root" rev-parse --verify --quiet "${!flag}^{commit}") ||
-    refuse "the checkout holds no commit ${!flag} (--${flag//_/-}): a shallow clone holds only its own head; fetch that commit first"
-  [ "$resolved" = "${!flag}" ] || refuse "--${flag//_/-} ${!flag} resolves to $resolved"
-done
+# held_commit OPTION COMMIT: the checkout holds COMMIT, in full, when the option was given.
+held_commit() {
+  local resolved
+  [ -n "$2" ] || return 0
+  resolved=$(git -C "$repo_root" rev-parse --verify --quiet "$2^{commit}") ||
+    refuse "the checkout holds no commit $2 (--$1): a shallow clone holds only its own head; fetch that commit first"
+  [ "$resolved" = "$2" ] || refuse "--$1 $2 resolves to $resolved"
+}
+held_commit build-from "$build_from"
+held_commit plugins-from "$plugins_from"
 if [[ -n "$build_from" ]]; then
   variant=build-from role=negative-control listener_tree=$build_from plugins_tree=$build_from
 elif [[ -n "$plugins_from" ]]; then
@@ -421,13 +427,14 @@ note "natscli: $nats_version; sizes helper built from lib/relay-capture-sizes.go
 
 # ---- the stack --------------------------------------------------------------------------------
 begin serve
-harness_argv=(bash "$repo_root/scripts/e2e/envoy-session-delivery.sh" --serve)
-[[ -z "$build_from" ]] || harness_argv+=(--build-from "$build_from")
-[[ -z "$plugins_from" ]] || harness_argv+=(--plugins-from "$plugins_from")
+harness_options=(--serve)
+[[ -z "$build_from" ]] || harness_options+=(--build-from "$build_from")
+[[ -z "$plugins_from" ]] || harness_options+=(--plugins-from "$plugins_from")
 mset '["command","harness"]' "$(jq -nc --arg evidence "$stack" --arg consumer_names "$consumer_names" \
   '{argv: $ARGS.positional, env: {SESSION_DELIVERY_EVIDENCE_DIR: $evidence, ENVOY_CONSUMER_NAMES: $consumer_names},
-    stdout_and_stderr: "serve.stdout"}' --args -- "${harness_argv[@]}")"
-SESSION_DELIVERY_EVIDENCE_DIR="$stack" ENVOY_CONSUMER_NAMES="$consumer_names" "${harness_argv[@]}" >"$out/serve.stdout" 2>&1 &
+    stdout_and_stderr: "serve.stdout"}' --args -- bash "$repo_root/scripts/e2e/envoy-session-delivery.sh" "${harness_options[@]}")"
+SESSION_DELIVERY_EVIDENCE_DIR="$stack" ENVOY_CONSUMER_NAMES="$consumer_names" \
+  bash "$repo_root/scripts/e2e/envoy-session-delivery.sh" "${harness_options[@]}" >"$out/serve.stdout" 2>&1 &
 serve_pid=$!
 mset '["harness"]' "$(jq -nc --argjson pid "$serve_pid" '{pid: $pid, stop: "SIGTERM, then wait"}')"
 note "envoy-session-delivery.sh --serve started (pid $serve_pid); its output goes to $out/serve.stdout"
@@ -518,19 +525,19 @@ read_kept_port() {
     fail "$_file holds '$(head -c 80 "$_file" | tr '\n' ' ')', not one decimal port in 1..65535 on one line"
   printf -v "$2" '%s' "$_value"
 }
-# holders_json PORT NAME: prints the processes holding the one socket listening on 127.0.0.1:PORT,
-# as the kernel shows them (listening_holders), each with its command line: [{pid, cmdline}].
+# holders_json PORT NAME [HOST]: prints the processes holding the one socket listening on
+# HOST:PORT (HOST defaults to 127.0.0.1), each with its command line: [{pid, cmdline}].
 # Its complaint, when it has one, is kept in discovery/sockets/NAME.err.
 holders_json() {
-  local port=$1 name=$2 holders pid status=0
+  local port=$1 name=$2 host=${3:-127.0.0.1} holders pid status=0
   local -a args
-  holders=$(listening_holders "$port" 2>"$out/discovery/sockets/$name.err") || status=$?
+  holders=$(listening_holders "$port" "$host" 2>"$out/discovery/sockets/$name.err") || status=$?
   case $status in
   0) ;;
-  1) printf 'no single socket listens on 127.0.0.1:%s (%s): %s' "$port" "$name" "$(tr '\n' ' ' <"$out/discovery/sockets/$name.err")"; return 1 ;;
-  *) printf 'the socket listening on 127.0.0.1:%s (%s) could not be read: %s' "$port" "$name" "$(tr '\n' ' ' <"$out/discovery/sockets/$name.err")"; return 1 ;;
+  1) printf 'no single socket listens on %s:%s (%s): %s' "$host" "$port" "$name" "$(tr '\n' ' ' <"$out/discovery/sockets/$name.err")"; return 1 ;;
+  *) printf 'the socket listening on %s:%s (%s) could not be read: %s' "$host" "$port" "$name" "$(tr '\n' ' ' <"$out/discovery/sockets/$name.err")"; return 1 ;;
   esac
-  [[ -n "$holders" ]] || { printf 'a socket listens on 127.0.0.1:%s (%s), and no process this user can read holds it' "$port" "$name"; return 1; }
+  [[ -n "$holders" ]] || { printf 'a socket listens on %s:%s (%s), and no process this user can read holds it' "$host" "$port" "$name"; return 1; }
   while IFS= read -r pid; do
     [[ -n "$pid" ]] || continue
     args=()
@@ -610,21 +617,25 @@ ports=$(jq -sc . <<<"$listener_port_entry"$'\n'"$dispatch_port_entry")
 mset '["discovery","ports"]' "$ports"
 
 cp -- "$stack/logs/natsd.log" "$out/discovery/natsd.log" || fail "the harness wrote no logs/natsd.log"
-readonly natsd_client_pattern='Listening for client connections on [^ ]*:'
-readonly natsd_monitor_pattern='Starting http monitor on [^ ]*:'
-nats_port=$(report_port "$out/discovery/natsd.log" "$natsd_client_pattern") ||
-  fail "natsd's log reports no client port ('$natsd_client_pattern')"
-monitor_port=$(report_port "$out/discovery/natsd.log" "$natsd_monitor_pattern") ||
-  fail "natsd's log reports no monitor port ('$natsd_monitor_pattern')"
+readonly natsd_client_pattern='Listening for client connections on '
+readonly natsd_monitor_pattern='Starting http monitor on '
+nats_address=$(report_address "$out/discovery/natsd.log" "$natsd_client_pattern") ||
+  fail "natsd's log reports no client address ('$natsd_client_pattern')"
+monitor_address=$(report_address "$out/discovery/natsd.log" "$natsd_monitor_pattern") ||
+  fail "natsd's log reports no monitor address ('$natsd_monitor_pattern')"
+nats_host=${nats_address%:*}
+nats_port=${nats_address##*:}
+monitor_host=${monitor_address%:*}
+monitor_port=${monitor_address##*:}
 for value in "$nats_port" "$monitor_port"; do
   if [[ ! "$value" =~ ^[1-9][0-9]{0,4}$ ]] || ((value > 65535)); then
     fail "natsd's log reports port '$value', not one in 1..65535"
   fi
 done
-nats_url="nats://127.0.0.1:${nats_port}"
-nats_monitor="http://127.0.0.1:${monitor_port}"
-nats_holders=$(holders_json "$nats_port" natsd-client) || fail "$nats_holders"
-monitor_holders=$(holders_json "$monitor_port" natsd-monitor) || fail "$monitor_holders"
+nats_url="nats://${nats_address}"
+nats_monitor="http://${monitor_address}"
+nats_holders=$(holders_json "$nats_port" natsd-client "$nats_host") || fail "$nats_holders"
+monitor_holders=$(holders_json "$monitor_port" natsd-monitor "$monitor_host") || fail "$monitor_holders"
 # natsd's launch as the harness writes it: `<natsd> -p -1 -m -1 -js -store_dir <evidence>/nats-store`,
 # the binary its prebuilt input or its own build names.
 natsd_expected_args=(-p -1 -m -1 -js -store_dir "$stack/nats-store")
@@ -634,27 +645,28 @@ natsd=$(jq -nc --argjson client "$nats_holders" --argjson monitor "$monitor_hold
    | .launch_cmdline = (if .one_process then $client[0].cmdline else null end)
    | .launch_matches = (.one_process and (.launch_cmdline[1:] == $ARGS.positional))' --args -- "${natsd_expected_args[@]}")
 jq -e '.launch_matches' <<<"$natsd" >/dev/null ||
-  fail "natsd's ports $nats_port and $monitor_port are not both held by one process run as <natsd> ${natsd_expected_args[*]}: $natsd"
+  fail "natsd's addresses $nats_address and $monitor_address are not both held by one process run as <natsd> ${natsd_expected_args[*]}: $natsd"
 http_call discovery/natsd-healthz "$nats_monitor/healthz"
 natsd_ready=$http_record
 if [[ "$http_status" != 200 ]] || ! jq -e '.status == "ok"' "$out/discovery/natsd-healthz.body" >/dev/null; then
-  fail "natsd's monitor on port $monitor_port answered /healthz $http_status, not 200 ok"
+  fail "natsd's monitor on $monitor_address answered /healthz $http_status, not 200 ok"
 fi
 http_call discovery/natsd-varz "$nats_monitor/varz"
 natsd_varz=$http_record
 [[ "$http_status" == 200 ]] || fail "natsd's monitor answered /varz $http_status"
 # nats-server leaves /varz .http_port at its configured -1 when bound with -m -1, while .port is
-# the bound client port; the monitor port is checked above by socket ownership and answering HTTP.
+# the bound client port; the monitor address is checked above by socket ownership and answering HTTP.
 jq -e --argjson m "$max_payload" --argjson p "$nats_port" \
   '.max_payload == $m and .port == $p' "$out/discovery/natsd-varz.body" >/dev/null ||
   fail "natsd's /varz names max_payload $(jq -r .max_payload "$out/discovery/natsd-varz.body") and port $(jq -r .port "$out/discovery/natsd-varz.body"): this capture sizes its envelope to max payload $max_payload on client port $nats_port"
 mset '["discovery","natsd"]' "$(jq -nc --argjson base "$natsd" --argjson ready "$natsd_ready" --argjson varz "$natsd_varz" \
   --argjson client "$nats_port" --argjson monitor "$monitor_port" --arg cp "$natsd_client_pattern" --arg mp "$natsd_monitor_pattern" \
-  --argjson max_payload "$max_payload" \
+  --arg client_address "$nats_address" --arg monitor_address "$monitor_address" --argjson max_payload "$max_payload" \
   '$base + {log: "discovery/natsd.log", read_from: "stack/logs/natsd.log", client_port: $client, monitor_port: $monitor,
-    patterns: {client: $cp, monitor: $mp}, read_with: "report_port (lib/rig.sh): the digits after the first match",
+    client_address: $client_address, monitor_address: $monitor_address,
+    patterns: {client: $cp, monitor: $mp}, read_with: "report_address (lib/rig.sh): the HOST:PORT after the first match",
     healthz: $ready, varz: ($varz + {expected: {max_payload: $max_payload, port: $client}})}')"
-mset '["discovery","sockets"]' '{"proc_net_tcp": "discovery/proc-net-tcp.txt", "read_with": "listening_holders (lib/rig.sh)", "complaints": "discovery/sockets/<name>.err"}'
+mset '["discovery","sockets"]' '{"proc_net_tcp": "discovery/proc-net-tcp.txt", "read_with": "listening_holders PORT [HOST] (lib/rig.sh), HOST defaults to 127.0.0.1", "complaints": "discovery/sockets/<name>.err"}'
 
 http_call discovery/sessions "$listener_url/v1/sessions"
 sessions_call=$http_record
@@ -1106,15 +1118,16 @@ mset '["snapshots","sessions_after_probes"]' "$http_record"
 begin teardown
 harness_up
 stop_harness
-# The inventory is read into a variable first: a here-document inside "$( … )" whose body holds a
-# single quote is not parsed by every bash this runs under.
-formats=""
-IFS= read -r -d '' formats <<'EOF' || true
+# The inventory is written to a file and read into the manifest from there: its text holds single
+# quotes, which not every bash parses inside "$( … )", and the start scan
+# (lib/start-settings.test.ts) refuses a function whose arguments carry a here-document's text.
+formats=$manifest.formats
+cat >"$formats" <<'EOF'
 [
   {"format": "envoy-session-delivery.sh --serve banner", "raw": ["serve.stdout"], "read_here": ["the lines starting with the harness's labels between `== serve` and the serving line"], "independent": "discovery.banner.checks"},
   {"format": "held-port.py port file", "raw": ["discovery/ports/keep-listener-shared.port", "discovery/ports/keep-dispatch.port"], "read_here": ["the one line, waited for with read_port_file"], "independent": "discovery.ports[]: the listening socket's holders, the keeper's --port-file, /healthz"},
-  {"format": "natsd log", "raw": ["discovery/natsd.log"], "read_here": ["the client and monitor port lines (report_port)"], "independent": "discovery.natsd: both sockets' one holder and its command line, /healthz, /varz"},
-  {"format": "kernel socket table and holders", "raw": ["discovery/proc-net-tcp.txt"], "read_here": ["listening_holders (lib/rig.sh) and /proc/<pid>/cmdline"], "independent": "the port files' and natsd's log's own numbers"},
+  {"format": "natsd log", "raw": ["discovery/natsd.log"], "read_here": ["the client and monitor HOST:PORT lines (report_address)"], "independent": "discovery.natsd: both exact loopback IPv4 sockets' one holder and its command line, /healthz, /varz"},
+  {"format": "kernel socket table and holders", "raw": ["discovery/proc-net-tcp.txt"], "read_here": ["listening_holders PORT [HOST] (lib/rig.sh), and /proc/<pid>/cmdline"], "independent": "the port files' ports and natsd's logged addresses"},
   {"format": "listener and Dispatch /healthz, natsd /healthz and /varz", "raw": ["discovery/*-healthz.*", "discovery/natsd-varz.*"], "read_here": [".status", ".ok and .nats", ".max_payload and .port"], "independent": "constants.max_payload and natsd's logged client port"},
   {"format": "GET /v1/sessions", "raw": ["discovery/sessions.*", "snapshots/sessions-after-probes.*"], "read_here": [".[].session_id and .delivery"], "independent": "the banner's session ids"},
   {"format": "relay-capture-sizes output", "raw": ["discovery/sizes-<label>.json", "<label>/calibration-sizes.json", "<label>/probe-sizes.json"], "read_here": [".stream", ".subject", ".consumer", ".relay_frame_header_bytes", ".messages[].envelope_bytes"], "independent": "the subject the check names; the calibration's stored copy"},
@@ -1128,12 +1141,17 @@ IFS= read -r -d '' formats <<'EOF' || true
 ]
 EOF
 if [[ "$mode" == live ]]; then
-  formats=$(jq -c --arg words "$relay_frame_words" \
+  jq -c --arg words "$relay_frame_words" \
     '. + [{format: "POST /v1/messages/send probe answers, live proof", raw: ["<label>/probe-NN.*"],
       read_here: ["curl %{http_code}", ("whether the body holds the words: " + $words)],
-      independent: "verdict.json: the judge reads every answer again, against the probe sizes"}]' <<<"$formats")
+      independent: "verdict.json: the judge reads every answer again, against the probe sizes"}]' "$formats" >"$formats.live" ||
+    fail "jq could not add the live proof's format to the inventory in $formats"
+  mv -f -- "$formats.live" "$formats"
 fi
-mset '["formats"]' "$(jq -c . <<<"$formats")"
+jq --slurpfile formats "$formats" 'setpath(["formats"]; $formats[0])' "$manifest" >"$manifest.tmp" ||
+  fail "jq could not write the inventory $formats into the manifest"
+mv -f -- "$manifest.tmp" "$manifest"
+rm -f -- "$formats"
 mset '["complete"]' true
 if [[ "$mode" == capture-fixtures ]]; then
   note "capture complete: every answer of the batch is kept, and nothing was judged"

@@ -75,8 +75,11 @@ Once the harness prints its serving line, the driver discovers everything from t
 - The consumed port files `stack/ports/keep-listener-shared.port` and `stack/ports/keep-dispatch.port` are awaited with `read_port_file` from [`lib/port-file.sh`](lib/port-file.md), copied raw into `discovery/ports/`, and validated as one decimal port in `1..65535` on one newline-ended line.
   Each port is checked against `/proc/net/tcp` and socket holders via `listening_holders` from [`lib/rig.sh`](lib/rig.md), requiring the `held-port.py keep` producer whose `--port-file` names that exact file, and against the service's `/healthz` endpoint.
 
-- `stack/logs/natsd.log` is copied to `discovery/natsd.log`, and its client and monitor ports are read with `report_port` from [`lib/rig.sh`](lib/rig.md).
-  Both sockets must be held by the single `natsd` process launched with `-p -1 -m -1 -js -store_dir <dir>/stack/nats-store`, its `/healthz` must report `ok`, and its `/varz` must confirm `max_payload` equals `1048576` and `port` equals the client port.
+- `stack/logs/natsd.log` is copied to `discovery/natsd.log`, and its client and monitor `HOST:PORT` addresses are read with `report_address` from [`lib/rig.sh`](lib/rig.md).
+  Both addresses must use loopback IPv4 hosts (`127.x.y.z`) with decimal octets in `0..255` and ports in `1..65535`.
+  The driver checks each exact address in `/proc/net/tcp` with `listening_holders PORT [HOST]` from [`lib/rig.sh`](lib/rig.md), passing the logged host instead of the default `127.0.0.1`.
+  Both sockets must be held by the single `natsd` process launched with `-p -1 -m -1 -js -store_dir <dir>/stack/nats-store`.
+  Its `/healthz` must report `ok`, and its `/varz` must confirm `max_payload` equals `1048576` and `port` equals the client port.
 
 For both clients (`pi`, then `cc`), the driver writes every input file and its manifest record before sending:
 

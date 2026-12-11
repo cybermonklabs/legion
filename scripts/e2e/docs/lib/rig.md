@@ -89,16 +89,18 @@ Each item below names a function, then what it does.
   It is how a proof refuses a port of its own that is already answering, before it starts anything.
   It asks a different question from `listening_holders` below, which reads who holds a socket that is already listening
 
-- `listening_holders PORT`
+- `listening_holders PORT [HOST]`
 
-  prints the pid of every process holding the one socket listening on `127.0.0.1:PORT`, where every service of a rig listens (`held-port.py`'s default host, `port_answers`' address):
-  its inode from the `LISTEN` row of `/proc/net/tcp` whose local address is `127.0.0.1:PORT`, its holders from `/proc/*/fd`.
+  prints the pid of every process holding the one socket listening on `HOST:PORT`, one per line in numeric order.
+  HOST defaults to `127.0.0.1` (`held-port.py`'s default host, `port_answers`' address) and must be dotted `127.a.b.c` with decimal octets in `0..255`.
+  It reads the socket's inode from the `LISTEN` row of `/proc/net/tcp` whose local address is exactly `HOST:PORT`, and its holders from `/proc/*/fd`.
   A socket on the same port of another address is none of it:
   the kernel's bind of port 0 on `127.0.0.1` hands out a port that another process already listens on at another loopback address, as a Go test on a devbox did on `127.162.56.110`, and a count of every `LISTEN` row with that port read two sockets and failed.
   The table writes an address in the host's byte order, so `127.0.0.1` is `0100007F` on a little-endian host, where `7F000001` is `1.0.0.127`, an address a socket can hold too (`IP_FREEBIND`): each call reads the byte order with `od` and takes the one spelling, and exits 2 when `od` does not tell it.
   The shell's glob hands every `/proc/<pid>/fd` to `find` on stdin, never as its arguments, which past ARG_MAX (about 80,000 processes) could not start, and the empty answer read as no holder.
   An fd directory this user may not read, or whose process ended during the walk, is none of the answer; any other complaint of the walk's prints and fails with 2.
-  It fails when no socket, or more than one, listens on `127.0.0.1:PORT`
+  It fails with 1 when no socket, or more than one, listens on `HOST:PORT`.
+  It fails with 2, saying why, when HOST is invalid, `/proc/net/tcp` cannot be read, the byte order cannot be determined, or the proc root lists no process's fd directory
 
 - `held_only_by PORT PID…`
 

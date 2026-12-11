@@ -2248,6 +2248,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "fail's jq reason and substitution (:136), and mset's JSON path and value (:311), write diagnostic JSON to manifest.json, not service settings. The reader merges callers by function name across scripts and combines each function's positional arguments, so shared fail diagnostic taint reaches the jq words and both mset operands.",
+        refused: [
+          'scripts/e2e/relay-too-large-sessions.sh:136: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:136: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:311: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:311: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
+        ],
+      },
+      {
         why: "push_env's unread words join the name LEGION_PRIVATE_NAME_RULES_FILE, held in rules_var, to one of three rule-file paths; the seven case-arm writes and the plain write give no credential.",
         refused: [
           ...[430, 431, 432, 433, 434, 435, 436, 437, 438].map(
