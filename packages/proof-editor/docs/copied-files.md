@@ -297,6 +297,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
+82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
