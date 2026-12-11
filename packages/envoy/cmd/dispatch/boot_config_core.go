@@ -108,7 +108,10 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.APIV1End, err = apiV1End(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
+	if boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
@@ -219,16 +222,17 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
-// searchFillOff reads DISPATCH_SEARCH_FILL: on, or unset, starts the keyword fill, and off defers
-// it. Any other value refuses the boot, naming the variable.
-func searchFillOff(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_SEARCH_FILL"); value {
+// fillOff reads a background fill's switch, the setting name: DISPATCH_SEARCH_FILL for the keyword
+// fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. on, or unset, starts the fill, and off
+// defers it. Any other value refuses the boot, naming the variable.
+func fillOff(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
 	case "", "on":
 		return false, nil
 	case "off":
 		return true, nil
 	default:
-		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 

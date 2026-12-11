@@ -352,6 +352,10 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextTreeFillOff is DISPATCH_TEXT_TREE_FILL=off: this process does not start the display tree
+	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
+	// drops no version and moves no cursor. Unset or on, it starts the fill.
+	TextTreeFillOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.

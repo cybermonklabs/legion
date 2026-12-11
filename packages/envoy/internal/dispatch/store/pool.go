@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -362,7 +364,7 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, p.sizes.Rooms, "document rooms", roomsApplicationName)
+	return p.separate(&p.rooms, p.sizes.Rooms, "document rooms", roomsApplicationName, nil)
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -371,7 +373,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName)
+	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -483,7 +485,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Listener"); err != nil {
 		return nil, err
 	}
-	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "")
+	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +632,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "")
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -942,7 +944,7 @@ func (s PoolSizes) total() int {
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "")
+	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -963,7 +965,7 @@ const compactionPoolSize = 2
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
 func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, p.sizes.Compaction, "document compaction", compactionApplicationName)
+	return p.separate(&p.compaction, p.sizes.Compaction, "document compaction", compactionApplicationName, nil)
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names
@@ -978,17 +980,38 @@ const compactionApplicationName = "dispatch-compaction"
 // it can use.
 const textTreePoolSize = 2
 
-// TextTrees is where the background display tree fill takes its connections: the two scans that
-// choose a batch, the reads that take its texts back by key, and the inserts of the trees. The
+// TextTreeStatementTimeout is the statement_timeout of every connection of the display tree
+// fill's pool (Pool.TextTrees), which Postgres holds each of the fill's statements to and ends
+// with 57014 past it. The reads that take a batch's rows and texts by key, the inserts of the
+// trees and the retention's deletes are each sized to take seconds (texttreefill's fillBatch,
+// fillChunk and retainBatch), so one still running after a minute is one the database is too
+// loaded to answer, and the pass that sent it is better ended - its next tick starts again at its
+// cursor - than left holding a backend for as long as the load lasts. The count of the rows left
+// that a pass makes as it begins grows with the tables instead (texttreefill's rowsLeft): one
+// past the minute is logged as a warning and the pass goes on without it. The requests' reads and
+// stores of trees run on the shared pool, which this does not bound.
+const TextTreeStatementTimeout = time.Minute
+
+// textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
+// beside sessionSettings: its statement timeout, as StatementTimeout holds it, in the milliseconds
+// Postgres reads a bare number as.
+var textTreeSessionSettings = map[string]string{
+	"statement_timeout": strconv.FormatInt(StatementTimeout(TextTreeStatementTimeout).Milliseconds(), 10),
+}
+
+// TextTrees is where the background display tree fill takes its connections: the reads that take
+// a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
+// inserts of the trees and the retention's deletes, each bounded at TextTreeStatementTimeout. The
 // fill is housekeeping that runs for hours - its first pass of a version ends only once every
 // stored text has a tree - so on the shared pool it would hold a connection every request reads
-// through for that whole time, and on the compaction pool it would queue a document's fold
-// behind a batch of markdown readings. Unlike the rooms and compaction pools it is inside the
-// nested-acquire guard, because the fill reaches it through this type and stores its trees
-// through texttrees.Table, which takes a *Pool: the fill drains each batch's cursor before it
-// stores anything, so it never asks for a second connection while it holds one.
+// through for that whole time, and on the compaction pool it would queue a document's fold behind
+// a batch of markdown readings.
+// Unlike the rooms and compaction pools it is inside the nested-acquire guard, because the fill
+// reaches it through this type and stores its trees through texttrees.Table, which takes a *Pool:
+// the fill drains each batch's cursor before it stores anything, so it never asks for a second
+// connection while it holds one.
 func (p *Pool) TextTrees() (*Pool, error) {
-	opened, err := p.separate(&p.textTrees, p.sizes.TextTrees, "display tree fill", "")
+	opened, err := p.separate(&p.textTrees, p.sizes.TextTrees, "display tree fill", "", textTreeSessionSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,20 +1037,20 @@ const horizonPoolSize = 2
 // close the cycle the guard prevents: none of those statements (each one batch or one row) asks
 // for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
-	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "")
+	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "", nil)
 }
 
 // separate opens the pool held at field on demand (openSeparateLocked) and closes it with the
 // shared pool. It refuses from the moment Close begins (ErrPoolClosed). Each caller holds mu for
 // the whole check-and-open so two of them cannot open two pools, and one opened after Close would
 // be a pool nobody closes.
-func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
+func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName string, settings map[string]string) (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(field, size, name, applicationName)
+	return p.openSeparateLocked(field, size, name, applicationName, settings)
 }
 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
@@ -1039,15 +1062,16 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName)
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil)
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and
 // copied from the shared pool's configuration. Its connections name themselves applicationName in
-// pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
-// pool's tracer, so its connections give back a large statement's arguments on release too
+// pg_stat_activity, or keep the shared pool's name when it is empty, and send settings in their
+// startup message beside the shared pool's (sessionSettings). The copy keeps the shared pool's
+// tracer, so its connections give back a large statement's arguments on release too
 // (argumentReleaser). Its caller holds mu and has checked the pool is not closed for it.
-func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
+func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string, settings map[string]string) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
@@ -1058,11 +1082,14 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period.
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	if applicationName != "" {
+	if applicationName != "" || len(settings) > 0 {
 		if config.ConnConfig.RuntimeParams == nil {
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
-		config.ConnConfig.RuntimeParams["application_name"] = applicationName
+		maps.Copy(config.ConnConfig.RuntimeParams, settings)
+		if applicationName != "" {
+			config.ConnConfig.RuntimeParams["application_name"] = applicationName
+		}
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {

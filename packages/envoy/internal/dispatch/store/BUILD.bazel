@@ -214,6 +214,7 @@ go_test(
         "store_clock_test.go",
         "store_test.go",
         "template_ladder_test.go",
+        "text_tree_statement_timeout_test.go",
         "text_versions_plan_test.go",
         "text_versions_test.go",
         "title_lexemes_test.go",

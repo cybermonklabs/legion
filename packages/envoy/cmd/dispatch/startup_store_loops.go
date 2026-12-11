@@ -1,11 +1,17 @@
 package main
 
 import (
+	"log/slog"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
+
+// textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
+// keeps it from starting the display tree fill.
+const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -141,11 +147,21 @@ func (startup *startupState) startStoreLoops() {
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
-	// Every stored text written before INFRA-635 stored display trees, and every stored text at
-	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
-	// reader to open it; the same pass drops the trees of every version before the two newest,
-	// which is what lets a rolling deploy and a rollback read each other's rows.
-	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Every stored text written before display trees were stored, and every stored text at all
+	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
+	// open it; once that fill has finished, the same pass drops trees below this build's version
+	// and the most recently started other build's version (texttreefill's retainBoundQuery), so a
+	// rolling deploy and a rollback can read each other's rows. Without another recorded build,
+	// it keeps the two newest table versions for a previous release that did not record itself.
+	// Both rest after a batch as long as it ran (texttreefill's pacer).
+	// DISPATCH_TEXT_TREE_FILL=off starts neither: the lease it would take stays reserved, the
+	// cursor stays where the last pass left it, and a read of a text with no tree still reads the
+	// markdown and stores the tree, as it does with the fill on.
+	if boot.TextTreeFillOff {
+		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
+	} else {
+		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	}
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
