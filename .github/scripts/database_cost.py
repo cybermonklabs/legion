@@ -484,8 +484,10 @@ false, or a local action whose steps the reader cannot read, an unknown) of each
 required, and of each other job whose log the run holds, read from its step's group of the log as
 the pinned actions print it (CACHE_ACTIONS, SETUP_GO): an exact hit, a hit on a fallback key, a
 miss, a miss that failed the step under fail-on-cache-miss, a lookup that restored nothing, `did
-not run` only where the jobs page shows the step skipped (a step it shows started, cancelled or
-not, is read from the log), or `not read: <why>` where the log or the page shows no outcome; and,
+not run` only where the jobs page shows the step skipped or, for a step of a local action, where
+the runner's `##[start-action …]`/`##[end-action …;outcome=skipped;…]` record of that step in the
+log, taken in the log's order, has it skipped (a step either shows started, cancelled or not, is
+read from its group), or `not read: <why>` where the log or the page shows no outcome; and,
 for each run of each cut, its event and head, each measured job's workload, the tests and subtests
 of the packages it measures that it ran to a result and its cache restores, and, for a whole re-run,
 the jobs it ran that no cut reads there (whatever logs collect kept of them) and their
@@ -668,6 +670,9 @@ FAILED_MISS = "Failed to restore cache entry. Exiting as fail-on-cache-miss is s
 SETUP_GO_MISS = "Cache is not found"
 # The line a job log starts each step's group with, before what the step runs or uses.
 LOG_GROUP = "##[group]Run "
+# The records the runner writes around each step of a local action (log_groups).
+ACTION_START = "##[start-action "
+ACTION_END = "##[end-action "
 NO_RESTORE = "no restore step"
 NO_JOB_LOG = "not read: the run holds no log of the job"
 
@@ -1585,17 +1590,27 @@ def ran_restores(repo: Repo, plan: JobPlan, job_steps: list[dict]) -> bool:
     return any(step_state(job_steps, plan.steps(), entry["api"]) != "skipped" for entry in restore_steps(repo, plan) or [])
 
 
-def log_groups(log: Path) -> list[dict]:
+def log_groups(log: Path) -> tuple[list[dict], list[dict]]:
     """Each step's group of a job log as GitHub serves it, from its `##[group]Run <what>` line: what
     the step runs or uses, the inputs its `with:` lines print (a value that runs on over lines with no
     time of their own keeps them), and, for a step that uses an action, the lines after its
-    `##[endgroup]` up to the next step's group. The log is read a line at a time, as read_spans reads
-    a span file, so only the groups stay in memory, never the log's text. It reads in text mode: UTF-8
+    `##[endgroup]` up to the next step's group. Beside them, each record the runner writes around a
+    step of a local action: before the step, `##[start-action display=<display>;id=<scope>.<step>]`,
+    its display the step's name, else `Run <what>`; after it, `##[end-action id=<the same>;outcome=…]`
+    and more fields, with nothing between the two for a step it skipped. A record keeps its display,
+    id, the group it runs under (the last group opened outside any record: the local action's own
+    `##[group]Run ./<path>`), its outcome, None where the log holds no end of it, and the first group
+    opened inside it. Both groups are indices, or None when missing.
+    The log is read a line at a time, as read_spans reads a span file, so only the groups and the
+    records stay in memory, never the log's text. It reads in text mode: UTF-8
     with replacement decoding, and a line ending at a \\n, a \\r\\n or a \\r. The text
     after the last line end is one line more, an empty one where the log ends at a line end or holds
-    no text. A log that cannot be read to its end holds none."""
+    no text. A log that cannot be read to its end holds none of either."""
     groups: list[dict] = []
+    records: list[dict] = []
+    opened: list[dict] = []
     group: dict | None = None
+    top: int | None = None
     inputs, name = False, None
     try:
         with log.open(encoding="utf-8", errors="replace") as lines:
@@ -1606,11 +1621,29 @@ def log_groups(log: Path) -> list[dict]:
                     raw = raw[:-1]
                 stamped = LOG_STAMP.match(raw) is not None
                 line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
+                if line.startswith(ACTION_START) and line.endswith("]"):
+                    display, sep, ident = line[len(ACTION_START):-1].rpartition(";id=")
+                    if sep and display.startswith("display="):
+                        record = {"display": display[len("display="):], "id": ident,
+                                  "under": top, "outcome": None, "group": None}
+                        records.append(record)
+                        opened.append(record)
+                elif line.startswith(ACTION_END) and line.endswith("]"):
+                    fields = dict(part.split("=", 1) for part in line[len(ACTION_END):-1].split(";") if "=" in part)
+                    closed = next((record for record in reversed(opened) if record["id"] == fields.get("id")), None)
+                    if closed is not None:
+                        closed["outcome"] = fields.get("outcome")
+                        opened.remove(closed)
                 if line.startswith(LOG_GROUP):
                     what = line[len(LOG_GROUP):].strip()
-                    group = {"header": what, "with": {}, "lines": [], "open": True, "keep": what.startswith("actions/")}
+                    group = {"header": what, "with": {}, "lines": [], "open": True,
+                             "keep": what.startswith("actions/"), "nested": bool(opened)}
                     groups.append(group)
                     inputs, name = False, None
+                    if not opened:
+                        top = len(groups) - 1
+                    elif opened[-1]["group"] is None:
+                        opened[-1]["group"] = len(groups) - 1
                 elif group is not None and group["open"]:
                     if line.startswith("##[endgroup]"):
                         group["open"] = False
@@ -1626,10 +1659,46 @@ def log_groups(log: Path) -> list[dict]:
                 if not ended:
                     break
     except OSError:
-        return []
+        return [], []
     for group in groups:
         group["with"] = {key: value.strip() for key, value in group["with"].items()}
-    return groups
+    return groups, records
+
+
+def local_step_records(entries: list[dict], groups: list[dict], records: list[dict], states: dict) -> dict:
+    """Match local-action restore entries to runner records, in source and log order.
+
+    Each started local action needs one top-level group of its uses; repeated calls need the same
+    number of groups, so a missing invocation cannot shift later records onto an earlier call.
+    Within each invocation, take records whose display matches a restore entry (its name, with
+    expressions matched as display_pattern does, else `Run <uses>`). Their count and order must
+    agree with the entries before any skip is read. Missing or duplicate records give no match,
+    never a skip inferred from the next step with the same display. Older logs keep group-only
+    decoding. The result is keyed by entry identity, since one action definition may be used twice.
+    """
+    anchors = {}
+    for entry in entries:
+        anchor = entry["api"]
+        if anchor is not entry["step"] and states[id(anchor)] == "started":
+            anchors.setdefault(id(anchor), []).append(entry)
+    calls = {}
+    for anchor_entries in anchors.values():
+        calls.setdefault(anchor_entries[0]["api"]["uses"], []).append(anchor_entries)
+    matched = {}
+    for uses, invocations in calls.items():
+        roots = [index for index, group in enumerate(groups) if not group["nested"] and group["header"] == uses]
+        if len(roots) != len(invocations):
+            continue
+        for root, invocation in zip(roots, invocations, strict=True):
+            displays = [display_pattern(str(entry["step"].get("name") or f"Run {entry['uses']}"))
+                        for entry in invocation]
+            candidates = [record for record in records if record["under"] == root
+                          and any(pattern.fullmatch(record["display"]) for pattern in displays)]
+            if len(candidates) != len(invocation):
+                continue
+            if all(pattern.fullmatch(record["display"]) for pattern, record in zip(displays, candidates, strict=True)):
+                matched.update((id(entry), record) for entry, record in zip(invocation, candidates, strict=True))
+    return matched
 
 
 def restore_outcome(entry: dict, group: dict) -> str:
@@ -1653,22 +1722,25 @@ def restore_outcome(entry: dict, group: dict) -> str:
 
 
 def restore_rows(repo: Repo, job: "Job") -> list[dict]:
-    """Each cache restore of the job (restore_steps), with its key, its restore keys and whether it
-    fails on a miss, as its log's group prints them, else as its workflow step configures them, and
-    its outcome (step_state): `did not run` only where the jobs page shows the step skipped; where it
-    shows no step of it, `not read`; else, whatever the step's conclusion (a cancelled step can have
-    restored, or printed its miss), what its log shows (restore_outcome), or `not read: <why>` where
-    the run holds no log of the job, the log holds no group of the step, or its action is none the
-    reader knows. A job with no restore step has one row that says so, and one whose workflow job is
-    not resolved one that says it is not read."""
+    """Each restore's inputs and outcome, from its log group or its source configuration.
+
+    A job step the jobs page shows skipped reads `did not run`. A local-action sub-step reads the
+    same only when its matched runner record (local_step_records) says skipped and contains no
+    group. Other records use their own group, regardless of outcome; success alone proves no hit
+    or miss. A skipped record containing a group is contradictory and stays `not read`.
+    Without records, keep group-only decoding. A missing job step, log, group or known action
+    version stays `not read`; a resolved job with no restore gets one `no restore step` row.
+    """
     entries = restore_steps(repo, job.plan)
     if entries is None:
         return [{"step": "", "key": "", "restore keys": "", "fail on miss": "",
                  "outcome": "not read: its workflow job is not resolved"}]
     if not entries:
         return [{"step": "none", "key": "", "restore keys": "", "fail on miss": "", "outcome": NO_RESTORE}]
-    groups = log_groups(job.log) if job.log is not None else None
+    groups, records = log_groups(job.log) if job.log is not None else (None, [])
     plan_steps = job.plan.steps()
+    states = {id(entry["api"]): step_state(job.steps, plan_steps, entry["api"]) for entry in entries}
+    local_records = local_step_records(entries, groups or [], records, states)
     used: set[int] = set()
     labels: Counter = Counter()
     rows = []
@@ -1685,7 +1757,7 @@ def restore_rows(repo: Repo, job: "Job") -> list[dict]:
                "key": template if cache else "setup-go's own" if entry["kind"] == "setup-go" else "",
                "restore keys": str(inputs.get("restore-keys") or "") if cache else "",
                "fail on miss": str(inputs.get("fail-on-cache-miss") or "false") if cache else ""}
-        state = step_state(job.steps, plan_steps, entry["api"])
+        state = states[id(entry["api"])]
         if state == "skipped":
             row["outcome"] = "did not run"
         elif state == "absent":
@@ -1697,10 +1769,18 @@ def restore_rows(repo: Repo, job: "Job") -> list[dict]:
                                            if job.log_status and job.log_status.startswith("none: ") else "")
         else:
             pattern = display_pattern(template)
-            found = next((index for index, group in enumerate(groups) if index not in used
-                          and group["header"] == entry["uses"]
-                          and (not cache or not template or pattern.match(group["with"].get("key", "")))), None)
-            if found is None:
+            fitting = [index for index, group in enumerate(groups) if index not in used
+                       and group["header"] == entry["uses"]
+                       and (not cache or not template or pattern.match(group["with"].get("key", "")))]
+            record = local_records.get(id(entry))
+            if record is None:
+                found = fitting[0] if fitting else None
+            else:
+                found = record["group"] if record["group"] in fitting else None
+            if record is not None and record["outcome"] == "skipped":
+                row["outcome"] = ("did not run" if record["group"] is None else
+                                  "not read: the runner's record has the step skipped and holds a group of the log")
+            elif found is None:
                 row["outcome"] = "not read: the job's log holds no group of the step"
             else:
                 used.add(found)
@@ -5299,7 +5379,9 @@ class Document:
                   "step's group of the log as the "
                   f"pinned actions print it ({', '.join(CACHE_ACTIONS + (SETUP_GO,))}): an exact hit names the step's "
                   "key, a hit on a fallback key an entry of one of its restore keys, and a miss is read only where the "
-                  "log prints one. Only a step the jobs page shows skipped reads `did not run`; a step it shows started, "
+                  "log prints one. Only a step the jobs page shows skipped, or a step of a local action whose record "
+                  "the runner wrote in the log (`##[start-action …]`, then `##[end-action …;outcome=skipped;…]` with "
+                  "no group between) has it skipped, reads `did not run`; a step the page shows started, "
                   "whatever its conclusion, reads what the log shows, and an outcome the log does not show, a step the "
                   "page does not show and a local action whose steps the reader cannot read all read `not read`, a "
                   "lack where the restore is required. Each measured job whose workflow job has no restore step is "

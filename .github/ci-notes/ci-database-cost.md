@@ -188,6 +188,24 @@ The error names the cut, side, run, attempt, job, status and conclusion.
 A failed workflow or unrelated job does not disqualify a successful selected job.
 Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
 
+## Each job's cache restores
+
+`.github/scripts/database_cost.py#restore_steps` lists restores in the job and its local composite actions from the pinned source.
+`.github/scripts/database_cost.py#restore_rows` reads their groups in the job log for an exact hit, a fallback hit, a miss, a failed miss or a lookup that restored nothing.
+A job step the jobs page shows skipped reads `did not run`.
+The jobs page lists a composite action as one step, not its sub-steps.
+The runner logs each sub-step between `##[start-action display=<display>;id=<scope>.<step>]` and `##[end-action id=<the same>;outcome=<outcome>;…]`.
+The display is the sub-step's name, else `Run <uses>`, and the two records share an id.
+For a skipped sub-step, the outcome is `skipped` and there is no group between them.
+For example, when disk caching is enabled, `.github/actions/setup-bazel/action.yml` chooses between its two disk-cache steps by event; the runner records the other step skipped.
+`.github/scripts/database_cost.py#log_groups` pairs these records and retains the enclosing local-action group and the sub-step's own group.
+`.github/scripts/database_cost.py#local_step_records` matches local-action invocations and their restore sub-steps in source and log order.
+The invocation counts and the restore record counts and displays must agree; a missing record must not shift a later skipped record onto an earlier step with the same display.
+A record with outcome `skipped` and no group reads `did not run`.
+A record of a step that ran is read from the group inside it, and one with no such group reads `not read: the job's log holds no group of the step`, as a step with neither a record nor a group does.
+A record with outcome `skipped` that holds a group reads `not read`, since the two disagree.
+A step of the job itself gets no record, and a log with no records is read from its groups alone.
+
 ## The expected workload and live evidence of a current run
 
 A run of the merged tree is read from its own source.

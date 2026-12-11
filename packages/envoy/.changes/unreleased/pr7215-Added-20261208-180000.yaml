@@ -18,6 +18,9 @@ body: |-
   In each `Database costs on <job>` table, the row of a job whose run holds no go test events reads that reason, `not read: the run holds no go test events of this job`, as its S6 outcome as well as its package, where it read a bare `not read`; the row of a package whose figures in that job are not read keeps the outcome `not read`.
   Database cost reports read a Bazel leg's Go tags and race from its BEP file's canonical command line as Bazel 8.9.0 writes them there, a tags list as Java writes one (`--@@rules_go+//go/config:tags=[memory]`), and the unit's flags through `.bazelrc` as Bazel's parser reads them, so `[memory]` and `--@rules_go//go/config:tags=memory` are one configuration; a different tag or race setting, a missing canonical command line and a value in neither form each read `not read`, and a pin whose `bazel/coverage-list.py` predates that reading has its BEP read by the report's own.
   A workload variable's expression is valued as GitHub evaluates it, the operand after the one that decides a `||` or `&&` unread: on a `pull_request` run, `(github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '2000' || ''` reads `2000`, and on any other event it reads `not read`, since no record of the run gives the job's inputs.
+  A local action's cache restore reads `did not run` when the runner's paired `start-action` and `end-action` log records say it was skipped and contain no group.
+  The reader matches invocations and restore records in source and log order, refusing an ambiguous match rather than assigning a later step's skip to an earlier one.
+  A restore that ran still reads its hit or miss from its own group; a missing group without a skipped record remains `not read`.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215
