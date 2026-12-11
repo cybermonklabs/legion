@@ -3,6 +3,7 @@ package textcheck
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -188,15 +189,17 @@ func heldCredentials(lines []string) held {
 	h := held{}
 	function := ""
 	for _, line := range lines {
-		if m := shellFunction.FindStringSubmatch(line); m != nil {
-			if credentialPrint.MatchString(m[2]) {
-				h[m[1]] = true
+		if strings.Contains(line, "()") && strings.IndexByte(line, '{') >= 0 {
+			if m := shellFunction.FindStringSubmatch(line); m != nil {
+				if credentialPrint.MatchString(m[2]) {
+					h[m[1]] = true
+				}
+				function = m[1]
+				if strings.HasSuffix(strings.TrimSpace(m[2]), "}") {
+					function = ""
+				}
+				continue
 			}
-			function = m[1]
-			if strings.HasSuffix(strings.TrimSpace(m[2]), "}") {
-				function = ""
-			}
-			continue
 		}
 		if function == "" {
 			continue
@@ -207,25 +210,51 @@ func heldCredentials(lines []string) held {
 			h[function] = true
 		}
 	}
+	type assignment struct {
+		name  string
+		value string
+	}
+	var unresolved []assignment
+	for _, line := range lines {
+		if strings.IndexByte(line, '=') < 0 {
+			continue
+		}
+		m := shellAssignment.FindStringSubmatch(line)
+		if m == nil || h[m[1]] {
+			continue
+		}
+		value := shellWord(m[2])
+		if credentialSource.MatchString(value) || proxyPassword(value) {
+			h[m[1]] = true
+		} else {
+			unresolved = append(unresolved, assignment{name: m[1], value: value})
+		}
+	}
+	// Only expansions depend on the growing set; parsed assignments can be reused.
 	for grew := true; grew; {
 		grew = false
-		for _, line := range lines {
-			m := shellAssignment.FindStringSubmatch(line)
-			if m == nil || h[m[1]] {
+		remaining := unresolved[:0]
+		for _, candidate := range unresolved {
+			if h[candidate.name] {
 				continue
 			}
-			value := shellWord(m[2])
-			if credentialSource.MatchString(value) || h.expands(value) || proxyPassword(value) {
-				h[m[1]] = true
+			if h.expands(candidate.value) {
+				h[candidate.name] = true
 				grew = true
+			} else {
+				remaining = append(remaining, candidate)
 			}
 		}
+		unresolved = remaining
 	}
 	return h
 }
 
 // expands says whether word is one expansion of a name h holds: `"$proxy"`, `"$(proxy_for …)"`.
 func (h held) expands(word string) bool {
+	if len(h) == 0 {
+		return false
+	}
 	if m := expansionOf.FindStringSubmatch(word); m != nil && h[m[1]] {
 		return true
 	}
@@ -284,49 +313,59 @@ func shellWord(s string) string {
 // credentialArgument says whether a line gives a command a credential as an argument, h naming
 // what its script holds a credential in (nil for a line read alone).
 func credentialArgument(line string, h held) bool {
-	if credentialHeader.MatchString(line) || workflowCredential.MatchString(line) {
+	hasFlag := strings.IndexByte(line, '-') >= 0
+	if hasFlag && credentialHeader.MatchString(line) {
 		return true
 	}
-	curl := curlCommand.MatchString(line)
+	if strings.Contains(line, "${{") && workflowCredential.MatchString(line) {
+		return true
+	}
+	curl := strings.Contains(line, "curl") && curlCommand.MatchString(line)
 	if curl && urlUserinfo.MatchString(line) {
 		return true
 	}
-	for _, at := range credentialFlag.FindAllStringSubmatchIndex(line, -1) {
-		word := shellWord(line[at[1]:])
-		var carries bool
-		switch flag := line[at[2]:at[3]]; flag {
-		case "-u", "--user", "-U", "--proxy-user":
-			carries = passwordWord.MatchString(word) || h.expands(word)
-		case "-E":
-			carries = curl && passwordWord.MatchString(word)
-		case "--cert", "--proxy-cert":
-			carries = passwordWord.MatchString(word)
-		case "--token", "--oauth2-bearer", "--pass", "--proxy-pass", "--tlspassword", "--proxy-tlspassword", "--ftp-account":
-			carries = tokenValue.MatchString(line[at[1]:])
-		case "-b":
-			carries = curl && (cookieWord.MatchString(word) || tokenWord.MatchString(word) || h.expands(word))
-		case "--cookie":
-			carries = cookieWord.MatchString(word) || tokenWord.MatchString(word) || h.expands(word)
-		case "-x", "--proxy", "--preproxy", "--proxy1.0", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
-			carries = proxyCarries(word, h)
-		case "-H", "--header", "--proxy-header":
-			carries = h.expands(word)
-		default:
-			carries = tokenWord.MatchString(word) || h.expands(word)
-		}
-		if carries {
-			return true
-		}
-	}
-	for _, at := range gitConfigFlag.FindAllStringIndex(line, -1) {
-		if m := gitProxySetting.FindStringSubmatch(shellWord(line[at[1]:])); m != nil && proxyCarries(m[1]+m[2], h) {
-			return true
+	if hasFlag {
+		for _, at := range credentialFlag.FindAllStringSubmatchIndex(line, -1) {
+			word := shellWord(line[at[1]:])
+			var carries bool
+			switch flag := line[at[2]:at[3]]; flag {
+			case "-u", "--user", "-U", "--proxy-user":
+				carries = passwordWord.MatchString(word) || h.expands(word)
+			case "-E":
+				carries = curl && passwordWord.MatchString(word)
+			case "--cert", "--proxy-cert":
+				carries = passwordWord.MatchString(word)
+			case "--token", "--oauth2-bearer", "--pass", "--proxy-pass", "--tlspassword", "--proxy-tlspassword", "--ftp-account":
+				carries = tokenValue.MatchString(line[at[1]:])
+			case "-b":
+				carries = curl && (cookieWord.MatchString(word) || tokenWord.MatchString(word) || h.expands(word))
+			case "--cookie":
+				carries = cookieWord.MatchString(word) || tokenWord.MatchString(word) || h.expands(word)
+			case "-x", "--proxy", "--preproxy", "--proxy1.0", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
+				carries = proxyCarries(word, h)
+			case "-H", "--header", "--proxy-header":
+				carries = h.expands(word)
+			default:
+				carries = tokenWord.MatchString(word) || h.expands(word)
+			}
+			if carries {
+				return true
+			}
 		}
 	}
-	for _, at := range gitConfigCommand.FindAllStringIndex(line, -1) {
-		word := shellWord(line[at[1]:])
-		if proxyCarries(word, h) {
-			return true
+	if strings.Contains(line, "-c") {
+		for _, at := range gitConfigFlag.FindAllStringIndex(line, -1) {
+			if m := gitProxySetting.FindStringSubmatch(shellWord(line[at[1]:])); m != nil && proxyCarries(m[1]+m[2], h) {
+				return true
+			}
+		}
+	}
+	if strings.Contains(line, "git") && strings.Contains(line, "config") {
+		for _, at := range gitConfigCommand.FindAllStringIndex(line, -1) {
+			word := shellWord(line[at[1]:])
+			if proxyCarries(word, h) {
+				return true
+			}
 		}
 	}
 	return false
@@ -335,7 +374,10 @@ func credentialArgument(line string, h held) bool {
 // credentialLines answers the 1-based numbers of the lines of body, one file, that give a command
 // a credential as an argument.
 func credentialLines(body string) []int {
-	lines := strings.Split(body, "\n")
+	return credentialLinesOf(strings.Split(body, "\n"))
+}
+
+func credentialLinesOf(lines []string) []int {
 	h := heldCredentials(lines)
 	var found []int
 	for i, line := range lines {
@@ -393,6 +435,7 @@ func underBazel() bool { return os.Getenv("TEST_SRCDIR") != "" }
 func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	var offences []string
+	var head [8000]byte
 	read := map[string]int{}
 	for _, rel := range credentialTextFiles(t, root) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
@@ -411,18 +454,32 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		body, err := os.ReadFile(path)
+		file, err := os.Open(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
+		n, err := io.ReadFull(file, head[:])
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			file.Close()
+			t.Fatalf("read %s: %v", rel, err)
+		}
 		// A NUL in the first 8000 bytes is git's own test for a binary file.
-		if bytes.IndexByte(body[:min(len(body), 8000)], 0) >= 0 {
+		if bytes.IndexByte(head[:n], 0) >= 0 {
+			file.Close()
 			continue
 		}
+		body := bytes.NewBuffer(head[:n])
+		if err == nil {
+			if _, err := body.ReadFrom(file); err != nil {
+				file.Close()
+				t.Fatalf("read %s: %v", rel, err)
+			}
+		}
+		file.Close()
 		top, _, _ := strings.Cut(rel, "/")
 		read[top]++
-		lines := strings.Split(string(body), "\n")
-		for _, number := range credentialLines(string(body)) {
+		lines := strings.Split(body.String(), "\n")
+		for _, number := range credentialLinesOf(lines) {
 			offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
 		}
 	}

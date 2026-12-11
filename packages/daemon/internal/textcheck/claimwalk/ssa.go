@@ -185,9 +185,20 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 			})
 		}
 	}
-	slices.SortFunc(out.functions, func(a, b *ssa.Function) int {
-		return strings.Compare(a.String(), b.String())
+	type namedFunction struct {
+		fn   *ssa.Function
+		name string
+	}
+	named := make([]namedFunction, len(out.functions))
+	for i, fn := range out.functions {
+		named[i] = namedFunction{fn: fn, name: fn.String()}
+	}
+	slices.SortFunc(named, func(a, b namedFunction) int {
+		return strings.Compare(a.name, b.name)
 	})
+	for i, function := range named {
+		out.functions[i] = function.fn
+	}
 	for _, function := range out.functions {
 		if origin := function.Origin(); origin != nil {
 			out.instances[origin] = append(out.instances[origin], function)
