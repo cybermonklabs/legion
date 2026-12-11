@@ -1,8 +1,8 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -295,4 +295,4 @@
+@@ -314,4 +314,4 @@
      val r = f.prs.get(x).rank
 -    if (not(r.known) or not(r.hasIssue) or r.finished) Set()
 +    if (not(r.known) or not(r.hasIssue)) Set()
-     else PRS.filter(v => v != x and f.prs.get(v).rank.hasIssue and r.blocks.contains(f.prs.get(v).rank.issueKey))
-   }
+     else PRS.filter(v => and {
+       f.prs.get(v).rank.hasIssue, not(f.prs.get(v).rank.finished),

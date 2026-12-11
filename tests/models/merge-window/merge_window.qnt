@@ -30,7 +30,7 @@ module merge_window {
   pure val TRUNK = "main"
   // A pull request's delivery rank is its issue's own rank in one board order across all projects:
   // its board rank, then its creation time, then its key. An unfinished start prerequisite
-  // (`blocked_by`) ranks at least as high as each issue that it blocks. Priority orders nothing.
+  // (`blocked_by`) ranks at least as high as each unfinished issue that it blocks. Priority orders nothing.
   // RANK_RULE is that rule (R1 and R19).
   // A rank rule names each of the four retained gaps of the old comparator:
   // priority first (byPriority), two projects' issues of one priority equal (projectsTie), no blocked_by rule
@@ -306,38 +306,59 @@ module merge_window {
   // read of its own (Decision 16). A closed or landed layer is in no chain, so it lends and inherits nothing.
   pure def lendersOf(f: Facts, cs: int -> Chain, x: int): Set[int] =
     PRS.filter(u => and { u != x, holds(f.prs.get(u)), stackRunValid(f, cs, u), layersOf(cs.get(u).layers).contains(x) })
-  // R19 at version 41: an unfinished start prerequisite ranks at least as high as each issue that it blocks, so request
-  // x's issue, read and not finished, takes the rank of each request v whose issue its blocked_by facts name (blocks).
-  // A finished prerequisite takes nothing, and passes nothing on. A rank whose read failed names no issue it blocks:
-  // its own rank is unread already. A request of an issue x blocks lends its rank whatever its state: the rule ranks
-  // issues. A request whose rank was not read lends that unread rank, so x's is unread too.
+  // R19: an unfinished start prerequisite takes the rank of each unfinished issue that it blocks.
+  // Both ends must be unfinished: a finished issue neither takes a dependent's rank nor lends its own.
+  // Pull-request status does not finish its issue. A rank whose read failed names no issue it blocks:
+  // its own rank is unread already. An unfinished dependent whose rank was not read lends that unread rank.
   pure def blockedByLendersOf(f: Facts, x: int): Set[int] = {
     val r = f.prs.get(x).rank
     if (not(r.known) or not(r.hasIssue) or r.finished) Set()
-    else PRS.filter(v => v != x and f.prs.get(v).rank.hasIssue and r.blocks.contains(f.prs.get(v).rank.issueKey))
+    else PRS.filter(v => and {
+      f.prs.get(v).rank.hasIssue, not(f.prs.get(v).rank.finished),
+      r.blocks.contains(f.prs.get(v).rank.issueKey),
+    })
   }
 
   // Discard only a known rank strictly dominated by another known member, under the rank rule.
   // Equal ranks remain separate where a rule ranks separate issues equal; an unread rank is never pruned.
   pure def maximalRanks(rule: RankRule, rs: Set[DeliveryRank]): Set[DeliveryRank] =
     rs.filter(r => not(rs.exists(q => r.known and q.known and compareRankIn(rule, q, r) == -1)))
+  // The requests whose unfinished blocked_by closure contains a cycle, including a stored self-link. Start with
+  // actual edges, not reflexive reachability: only a path back to its start establishes a cycle. Native stack
+  // lending is a separate relation and does not make a dependency cycle.
+  pure def blockedByCycles(f: Facts, rule: RankRule): Set[int] = {
+    val blocked = PRS.mapBy(x => if (rule.blockedBy) blockedByLendersOf(f, x) else Set())
+    val reach = PRS.fold(blocked, (acc, _) =>
+      PRS.mapBy(x => acc.get(x).union(acc.get(x).map(y => blocked.get(y)).flatten())))
+    val cyclic = PRS.filter(x => reach.get(x).contains(x))
+    PRS.filter(x => Set(x).union(reach.get(x)).intersect(cyclic) != Set())
+  }
   // Each request takes its own rank, those of its lending upper layers, and, under a rule with blockedBy, those of the
-  // requests whose issues its issue blocks; and so on transitively, so an upper layer passes on what it takes, and so
-  // does a prerequisite of a prerequisite. ownOnly reads no native inheritance (perLayerRank, noInheritance). With
-  // stacks alone the closure adds nothing: an upper layer of an upper layer of x lands x, so it lends to x itself.
+  // unfinished issues its issue blocks; and so on transitively. A cyclic issue closure supplies only an unread rank,
+  // not the raw known ranks inside it. Native lenders still supply their independent ranks, unread ones included.
+  // ownOnly reads no native inheritance (perLayerRank, noInheritance). No stored fact or action is changed.
   pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, rule: RankRule): int -> Set[DeliveryRank] = {
+    val cyclic = blockedByCycles(f, rule)
     val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersOf(f, cs, x))
-      .union(if (rule.blockedBy) blockedByLendersOf(f, x) else Set()))
+      .union(if (rule.blockedBy and not(cyclic.contains(x))) blockedByLendersOf(f, x) else Set()))
     val sources = PRS.fold(PRS.mapBy(x => Set(x)), (acc, _) =>
       PRS.mapBy(x => acc.get(x).union(acc.get(x).map(y => lends.get(y)).flatten())))
-    PRS.mapBy(x => { val rs = sources.get(x).map(v => f.prs.get(v).rank) maximalRanks(rule, rs) })
+    PRS.mapBy(x => {
+      val rs = sources.get(x).map(v => {
+        val r = f.prs.get(v).rank
+        if (cyclic.contains(v)) { ...r, known: false, unread: "blocked-by" } else r
+      })
+      maximalRanks(rule, rs)
+    })
   }
   pure def effectiveRanks(f: Facts, cs: int -> Chain): int -> Set[DeliveryRank] = effectiveRanksWith(f, cs, false, RANK_RULE)
-  // One pass's derived facts: the landing runs, the effective ranks, and the rank rule they and every comparison of the
-  // pass read: RANK_RULE, but for the Go replays' rank control (verdictsUnder).
-  type Ctx = { cs: int -> Chain, er: int -> Set[DeliveryRank], rule: RankRule }
+  // One pass's derived facts: landing runs, effective ranks, the requests whose issue closures are cyclic, and
+  // the rule every comparison reads: RANK_RULE, but for the Go replays' rank control (verdictsUnder).
+  // cyclic is derived, not stored state.
+  type Ctx = { cs: int -> Chain, er: int -> Set[DeliveryRank], cyclic: Set[int], rule: RankRule }
   pure def ctxUnder(f: Facts, cs: int -> Chain, faults: Faults, rule: RankRule): Ctx = {
-    cs: cs, er: effectiveRanksWith(f, cs, faults.perLayerRank or faults.noInheritance, rule), rule: rule,
+    cs: cs, er: effectiveRanksWith(f, cs, faults.perLayerRank or faults.noInheritance, rule),
+    cyclic: blockedByCycles(f, rule), rule: rule,
   }
   pure def ctxFrom(f: Facts, cs: int -> Chain, faults: Faults): Ctx = ctxUnder(f, cs, faults, RANK_RULE)
   pure def ctxWith(f: Facts, faults: Faults): Ctx = { val cs = chainsOf(f) ctxFrom(f, cs, faults) }
@@ -383,7 +404,7 @@ module merge_window {
   // ranks strictly above every rank of rs. A holder is compared with every rank the change is judged at,
   // never with one picked from them by number or by map order.
   pure def ranksAbove(rule: RankRule, qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
-    rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRankIn(rule, s, r) == -1))
+    rs != Set() and rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRankIn(rule, s, r) == -1))
   // The unread facts of the ranks rs.
   pure def unreadRanks(rs: Set[DeliveryRank]): Set[str] = rs.filter(r => not(r.known)).map(r => r.unread)
   // R8 (spec b-r-unknown): a pull request's own unread facts, its delivery rank (its issue link or rank read failed)
@@ -391,11 +412,14 @@ module merge_window {
   pure def ownUnread(p: PullRequest): Set[str] =
     (if (not(p.rank.known)) Set(p.rank.unread) else Set())
       .union(if (unreadState(p)) Set(readiness(p).unread) else Set()).filter(r => r != "")
-  // Subject n's own stack (its trunk not read, or its chain broken), delivery rank or readiness fact is unread: the
-  // code's subjectUnread (window.go, judge). Such a subject is Not judged on its own fact unless a holder names it
-  // (judgeIn, judgeRun), and at a shared head it keeps that verdict (evaluateHeadIn).
-  pure def subjectUnread(f: Facts, cs: int -> Chain, n: int): bool =
-    not(trunkKnown(f.prs.get(n))) or cs.get(n).broken or ownUnread(f.prs.get(n)) != Set()
+  // A stored cycle makes the subject's own issue rank unread even though its raw rank fields were read.
+  pure def ownUnreadIn(f: Facts, cx: Ctx, n: int): Set[str] =
+    ownUnread(f.prs.get(n)).union(if (cx.cyclic.contains(n)) Set("blocked-by") else Set())
+  // Subject n's own stack, issue delivery rank or readiness fact is unread. Such a subject is Not judged
+  // unless a holder names it (judgeIn, judgeRun), and at a shared head it keeps that verdict (evaluateHeadIn).
+  pure def subjectUnread(f: Facts, cx: Ctx, n: int): bool = or {
+    not(trunkKnown(f.prs.get(n))), cx.cs.get(n).broken, ownUnreadIn(f, cx, n) != Set(),
+  }
   // plan-window:402-405, `Evaluate`'s steps 4 and 5, and R25: subject n's conflict verdict read from its run, with
   // the change of each layer x compared at the ranks at.get(x), and each Q at its own effective ranks. A Q at the
   // subject's head or at the layer's head lands in the same commit, and a Q in the subject's stack lands with it,
@@ -433,9 +457,9 @@ module merge_window {
         .union(if (unreadHolder(other)) Set("state") else Set())
     }).flatten()
     val holders = held.map(e => e._2)
-    // R8 (spec b-r-unknown): the subject's own unread facts (ownUnread) appear in its unread facts and leave it Not
-    // judged when no holder names it, as the code's judge does (window.go, judge).
-    val allUnread = unread.union(ownUnread(p))
+    // R8: the subject's own unread facts and its derived unread rank prevent a new success even when no conflict
+    // question was needed. A confirmed holder still holds, and judgeIn keeps queued and give-way precedence.
+    val allUnread = unread.union(ownUnreadIn(f, cx, n))
     verdict(n, if (holders != Set()) "held" else if (allUnread != Set()) "not-judged" else "free", holders, allUnread)
   }
   // A subject's verdict: a queued pull request first, then a trunk or a chain that was not read, then
@@ -507,7 +531,7 @@ module merge_window {
     val headHolders = if (best == 2) PRS.filter(q => atBest.exists(m => own.get(m).holders.contains(q))) else Set()
     val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
     val shared = if (faults.perMember or tops == Set()) own
-      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx.cs, n)) own.get(n)
+      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx, n)) own.get(n)
         else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
     val members = if (wholeRepoKind(f, faults) != "") own else shared
     val queuedHere = openAt(f, h).exists(n => f.prs.get(n).queued)
@@ -549,8 +573,11 @@ module merge_window {
   // issue blocks (blockedByLendersOf, under a rule with blockedBy), and not what a ready upper layer lends it, since
   // that layer is a source of its own (lendersOf; #7693's window.lend lends the upper layer's whole rank).
   pure def capSourceRanks(f: Facts, cx: Ctx, s: int): Set[DeliveryRank] = {
-    val taken = if (cx.rule.blockedBy) blockedByLendersOf(f, s) else Set()
-    maximalRanks(cx.rule, PRS.filter(v => taken.contains(v)).map(v => cx.er.get(v)).flatten().union(Set(f.prs.get(s).rank)))
+    if (cx.cyclic.contains(s)) Set({ ...f.prs.get(s).rank, known: false, unread: "blocked-by" })
+    else {
+      val taken = if (cx.rule.blockedBy) blockedByLendersOf(f, s) else Set()
+      maximalRanks(cx.rule, PRS.filter(v => taken.contains(v)).map(v => cx.er.get(v)).flatten().union(Set(f.prs.get(s).rank)))
+    }
   }
   // The own ranks head h takes places at after its effective ranks (R1's total order: effective rank, then own rank,
   // each by board rank, then creation time, then key; #7693's capOrder compares capCandidate.sources by
@@ -588,8 +615,12 @@ module merge_window {
       a: int, b: int): bool = {
     val hi = if (faults.capLowestFirst) b else a
     val lo = if (faults.capLowestFirst) a else b
-    ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {
-      not(ranksAbove(rule, ranks.get(lo), ranks.get(hi))), ranksAbove(rule, owns.get(hi), owns.get(lo)),
+    and {
+      ranks.get(hi) != Set(), ranks.get(lo) != Set(),
+      ranks.get(hi).forall(r => r.known), ranks.get(lo).forall(r => r.known),
+      ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {
+        not(ranksAbove(rule, ranks.get(lo), ranks.get(hi))), ranksAbove(rule, owns.get(hi), owns.get(lo)),
+      },
     }
   }
   // The places the heads hs take: one for each subject at them.
@@ -1287,12 +1318,12 @@ module merge_window {
   // evaluateHeadIn, not the planted perMember fault, which keeps every member's own verdict.
   pure def judgedFor(f: Facts, cx: Ctx, h: int, n: int): Set[int] = {
     val tops = topsIn(f, cx, h)
-    val keepsOwn = or { tops.size() == 0, f.prs.get(n).queued, subjectUnread(f, cx.cs, n), wholeRepoKind(f, SOUND) != "" }
+    val keepsOwn = or { tops.size() == 0, f.prs.get(n).queued, subjectUnread(f, cx, n), wholeRepoKind(f, SOUND) != "" }
     if (keepsOwn) Set(n) else tops
   }
-  // q ranks strictly above ranks rs by effective rank: one of q's ranks ranks above every rank of rs.
+  // q ranks strictly above every rank of rs by effective rank, with the same unread guard as verdict comparisons.
   pure def rankedAboveAll(cx: Ctx, q: int, rs: Set[DeliveryRank]): bool =
-    cx.er.get(q).exists(s => rs.forall(r => compareRankIn(cx.rule, s, r) == -1))
+    ranksAbove(cx.rule, cx.er.get(q), rs)
   // q ranks strictly above n by effective rank.
   pure def rankedAbove(cx: Ctx, q: int, n: int): bool = rankedAboveAll(cx, q, cx.er.get(n))
   // q is an entry already in the merge queue, as the facts are: R25's holder, of any rank, for its stay.
@@ -1425,7 +1456,7 @@ module merge_window {
   // each of them by its effective rank, or at one effective rank by its own rank. A rank not read is above none and
   // below none.
   pure def entryAbove(e: Set[(DeliveryRank, DeliveryRank)], d: Set[(DeliveryRank, DeliveryRank)]): bool =
-    d.forall(q => q._1.known and q._2.known) and e.exists(p => and {
+    d != Set() and d.forall(q => q._1.known and q._2.known) and e.exists(p => and {
       p._1.known, p._2.known,
       d.forall(q => compareRank(p._1, q._1) == -1 or (compareRank(p._1, q._1) == 0 and compareRank(p._2, q._2) == -1)),
     })

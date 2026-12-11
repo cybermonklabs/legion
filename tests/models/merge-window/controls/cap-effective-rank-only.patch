@@ -1,11 +1,12 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -589,7 +589,5 @@
-     val hi = if (faults.capLowestFirst) b else a
-     val lo = if (faults.capLowestFirst) a else b
--    ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {
--      not(ranksAbove(rule, ranks.get(lo), ranks.get(hi))), ranksAbove(rule, owns.get(hi), owns.get(lo)),
--    }
-+    ranksAbove(rule, ranks.get(hi), ranks.get(lo))
+@@ -619,8 +619,6 @@
+       ranks.get(hi) != Set(), ranks.get(lo) != Set(),
+       ranks.get(hi).forall(r => r.known), ranks.get(lo).forall(r => r.known),
+-      ranksAbove(rule, ranks.get(hi), ranks.get(lo)) or and {
+-        not(ranksAbove(rule, ranks.get(lo), ranks.get(hi))), ranksAbove(rule, owns.get(hi), owns.get(lo)),
+-      },
++      ranksAbove(rule, ranks.get(hi), ranks.get(lo)),
+     }
    }
    // The places the heads hs take: one for each subject at them.
