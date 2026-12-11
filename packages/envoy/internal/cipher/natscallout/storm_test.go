@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/logtest"
 )
 
 // sessionOption is a session's credential as natscred.Session presents it, on a token source of
