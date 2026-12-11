@@ -20,20 +20,21 @@ func (r *bootRun) startDiagnostics() {
 	r.diagnostics = newBootDiagnostics(file, os.Getenv("BROKER_BOOT_RECOVERY_ARM"), r.scenario)
 	// Registered first, this runs after root, proxy, process, sidecar and listener cleanup.
 	// The proxy's Close joins its handlers, processes join their Wait via p.done, and the
-	// listener cleanup joins the forwarder's accept and connection goroutines.
+	// listener cleanup joins the origin guard's accept goroutine.
 	r.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), bootDiagnosticDrainBound)
 		defer cancel()
-		dialsStopped := r.diagnostics.waitDials(ctx)
-		forwarderStopped := false
-		if r.infra != nil && r.infra.forwarder != nil {
+		r.diagnostics.cancelOrphanDials()
+		connectionsStopped := r.diagnostics.waitConnections(ctx)
+		guardStopped := false
+		if r.infra != nil && r.infra.guard != nil {
 			select {
-			case <-r.infra.forwarder.drained:
-				forwarderStopped = true
+			case <-r.infra.guard.drained:
+				guardStopped = true
 			default:
 			}
 		}
-		r.diagnostics.finish(r.diagnosticRootsStopped && forwarderStopped && dialsStopped)
+		r.diagnostics.finish(r.diagnosticRootsStopped && guardStopped && connectionsStopped)
 		account := r.diagnostics.finalAccount(file.Close())
 		r.condition("transport-evidence", account.complete(), account)
 	})
@@ -53,5 +54,6 @@ func (r *bootRun) stopDiagnosticRoots() {
 		keeper.end()
 	}
 	r.roleRuns.Wait()
+	r.diagnostics.cancelOrphanDials()
 	r.diagnosticRootsStopped = true
 }

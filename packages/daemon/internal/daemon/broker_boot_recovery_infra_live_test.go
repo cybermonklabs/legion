@@ -22,7 +22,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -38,7 +37,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,13 +160,16 @@ type bootTransport struct {
 	diagnostics                           *bootDiagnostics
 	caller, process, source, session, key string
 	limit                                 time.Duration
+	failed                                func(error)
 }
 
 func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	id := b.traffic.next.Add(1)
-	out := in.Clone(context.WithValue(in.Context(), bootDiagnosticCallKey{}, bootDiagnosticCall{
-		requestID: id, caller: b.caller, process: b.process,
-	}))
+	returned := &atomic.Bool{}
+	trace := &bootCallTrace{}
+	out := in.Clone(trace.withContext(context.WithValue(in.Context(), bootDiagnosticCallKey{}, bootDiagnosticCall{
+		requestID: id, caller: b.caller, process: b.process, returned: returned,
+	})))
 	if requestID, ok := in.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
 		requestID.Store(id)
 	}
@@ -185,6 +186,7 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		out.Header.Set("X-K9-Deadline", deadline.UTC().Format(time.RFC3339Nano))
 	}
 	response, err := b.base.RoundTrip(out)
+	returned.Store(true)
 	entry := bootRequest{ID: id, Phase: "offered", Operation: bootOperation(out.URL.Path), Caller: b.caller,
 		Process: b.process, Source: b.source, Session: b.session, Key: b.key, Start: start, End: time.Now(), Deadline: deadline}
 	if response != nil {
@@ -200,7 +202,10 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		side := bootDiagnosticErrorSide(in.Context(), err, caller)
 		b.diagnostics.record(bootDiagnostic{Component: "transport", Operation: "round-trip", Side: side,
 			Direction: "caller-to-broker", RequestID: id, Caller: b.caller, Process: b.process,
-			Context: bootDiagnosticContext(in.Context())}, err)
+			Context: bootDiagnosticContext(in.Context()), Stage: trace.stage(), UsedLocalTCPPort: trace.usedLocalTCPPort()}, err)
+		if b.failed != nil {
+			b.failed(err)
+		}
 	}
 	return response, err
 }
@@ -539,10 +544,9 @@ func bootTLS(t *testing.T, dir string) *tls.Config {
 }
 
 // bootInfrastructure is the broker side of the fixture: the issuer, the broker's database, the
-// two cipherd processes behind their hops and their nginx sidecars, and the one origin a
-// round-robin forwarder serves in front of the two sidecars. Every client signs its DPoP proofs
-// for that origin, BROKER_PUBLIC_URL, and each TCP connection to it reaches one sidecar or the
-// other, where nginx does the whole TLS handshake.
+// two cipherd processes behind one source-routed hop and their nginx sidecars on a bridge network.
+// Every client signs its DPoP proofs for one origin, BROKER_PUBLIC_URL, while its dialer connects
+// directly to alternating sidecars, where nginx does the whole TLS handshake.
 type bootInfrastructure struct {
 	origin, issuer, database, registrar, dispatchToken string
 	tls                                                *tls.Config
@@ -550,10 +554,11 @@ type bootInfrastructure struct {
 	minter                                             *http.Client
 	brokers                                            []*bootProcess
 	issuerProcess                                      *bootProcess
-	containers                                         []string
+	containers, samplers                               []string
 	binaries                                           map[string]string
 	diagnostics                                        *bootDiagnostics
-	forwarder                                          *bootForwarder
+	guard                                              *bootOriginGuard
+	dialer                                             *bootSidecarDialer
 }
 
 // bootBinaries are the three external executables, by the name K9_BINARY lines give them, and
@@ -567,12 +572,26 @@ var bootBinaries = []struct{ name, setting string }{
 
 func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagnostics *bootDiagnostics) *bootInfrastructure {
 	t.Helper()
+	owner, err := startBootDockerOwner(filepath.Join(dir, "docker-objects"))
+	if err != nil {
+		t.Fatalf("setup: start Docker owner: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := owner.close(); err != nil {
+			t.Errorf("close Docker owner: %v", err)
+		}
+	})
+	prefix := os.Getenv("BROKER_BOOT_RECOVERY_CONTAINERS")
+	if prefix == "" {
+		t.Fatal("setup: BROKER_BOOT_RECOVERY_CONTAINERS is unset")
+	}
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		t.Fatal("setup: LEGION_TEST_PG_DSN is unset; the run fails rather than skips without it")
 	}
 	work := t.TempDir()
 	b := &bootInfrastructure{hop: &bootBrokerHop{traffic: traffic, faults: map[string]bootFault{}}, binaries: map[string]string{},
 		minter: &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 10 * time.Second}, diagnostics: diagnostics}
+	networkID, gateway, hopPort, routes := b.bridge(t, owner, prefix)
 	for _, binary := range bootBinaries {
 		path := os.Getenv(binary.setting)
 		if path == "" {
@@ -610,15 +629,12 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.guard = newBootOriginGuard(front, diagnostics)
 	t.Cleanup(func() {
-		if b.forwarder == nil {
-			_ = front.Close()
-			return
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), bootDiagnosticDrainBound)
 		defer cancel()
-		if !b.forwarder.closeAndWait(ctx) {
-			t.Error("transport evidence: the forwarder did not drain within the cleanup bound")
+		if !b.guard.closeAndWait(ctx) {
+			t.Error("transport evidence: the origin guard did not drain within the cleanup bound")
 		}
 	})
 	b.origin = "https://" + front.Addr().String()
@@ -653,15 +669,30 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 			}
 			return ""
 		})
-		hop := httptest.NewServer(b.hop.handler("http://" + address))
-		t.Cleanup(hop.Close)
-		sidecars = append(sidecars, b.nginx(t, dir, work, i, hop.URL))
+		container, sidecar := b.nginx(t, dir, work, i, owner, prefix, networkID, gateway, hopPort)
+		b.containers = append(b.containers, container)
+		host, _, _ := net.SplitHostPort(sidecar)
+		routes.add(host, b.hop.handler("http://"+address))
+		sidecars = append(sidecars, sidecar)
 	}
-	b.forwarder = bootRoundRobin(front, sidecars, diagnostics)
-	client := &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: b.tls, DisableKeepAlives: true}, Timeout: 2 * time.Second}
+	for i, container := range b.containers {
+		b.sampler(t, i, owner, prefix, container)
+	}
+	b.dialer = &bootSidecarDialer{origin: front.Addr().String(), sidecars: sidecars, diagnostics: diagnostics}
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: b.tls, DisableKeepAlives: true, DialContext: b.dialer.DialContext}
+	diagnostics.registerTransport(transport)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
 	if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
 		for range 2 {
-			response, err := client.Get(b.origin + "/healthz")
+			returned := &atomic.Bool{}
+			ctx := context.WithValue(context.Background(), bootDiagnosticCallKey{}, bootDiagnosticCall{caller: "readiness", returned: returned})
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, b.origin+"/healthz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			returned.Store(true)
 			if err != nil {
 				return false
 			}
@@ -672,81 +703,20 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 		}
 		return true
 	}) {
-		for i, socket := range sidecars {
-			if _, err := os.Stat(socket); err != nil {
-				t.Fatalf("setup: sidecar %d unix socket %q is unavailable after %s: %v", i, socket, time.Minute, err)
-			}
+		t.Fatalf("setup: waited %s for both sidecars at TCP addresses %v to serve the broker's /healthz", time.Minute, sidecars)
+	}
+	ctx := testwait.Context(t)
+	for i, sampler := range b.samplers {
+		read, output := bootReadNet(ctx, sampler)
+		evidence := bootEvidenceFile(t, dir, fmt.Sprintf("nginx-%d-net-setup.stat", i))
+		if _, err := evidence.Write(output); err != nil {
+			t.Fatalf("setup: write sidecar %d kernel observation: %v", i, err)
 		}
-		t.Fatalf("setup: waited %s for both sidecars to serve the broker's /healthz", time.Minute)
+		if read.err != nil {
+			t.Fatalf("setup: sidecar %d kernel observation failed (raw output in %s): %v", i, evidence.Name(), read.err)
+		}
 	}
 	return b
-}
-
-// nginx starts sidecar i in Docker, with the run's CPU quota and worker count
-// (BROKER_BOOT_RECOVERY_NGINX_CPU and _WORKERS) on the pinned image (_IMAGE), listening with TLS on
-// a unix socket mounted from a directory of the test's own and proxying to upstream, and answers
-// its host socket path. It closes each client connection after its answer (keepalive_timeout 0)
-// and passes X-Forwarded-For through as the caller sent it, as the deployed sidecar's trusted
-// listener does. The test's end keeps its log and removes it. The socket directory stays mode
-// 0700; nginx's root master makes its socket writable by the host user.
-func (b *bootInfrastructure) nginx(t *testing.T, dir, work string, i int, upstream string) string {
-	t.Helper()
-	cpu, workers, image := os.Getenv("BROKER_BOOT_RECOVERY_NGINX_CPU"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_WORKERS"), os.Getenv("BROKER_BOOT_RECOVERY_NGINX_IMAGE")
-	if cpu == "" || workers == "" || image == "" {
-		t.Fatal("setup: BROKER_BOOT_RECOVERY_NGINX_CPU, _WORKERS and _IMAGE are broker-boot-recovery.sh's to set")
-	}
-	const socketName = "nginx.sock"
-	socketDir := testtmp.Dir(t, socketName)
-	socket := filepath.Join(socketDir, socketName)
-	config := fmt.Sprintf(`worker_processes %s;
-error_log /dev/stderr warn;
-pid /tmp/nginx.pid;
-events {
-  worker_connections 4096;
-}
-http {
-  log_format fixture '$remote_addr [$time_local] "$request_method $uri" $status $request_time "$http_x_forwarded_for"';
-  access_log /dev/stdout fixture;
-  server {
-    listen unix:/sidecar/%s ssl;
-    ssl_certificate /fixture/tls.crt;
-    ssl_certificate_key /fixture/tls.key;
-    keepalive_timeout 0;
-    location / {
-      proxy_pass %s;
-      proxy_set_header Host $host;
-      proxy_set_header X-Forwarded-For $http_x_forwarded_for;
-      proxy_read_timeout 60s;
-    }
-  }
-}
-`, workers, socketName, upstream)
-	name := fmt.Sprintf("nginx-%d.conf", i)
-	bootWriteFile(t, work, name, config)
-	bootWriteFile(t, dir, name, config)
-	container := fmt.Sprintf("%s-nginx-%d", os.Getenv("BROKER_BOOT_RECOVERY_CONTAINERS"), i)
-	run := exec.Command("docker", "run", "-d", "--name", container, "--network", "host", "--cpus", cpu, "--memory", "256m",
-		"--security-opt", "label=disable", "--mount", "type=bind,src="+socketDir+",dst=/sidecar",
-		"-v", work+":/fixture:ro", image, "nginx", "-c", "/fixture/"+name, "-g", "daemon off;")
-	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("setup: start sidecar %d: %v: %s", i, err, output)
-	}
-	b.containers = append(b.containers, container)
-	t.Cleanup(func() {
-		b.diagnostics.record(bootDiagnostic{Component: "sidecar", Operation: "cleanup", Side: "harness",
-			Direction: "process", Sidecar: &i, Intentional: true, CleanupRequested: true}, nil)
-		log, err := os.Create(filepath.Join(dir, fmt.Sprintf("nginx-%d.log", i)))
-		if err == nil {
-			logs := exec.Command("docker", "logs", container)
-			logs.Stdout, logs.Stderr = log, log
-			_ = logs.Run()
-			_ = log.Close()
-		}
-		if output, err := exec.Command("docker", "rm", "-f", "-v", container).CombinedOutput(); err != nil {
-			t.Errorf("remove sidecar %d: %v: %s", i, err, output)
-		}
-	})
-	return socket
 }
 
 // running says whether each sidecar's container is still running.
@@ -768,24 +738,27 @@ func (b *bootInfrastructure) running() error {
 
 // Each sidecar has its own reader, so one stalled Docker call cannot delay the other's reads.
 type bootCPUWatch struct {
-	t          *testing.T
-	start      time.Time
-	containers []string
-	stopping   chan struct{}
-	done       sync.WaitGroup
-	once       sync.Once
+	t                    *testing.T
+	start                time.Time
+	containers, samplers []string
+	stopping             chan struct{}
+	done                 sync.WaitGroup
+	once                 sync.Once
 
-	mu    sync.Mutex
-	reads [][]bootCPURead
+	mu       sync.Mutex
+	reads    [][]bootCPURead
+	netReads [][]bootNetRead
 }
 
 func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time) *bootCPUWatch {
 	t.Helper()
-	w := &bootCPUWatch{t: t, start: start, containers: b.containers, stopping: make(chan struct{}),
-		reads: make([][]bootCPURead, len(b.containers))}
+	w := &bootCPUWatch{t: t, start: start, containers: b.containers, samplers: b.samplers, stopping: make(chan struct{}),
+		reads: make([][]bootCPURead, len(b.containers)), netReads: make([][]bootNetRead, len(b.containers))}
 	files := make([]*os.File, len(b.containers))
+	netFiles := make([]*os.File, len(b.containers))
 	for i := range files {
 		files[i] = bootEvidenceFile(t, dir, fmt.Sprintf("nginx-%d-cpu.stat", i))
+		netFiles[i] = bootEvidenceFile(t, dir, fmt.Sprintf("nginx-%d-net.stat", i))
 	}
 	for i, evidence := range files {
 		// Starting the ticker before the first read keeps Docker's delay out of its cadence.
@@ -794,13 +767,13 @@ func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time)
 		go func() {
 			defer w.done.Done()
 			defer ticker.Stop()
-			w.read(i, evidence, false)
+			w.read(i, evidence, netFiles[i], false)
 			for {
 				select {
 				case <-ticker.C:
-					w.read(i, evidence, false)
+					w.read(i, evidence, netFiles[i], false)
 				case <-w.stopping:
-					w.read(i, evidence, true)
+					w.read(i, evidence, netFiles[i], true)
 					return
 				}
 			}
@@ -810,7 +783,7 @@ func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time)
 }
 
 // Keep the raw output even when parsing fails, so a missing figure can be diagnosed.
-func (w *bootCPUWatch) read(i int, evidence *os.File, end bool) {
+func (w *bootCPUWatch) read(i int, evidence, netEvidence *os.File, end bool) {
 	read := bootCPURead{at: time.Now(), end: end}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -833,6 +806,26 @@ func (w *bootCPUWatch) read(i int, evidence *os.File, end bool) {
 	w.mu.Unlock()
 	if _, err := evidence.WriteString(record); err != nil {
 		w.t.Errorf("write nginx-%d-cpu.stat: %v", i, err)
+	}
+	w.readNet(ctx, i, netEvidence)
+}
+
+// The net read shares the CPU read's existing bound; it adds no call timeout of its own.
+func (w *bootCPUWatch) readNet(ctx context.Context, i int, evidence *os.File) {
+	read, output := bootReadNet(ctx, w.samplers[i])
+	record := fmt.Sprintf("read %s second %.3f\n", read.at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00"), read.at.Sub(w.start).Seconds())
+	if read.err != nil {
+		record += fmt.Sprintf("failed: %v\n", read.err)
+	}
+	record += string(output)
+	if !strings.HasSuffix(record, "\n") {
+		record += "\n"
+	}
+	w.mu.Lock()
+	w.netReads[i] = append(w.netReads[i], read)
+	w.mu.Unlock()
+	if _, err := evidence.WriteString(record); err != nil {
+		w.t.Errorf("write nginx-%d-net.stat: %v", i, err)
 	}
 }
 

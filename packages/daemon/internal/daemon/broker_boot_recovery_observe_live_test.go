@@ -932,3 +932,46 @@ func (r *bootRun) cancelControl() {
 	r.refusals()
 	r.saveFixture("final-fixture.json")
 }
+
+func (r *bootRun) recordDispatchTransportError(err error) {
+	class := bootDescribeError(err).Class
+	r.proxyErrorsMu.Lock()
+	if r.dispatchTransportErrors == nil {
+		r.dispatchTransportErrors = map[string]int{}
+	}
+	r.dispatchTransportErrors[class]++
+	r.proxyErrorsMu.Unlock()
+}
+
+// Reports copy counts under their memory-only lock and write after releasing it.
+func (r *bootRun) reportPassThrough502() {
+	r.proxyErrorsMu.Lock()
+	byClass, transportByClass := map[string]int{}, map[string]int{}
+	total, transportTotal := 0, 0
+	for class, count := range r.passThrough502 {
+		byClass[class], total = count, total+count
+	}
+	for class, count := range r.dispatchTransportErrors {
+		transportByClass[class], transportTotal = count, transportTotal+count
+	}
+	r.proxyErrorsMu.Unlock()
+	data, err := json.Marshal(map[string]any{"total": total, "by_class": byClass,
+		"dispatch_transport_round_trip_failures": map[string]any{"total": transportTotal, "by_class": transportByClass}})
+	if err != nil {
+		r.t.Errorf("encode pass-through 502 data: %v", err)
+		return
+	}
+	fmt.Printf("K9_DATA pass-through-502 %s\n", data)
+}
+
+func (r *bootRun) reportSidecarListen() {
+	r.cpu.mu.Lock()
+	details := bootSidecarListenData(r.start, r.cpu.netReads)
+	r.cpu.mu.Unlock()
+	data, err := json.Marshal(details)
+	if err != nil {
+		r.t.Errorf("encode sidecar listen data: %v", err)
+		return
+	}
+	fmt.Printf("K9_DATA sidecar-listen %s\n", data)
+}

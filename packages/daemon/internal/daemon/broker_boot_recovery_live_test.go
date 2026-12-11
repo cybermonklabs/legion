@@ -12,10 +12,10 @@
 // identities are RS256 tokens of a real issuer (dev-oidc-issuer); Dispatch is the real server,
 // introspecting every broker token at the broker; the registrations are the daemon's own
 // registrar's (brokerRegistrar over cipher.Client), and every role trade is the real Go broker
-// client's (cipherclient.Client). The run's own pieces are the round-robin TCP forwarder that
-// makes the two sidecars one origin, the recording hop between each sidecar and its cipherd, the
-// pass-through that gives Dispatch's broker calls Dispatch's own source address, and the clients
-// that offer the fixture's load.
+// client's (cipherclient.Client). The run's own pieces are the dialer that sends one origin's
+// calls directly to alternating TCP sidecars, the source-routed recording hop between each
+// sidecar and its cipherd, the pass-through that gives Dispatch's broker calls Dispatch's own
+// source address, and the clients that offer the fixture's load.
 package daemon
 
 import (
@@ -192,6 +192,9 @@ type bootRun struct {
 	events  []bootOutcome
 	late    []string
 
+	proxyErrorsMu            sync.Mutex
+	passThrough502           map[string]int
+	dispatchTransportErrors  map[string]int
 	keepRuns, roleRuns, load sync.WaitGroup
 	roleContext              context.Context
 	endRoles, stopLoadNow    context.CancelFunc
@@ -231,6 +234,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 		r.traffic.save(t, filepath.Join(r.dir, "requests.csv"))
 	}()
 	r.startDiagnostics()
+	t.Cleanup(r.reportPassThrough502)
 	r.infra = newBootInfrastructure(t, r.dir, r.traffic, r.diagnostics)
 	r.roleLog = slog.New(slog.NewJSONHandler(bootEvidenceFile(t, r.dir, "roles.log"), nil))
 	r.startDispatch()
@@ -248,7 +252,10 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	// The timeline takes the sidecars' end CPU read at its end; every other case, and a run that
 	// ends early, takes it with this deferred stop, before the sidecars' cleanup removes them.
 	r.cpu = r.infra.watchCPU(t, r.dir, r.start)
-	defer r.cpu.stop()
+	defer func() {
+		r.cpu.stop()
+		r.reportSidecarListen()
+	}()
 	r.assignReady()
 	r.roleContext, r.endRoles = context.WithCancel(context.Background())
 	defer r.endRoles()
@@ -308,6 +315,13 @@ func (r *bootRun) startDispatch() {
 		Transport: r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
 		ErrorHandler: func(w http.ResponseWriter, request *http.Request, err error) {
 			w.WriteHeader(http.StatusBadGateway)
+			class := bootDescribeError(err).Class
+			r.proxyErrorsMu.Lock()
+			if r.passThrough502 == nil {
+				r.passThrough502 = map[string]int{}
+			}
+			r.passThrough502[class]++
+			r.proxyErrorsMu.Unlock()
 			var id int64
 			if requestID, ok := request.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
 				id = requestID.Load()
@@ -376,11 +390,16 @@ func (r *bootRun) direct(method, path string, person bool, body any, want int) {
 	}
 }
 
-// transport is a caller's side of the broker, over a TLS connection of its own to the origin for
-// each call, as the sidecars close every connection after one answer.
+// transport is a caller's side of the broker, with the origin's URL and a TLS connection
+// directly to an alternating sidecar for each call, as the sidecars close after one answer.
 func (r *bootRun) transport(out bootTransport) http.RoundTripper {
-	out.base = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
-		TLSHandshakeTimeout: 30 * time.Second, DialContext: r.diagnostics.dialContext}
+	base := &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+		TLSHandshakeTimeout: 30 * time.Second, DialContext: r.infra.dialer.DialContext}
+	r.diagnostics.registerTransport(base)
+	out.base = base
+	if out.caller == "dispatch" {
+		out.failed = r.recordDispatchTransportError
+	}
 	out.traffic = r.traffic
 	out.diagnostics = r.diagnostics
 	return out
