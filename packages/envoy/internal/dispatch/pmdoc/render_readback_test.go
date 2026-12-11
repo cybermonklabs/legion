@@ -1115,24 +1115,80 @@ func TestRenderTouchingEdges(t *testing.T) {
 		t.Fatalf("decode the trees: %v", err)
 	}
 	names := make([]string, len(rows))
+	blocks := make([]string, len(rows))
 	trees := make([]*Node, len(rows))
 	for index, row := range rows {
-		names[index], trees[index] = row.Name, runsParagraph(t, row.Name, row.Runs, row.Block)
+		names[index], blocks[index], trees[index] = row.Name, row.Block, runsParagraph(t, row.Name, row.Runs, row.Block)
 	}
+	rendersBackAsItsReading(t, names, blocks, trees)
+}
+
+// Goldmark takes a symbol outside the Basic Multilingual Plane, such as U+1F600 or U+1D11E, for
+// punctuation, and the browser editor's engine takes it for a letter, so the one run of `*` that a
+// strong and an emphasis touching each other write can close the first mark and open the second
+// for one reader alone. Between the symbol and `!` it does so for goldmark, whose classes the
+// writer reads a run back under, and for the engine only once the symbol is a reference,
+// punctuation to both, so the writer writes the symbol there as one in every spelling, its first
+// writing among them (flanksJoinedRun). Between the symbol and a letter it does so for the engine,
+// and for goldmark only once both are references, which the spelling that flanks a fused run
+// writes (flankingFused). Each row is plain `x`, then a strong or an emphasis over `Zed` and a
+// character, then the other mark over a character and `Mid`, then plain `y`, with the symbol on
+// one side of the junction and `!` or the letter `q` on the other. Its rendering must read back,
+// with Parse and in the engine, as the tree's own reading (paragraphReadingOf).
+func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
+	t.Parallel()
+	strong, emphasis := treeMark{Type: "strong", Marker: "*"}, treeMark{Type: "emphasis", Marker: "*"}
+	orders := []struct {
+		name          string
+		first, second treeMark
+	}{
+		{"strong then emphasis", strong, emphasis},
+		{"emphasis then strong", emphasis, strong},
+	}
+	junctions := []struct{ name, ends, leads string }{
+		{"U+1F600 then !", "\U0001F600", "!"},
+		{"! then U+1F600", "!", "\U0001F600"},
+		{"U+1D11E then !", "\U0001D11E", "!"},
+		{"! then U+1D11E", "!", "\U0001D11E"},
+		{"U+1D11E then q", "\U0001D11E", "q"},
+	}
+	var names []string
+	var trees []*Node
+	for _, order := range orders {
+		for _, junction := range junctions {
+			name := order.name + ", " + junction.name
+			runs := []treeRun{
+				{Text: "x"},
+				{Text: "Zed" + junction.ends, Marks: []treeMark{order.first}},
+				{Text: junction.leads + "Mid", Marks: []treeMark{order.second}},
+				{Text: "y"},
+			}
+			names, trees = append(names, name), append(trees, runsParagraph(t, name, runs, ""))
+		}
+	}
+	rendersBackAsItsReading(t, names, make([]string, len(trees)), trees)
+}
+
+// rendersBackAsItsReading renders each tree, whose paragraph stands in the blocks its block names
+// (paragraphBlocks), reads each rendering back with Parse and in the engine (engineReadings, one
+// batch), and reports, under the tree's name, each that does not read back as the tree's own
+// reading (paragraphReadingOf), with the rendering and both readings.
+func rendersBackAsItsReading(t *testing.T, names, blocks []string, trees []*Node) {
+	t.Helper()
 	writings := renderings(t, names, trees)
 	readings := engineReadings(t, writings)
-	for index, row := range rows {
-		want, _ := paragraphReadingOf(trees[index], row.Block)
+	for index, name := range names {
+		want, _ := paragraphReadingOf(trees[index], blocks[index])
 		goRead, err := Parse(writings[index])
 		if err != nil {
-			t.Errorf("%s: Parse(%q): %v", row.Name, writings[index], err)
+			t.Errorf("%s: Parse(%q): %v", name, writings[index], err)
 			continue
 		}
-		goReading, goHolds := paragraphReadingOf(goRead, row.Block)
-		engineReading, engineHolds := paragraphReadingOf(readings[index], row.Block)
+		goReading, goHolds := paragraphReadingOf(goRead, blocks[index])
+		engineReading, engineHolds := paragraphReadingOf(readings[index], blocks[index])
 		if !goHolds || !engineHolds || !goReading.equal(want) || !engineReading.equal(want) {
 			t.Errorf("%s: the rendering %q reads back otherwise than the tree %s\nGo reads %s\nthe engine reads %s",
-				row.Name, writings[index], want, goReading, engineReading)
+				name, writings[index], want, goReading, engineReading)
 		}
 	}
 }
