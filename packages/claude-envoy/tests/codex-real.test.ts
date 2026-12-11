@@ -7,11 +7,14 @@
 // question runs in an ephemeral fork with the plugin off.
 //
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0. The reference rows
-// (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, else one
-// they start with Docker. The SessionStart/inbox, side-question and Stop rows need neither.
+// skips, except on GitHub Actions, where a skip would hide the only run of the check
+// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). CI's claude-envoy-share lane
+// installs the release .codex-pin names through .github/actions/install-codex. Measured on Codex
+// CLI 0.154.0 and 0.171.0. The reference rows (`real references: …`) also need a NATS server:
+// the one at `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
+// side-question and Stop rows need neither.
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -55,16 +58,47 @@ import {
 import { recordedTakes } from "./recorded-takes"
 
 const codex = process.env["LEGION_TEST_CODEX"]
+const onActions = process.env["GITHUB_ACTIONS"] === "true"
+const skipped = codex === undefined && !onActions
+const binary = (): string => {
+  if (codex === undefined) throw new Error("LEGION_TEST_CODEX is unset on GitHub Actions")
+  return codex
+}
+
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
+/** What the plugin's MCP server answers an Envoy tool call while Envoy is off for the session. It
+ *  gives that answer only once its start has removed the lines waiting in the session's inbox
+ *  (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), and before then answers that the
+ *  session is starting. */
+const ENVOY_OFF = "Envoy is off for this session"
+/** The call id of the stand-in's one call of a turn's command. */
+const RUN_CALL = "call_run"
 
 interface ModelRequest extends Record<string, unknown> {
   readonly input: readonly Record<string, unknown>[]
+  readonly tools?: readonly Record<string, unknown>[]
 }
 
-describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary", () => {
+/** Whether `input` holds the plugin's answer that Envoy is off to one of the stand-in's
+ *  `envoy_whoami` calls. */
+function envoyOffAnswered(input: readonly Record<string, unknown>[]): boolean {
+  return input.some((item) => {
+    const probe = String(item["call_id"]).startsWith("probe_")
+    return probe && JSON.stringify(item).includes(ENVOY_OFF)
+  })
+}
+
+/** Whether `tools` lists the plugin's `envoy_whoami` where Codex 0.154.0 and 0.171.0 list it: in
+ *  `mcp__envoy`, the namespace of the plugin's MCP server. */
+function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): boolean {
+  const listed = tools?.find((tool) => tool["name"] === "mcp__envoy")?.["tools"]
+  return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
+}
+
+describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
   const requests: ModelRequest[] = []
   let model: Server<undefined> | undefined
   let codexHome = ""
@@ -78,17 +112,35 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
   })
-  /** Answers each request: a tool call for a prompt holding `RUN: <command>`, else an echo. */
-  const answer = (input: readonly Record<string, unknown>[]): Record<string, unknown>[] => {
-    const last = input.at(-1)
+  /** Settles once the running row has put its line in the inbox: the stand-in holds its call of
+   *  the row's command until then. */
+  let published: Promise<void> | undefined
+  /** Answers each request. For a prompt holding `RUN: <command>` it calls the plugin's
+   *  `envoy_whoami` until the plugin answers that Envoy is off, then calls the command once; it
+   *  answers every other request with an echo. */
+  const answer = (body: ModelRequest): Record<string, unknown>[] => {
+    const input = body.input ?? []
     const user = [...input].reverse().find((item) => item["role"] === "user")
     const text = JSON.stringify(user?.["content"] ?? "")
     const run = /RUN: ([^"\\]*)/.exec(text)
-    if (run !== null && last?.["type"] !== "function_call_output") {
+    const off = envoyOffAnswered(input)
+    if (run !== null && !off && whoamiListed(body.tools)) {
+      return [
+        {
+          arguments: "{}",
+          call_id: `probe_${requests.length}`,
+          id: `fc_${requests.length}`,
+          name: "envoy_whoami",
+          namespace: "mcp__envoy",
+          type: "function_call",
+        },
+      ]
+    }
+    if (run !== null && off && !input.some((item) => item["call_id"] === RUN_CALL)) {
       return [
         {
           arguments: JSON.stringify({ cmd: run[1] }),
-          call_id: `call_${requests.length}`,
+          call_id: RUN_CALL,
           id: `fc_${requests.length}`,
           name: "exec_command",
           type: "function_call",
@@ -115,9 +167,11 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         requests.push(body)
         recordReferenceEvidence("codex", { kind: "provider-request", index: requests.length, body })
         const id = `resp_${requests.length}`
+        const items = await (respond?.(body) ?? answer(body))
+        // The call of the row's command waits for the row's line in the inbox.
+        if (items.some((item) => item["call_id"] === RUN_CALL)) await published
         const events: Record<string, unknown>[] = [{ response: { id }, type: "response.created" }]
-        for (const item of await (respond?.(body) ?? answer(body.input ?? [])))
-          events.push({ item, type: "response.output_item.done" })
+        for (const item of items) events.push({ item, type: "response.output_item.done" })
         events.push({
           response: {
             id,
@@ -220,7 +274,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       ["plugin", "marketplace", "add", market],
       ["plugin", "add", "codex-envoy@legion-test"],
     ]) {
-      const ran = Bun.spawnSync([codex as string, ...argv], { env: environment(), stderr: "pipe" })
+      const ran = Bun.spawnSync([binary(), ...argv], { env: environment(), stderr: "pipe" })
       if (ran.exitCode !== 0) throw new Error(`codex ${argv.join(" ")}: ${ran.stderr.toString()}`)
     }
     pluginData = join(codexHome, "plugins", "data", "codex-envoy-legion-test")
@@ -243,64 +297,71 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     }
   }
 
-  test(
-    "SessionStart records the session; a waiting message reaches the running turn at its next tool call",
-    async () => {
-      const before = requests.length
-      // Hold the first provider reply until the inbox is populated. A four-second command
-      // alone is not a barrier: a loaded host can discover SessionStart's record after it ran.
-      const admitted = Promise.withResolvers<void>()
-      respond = async (body) => {
-        await admitted.promise
-        return answer(body.input ?? [])
-      }
-      const exec = Bun.spawn(
-        [
-          codex as string,
-          "exec",
-          "--skip-git-repo-check",
-          "--dangerously-bypass-hook-trust",
-          "RUN: sleep 4; echo slept",
-        ],
-        { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
-      )
-      cleanup.push(async () => {
-        admitted.resolve()
-        exec.kill()
-        await exec.exited
-      })
-      // The record lands under the codex process, the hook's parent.
-      const record = await until("the real Codex process's SessionStart record", async () => {
-        if (exec.exitCode !== null)
-          throw new Error(`Codex exited ${exec.exitCode} before its SessionStart record`)
-        return processRecord(exec.pid)
-      })
-      expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
-      if (record === undefined) return
-      expect(record.transcript_path).toContain(record.session_id)
-      await until("the provider request held before the first tool call", () => requests[before])
-      const inbox = codexInboxDirectory(pluginData, record.session_id)
-      const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
-      admitted.resolve()
-      expect(await exec.exited).toBe(0)
-      expect(await takenBy(inbox, name)).toBe("hook")
-      const turn = requests.slice(before)
-      const carried = turn.findIndex((request) =>
-        JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
-      )
-      // The request after the tool call, not a later turn: it also carries the call's output,
-      // which is the command's own and not the prompt's text.
-      expect(carried).toBeGreaterThan(0)
-      const outputs = (turn[carried]?.input ?? []).filter(
-        (item) => item["type"] === "function_call_output",
-      )
-      expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
-      // The dispatch-first skill and the session note reach the model only with Dispatch on; this
-      // home has none, so the record is all the session-start hook was asked for.
-      expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
-    },
-    WAIT_MS * 2,
-  )
+  test("SessionStart records the session; a waiting message reaches the running turn at its next tool call", async () => {
+    const before = requests.length
+    const publication = Promise.withResolvers<void>()
+    published = publication.promise
+    const exec = Bun.spawn(
+      [
+        binary(),
+        "exec",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "RUN: sleep 4; echo slept",
+      ],
+      { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+    )
+    // A row that ends before its line is in lets the held call go and leaves no codex running.
+    onTestFinished(() => {
+      published = undefined
+      publication.resolve()
+      exec.kill()
+    })
+    // The record lands under the codex process, the hook's parent, or under a descendant where
+    // `codex` is npm's Node launcher (`processRecord`). The exit is read before the record, so a
+    // record the hook wrote before codex ended counts, and a codex that ended with none written
+    // ends the wait at once.
+    const record = await until("the SessionStart hook's session record", async () => {
+      const ended = exec.exitCode ?? exec.signalCode
+      const written = await processRecord(exec.pid)
+      if (written === undefined && ended !== null)
+        throw new Error(`codex exec ended (${ended}) before SessionStart recorded the session`)
+      return written
+    })
+    expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
+    expect(record.transcript_path).toContain(record.session_id)
+    // Once it has read that record, the plugin's MCP server removes every line waiting in the
+    // session's inbox, as left by an earlier server of the session, so a line put there before
+    // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
+    await until(
+      "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
+      () => {
+        const ended = exec.exitCode ?? exec.signalCode
+        if (ended !== null)
+          throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+        return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
+      },
+    )
+    const inbox = codexInboxDirectory(pluginData, record.session_id)
+    const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+    publication.resolve()
+    expect(await exec.exited).toBe(0)
+    expect(await takenBy(inbox, name)).toBe("hook")
+    const turn = requests.slice(before)
+    const carried = turn.findIndex((request) =>
+      JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
+    )
+    // The request after the tool call, not a later turn: it also carries the call's output,
+    // which is the command's own and not the prompt's text.
+    expect(carried).toBeGreaterThan(0)
+    const outputs = (turn[carried]?.input ?? []).filter(
+      (item) => item["type"] === "function_call_output",
+    )
+    expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
+    // The dispatch-first skill and the session note reach the model only with Dispatch on; this
+    // home has none, so the record is all the session-start hook was asked for.
+    expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
+  })
 
   test(
     "a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone",
@@ -312,7 +373,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       if (record === undefined) return
       const transcript = readFileSync(record.transcript_path ?? "", "utf8")
       const answerText = await askSideQuestion(
-        { codexHome, env: environment(), executable: codex as string },
+        { codexHome, env: environment(), executable: binary() },
         record.session_id,
         "BTW what is this?",
         WAIT_MS,
@@ -395,7 +456,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         const before = requests.length
         const exec = Bun.spawn(
           [
-            codex as string,
+            binary(),
             "exec",
             "--skip-git-repo-check",
             "--dangerously-bypass-hook-trust",
@@ -499,14 +560,14 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           const response = respond
           respond = async (body) => {
             await admitted.promise
-            return response?.(body) ?? answer(body.input ?? [])
+            return response?.(body) ?? answer(body)
           }
           cleanup.push(async () => {
             admitted.resolve()
           })
           const child = Bun.spawn(
             [
-              codex as string,
+              binary(),
               "exec",
               ...(resume ? ["resume", session] : []),
               "--skip-git-repo-check",
@@ -613,12 +674,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
       const secondReply = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        firstReply.resolve(answer([]))
-        secondReply.resolve(answer([]))
+        firstReply.resolve(answer({ input: [] }))
+        secondReply.resolve(answer({ input: [] }))
       })
       let step = 0
       respond = () =>
-        ++step === 1 ? firstReply.promise : step === 2 ? secondReply.promise : answer([])
+        ++step === 1 ? firstReply.promise : step === 2 ? secondReply.promise : answer({ input: [] })
       const resumed = setup.start("Resume the held-frame reference.", true)
       const record = await resumed.record()
       expect(record.source).toBe("resume")
@@ -724,10 +785,10 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
       const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        firstReply.resolve(answer([]))
+        firstReply.resolve(answer({ input: [] }))
       })
       let step = 0
-      respond = () => (++step === 1 ? firstReply.promise : answer([]))
+      respond = () => (++step === 1 ? firstReply.promise : answer({ input: [] }))
       const resumed = setup.start("Resume with the role's Send held.", true)
       const record = await resumed.record()
       expect(record.source).toBe("resume")
@@ -809,7 +870,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const held = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        held.resolve(answer([]))
+        held.resolve(answer({ input: [] }))
       })
       let replied = false
       respond = () => {
@@ -817,7 +878,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           replied = true
           return held.promise
         }
-        return answer([])
+        return answer({ input: [] })
       }
       const running = setup.start("Hold the Aside running turn.", true)
       await running.record()
@@ -831,7 +892,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       // Resume and hold a real turn so its actual plugin receives the command and side question.
       const heldAgain = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        heldAgain.resolve(answer([]))
+        heldAgain.resolve(answer({ input: [] }))
       })
       replied = false
       respond = (body) => {
@@ -839,7 +900,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           replied = true
           return heldAgain.promise
         }
-        return answer([])
+        return answer({ input: [] })
       }
       const sideTurn = setup.start("Hold the side-reply turn.", true)
       await sideTurn.record()
@@ -860,7 +921,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
             typeof request.body["body"] === "string",
         ),
       )
-      heldAgain.resolve(answer([]))
+      heldAgain.resolve(answer({ input: [] }))
       await sideTurn.end()
       respond = undefined
       const later = setup.start("Read the later command/Aside/BTW list.", true)
@@ -891,7 +952,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       })
       const child = Bun.spawn(
         [
-          codex as string,
+          binary(),
           "--no-alt-screen",
           "--dangerously-bypass-hook-trust",
           "--dangerously-bypass-approvals-and-sandbox",
@@ -928,7 +989,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const idleReply = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        idleReply.resolve(answer([]))
+        idleReply.resolve(answer({ input: [] }))
       })
       let held = false
       respond = (body) => {
@@ -936,7 +997,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           held = true
           return idleReply.promise
         }
-        return answer([])
+        return answer({ input: [] })
       }
       await relay.hold(idle).release()
       const idleRequest = await until("the idle codex queue user's real provider payload", () =>
@@ -952,7 +1013,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
       await relay.hold(swept).release()
       const sweptName = await waitingItem(setup.session, swept.id)
-      idleReply.resolve(answer([])) // No tool call: only turnEnded's sweep can take this inbox file.
+      idleReply.resolve(answer({ input: [] })) // No tool call: only turnEnded's sweep can take this inbox file.
       const sweptRequest = await until("the swept queue user's real provider payload", () =>
         requests
           .slice(requests.indexOf(idleRequest) + 1)
@@ -1066,7 +1127,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const setup = await realSetUp()
       const held = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        held.resolve(answer([]))
+        held.resolve(answer({ input: [] }))
       })
       respond = () => held.promise
       const running = setup.start("Hold the turn before any tool or final reply.")
@@ -1089,7 +1150,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
       ).toEqual([])
       await running.stop()
-      held.resolve(answer([]))
+      held.resolve(answer({ input: [] }))
       respond = undefined
       const resumed = setup.start("Resume after the delivered-but-untaken Send.", true)
       await resumed.record()
@@ -1127,12 +1188,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const modelReply = Promise.withResolvers<Record<string, unknown>[]>()
       const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        modelReply.resolve(answer([]))
-        afterTool.resolve(answer([]))
+        modelReply.resolve(answer({ input: [] }))
+        afterTool.resolve(answer({ input: [] }))
       })
       let step = 0
       respond = () =>
-        ++step === 1 ? modelReply.promise : step === 2 ? afterTool.promise : answer([])
+        ++step === 1 ? modelReply.promise : step === 2 ? afterTool.promise : answer({ input: [] })
       const running = setup.start("Hold the two real writer transactions.", true)
       const record = await running.record()
       const before = await until(
@@ -1219,7 +1280,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       expect(
         processes.some((event) => event.pid === serverProcess?.pid && event.event === "exited"),
       ).toBe(false)
-      afterTool.resolve(answer([]))
+      afterTool.resolve(answer({ input: [] }))
       await running.end()
       respond = undefined
       const later = setup.start("A fresh reader after the overlapping real writes.", true)
@@ -1259,7 +1320,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       const setup = await realSetUp()
       const held = Promise.withResolvers<Record<string, unknown>[]>()
       cleanup.push(async () => {
-        held.resolve(answer([]))
+        held.resolve(answer({ input: [] }))
       })
       let firstReply = true
       respond = () => {
@@ -1267,7 +1328,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           firstReply = false
           return held.promise
         }
-        return answer([])
+        return answer({ input: [] })
       }
       const running = setup.start("Hold a real turn for the retention take.")
       const record = await running.record()
@@ -1305,18 +1366,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         async sweep(label, gone) {
           const gate = Promise.withResolvers<Record<string, unknown>[]>()
           cleanup.push(async () => {
-            gate.resolve(answer([]))
+            gate.resolve(answer({ input: [] }))
           })
           respond = () => gate.promise
           const from = requests.length
           const child = Bun.spawn(
-            [
-              codex as string,
-              "exec",
-              "--skip-git-repo-check",
-              "--dangerously-bypass-hook-trust",
-              label,
-            ],
+            [binary(), "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust", label],
             { cwd: work, env: setup.env, stdout: "pipe", stderr: "pipe", timeout: WAIT_MS },
           )
           const stdout = new Response(child.stdout).text()
@@ -1332,7 +1387,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
           await until(`production cleanup to remove ${gone}`, async () =>
             (await pathPresent(gone)) ? undefined : true,
           )
-          gate.resolve(answer([]))
+          gate.resolve(answer({ input: [] }))
           const exit = await child.exited
           if (exit !== 0)
             throw new Error(`cleanup Codex exited ${exit}\n${await stdout}\n${await stderr}`)
