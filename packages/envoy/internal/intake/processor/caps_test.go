@@ -69,6 +69,7 @@ func intakeBuilderInventory(t *testing.T) {
 		{"reads", "", "headKey"}:         "in-memory helper",
 		{"reads", "", "repositoryKey"}:   "in-memory helper",
 		{"reconcile", "", "ProgressKey"}: "store builder",
+		{"selective", "", "displayKey"}:  "in-memory JSON field predicate",
 		{"sweep", "", "RecordKey"}:       "store builder",
 		{"sweep", "", "PendingKey"}:      "store builder",
 		{"sweep", "", "parsePendingKey"}: "reader",

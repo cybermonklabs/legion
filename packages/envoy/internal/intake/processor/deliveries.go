@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/reads"
+	"github.com/sjawhar/envoy/internal/intake/selective"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 )
 
@@ -152,6 +156,8 @@ type handling struct {
 	// malformedCounted says the delivery has been counted malformed, with its gap where it carries
 	// CI-lane publications, so a try of its acknowledgement again counts it no more.
 	malformedCounted bool
+	// materialized drops a held replay's body and slot before network publication.
+	materialized func()
 }
 
 // handle processes msg, a delivery of route, to its acknowledgement, trying each step that fails
@@ -198,6 +204,16 @@ func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
 // the delivery is tried again.
 func (h *handling) try(ctx context.Context) error {
 	p := h.p
+	orderAt, key := time.Time{}, h.msg.Subject
+	if metadata, err := h.msg.Metadata(); err == nil {
+		orderAt = metadata.Timestamp
+		key = fmt.Sprintf("%020d", metadata.Sequence.Stream)
+	}
+	release, err := p.admission.Acquire(ctx, h.route, admission.Incoming, orderAt, key)
+	if err != nil {
+		return err
+	}
+	defer release()
 	d, err := delivery.Read(ctx, h.msg, p.bodies.Objects())
 	if errors.Is(err, nats.ErrObjectNotFound) {
 		if err := h.acknowledge(ctx, d); err != nil {
@@ -221,8 +237,11 @@ func (h *handling) try(ctx context.Context) error {
 		p.judgeAge(d)
 		p.judgeHook(d)
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(d.Body, &payload); err != nil {
+	if p.afterBodyRead != nil {
+		p.afterBodyRead(ctx, admission.Incoming, d)
+	}
+	payload, err := decodeBody(d)
+	if err != nil {
 		return h.malformed(ctx, d, fmt.Errorf("%w: the body does not decode: %w", errMalformed, err))
 	}
 	var refusal error
@@ -244,8 +263,14 @@ func (h *handling) try(ctx context.Context) error {
 		h.ciDone = true
 	}
 	if refusal != nil {
+		if d.Object != "" {
+			d.Body = nil
+			release()
+		}
 		return h.hold(ctx, d, refusal)
 	}
+	d.Body = nil
+	release()
 	if err := h.acknowledge(ctx, d); err != nil {
 		return err
 	}
@@ -257,6 +282,12 @@ func (h *handling) try(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// decodeBody is shared by incoming processing and held replay. Decode validates
+// the entire body before any route/event gate, including unconsumed numbers.
+func decodeBody(d delivery.Delivery) (map[string]any, error) {
+	return selective.Decode(d.Body, string(d.Route), d.Event)
 }
 
 // judgeAge counts d by its hook where the processor takes it more than LateCopyAge after the
@@ -295,35 +326,39 @@ func (p *Processor) judgeHook(d delivery.Delivery) {
 func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[string]any) (refusal, err error) {
 	p := h.p
 	verdictApp := p.config.VerdictAppID
-	if obs := contracts.GithubCIObservations(d.Event, payload, verdictApp); len(obs) > 0 {
-		for _, o := range obs {
-			if o.CheckName == "" {
-				if err := h.ci.RecordSuite(ctx, o); err != nil {
-					p.failed(d, "github ci suite record", bus.CIStateBucket, err)
-					return nil, err
-				}
-				continue
+	observed, err := visitGithubCIObservations(d, payload, verdictApp, func(o contracts.CIObservation) error {
+		if o.CheckName == "" {
+			if err := h.ci.RecordSuite(ctx, o); err != nil {
+				p.failed(d, "github ci suite record", bus.CIStateBucket, err)
+				return err
 			}
-			switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictApp) {
-			case contracts.VerdictNoVerdictApp:
-				p.config.Logger.Warn("github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured",
-					slog.String("check", o.CheckName), slog.String("app_id", o.AppID), slog.String("pr", o.Number))
-				continue
-			case contracts.VerdictUntrusted:
-				p.config.Logger.Warn("github ci verdict ignored: untrusted publisher", slog.String("check", o.CheckName),
-					slog.String("app_id", o.AppID), slog.String("expected_app_id", verdictApp), slog.String("pr", o.Number))
-				continue
-			case contracts.VerdictAppsOwnRun:
-				p.config.Logger.Info("ci: left out the verdict App's own legion-verdict run", slog.Uint64("check_run", o.CheckRunID),
-					slog.String("app_id", o.AppID), slog.String("repo", o.Owner+"/"+o.Repo), slog.String("sha", o.SHA), slog.String("pr", o.Number))
-				continue
-			}
-			if err := h.ci.Record(ctx, o); err != nil {
-				p.failed(d, "github ci record", bus.CIStateBucket, err)
-				return nil, err
-			}
+			return nil
 		}
-		return nil, nil
+		switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictApp) {
+		case contracts.VerdictNoVerdictApp:
+			p.config.Logger.Warn("github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured",
+				slog.String("check", o.CheckName), slog.String("app_id", o.AppID), slog.String("pr", o.Number))
+			return nil
+		case contracts.VerdictUntrusted:
+			p.config.Logger.Warn("github ci verdict ignored: untrusted publisher", slog.String("check", o.CheckName),
+				slog.String("app_id", o.AppID), slog.String("expected_app_id", verdictApp), slog.String("pr", o.Number))
+			return nil
+		case contracts.VerdictAppsOwnRun:
+			p.config.Logger.Info("ci: left out the verdict App's own legion-verdict run", slog.Uint64("check_run", o.CheckRunID),
+				slog.String("app_id", o.AppID), slog.String("repo", o.Owner+"/"+o.Repo), slog.String("sha", o.SHA), slog.String("pr", o.Number))
+			return nil
+		}
+		if err := h.ci.Record(ctx, o); err != nil {
+			p.failed(d, "github ci record", bus.CIStateBucket, err)
+			return err
+		}
+		return nil
+	})
+	if observed {
+		if err == nil {
+			h.mapped(ctx, &d)
+		}
+		return nil, err
 	}
 	trigger := p.config.MentionTrigger
 	if trigger == "" {
@@ -337,6 +372,12 @@ func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[
 		TraceID:  id.New(),
 	}, trigger)
 	action, _ := payload["action"].(string)
+	var owner, repo string
+	var pull reads.Pull
+	if d.Event == "pull_request" && p.pulls != nil {
+		owner, repo, pull = reads.PullOf(payload)
+	}
+	h.mapped(ctx, &d)
 	for _, item := range items {
 		if err := item.Validate(); err != nil {
 			return nil, fmt.Errorf("%w: its envelope on %s is not one: %w", errMalformed, item.Topic, err)
@@ -360,10 +401,20 @@ func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[
 			return nil, err
 		}
 	}
-	if d.Event == "pull_request" && p.pulls != nil {
-		p.pulls.DeliveredPayload(payload)
+	if pull.Number != "" {
+		p.pulls.Delivered(owner, repo, pull)
 	}
 	return nil, nil
+}
+
+func (h *handling) mapped(ctx context.Context, d *delivery.Delivery) {
+	if h.p.afterMapping != nil {
+		h.p.afterMapping(ctx, h.stage(), *d)
+	}
+	d.Body = nil
+	if h.materialized != nil {
+		h.materialized()
+	}
 }
 
 // slack publishes each envelope of a Slack event_callback, as the listener's Slack route does
@@ -376,7 +427,9 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
 	if kind != "event_callback" || eventID == "" {
 		return nil, nil
 	}
-	for _, item := range contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()}) {
+	items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
+	h.mapped(ctx, &d)
+	for _, item := range items {
 		if item.Validate() != nil {
 			continue
 		}
@@ -389,6 +442,13 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
 		}
 	}
 	return nil, nil
+}
+
+func (h *handling) stage() admission.Stage {
+	if h.materialized != nil {
+		return admission.Held
+	}
+	return admission.Incoming
 }
 
 // refusedForGood includes a subject the processor's grant denies.
@@ -528,4 +588,111 @@ func (p *Processor) full(store string, err error) {
 	if first {
 		p.config.Logger.Error(StoreFullLine, slog.String("store", store), slog.String("error", err.Error()))
 	}
+}
+
+// visitGithubCIObservations is the processor's streamed counterpart of
+// contracts.GithubCIObservations. The listener keeps that unchanged slice API.
+// The selective payload preserves only array emptiness and the first valid PR;
+// each remaining number is read from the original, already validated bytes.
+func visitGithubCIObservations(d delivery.Delivery, payload map[string]any, verdictApp string, visit func(contracts.CIObservation) error) (bool, error) {
+	if d.Event != "check_run" && d.Event != "check_suite" {
+		return false, nil
+	}
+	object, _ := payload[d.Event].(map[string]any)
+	prs, _ := object["pull_requests"].([]any)
+	var number string
+	if len(prs) > 0 {
+		first, _ := prs[0].(map[string]any)
+		number = contracts.GithubPRNumber(first["number"])
+	}
+	fromArray := number != ""
+	if !fromArray {
+		branch := payloadString(object, "head_branch")
+		if d.Event == "check_run" {
+			branch = payloadString(object, "check_suite", "head_branch")
+		}
+		// The anchored refs/pull/([1-9][0-9]*)/head rule, without a second
+		// regexp or any conversion through machine-sized integer types.
+		if middle, ok := strings.CutPrefix(branch, "refs/pull/"); ok {
+			if digits, ok := strings.CutSuffix(middle, "/head"); ok && digits != "" && digits[0] != '0' {
+				number = contracts.GithubPRNumber(digits)
+			}
+		}
+		if number == "" {
+			return false, nil
+		}
+	}
+	owner := payloadString(payload, "repository", "owner", "login")
+	repo := payloadString(payload, "repository", "name")
+	if owner == "" || repo == "" {
+		if fallbackOwner, fallbackRepo, ok := strings.Cut(payloadString(payload, "repository", "full_name"), "/"); ok {
+			if owner == "" {
+				owner = fallbackOwner
+			}
+			if repo == "" {
+				repo = fallbackRepo
+			}
+		}
+	}
+	if owner == "" {
+		owner = "unknown"
+	}
+	if repo == "" {
+		repo = "unknown"
+	}
+	observation, ok := contracts.GithubCIObservation(d.Event, object, owner, repo, number)
+	if !ok {
+		return false, nil
+	}
+	raw := selective.PullRequestArray(d.Body, d.Event)
+	if contracts.VerdictAppsOwnSuite(observation, verdictApp) {
+		slog.Info(fmt.Sprintf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+			observation.SuiteID, observation.AppID, payloadString(payload, "action"), owner, repo, observation.SHA, ciPullRequestList(raw, number)))
+		return false, nil
+	}
+	if d.Event == "check_suite" {
+		switch payloadString(payload, "action") {
+		case "requested", "rerequested":
+			return false, nil
+		}
+		if !contracts.GithubSuiteCanHold(observation.AppID) {
+			slog.Info(fmt.Sprintf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				observation.SuiteID, observation.AppID, payloadString(payload, "action"), owner, repo, observation.SHA, ciPullRequestList(raw, number)))
+			return false, nil
+		}
+	}
+	if !fromArray {
+		return true, visit(observation)
+	}
+	return true, selective.VisitPullRequestNumbers(raw, func(number string) error {
+		observation.Number = number
+		return visit(observation)
+	})
+}
+
+func payloadString(payload map[string]any, keys ...string) string {
+	var value any = payload
+	for _, key := range keys {
+		object, _ := value.(map[string]any)
+		value = object[key]
+	}
+	text, _ := value.(string)
+	return text
+}
+
+// Dropped suites alone need the complete comma-separated list for their log.
+// Normal recording visits numbers directly and never allocates this string.
+func ciPullRequestList(raw []byte, fallback string) string {
+	var joined strings.Builder
+	_ = selective.VisitPullRequestNumbers(raw, func(number string) error {
+		if joined.Len() > 0 {
+			joined.WriteByte(',')
+		}
+		joined.WriteString(number)
+		return nil
+	})
+	if joined.Len() == 0 {
+		return fallback
+	}
+	return joined.String()
 }

@@ -246,6 +246,7 @@ packages/envoy:
       - internal/webhook                        # 3 s
       - internal/bodybudget
       - internal/intake/admin
+      - internal/intake/admission
       - internal/intake/bodies
       - internal/intake/cilane
       - internal/intake/delivery
@@ -262,6 +263,7 @@ packages/envoy:
       - internal/intake/reads
       - internal/intake/receiver
       - internal/intake/reconcile
+      - internal/intake/selective
       - internal/intake/stores
       - cmd/intake-receiver
       - cmd/intake-processor

@@ -1,12 +1,11 @@
 package held
 
 import (
-	"container/heap"
 	"context"
 	"errors"
 	"log/slog"
-	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -23,9 +22,23 @@ var ErrBodyAbsent = errors.New("held delivery body absent")
 // ConcurrentTriesPerRoute bounds the running timer's publication attempts on
 // each route. Its scheduling and complete listings do not use these slots.
 const ConcurrentTriesPerRoute = 8
-
-// Complete reads run twice a minute, independently of publication slots.
 const refreshInterval = time.Minute / 2
+
+// AdmitFunc gates materialization of one held attempt before leader reread, attempt timeout or
+// retry-count changes. While AdmitFunc blocks, the claim remains not started for lag reporting.
+// The returned release callback must be idempotent.
+type AdmitFunc func(ctx context.Context, route delivery.Route, due time.Time, key string) (release func(), err error)
+
+type releaseKey struct{}
+
+// ReleaseMaterialization frees the held attempt's materialization slot early once the body has
+// been read and mapped, before network publication, so all route workers may publish concurrently
+// while raw-body and decode materialization remain bounded. Calling it without a slot is a no-op.
+func ReleaseMaterialization(ctx context.Context) {
+	if release, ok := ctx.Value(releaseKey{}).(func()); ok && release != nil {
+		release()
+	}
+}
 
 // TimerConfig describes one process's timer. Publish is the processor's same
 // mapping and publication path, with no durable acknowledgement or re-hold.
@@ -33,23 +46,20 @@ type TimerConfig struct {
 	Store        *Store
 	Lease        *lease.Lease
 	Publish      func(context.Context, delivery.Delivery) error
+	Admit        AdmitFunc
 	DeleteObject func(context.Context, string) error
 	Processed    func(delivery.Delivery)
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	Metrics      *metrics.Registry
 }
-
 type Timer struct {
 	config    TimerConfig
 	mu        sync.Mutex
-	lastScan  time.Time
+	lastScan  [2]time.Time
 	wasLeased bool
-
-	lagMu         sync.Mutex
-	oldestWaiting map[delivery.Route]time.Time
-	pending       map[delivery.Route][]storedRecord
-	late          map[delivery.Route]bool
+	owner     atomic.Uint64
+	late      [2]bool // one dispatcher per route; reset only after both have joined
 }
 
 func NewTimer(config TimerConfig) (*Timer, error) {
@@ -65,193 +75,155 @@ func NewTimer(config TimerConfig) (*Timer, error) {
 	if config.Metrics == nil {
 		config.Metrics = metrics.New()
 	}
-	t := &Timer{
-		config:        config,
-		oldestWaiting: make(map[delivery.Route]time.Time),
-		pending:       make(map[delivery.Route][]storedRecord),
-		late:          make(map[delivery.Route]bool),
-	}
+	t := &Timer{config: config}
 	config.Metrics.NewGaugeSetFunc(HeldMetric, "Held deliveries by route and refusal reason.", config.Store.samples)
 	config.Metrics.NewGaugeSetFunc(RetryLagMetric, "Age in whole seconds of the oldest due, not-started held record per route; 0 when none waits.", t.lagSamples)
 	return t, nil
 }
 
-// Waiting returns the due, not-started records queued on route at the timer's
-// clock, in due order. It reads the scheduler's last snapshot without blocking
-// on active publications or scans.
-func (t *Timer) Waiting(route delivery.Route) []Record {
-	now := t.config.Clock.Now()
-	var due recordQueue
-	t.lagMu.Lock()
-	for _, r := range t.pending[route] {
-		if !r.NextTry.After(now) {
-			due = append(due, r)
-		}
+// Waiting returns due, not-started keys in exact due order. It reads the ONE
+// scheduling index, not a retained diagnostic snapshot, and performs no I/O.
+// Full sender IDs and record fields remain available from Store.List.
+func (t *Timer) Waiting(route delivery.Route) []WaitingRecord {
+	if routeNumber(route) == 0 {
+		return nil
 	}
-	t.lagMu.Unlock()
-	sort.Sort(due)
-	return publicRecords(due)
+	return t.config.Store.waiting(t.owner.Load(), routeNumber(route), t.config.Clock.Now())
 }
-
 func (t *Timer) lagSamples() []metrics.GaugeSample {
 	now := t.config.Clock.Now()
-	t.lagMu.Lock()
-	defer t.lagMu.Unlock()
-	routes := delivery.Routes()
-	samples := make([]metrics.GaugeSample, 0, len(routes))
-	for _, route := range routes {
+	samples := make([]metrics.GaugeSample, 0, 2)
+	for _, route := range delivery.Routes() {
 		var lag int64
-		if oldest := t.oldestWaiting[route]; !oldest.IsZero() && now.After(oldest) {
+		if oldest, ok := t.config.Store.oldest(t.owner.Load(), routeNumber(route), now); ok && now.After(oldest) {
 			lag = int64(now.Sub(oldest) / time.Second)
 		}
-		samples = append(samples, metrics.GaugeSample{
-			Labels: [][2]string{{"route", string(route)}},
-			Value:  lag,
-		})
+		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"route", string(route)}}, Value: lag})
 	}
 	return samples
 }
 
-// observeLag snapshots each route's queue for the gauge and Waiting, and logs
-// RetryLateLine once when a route's lag first passes RetryLateThreshold; the
-// line is armed again only once the lag is back under it. While every worker of
-// a route is busy, it returns the moment that route's lag will pass the
-// threshold, so the scheduler wakes to log it then.
-func (t *Timer) observeLag(now time.Time, lanes map[delivery.Route]*tryLane) time.Time {
-	var wakeLate time.Time
-	type lateEvent struct {
-		route   delivery.Route
-		lag     time.Duration
-		waiting int
+// No population-sized queue copy is needed for lag. Count due entries only
+// when emitting a late line; normal samples use the heap root and fixed claims.
+func (t *Timer) observeLag(route uint8, now time.Time) time.Time {
+	oldest, ok := t.config.Store.oldest(t.owner.Load(), route, now)
+	if !ok {
+		t.late[route-1] = false
+		return time.Time{}
 	}
-	var alerts []lateEvent
-	t.lagMu.Lock()
-	for _, route := range delivery.Routes() {
-		lane := lanes[route]
-		if lane == nil || len(lane.pending) == 0 {
-			delete(t.oldestWaiting, route)
-			delete(t.pending, route)
-			t.late[route] = false
-			continue
+	lag := now.Sub(oldest)
+	switch {
+	case lag > RetryLateThreshold:
+		if !t.late[route-1] {
+			t.late[route-1] = true
+			t.config.Logger.Error(RetryLateLine, slog.String("route", string(routeName(route))), slog.Float64("lag_seconds", lag.Seconds()),
+				slog.Int("waiting", t.config.Store.waitingCount(t.owner.Load(), route, now)))
 		}
-		oldest := lane.pending[0].NextTry
-		t.oldestWaiting[route] = oldest
-		// Heap order is enough here; Waiting sorts the due part of its own copy.
-		t.pending[route] = append(t.pending[route][:0], lane.pending...)
-		waiting := 0
-		for _, r := range lane.pending {
-			if !r.NextTry.After(now) {
-				waiting++
-			}
-		}
-		var lag time.Duration
-		if waiting > 0 {
-			lag = now.Sub(oldest)
-		}
-		switch {
-		case lag > RetryLateThreshold:
-			if !t.late[route] {
-				t.late[route] = true
-				alerts = append(alerts, lateEvent{route: route, lag: lag, waiting: waiting})
-			}
-		case lag < RetryLateThreshold:
-			t.late[route] = false
-		}
-		if lane.active == ConcurrentTriesPerRoute && !t.late[route] {
-			lateAt := oldest.Add(RetryLateThreshold + time.Nanosecond)
-			if wakeLate.IsZero() || lateAt.Before(wakeLate) {
-				wakeLate = lateAt
-			}
-		}
+	case lag < RetryLateThreshold:
+		t.late[route-1] = false
 	}
-	t.lagMu.Unlock()
-	for _, a := range alerts {
-		t.config.Logger.Error(RetryLateLine,
-			slog.String("route", string(a.route)),
-			slog.Float64("lag_seconds", a.lag.Seconds()),
-			slog.Int("waiting", a.waiting),
-		)
+	if !t.late[route-1] {
+		return oldest.Add(RetryLateThreshold + time.Nanosecond)
 	}
-	return wakeLate
-}
-
-func (t *Timer) clearLag() {
-	t.lagMu.Lock()
-	clear(t.oldestWaiting)
-	clear(t.pending)
-	t.lagMu.Unlock()
+	return time.Time{}
 }
 
 type Report struct {
-	Leased    bool
-	Tried     int
-	Published int
+	Leased           bool
+	Tried, Published int
 }
 
-func (t *Timer) refresh(ctx context.Context, force bool) error {
+func (t *Timer) refreshRoute(ctx context.Context, route uint8, force bool) error {
 	now := t.config.Clock.Now()
-	if !force && !t.lastScan.IsZero() && now.Before(t.lastScan.Add(refreshInterval)) {
+	if !force && !t.lastScan[route-1].IsZero() && now.Before(t.lastScan[route-1].Add(refreshInterval)) {
 		return nil
 	}
-	if _, err := t.config.Store.List(ctx); err != nil {
+	if err := t.config.Store.refreshRoute(ctx, route); err != nil {
 		return err
 	}
-	t.lastScan = now
+	t.lastScan[route-1] = now
 	return nil
 }
+func (t *Timer) refresh(ctx context.Context, force bool) error {
+	var wg sync.WaitGroup
+	var errs [2]error
+	for route := uint8(1); route <= 2; route++ {
+		wg.Go(func() { errs[route-1] = t.refreshRoute(ctx, route, force) })
+	}
+	wg.Wait()
+	return errors.Join(errs[:]...)
+}
 
-// Pass is an explicit, finite pass over the currently due records. Its route
-// workers remain separate. Run uses a persistent scheduler instead: it must
-// refresh the set even while publication attempts from an earlier read run.
+// Pass is a finite, due-ordered pass, one independent dispatcher per route.
+// It obtains keys from the actual heap lookup, never a full scheduling snapshot.
 func (t *Timer) Pass(ctx context.Context) (Report, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var report Report
 	leased, err := t.config.Lease.Run(ctx, func(ctx context.Context) error {
-		if err := t.refresh(ctx, !t.wasLeased); err != nil {
+		owner, err := t.config.Store.beginOwner()
+		if err != nil {
 			return err
 		}
-		records := t.config.Store.snapshot()
-		var wg sync.WaitGroup
+		t.owner.Store(owner)
+		defer func() { t.config.Store.endOwner(owner); t.owner.Store(0) }()
 		type result struct {
 			tried, published int
 			err              error
 		}
-		results := make(chan result, len(delivery.Routes()))
-		for _, route := range delivery.Routes() {
+		var results [2]result
+		var wg sync.WaitGroup
+		for route := uint8(1); route <= 2; route++ {
 			wg.Go(func() {
-				var done result
-				for _, r := range records {
-					if r.Delivery.Route != route {
-						continue
-					}
-					if r.NextTry.After(t.config.Clock.Now()) {
+				done := &results[route-1]
+				if err := t.refreshRoute(ctx, route, !t.wasLeased); err != nil {
+					done.err = err
+					return
+				}
+				for ctx.Err() == nil {
+					c, ok := t.config.Store.claimNext(owner, route, t.config.Clock.Now())
+					if !ok {
 						break
 					}
-					if ctx.Err() != nil {
-						done.err = ctx.Err()
+					var release func()
+					var err error
+					if t.config.Admit != nil {
+						release, err = t.config.Admit(ctx, routeName(route), c.due.time(), c.id.key())
+					}
+					if err == nil {
+						var r storedRecord
+						var ready bool
+						r, ready, err = t.config.Store.prepare(ctx, c, t.config.Clock)
+						if ready {
+							done.tried++
+							t.logTry(r)
+							var published bool
+							published, err = t.try(ctx, r, release)
+							if published {
+								done.published++
+							}
+						}
+					}
+					if release != nil {
+						release()
+					}
+					t.config.Store.releaseClaim(c)
+					done.err = errors.Join(done.err, err)
+					if err != nil && !bus.IsCASConflict(err) {
 						break
 					}
-					done.tried++
-					t.logTry(r)
-					published, err := t.try(ctx, r)
-					if published {
-						done.published++
-					}
+				}
+				if err := ctx.Err(); err != nil {
 					done.err = errors.Join(done.err, err)
 				}
-				results <- done
 			})
 		}
 		wg.Wait()
-		close(results)
-		var err error
-		for done := range results {
+		for _, done := range results {
 			report.Tried += done.tried
 			report.Published += done.published
-			err = errors.Join(err, done.err)
 		}
-		return err
+		return errors.Join(results[0].err, results[1].err)
 	})
 	report.Leased = leased
 	if !leased {
@@ -260,36 +232,45 @@ func (t *Timer) Pass(ctx context.Context) (Report, error) {
 	t.wasLeased = leased && err == nil
 	return report, err
 }
-
 func (t *Timer) logTry(r storedRecord) {
 	t.config.Logger.Info("intake held try", "delivery", r.Delivery.SenderID, "route", string(r.Delivery.Route), "reason", r.Reason, "tries", r.Tries+1)
 }
 
-// try is shared by the finite pass and the running scheduler. Only publication
-// consumes its attempt deadline; persisting its result uses the live lease's
-// context. A lease lost during publication writes no retry or delete afterward.
-func (t *Timer) try(ctx context.Context, r storedRecord) (bool, error) {
+// Only publication consumes the attempt deadline. This exact pre-publication
+// leader revision fences both outcomes. Never reread a successor to authorize
+// an old publication's delete, and never purge its object after a failed CAS.
+func (t *Timer) try(ctx context.Context, r storedRecord, release func()) (bool, error) {
+	if release != nil {
+		defer release()
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	attempt, cancel := t.config.Clock.WithTimeout(ctx, bus.RequestTimeout)
-	err := t.config.Publish(attempt, r.Delivery)
+	pubCtx := attempt
+	if release != nil {
+		pubCtx = context.WithValue(attempt, releaseKey{}, release)
+	}
+	err := t.config.Publish(pubCtx, r.Delivery)
 	if err == nil {
 		err = attempt.Err()
 	}
 	cancel()
+	if release != nil {
+		release()
+	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
 	if err != nil && !errors.Is(err, ErrBodyAbsent) {
-		return false, t.config.Store.retry(ctx, r.key, r)
+		return false, t.config.Store.retry(ctx, r)
 	}
 	absent := errors.Is(err, ErrBodyAbsent)
 	if err := t.config.Store.remove(ctx, r.key, r.revision); err != nil {
 		return false, err
 	}
-	// Drop the reference before purging its body. If the purge fails, the
-	// reclaim can collect the now-unreferenced object later.
+	// Drop the reference before the unchanged two-purge body deletion. A
+	// failed purge leaves an unreferenced object for the reclaim to collect.
 	if !absent && r.Delivery.Object != "" && t.config.DeleteObject != nil {
 		if err := t.config.DeleteObject(ctx, r.Delivery.Object); err != nil {
 			t.config.Logger.Warn("intake held object delete failed", "delivery", r.Delivery.SenderID, "object", r.Delivery.Object, "error", err.Error())
@@ -304,156 +285,164 @@ func (t *Timer) try(ctx context.Context, r storedRecord) (bool, error) {
 	return true, nil
 }
 
-// recordQueue orders pending attempts by their own next-try times. Jobs already
-// dispatched are absent from this heap and from subsequent refreshes of it.
-type recordQueue []storedRecord
-
-func (q recordQueue) Len() int { return len(q) }
-func (q recordQueue) Less(i, j int) bool {
-	if !q[i].NextTry.Equal(q[j].NextTry) {
-		return q[i].NextTry.Before(q[j].NextTry)
-	}
-	return q[i].key < q[j].key
+type attemptJob struct {
+	claim        claim
+	record       storedRecord
+	needsPrepare bool
 }
-func (q recordQueue) Swap(i, j int)   { q[i], q[j] = q[j], q[i] }
-func (q *recordQueue) Push(value any) { *q = append(*q, value.(storedRecord)) }
-func (q *recordQueue) Pop() any {
-	last := len(*q) - 1
-	r := (*q)[last]
-	(*q)[last] = storedRecord{}
-	*q = (*q)[:last]
-	return r
-}
-
-type tryLane struct {
-	jobs    chan storedRecord
-	pending recordQueue
-	active  int
-}
-
 type tryResult struct {
-	key   string
-	route delivery.Route
+	claim claim
 	err   error
 }
 
-// runLeased owns a fixed worker pool and its due queues for one uninterrupted
-// lease. The main goroutine performs complete reads and dispatches due records;
-// it never waits for a publication. Completions update only their own queue key.
-func (t *Timer) runLeased(ctx context.Context) error {
-	if err := t.refresh(ctx, true); err != nil {
+// A route owns ONE serial preparation/start dispatcher, eight publication
+// workers, and its own independent refresher. A stalled GitHub read, refresh,
+// or publication cannot occupy a Slack slot or block its scheduler.
+func (t *Timer) runRoute(ctx context.Context, owner uint64, route uint8) error {
+	if err := t.refreshRoute(ctx, route, true); err != nil {
 		return err
 	}
 	working, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
-	defer t.clearLag()
-	lanes := make(map[delivery.Route]*tryLane)
-	results := make(chan tryResult, len(delivery.Routes())*ConcurrentTriesPerRoute)
-	for _, route := range delivery.Routes() {
-		lane := &tryLane{jobs: make(chan storedRecord, ConcurrentTriesPerRoute)}
-		lanes[route] = lane
-		for range ConcurrentTriesPerRoute {
-			workers.Go(func() {
-				for {
+	jobs := make(chan attemptJob, ConcurrentTriesPerRoute)
+	results := make(chan tryResult, ConcurrentTriesPerRoute)
+	for range ConcurrentTriesPerRoute {
+		workers.Go(func() {
+			for {
+				select {
+				case <-working.Done():
+					return
+				case job := <-jobs:
+					var err error
+					if job.needsPrepare {
+						var release func()
+						release, err = t.config.Admit(working, routeName(route), job.claim.due.time(), job.claim.id.key())
+						if err == nil {
+							var r storedRecord
+							var ready bool
+							r, ready, err = t.config.Store.prepare(working, job.claim, t.config.Clock)
+							if ready {
+								t.logTry(r)
+								_, err = t.try(working, r, release)
+							}
+						}
+						if release != nil {
+							release()
+						}
+					} else {
+						_, err = t.try(working, job.record, nil)
+					}
+					result := tryResult{claim: job.claim, err: err}
+					// Clear full data before waiting for the result consumer.
+					job = attemptJob{}
 					select {
+					case results <- result:
 					case <-working.Done():
 						return
-					case r := <-lane.jobs:
-						_, err := t.try(working, r)
-						select {
-						case results <- tryResult{key: r.key, route: route, err: err}:
-						case <-working.Done():
-							return
-						}
 					}
 				}
-			})
-		}
+			}
+		})
 	}
-	inFlight := make(map[string]struct{})
-	rebuild := func() {
-		for _, lane := range lanes {
-			clear(lane.pending)
-			lane.pending = lane.pending[:0]
-		}
-		for _, r := range t.config.Store.snapshot() {
-			if _, busy := inFlight[r.key]; !busy {
-				lane := lanes[r.Delivery.Route]
-				lane.pending = append(lane.pending, r)
+	refreshDone := make(chan error, 1)
+	workers.Go(func() {
+		for working.Err() == nil {
+			wait := max(0, t.lastScan[route-1].Add(refreshInterval).Sub(t.config.Clock.Now()))
+			if err := t.config.Clock.Sleep(working, wait); err != nil {
+				return
+			}
+			if err := t.refreshRoute(working, route, true); err != nil {
+				select {
+				case refreshDone <- err:
+				case <-working.Done():
+				}
+				return
 			}
 		}
-		for _, lane := range lanes {
-			heap.Init(&lane.pending)
-		}
-	}
-	rebuild()
-	for ctx.Err() == nil {
-		if !t.config.Clock.Now().Before(t.lastScan.Add(refreshInterval)) {
-			if err := t.refresh(ctx, true); err != nil {
-				return err
-			}
-			rebuild()
-		}
-		now := t.config.Clock.Now()
-		wakeAt := t.lastScan.Add(refreshInterval)
-		for {
-			var next *tryLane
-			for _, lane := range lanes {
-				if lane.active == ConcurrentTriesPerRoute || len(lane.pending) == 0 {
-					continue
-				}
-				if lane.pending[0].NextTry.After(now) {
-					if lane.pending[0].NextTry.Before(wakeAt) {
-						wakeAt = lane.pending[0].NextTry
-					}
-					continue
-				}
-				if next == nil || lane.pending[0].NextTry.Before(next.pending[0].NextTry) ||
-					(lane.pending[0].NextTry.Equal(next.pending[0].NextTry) && lane.pending[0].key < next.pending[0].key) {
-					next = lane
-				}
-			}
-			if next == nil {
+	})
+	active := 0
+	for working.Err() == nil {
+		for active < ConcurrentTriesPerRoute && working.Err() == nil {
+			c, ok := t.config.Store.claimNext(owner, route, t.config.Clock.Now())
+			if !ok {
 				break
 			}
-			r := heap.Pop(&next.pending).(storedRecord)
-			inFlight[r.key] = struct{}{}
-			next.active++
+			if t.config.Admit != nil {
+				active++
+				jobs <- attemptJob{claim: c, needsPrepare: true}
+				continue
+			}
+			r, ready, err := t.config.Store.prepare(working, c, t.config.Clock)
+			if !ready {
+				t.config.Store.releaseClaim(c)
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			t.logTry(r)
-			next.jobs <- r // active bounds both running and queued jobs.
+			active++
+			jobs <- attemptJob{claim: c, record: r} // active bounds queued AND running jobs.
 		}
-		if wakeLate := t.observeLag(now, lanes); !wakeLate.IsZero() && wakeLate.Before(wakeAt) {
-			wakeAt = wakeLate
+		now := t.config.Clock.Now()
+		wakeAt := now.Add(refreshInterval)
+		if active < ConcurrentTriesPerRoute {
+			t.config.Store.mu.Lock()
+			q := t.config.Store.index.heaps[route-1]
+			if len(q) != 0 {
+				wakeAt = t.config.Store.index.entry(q[0]).due.time()
+			}
+			t.config.Store.mu.Unlock()
+		}
+		if lateAt := t.observeLag(route, now); !lateAt.IsZero() && lateAt.Before(wakeAt) {
+			wakeAt = lateAt
 		}
 		wake := t.config.Clock.NewTimer(max(0, wakeAt.Sub(t.config.Clock.Now())))
 		select {
-		case <-ctx.Done():
+		case <-working.Done():
 			wake.Stop()
 			return nil
-		case <-t.config.Store.wake:
+		case <-t.config.Store.wake[route-1]:
 			wake.Stop()
-			rebuild()
 		case result := <-results:
 			wake.Stop()
-			delete(inFlight, result.key)
-			lane := lanes[result.route]
-			lane.active--
-			if result.err != nil {
+			active--
+			t.config.Store.releaseClaim(result.claim)
+			if result.err != nil && !bus.IsCASConflict(result.err) {
 				return result.err
 			}
-			if r, live := t.config.Store.current(result.key); live {
-				heap.Push(&lane.pending, r)
-			}
+		case err := <-refreshDone:
+			wake.Stop()
+			return err
 		case <-wake.C():
 		}
 	}
 	return nil
 }
 
-// Run keeps complete refreshes independent of the bounded publication workers.
-// The lease covers the scheduler and all workers, and loss cancels every attempt
-// before the worker pool is joined. No later lease uses the old due queues.
+func (t *Timer) runLeased(ctx context.Context) error {
+	owner, err := t.config.Store.beginOwner()
+	if err != nil {
+		return err
+	}
+	t.owner.Store(owner)
+	defer func() { t.config.Store.endOwner(owner); t.owner.Store(0); t.late = [2]bool{} }()
+	working, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var routes sync.WaitGroup
+	results := make(chan error, 2)
+	for route := uint8(1); route <= 2; route++ {
+		routes.Go(func() { results <- t.runRoute(working, owner, route) })
+	}
+	err = <-results
+	cancel()
+	routes.Wait()
+	return errors.Join(err, <-results)
+}
+
+// Run joins both route pools and refreshers before releasing any claims or the
+// lease. No result from a previous lease can enqueue or release a later claim.
 func (t *Timer) Run(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

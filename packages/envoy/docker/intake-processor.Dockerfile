@@ -52,6 +52,7 @@ COPY packages/envoy/internal/ghrename ./internal/ghrename
 COPY packages/envoy/internal/googleidentity ./internal/googleidentity
 COPY packages/envoy/internal/id ./internal/id
 COPY packages/envoy/internal/intake/admin ./internal/intake/admin
+COPY packages/envoy/internal/intake/admission ./internal/intake/admission
 COPY packages/envoy/internal/intake/bodies ./internal/intake/bodies
 COPY packages/envoy/internal/intake/cilane ./internal/intake/cilane
 COPY packages/envoy/internal/intake/delivery ./internal/intake/delivery
@@ -64,6 +65,7 @@ COPY packages/envoy/internal/intake/pending ./internal/intake/pending
 COPY packages/envoy/internal/intake/processor ./internal/intake/processor
 COPY packages/envoy/internal/intake/reads ./internal/intake/reads
 COPY packages/envoy/internal/intake/reconcile ./internal/intake/reconcile
+COPY packages/envoy/internal/intake/selective ./internal/intake/selective
 COPY packages/envoy/internal/intake/stores ./internal/intake/stores
 COPY packages/envoy/internal/intake/sweep ./internal/intake/sweep
 COPY packages/envoy/internal/kvwatch ./internal/kvwatch

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/github"
@@ -206,6 +207,11 @@ type Processor struct {
 	pendingBodies *bodies.Store
 	// lane is the CI lane: its publish, its pending copies and the pending durable's probe.
 	lane *pending.Lane
+	// Each route and stage owns its materialization slots independently.
+	admission *admission.Limiter
+	// Test-only setters install these before Run; production leaves both nil.
+	afterBodyRead func(context.Context, admission.Stage, delivery.Delivery)
+	afterMapping  func(context.Context, admission.Stage, delivery.Delivery)
 
 	// ci is the recorder shared by durable handling and held replay. Run binds the hosted
 	// fold before starting either path; ciMu keeps it alive through an in-flight held replay.
@@ -341,6 +347,7 @@ func New(config Config) (*Processor, error) {
 		buckets:       b,
 		bodies:        store,
 		pendingBodies: pendingStore,
+		admission:     admission.New(),
 		ci:            config.CI,
 		processed:     config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
 		lateCopies:    config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),

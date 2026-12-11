@@ -8,7 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/intake/admin"
+	"github.com/sjawhar/envoy/internal/intake/held"
 )
+
+// VisitHeldRecords streams the complete consumer-free, leader-answered listing
+// without retaining the population or locking the scheduler's refresh.
+func (p *Processor) VisitHeldRecords(ctx context.Context, visit func(held.Record) error) error {
+	return p.heldStore.Visit(ctx, visit)
+}
 
 // HookDeliveries reads one page through the listed hook's App profile grant. It deliberately
 // bypasses the paginating/rate-retrying GitHub client: even a refusal is GitHub's answer to the

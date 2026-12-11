@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/require"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -24,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // The delivery the rows hold: a GitHub delivery whose body maps to two envelopes.
 const (
@@ -304,10 +301,14 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		}
 		rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused})
 		lines := testwait.Until(t, "the line that says the route stopped", func() ([]map[string]any, bool) {
-			lines := rig.errorLines()
-			return lines, len(lines) > 0 && lines[len(lines)-1]["route"] == string(delivery.GitHub)
+			lines := intaketest.LinesOf(t, rig.Logs, "intake route stopped: held bucket full")
+			return lines, len(lines) > 0
 		})
-		require.Contains(t, fmt.Sprint(lines[len(lines)-1]), "stop", "the line does not say the route stopped: %v", lines[len(lines)-1])
+		stopped := lines[0]
+		require.Equal(t, "WARN", stopped["level"])
+		require.Equal(t, string(delivery.GitHub), stopped["route"])
+		require.Equal(t, bus.IntakeHeldBucket, stopped["store"])
+		require.Equal(t, float64(2), stopped["unacknowledged_bound"])
 		require.Equal(t, uint64(3), rig.Stored(t), "the stopped route dropped a delivery")
 		rig.freeHeldBucket(t)
 		rig.awaitHeld(t, 3)
@@ -345,11 +346,15 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		waiting := testwait.Until(t, "the records the workers did not start waiting", func() ([]string, bool) {
 			var waiting []string
 			for _, r := range timer.Waiting(delivery.GitHub) {
-				waiting = append(waiting, r.Delivery.SenderID)
+				waiting = append(waiting, r.Key)
 			}
 			return waiting, len(waiting) == 3
 		})
-		require.Equal(t, ids[held.ConcurrentTriesPerRoute:], waiting, "the records waiting are other than the newest due, in due order")
+		var newestKeys []string
+		for _, id := range ids[held.ConcurrentTriesPerRoute:] {
+			newestKeys = append(newestKeys, held.Key(delivery.GitHub, id))
+		}
+		require.Equal(t, newestKeys, waiting, "the records waiting are other than the newest due, in due order")
 		for _, id := range ids[:held.ConcurrentTriesPerRoute] {
 			_, started := pub.started(id)
 			require.True(t, started, "the older due record %s waits while a newer one runs", id)

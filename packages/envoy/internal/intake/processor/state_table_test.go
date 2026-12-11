@@ -33,7 +33,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) {
+	if role := os.Getenv(memoryProofRole); role != "" {
+		if err := runMemoryProofHelper(role); err != nil {
+			fmt.Fprintln(os.Stderr, "memory proof helper:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(testnats.Main(m))
+}
 
 // The deliveries the rows send: a GitHub delivery whose body maps to two envelopes, so a row can
 // stop the processor between them; a check run's, which maps to one CI observation and no

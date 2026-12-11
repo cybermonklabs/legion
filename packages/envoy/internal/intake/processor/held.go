@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/lease"
@@ -28,6 +29,9 @@ func (p *Processor) openHeld() error {
 	timer, err := held.NewTimer(held.TimerConfig{
 		Store: store, Lease: l, Clock: p.config.Clock, Logger: p.config.Logger.Slog(), Metrics: p.config.Metrics,
 		Publish: p.publishHeld, DeleteObject: p.bodies.Delete,
+		Admit: func(ctx context.Context, route delivery.Route, due time.Time, key string) (func(), error) {
+			return p.admission.Acquire(ctx, route, admission.Held, due, key)
+		},
 		Processed: func(d delivery.Delivery) {
 			p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", Processed})
 		},
@@ -39,8 +43,8 @@ func (p *Processor) openHeld() error {
 	return nil
 }
 
-// HeldRecords is the admin adapter's complete listing, through the same
-// consumer-free, leader-answered reader the timer uses.
+// HeldRecords returns a complete consumer-free, leader-answered listing for callers
+// and tests that want a slice; the admin handler streams through VisitHeldRecords.
 func (p *Processor) HeldRecords(ctx context.Context) ([]held.Record, error) {
 	return p.heldStore.List(ctx)
 }
@@ -67,12 +71,18 @@ func (p *Processor) publishHeld(ctx context.Context, d delivery.Delivery) error 
 		}
 		d.Body = body
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(d.Body, &payload); err != nil {
+	if p.afterBodyRead != nil {
+		p.afterBodyRead(ctx, admission.Held, d)
+	}
+	payload, err := decodeBody(d)
+	if err != nil {
 		return err
 	}
-	h := handling{p: p, route: d.Route, ci: p.ci}
-	var refusal, err error
+	h := handling{p: p, route: d.Route, ci: p.ci, materialized: func() {
+		d.Body = nil
+		held.ReleaseMaterialization(ctx)
+	}}
+	var refusal error
 	if d.Route == delivery.Slack {
 		refusal, err = h.slack(ctx, d, payload)
 	} else {
@@ -105,12 +115,12 @@ func (p *Processor) heldBucketFull(route delivery.Route, err error, newDelivery 
 func heldReason(err error) string {
 	switch {
 	case errors.Is(err, bus.ErrPublishDenied):
-		return "publish_denied"
+		return held.ReasonPublishDenied
 	case errors.Is(err, bus.ErrTooLarge):
-		return "too_large"
+		return held.ReasonTooLarge
 	case errors.Is(err, bus.ErrInvalidSubject):
-		return "invalid_subject"
+		return held.ReasonInvalidSubject
 	default:
-		return "refused"
+		return held.ReasonRefused
 	}
 }

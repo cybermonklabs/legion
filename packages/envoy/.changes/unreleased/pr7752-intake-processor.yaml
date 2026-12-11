@@ -26,6 +26,22 @@ body: |-
   the targets of still-listed grants without judging a newer grant against an older snapshot.
   Unusable grants keep the retry backoff, removed read groups cancel together without blocking
   coverage lookups, and early pending replies use the CLI's capped backoff.
+  Held scheduling keeps a single pointer-free metadata index instead of complete deliveries.
+  Route-isolated leader rereads capture each attempt's exact revision before publication;
+  conditional retry/delete preserves successors, and failed scans discard unverifiable hints
+  without retaining lifetime change journals. Admin held listings stream and flush one complete
+  leader-read record at a time with fresh 30-second per-record write deadlines and stop reading
+  immediately on write failure or client cancellation.
+  Consumer-free key walks retain one page, reuse the existing overlap/backtracking rule,
+  and stop reading on cancellation or a visitor failure. Calibration uses an isolated
+  component process and a record-size lower bound independent of gob registration order.
+  Incoming processing and held retries use selective typed JSON decoding and streamed required
+  pull-request and CI label arrays instead of retaining whole generic JSON trees, bounded by
+  independent per-(route, stage) materialization admission with oldest-due-first held ordering.
+  Verify failure memos carry stream identity across recreated buckets, empty hook IDs are refused
+  at parse time, reconcile progress keys escape dotted repository names, sweep HTTP calls refuse
+  redirects, lease completion suppresses only completion-driven renewal cancellation, and pod
+  enrollment retries honor the broker's 503 Retry-After header.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:

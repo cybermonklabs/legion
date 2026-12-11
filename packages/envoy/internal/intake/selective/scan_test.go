@@ -1,0 +1,133 @@
+package selective
+
+import (
+	"bytes"
+	"encoding/json"
+	"math/rand/v2"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+var scanSeeds = []string{
+	``, ` `, `{}`, `null`, ` null \n`, `[]`, `[1e999]`, `"string"`, `1e999`, `true`,
+	`{"unused":1e999}`, `{"unused":1e999,"unused":0}`, `{"unused":1e999,}`, `{"unused":-1e999}`,
+	`{"n":1.7976931348623157e308}`, `{"n":1.7976931348623159e308}`, `{"n":1e-999}`, `{"n":0e9999}`,
+	`{"n":9007199254740993}`, `{"n":9223372036854775808}`, `{"n":01}`, `{"n":-}`, `{"n":.1}`, `{"n":1.}`, `{"n":1e}`, `{"n":1e+}`,
+	`{"s":"\uD800"}`, `{"s":"\uDC00"}`, `{"s":"\uD800\uDC00"}`, `{"s":"\uD800x"}`, `{"s":"\u0000"}`, `{"s":"\x00"}`, `{"s":"\'"}`, `{"s":"\u12xz"}`,
+	"{\"s\":\"\x00\"}", "{\"s\":\"\xff\xfe\"}", `{"a":[]}`, `{"a":[{},null,[],true,false,0,"x"]}`, `{"a":1}x`, `{} {}`, `{"a":}`, `{"a" 1}`, `{,}`, `[1,]`, `{"a":1,}`,
+}
+
+func compareScan(t testing.TB, body []byte) {
+	t.Helper()
+	var full map[string]any
+	want := json.Unmarshal(body, &full)
+	got := Scan(body)
+	if (got == nil) != (want == nil) {
+		t.Fatalf("Scan(%q): %v; Unmarshal: %v", body, got, want)
+	}
+	for _, route := range []string{"github", "slack"} {
+		_, err := Decode(body, route, "unknown")
+		if (err == nil) != (want == nil) {
+			t.Fatalf("Decode(%s): %v; Unmarshal: %v; body %q", route, err, want, body)
+		}
+	}
+}
+
+func TestScanMatchesUnmarshal(t *testing.T) {
+	t.Parallel()
+	for _, seed := range scanSeeds {
+		compareScan(t, []byte(seed))
+	}
+	for _, depth := range []int{9999, 10000, 10001} {
+		compareScan(t, []byte(`{"x":`+strings.Repeat("[", depth-1)+"0"+strings.Repeat("]", depth-1)+"}"))
+		compareScan(t, []byte(strings.Repeat(`{"x":`, depth)+"0"+strings.Repeat("}", depth)))
+	}
+	// Fuzz seeds are also plain test cases. Deterministic byte mutations exercise
+	// validation independently of the pruning tables, including the skipped path.
+	rng := rand.New(rand.NewPCG(19, 42))
+	for range 5000 {
+		source := []byte(scanSeeds[rng.IntN(len(scanSeeds))])
+		if len(source) == 0 {
+			source = []byte("{}")
+		}
+		switch rng.IntN(3) {
+		case 0:
+			source[rng.IntN(len(source))] = byte(rng.IntN(256))
+		case 1:
+			source = source[:rng.IntN(len(source))]
+		case 2:
+			source = append(source, byte(rng.IntN(256)))
+		}
+		compareScan(t, source)
+	}
+}
+
+func FuzzScanMatchesUnmarshal(f *testing.F) {
+	for _, seed := range scanSeeds {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, body []byte) { compareScan(t, body) })
+}
+
+func TestScanDoesNotAllocatePerToken(t *testing.T) {
+	// Not parallel: AllocsPerRun changes GOMAXPROCS for its measurement window.
+	for _, entry := range []string{`{"":0}`, `{"":1e0}`, `{"":1.00000000000000000000000000000000000000000000e0}`} {
+		body := []byte(`{"k":[` + strings.TrimSuffix(strings.Repeat(entry+",", 10000), ",") + "]}")
+		if allocs := testing.AllocsPerRun(3, func() {
+			if err := Scan(body); err != nil {
+				panic(err)
+			}
+		}); allocs != 0 {
+			t.Fatalf("Scan allocated %g times for %s", allocs, entry)
+		}
+	}
+}
+
+func TestPruningPreservesConsumedTypesAndDuplicates(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{"action":"opened","repository":{"full_name":"a/b","unused":[{},{}]},"pull_request":{"number":"42","head":{"sha":"abc"},"stack":{"number":{"k":[1,true,"x"]}}},"commits":[{},null,[],"x",7]}`)
+	full := map[string]any{}
+	if err := json.Unmarshal(body, &full); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(body, "github", "pull_request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := got["pull_request"].(map[string]any)["stack"]
+	if !reflect.DeepEqual(stack, full["pull_request"].(map[string]any)["stack"]) {
+		t.Fatalf("numeric fallback changed: %#v", stack)
+	}
+	if _, ok := got["repository"].(map[string]any)["unused"]; ok {
+		t.Fatal("kept unused subtree")
+	}
+	push, err := Decode(body, "github", "push")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(push["commits"], []any{nil, nil, nil, nil, nil}) {
+		t.Fatalf("commits: %#v", push["commits"])
+	}
+	for _, body := range []string{
+		`{"pull_request":{"title":"first"},"pull_request":null}`,
+		`{"pull_request":{"title":"first"},"pull_request":17}`,
+		`{"pull_request":{"title":"first"},"pull_request":{"number":2}}`,
+		`{"action":"old","\u0061ction":"new"}`,
+	} {
+		got, err := Decode([]byte(body), "github", "pull_request")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var full map[string]any
+		_ = json.Unmarshal([]byte(body), &full)
+		if p, ok := got["pull_request"].(map[string]any); ok {
+			if _, exists := p["title"]; exists {
+				t.Fatal("earlier duplicate survived")
+			}
+		}
+		if bytes.Contains([]byte(body), []byte("u0061")) && got["action"] != full["action"] {
+			t.Fatalf("escaped key changed: %#v", got)
+		}
+	}
+}

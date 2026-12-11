@@ -55,7 +55,7 @@ The file `ENVOY_INTAKE_HOOK_LIST` names is one JSON object, `{"hooks": [...]}`, 
 |---|---|
 |`kind`|`app`, `repository` or `organization`.|
 |`owner`|The App's slug, the repository's `<owner>/<name>`, or the organization's login.|
-|`id`|GitHub's webhook id, as `X-GitHub-Hook-ID` carries it, at most 32 bytes.|
+|`id`|GitHub's webhook id, as `X-GitHub-Hook-ID` carries it, 1 to 32 bytes (opaque nonempty string).|
 |`app_id`|The App's id, as `X-GitHub-Hook-Installation-Target-ID` carries it; required for an App's entry, and empty for any other.|
 |`profile`|The Cipher profile entry whose grant sweeps the hook; required for an App's entry.|
 |`installations`|For an App's entry, each account's login, as GitHub spells it, to its installation id, a whole number above 0.|
@@ -63,7 +63,7 @@ The file `ENVOY_INTAKE_HOOK_LIST` names is one JSON object, `{"hooks": [...]}`, 
 A deployment keeps the file in the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which `envoy-infra:gcp:Intake` mounts read-only at `/etc/envoy-intake/hooks.json` (`infra/README.md`, "gcp:Intake").
 `cmd/intake-hooks` lists the repository and organization hooks that deliver to intake in this format ([its README](../intake-hooks/README.md)).
 The App, its id, its installations and its profile entry are the installation's own, and no code names them: `legion-envoy` below is one deployment's profile entry, an example and no default.
-An entry of a kind the list does not name, a webhook id over 32 bytes, an App's entry with no `app_id` or no `profile`, or an installation id below 1 stops startup, naming the entry.
+An entry of a kind the list does not name, an omitted, empty or over-32-byte webhook id, an App's entry with no `app_id` or no `profile`, or an installation id below 1 stops startup, naming the entry.
 
 ```json
 {
@@ -87,6 +87,78 @@ The processor checks their settings, logs and counts each difference, and refuse
 It creates no stream, bucket or durable consumer.
 Its only consumers are the ephemeral ordered ones of a key-value watch and of either body store's listing.
 
+## Held retries and index calibration
+
+The held bucket's gob records remain the source of the complete delivery, original reason and sender-id bytes.
+The scheduler retains one pointer-free index of binary sender tokens, exact due times, revisions, closed reason classes and claim/scan state.
+Due times retain nanosecond ordering, including zero and dates outside UnixNano's range.
+Lookup slots and the two heaps of slot handles belong to that same index.
+Hash shards grow individually, deleted slots close their probe chains, and sparse shards/heaps shrink; no deleted-key journal or whole-population scheduling snapshot is kept.
+The four production reason labels are `refused`, `publish_denied`, `too_large` and `invalid_subject`.
+An arbitrary older reason stays exact in storage, logs and admin records, and uses `refused` for the bounded in-memory reason class.
+
+Each route has one due-ordered start dispatcher, eight publication workers and an independent refresh.
+Incoming deliveries and held retries use separate per-route materialization admission bounds (`internal/intake/admission`), selective JSON decoding (`internal/intake/selective`), and streamed CI-lane projection (`internal/intake/cilane`) without retaining whole generic JSON trees.
+A claimed record waiting at admission or for its leader read stays not started for waiting, lag and late reporting until publication begins, and releasing the materialization slot after mapping lets all eight route workers publish concurrently.
+Every attempt rereads the complete record from the KV leader, validates its key, and honors a removed record or a postponed next try.
+The revision from that read, captured before publication, fences the retry update or delete.
+A failed compare-and-swap keeps the successor and does not delete its object.
+An ended lease joins its reads, refreshers and workers before releasing claims.
+Failed or cancelled scans discard unverifiable metadata, not durable retry data.
+The admin listing streams one complete leader-read record at a time without populating the index or holding its refresh lock.
+Each record is flushed with a fresh 30-second write deadline; a failed or cancelled listing stops reading and leaves its JSON array incomplete.
+An empty listing returns `[]`, and a read failure before the first record returns 503.
+This does not establish a full-process memory-fit claim.
+
+`internal/intake/held/memory.go` supplies the shared layout derivation.
+It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
+Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.
+The page decoder streams subject names instead of retaining a second `Subjects` map; that map term is zero.
+The lower population denominator comes from shortest permitted required gob fields, including a bodyless object-backed record, not a corpus mean or a 36-byte-id assumption.
+The floor is derived from gob's descriptor/value framing with minimum-width integers, so process-global gob type registrations cannot inflate the denominator.
+The fixed running-pool term includes channel buffers, closures, contexts and timers once; runtime stacks, client/cache and non-heap accounting must still be combined with measured decode peaks and compiled-processor cgroup readings for the resident proof.
+No resource default, accepted body size, receiver rule or durable key changes here.
+
+Run calibration from an immutable source copy on the builds/CI executor, not alongside an issue pod's other work:
+
+```sh
+cd packages/envoy
+go test -p=1 ./internal/intake/held -run '^(TestTheCompactHeldIndexPreservesSchedulingAndFences|TestTheHeldIndexBoundsFailedScanChurn)$' -count=1 -timeout=60m -v
+```
+
+The test driver owns the existing `testnats` server fixture and generator; the measured component runs in a separate helper process.
+At both 1,024 and 2,048 live records, the minimal, 512-KiB-inline, object-backed and long-sender shapes use the identical populated bucket and warmed leader/client state for their no-held baseline.
+No held store, index, timer or queues exist in that baseline.
+The object-backed calibration also stores each complete matching body externally, just above the inline boundary.
+The later resident workload supplies each route's maximum accepted object size.
+The aggregate post-GC held-state delta must be covered by the actual-layout sum within 32 bytes per record.
+Derived/observed growth and equal-population shape comparisons use that same allowance.
+The refresh row pauses after every decode of an already populated index and measures both the complete live peak and its excess over the same-population no-held decode peak.
+The churn row uses ten rounds of 1,000 writes, an external lease holder's removals, failed scans and durable recovery.
+Its only retention threshold is the derived upper bound at independently observed live records plus this round's 1,000 changes; zero live records does not require zero cache allocation.
+
+Plant controls only in disposable immutable copies, run the same named tests and retain their output:
+
+- Retain each callback key as a prefix slice of a string containing that key followed by its complete encoded record.
+  The aggregate/equal-population comparison must fail, even though the visible key is short.
+
+- Keep a deep copy of all shard slot arrays and both heap arrays alive throughout refresh.
+  The paused-decode single-index bound must fail.
+  A slice-header copy alone is not this fault.
+
+- Disable failed-scan discard in `refreshRoute`, retaining deleted entries across the ten rounds.
+  `TestTheHeldIndexBoundsFailedScanChurn` must fail its live-plus-current-round upper bound.
+
+- Retain an omitted pointer-free sorted snapshot of at least 96 bytes per record.
+  Both aggregate calibration and its growth comparison must fail, even though that snapshot has no named derivation term.
+
+- Delete at a revision reread after publication instead of the captured pre-publication revision.
+  The concurrent successor rows must fail.
+
+Keep `TestAProcessStartedAsAHeldHelperStartsNoCopy` and `TestACopyStartedAsAHeldHelperRunsAsTheHelper` untagged.
+They test the copy refusal itself and a marked `-h` copy, respectively.
+The untagged `TestMain` routes every helper role before the testing package can run tests.
+
 ## Hooks and the sweep
 
 The processor refuses to start on a hook list that names a kind of hook it has no sweep for, which at this head is every kind but an App's webhook, or more than one App, naming the extra entry (`sweep.Plan`).
@@ -94,7 +166,7 @@ It looks up each stored GitHub delivery's `X-GitHub-Hook-ID`, which the receiver
 A delivery whose hook is not on the list writes `intake delivery from an unlisted hook` at ERROR, with `hook`, `delivery` (the sender's id) and `event`, and counts once in `envoy_intake_unlisted_hook_deliveries_total{hook}`; it is processed as any other.
 
 Once the hand-over lets it (`internal/intake/handover`: the stopped marker in `envoy_webhook_redelivery`, then the record `handover.taken` in `envoy_intake_state`), the processor runs the sweep of its App's webhook (`internal/intake/sweep`).
-The sweep calls GitHub only through the transport the processor is given, Cipher's proxy under the App's profile entry, and only `GET /app/hook/deliveries` and `POST /app/hook/deliveries/<id>/attempts`.
+The sweep calls GitHub only through the transport the processor is given, Cipher's proxy under the App's profile entry, and only `GET /app/hook/deliveries` and `POST /app/hook/deliveries/<id>/attempts`, refusing HTTP redirects (`internal/redirects.Refused`).
 A processor given no such transport sweeps no hook, and writes `intake sweep: no GitHub transport, so no hook of the hook list is swept` at WARN as it starts.
 One process at a time runs the sweep, under the lease `lease.sweep.app.<webhook id>` of `envoy_intake_state`, with a one-minute term.
 A pass every two minutes lists the App's deliveries and asks GitHub again for each failed one that is due, until GitHub records an OK attempt for it or three days have passed since its first failed attempt.
@@ -180,6 +252,7 @@ When a group is removed or the processor stops, its Keeper clears coverage and i
 All removed groups are cancelled before the processor waits for any of them to exit.
 Coverage and transport lookups for unchanged groups keep answering during that wait.
 
+Pod enrollment retries wait at least the broker's `503` `Retry-After` header (capped at 1 minute) alongside the 5-second doubling backoff.
 Refused requests and unusable served grants keep the same retry wait: 5 seconds at first, doubling to a 5-minute cap.
 Only serving a usable grant resets that wait and the first-refusal ERROR log.
 A refused or unusable renewal leaves the previous grant in use until its stated end.

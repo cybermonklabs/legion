@@ -95,7 +95,7 @@ func renderGrant(p natsgrant.Permissions) testnats.Grant {
 	return testnats.Grant{Publish: testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny}, Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny}}
 }
 
-func (r *grantedRig) running(t *testing.T, uri string, clk *clocktest.Fake, publisher func(processor.Publisher) processor.Publisher) (*processor.Processor, *bus.Client, *metrics.Registry, context.CancelFunc, <-chan error) {
+func (r *grantedRig) newProcessor(t *testing.T, uri string, clk *clocktest.Fake, publisher func(processor.Publisher) processor.Publisher) (*processor.Processor, *bus.Client, *metrics.Registry) {
 	t.Helper()
 	c, err := bus.Connect([]string{uri}, bus.WithStreamMessageReads(), bus.WithInboxPrefix(bus.IntakeProcessorInbox), bus.WithName(t.Name()), bus.WithEnvironment(func(key string) (string, bool) { return r.seed, key == "NATS_NKEY_SEED" }), bus.WithLogger(slog.New(slog.NewJSONHandler(r.Logs, nil))))
 	require.NoError(t, err)
@@ -107,11 +107,25 @@ func (r *grantedRig) running(t *testing.T, uri string, clk *clocktest.Fake, publ
 	registry := metrics.New()
 	p, err := processor.New(processor.Config{Bus: c, Publisher: pub, CI: r.CI, Holder: t.Name(), Clock: clk, Metrics: registry, Logger: logging.NewWithWriter(t.Name(), r.Logs)})
 	require.NoError(t, err)
+	return p, c, registry
+}
+
+func (r *grantedRig) running(t *testing.T, uri string, clk *clocktest.Fake, publisher func(processor.Publisher) processor.Publisher) (*processor.Processor, *bus.Client, *metrics.Registry, context.CancelFunc, <-chan error) {
+	t.Helper()
+	p, c, registry := r.newProcessor(t, uri, clk, publisher)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx) }()
-	t.Cleanup(func() { cancel(); c.Close(); require.NoError(t, testwait.Receive(t, "processor stopped", done)) })
-	return p, c, registry, cancel, done
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			c.Close()
+			require.NoError(t, testwait.Receive(t, "processor stopped", done))
+		})
+	}
+	t.Cleanup(stop)
+	return p, c, registry, stop, done
 }
 
 func TestAHoldOfALiveRecordWritesNothingAndIsAcknowledged(t *testing.T) {
@@ -181,7 +195,8 @@ func TestADeliveryRefusedForGoodIsHeldBeforeItsAcknowledgement(t *testing.T) {
 					return bus.ErrInvalidSubject
 				})
 			}
-			_, client, _, cancel, _ := rig.running(t, proxy.URL(), clocktest.New(time.Now()), publisher)
+			clk := clocktest.New(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+			_, client, _, cancel, _ := rig.running(t, proxy.URL(), clk, publisher)
 			testwait.Receive(t, "held write reached proxy", write.Held())
 			require.Equal(t, uint64(1), rig.Stored(t), "delivery acknowledged before the held write reached NATS")
 			require.Empty(t, rig.HeldKeys(t))
@@ -194,20 +209,25 @@ func TestADeliveryRefusedForGoodIsHeldBeforeItsAcknowledgement(t *testing.T) {
 			proxy.Restore()
 			// The committed record survives the killed process. The redelivery writes nothing.
 			before := rig.revision(t, id)
-			_, _, registry, _, _ := rig.running(t, rig.server.URL(), clocktest.New(time.Now()), publisher)
+			beforeLogs := rig.Logs.String()
+			_, _, registry, stop2, _ := rig.running(t, rig.server.URL(), clk, publisher)
 			rig.awaitHeld(t, 1)
 			require.Equal(t, before, rig.revision(t, id))
 			require.Equal(t, int64(1), intaketest.Count(registry, processor.ProcessedMetric, map[string]string{"outcome": processor.Held}))
 			require.NotEmpty(t, rig.records(t)[0].Reason)
-			require.Contains(t, rig.Logs.String(), id)
+			afterLogs := strings.TrimPrefix(rig.Logs.String(), beforeLogs)
+			require.Contains(t, afterLogs, `"msg":"github publish refused"`, "processor log must record the publish refusal")
+			require.Contains(t, afterLogs, id, "processor refusal log must name the delivery sender id")
 			require.Equal(t, int64(1), intaketest.Count(registry, held.HeldMetric, map[string]string{"route": "github"}))
+			stop2()
 			repaired.Store(true)
 			if kind == "denied subject" {
 				rig.grant.PublishDeny = nil
 				rig.server.Regrant(t, testnats.GrantedUser{Public: rig.public, Grant: renderGrant(rig.grant)})
 			}
-			due := rig.records(t)[0].NextTry.Add(2 * held.LeaseTerm)
-			repairedProcessor := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(due)})
+			// Keep the same granted URL, seed, publisher wrapper and shared clock across repair.
+			clk.Advance(rig.records(t)[0].NextTry.Sub(clk.Now()) + 2*held.LeaseTerm)
+			repairedProcessor, _, _ := rig.newProcessor(t, rig.server.URL(), clk, publisher)
 			report, err := repairedProcessor.TryHeld(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, 1, report.Published)
@@ -299,12 +319,22 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 	calls, err := rig.Conn.SubscribeSync("$JS.API.>")
 	require.NoError(t, err)
 	defer calls.Unsubscribe()
-	timer := timerFor(t, rig.Rig, store, clk, func(context.Context, delivery.Delivery) error { return bus.ErrRefused })
+	var publishedMu sync.Mutex
+	published := map[delivery.Route]int{}
+	timer := timerFor(t, rig.Rig, store, clk, func(_ context.Context, d delivery.Delivery) error {
+		publishedMu.Lock()
+		published[d.Route]++
+		publishedMu.Unlock()
+		require.Equal(t, string(d.Route), d.SenderID, "the publisher received a different durable record")
+		return bus.ErrRefused
+	})
 	for range 2 {
-		_, err = timer.Pass(t.Context())
+		clear(published)
+		report, err := timer.Pass(t.Context())
 		require.NoError(t, err)
 		require.NoError(t, rig.Conn.Flush())
-		var listed, read int
+		listed := map[string]int{}
+		read := map[string]int{}
 		pending, _, err := calls.Pending()
 		require.NoError(t, err)
 		for range pending {
@@ -314,17 +344,35 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 				t.Fatalf("direct get: %s", msg.Subject)
 			}
 			if msg.Subject == "$JS.API.STREAM.MSG.GET.KV_"+bus.IntakeHeldBucket {
-				read++
-				require.NotContains(t, string(msg.Data), ".fence")
+				var request struct {
+					Subject string `json:"last_by_subj"`
+				}
+				require.NoError(t, json.Unmarshal(msg.Data, &request))
+				require.Contains(t, []string{
+					"$KV." + bus.IntakeHeldBucket + "." + held.Key(delivery.GitHub, string(delivery.GitHub)),
+					"$KV." + bus.IntakeHeldBucket + "." + held.Key(delivery.Slack, string(delivery.Slack)),
+				}, request.Subject, "every get names exactly one held record, never the reclaim fence")
+				read[request.Subject]++
 			}
 			if msg.Subject == "$JS.API.STREAM.INFO.KV_"+bus.IntakeHeldBucket && strings.Contains(string(msg.Data), "subjects_filter") {
-				listed++
+				var request struct {
+					Filter string `json:"subjects_filter"`
+				}
+				require.NoError(t, json.Unmarshal(msg.Data, &request))
+				require.Contains(t, []string{"$KV." + bus.IntakeHeldBucket + ".github.>", "$KV." + bus.IntakeHeldBucket + ".slack.>"}, request.Filter)
+				listed[request.Filter]++
 			}
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeHeldBucket)
 			require.NotContains(t, msg.Subject, "CONSUMER.CREATE.KV_"+bus.IntakeStateBucket)
 		}
-		require.Positive(t, listed)
-		require.Equal(t, 2, read)
+		actualTries := 0
+		for _, route := range delivery.Routes() {
+			require.Positive(t, listed["$KV."+bus.IntakeHeldBucket+"."+string(route)+".>"])
+			subject := "$KV." + bus.IntakeHeldBucket + "." + held.Key(route, string(route))
+			require.Equal(t, 1+published[route], read[subject], "one leader scan read plus a fresh leader read before each actual publication")
+			actualTries += published[route]
+		}
+		require.Equal(t, actualTries, report.Tried)
 		clk.Advance(time.Minute)
 	}
 }
@@ -648,7 +696,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		lateLines := func() []map[string]any { return intaketest.LinesOf(t, rig.Logs, held.RetryLateLine) }
 		waits := func(id string) bool {
 			for _, r := range timer.Waiting(delivery.GitHub) {
-				if r.Delivery.SenderID == id {
+				if r.Key == held.Key(delivery.GitHub, id) {
 					return true
 				}
 			}
@@ -741,8 +789,16 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		// Waves 4, 5 and 6, and the renewal at base+41s.
 		clk.Set(base.Add(37 * time.Second))
 		clk.AwaitArmedCountAt(t, "wave 4's tries", base.Add(46*time.Second), wave)
+		at61 := base.Add(61 * time.Second)
+		before61 := 0
+		for _, at := range clk.Armed() {
+			if at.Equal(at61) {
+				before61++
+			}
+		}
 		clk.Set(base.Add(41 * time.Second))
-		clk.AwaitArmedAt(t, "the third renewal", base.Add(61*time.Second))
+		clk.AwaitArmedAt(t, "the second renewal's deadline", base.Add(101*time.Second))
+		clk.AwaitArmedCountAt(t, "the third renewal", at61, before61+1)
 		clk.Set(base.Add(46 * time.Second))
 		clk.AwaitArmedCountAt(t, "wave 5's tries", base.Add(55*time.Second), wave)
 		clk.Set(base.Add(55 * time.Second))
@@ -781,9 +837,9 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		// is now added-by-other, due at base+2s, 62 seconds ago.
 		clk.Set(base.Add(64 * time.Second))
 		clk.AwaitArmedCountAt(t, "wave 7's tries", base.Add(73*time.Second), wave)
-		testwait.Until(t, "added-by-other at the head of the waiting records", func() ([]held.Record, bool) {
+		testwait.Until(t, "added-by-other at the head of the waiting records", func() ([]held.WaitingRecord, bool) {
 			waiting := timer.Waiting(delivery.GitHub)
-			return waiting, len(waiting) > 0 && waiting[0].Delivery.SenderID == "added-by-other"
+			return waiting, len(waiting) > 0 && waiting[0].Key == held.Key(delivery.GitHub, "added-by-other")
 		})
 		require.Equal(t, int64(62), lag(delivery.GitHub), "the gauge is not the oldest waiting record's lag")
 		require.Zero(t, lag(delivery.Slack))
@@ -1017,7 +1073,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		deadline := slackDue.Add(time.Minute)
 		for {
 			pub.settle(t, timer)
-			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.Record) bool { return r.Delivery.SenderID == slack }) {
+			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.WaitingRecord) bool { return r.Key == held.Key(delivery.Slack, slack) }) {
 				// Due and no longer waiting: the timer started it, so its try begins.
 				testwait.Until(t, "the Slack record's try to begin", func() (bool, bool) {
 					_, ok := pub.started(slack)

@@ -7,6 +7,7 @@ paths:
   - packages/envoy/cmd/intake-processor
   - packages/envoy/docker/intake-processor.Dockerfile
   - packages/envoy/internal/intake/admin
+  - packages/envoy/internal/intake/admission
   - packages/envoy/internal/intake/cilane
   - packages/envoy/internal/intake/github
   - packages/envoy/internal/intake/handover
@@ -18,6 +19,7 @@ paths:
   - packages/envoy/internal/intake/proctest
   - packages/envoy/internal/intake/reads
   - packages/envoy/internal/intake/reconcile
+  - packages/envoy/internal/intake/selective
   - packages/envoy/internal/intake/sweep
   - packages/envoy/modelreplay/intakeprocessor
   - tests/models/intake-processor

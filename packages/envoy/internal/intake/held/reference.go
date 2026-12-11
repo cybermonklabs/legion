@@ -12,7 +12,7 @@ import (
 // revision; an absent key alone has revision zero. It never reads the fence key or an
 // invalid sender token. An invalid token is logged at ERROR and cannot authorize reclaim.
 func (s *Store) NamesObject(ctx context.Context, key, object string) (bool, uint64, error) {
-	if !s.readable(key) {
+	if _, valid := s.readable(key); !valid {
 		return false, 0, fmt.Errorf("intake held: not a held record key: %q", key)
 	}
 	entry, err := s.kv.ReadFromLeader(ctx, key)

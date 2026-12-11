@@ -33,10 +33,10 @@ type cleanupHeldRead struct {
 	release chan struct{}
 }
 
-func (p *cleanupHeldRead) HeldRecords(context.Context) ([]held.Record, error) {
+func (p *cleanupHeldRead) VisitHeldRecords(context.Context, func(held.Record) error) error {
 	close(p.entered)
 	<-p.release
-	return nil, nil
+	return nil
 }
 
 // holdCleanupRequest leaves one HTTP request active until cleanup releases it. No sleep
