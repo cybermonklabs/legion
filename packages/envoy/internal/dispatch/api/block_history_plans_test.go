@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -95,7 +96,12 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind blockIndexAtTheCutStatement under a cut: %v", err)
 	}
-	search := searchParameters{text: blockHistoryWord, limit: searchDefaultLimit}
+	caller := model.BrowserActor("alice")
+	viewer, err := access.Resolve(t.Context(), database.Pool, caller)
+	if err != nil {
+		t.Fatalf("resolve what alice may read: %v", err)
+	}
+	search := searchParameters{text: blockHistoryWord, limit: searchDefaultLimit, who: caller.Recorded(), viewer: viewer}
 	// A search at the cut carries the keyword table at the cut (searchParameters.versions), as the
 	// search handler sets it, and runs the statement meaningStatementAtACut picks for it, which the
 	// store binds to the cut. It names no project, so the fill of embeddings.project_key does not

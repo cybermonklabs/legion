@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -360,12 +361,18 @@ func (w heldWindow) write(t *testing.T, database *store.Store) {
 }
 
 // searchHitOf runs the search parameters asks for on read and answers its hit of kind and id,
-// and whether it answered one. A search whose parameters carry the keyword table at a cut
+// and whether it answered one. It resolves the caller's present browser access before setting
+// a content cut. A search whose parameters carry the keyword table at a cut
 // (searchParameters.versions) runs with that cut on its context too, as the search handler sets
 // both.
 func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, id string) (displaymodel.SearchResult, bool) {
 	t.Helper()
 	ctx := context.Background()
+	viewer, err := access.Resolve(ctx, read.deps.Store.Pool, model.BrowserActor(parameters.who.ID))
+	if err != nil {
+		t.Fatalf("resolve what %s may read: %v", parameters.who.ID, err)
+	}
+	parameters.viewer = viewer
 	if parameters.versions != nil {
 		ctx = asof.WithCut(ctx, asof.CutAt(parameters.versions.Cut))
 	}
