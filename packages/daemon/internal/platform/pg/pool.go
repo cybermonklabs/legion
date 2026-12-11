@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
@@ -209,37 +208,23 @@ func (r *trackedRows) Values() ([]any, error) {
 // QueryRowText holds a connection until the returned row is scanned.
 // A refusal is returned from Scan.
 func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Row {
-	rows, err := p.QueryText(ctx, sql, args...)
+	conn, unmark, err := p.Acquire(ctx)
 	if err != nil {
 		return errRow{err: err}
 	}
-	return singleRow{rows: rows}
+	return &singleRow{row: conn.QueryRow(ctx, sql, storableArgs(args)...), conn: conn, unmark: unmark}
 }
 
-type singleRow struct{ rows pgx.Rows }
+type singleRow struct {
+	row    pgx.Row
+	conn   *pgxpool.Conn
+	unmark func()
+}
 
-func (r singleRow) Scan(dest ...any) error {
-	defer r.rows.Close()
-	if err := r.rows.Err(); err != nil {
-		return err
-	}
-	for _, d := range dest {
-		if _, ok := d.(*pgtype.DriverBytes); ok {
-			return errors.New("cannot scan into *pgtype.DriverBytes from QueryRow")
-		}
-	}
-	if !r.rows.Next() {
-		if err := r.rows.Err(); err != nil {
-			return err
-		}
-		return pgx.ErrNoRows
-	}
-	err := r.rows.Scan(dest...)
-	r.rows.Close()
-	if err != nil {
-		return err
-	}
-	return r.rows.Err()
+func (r *singleRow) Scan(dest ...any) error {
+	defer r.unmark()
+	defer r.conn.Release()
+	return r.row.Scan(dest...)
 }
 
 // ExecText runs a statement and returns its connection before returning.

@@ -63,6 +63,8 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).Acquire", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).QueryText", "R3", 1},
+	{"internal/platform/pg", "(*Pool).QueryRowText", "R2", 1},
+	{"internal/platform/pg", "(*Pool).QueryRowText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
