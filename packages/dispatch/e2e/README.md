@@ -232,6 +232,7 @@ Each row asserts the fault's own evidence before the outcome: an answer within 1
 The test measures the actual browser keydown and records page mutations, every keyed send and its answer, the stand-in's actual response and times, and every trigger attempt.
 It observes sends until 30 seconds after the popover answers or 210 seconds after the press, whichever comes first, and leaves the page open until held inserts finish or Dispatch cancels them before counting rows.
 Trigger evidence uses sequences, including a separate record for a completed sleep, a caught statement cancellation and a refused insert, so a rollback cannot erase the fault's evidence; a statement Dispatch ends without the handler's record is read from the trigger's polls, where the last time the insert was seen sleeping is the lower bound of its end.
+The fixture trigger uses `SECURITY DEFINER SET search_path = pg_catalog, public` to access its private recorder sequences as its creating owner while caller writes remain on `dispatch_app`.
 Each row writes the timeline to `define-timeline.json` and a screenshot of the page, taken once the observation ends and before the page closes, to `define-result.png`, both in its own output directory (`testInfo.outputPath`).
 It attaches both by path, so a passing row keeps them as a failing one does; the timeline includes a loading-only popover or late-change cards when an outcome fails.
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.

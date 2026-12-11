@@ -272,7 +272,9 @@ interface Fault {
 }
 
 /** Preallocates sequence slots so every insert's times survive a rollback, not just the last one's.
- *  The slot bound is asserted, so overflowing it cannot turn missing evidence into a pass. */
+ *  The slot bound is asserted, so overflowing it cannot turn missing evidence into a pass.
+ *  Only the fixture trigger runs as its owner with a fixed search path to access its private
+ *  recorder sequences; caller writes remain on dispatch_app. */
 async function installTrigger(
   letter: DefineCase,
   askId: string,
@@ -299,7 +301,8 @@ async function installTrigger(
         execute format('create sequence ${SCHEMA}.pid_%s minvalue 0 start 0', n);
       end loop;
     end $$`,
-    `create function ${SCHEMA}.fault() returns trigger language plpgsql as $$
+    `create function ${SCHEMA}.fault() returns trigger
+      language plpgsql security definer set search_path = pg_catalog, public as $$
       declare n bigint;
       begin
         if ${condition} then
