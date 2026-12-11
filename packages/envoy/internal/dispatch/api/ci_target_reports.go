@@ -18,6 +18,16 @@ type ciReportStored struct {
 	ID string `json:"id"`
 }
 
+// ciReportStoreDescription is what the descriptions of both report routes say of the name their
+// rows and marks are stored under, the lock each bound is checked under, and what a rollback
+// leaves. It is one definition for the reason commentPartiesDescription is: the two rows state
+// one rule.
+const ciReportStoreDescription = "Rows and overflow marks keep the repository name GitHub gave the verified run, compared without case, and nothing renames it: GitHub names a renamed repository's runs by its new name, so a run under a former name is a run of another repository (specresults.IsProjectsDefaultRepository). " +
+	"Each writer checks its bound under a transaction advisory lock of the bound, that name in lower case and the commit, taken before the target writer's invocation lock, so concurrent writes cannot pass a bound; every process that accepts a name takes that one lock and counts that name's rows alone, whatever rename pairs it read at boot. " +
+	"The results read resolves only the requested head's repository, which a pull request names, to its current name, and matches stored reports, selection reports and marks by that exact name, so a former name's evidence, marks and bounds never reach the current repository's result. " +
+	"An overflow mark is written once and never removed. " +
+	"No retention deletes a report: reports remain append-only, and a binary rollback leaves their tables and rows, the marks included, in place."
+
 func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

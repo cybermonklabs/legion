@@ -15,10 +15,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A Verification check's `ci_target` selects the Bazel target whose records determine the result, not its reporting job's conclusion.
   An optional `ci_test` selects one exact reported case, and an optional `ci_config` selects one exact set of declared `--config` flags.
-  A blank or space-only `ci_config` means no selector, so any configuration can supply a pass; `ci_config="ci"` is refused.
+  A blank or space-only `ci_config` means no selector, so any configuration can supply a pass; a `ci_config` that names `ci`, alone or in a set, is refused, naming the attribute and its value.
   A nonempty selector names an exact nonempty configuration set; plain reports still carry `configuration: ""` and cannot satisfy a `race` selector.
-  The three attributes (`ci_target`, `ci_test`, `ci_config`) are readable in schema 16 and creatable in this build, schema 17.
-  Deploy the schema-16 reader release before this writer; `plan_role` and `ci_repo` remain staged until schema 18.
+  The schema manifest `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and `docs.CICheckRuleIn` in `packages/envoy/internal/dispatch/docs/ci_check.go` define when these attributes can be written and the rules a check with them must meet.
   To find a target's CI lane, read the job and unit patterns that `bazel/bazel-select.sh units` extracts from the workflows, and match the target against those patterns with the unit's declared configuration flags.
   Use the `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
   This mapping changes neither target selection nor cache reuse.

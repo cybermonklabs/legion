@@ -864,9 +864,8 @@ jobs:
   envoy-e2e-local:
     needs: changes
     if: needs.changes.outputs.envoy_e2e_local == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions: *go_test_permissions
+    permissions: *router_permissions
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
-    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: envoy-e2e-local
@@ -1201,7 +1200,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
   bazel-disk-superseded:
     needs: [changes, ci-ok]
-    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

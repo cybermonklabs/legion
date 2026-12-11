@@ -3,17 +3,19 @@
 -- their creation stays staged by moving 16 to 17. Existing documents remain
 -- readable and editable without admitting creation of any staged element.
 --
--- Apply legion-envoy-v35.152.0, the first release that holds
--- 20261209083726_primary_version_issue_lock_order, before this release. While
--- pending, the create-sequence statements of 20261129073743 and 20261202010918,
--- the question-map triggers of 20261203165024 and 20261203165025, and the
--- function and trigger changes after them through 20261209083726 each take the
--- census's bounded-write admission of graph_nodes or graph_tuples from this
--- migration.
--- Every update below is one primary-key write to a complete literal value.
--- Only migrations write these type nodes. The ask value includes the
--- waits_on_person fact left by 20261203111020. Tuples append the changed facts
--- at this transaction's time; earlier values remain in history.
+-- This moves every block type to version 16, keeps ask's waits_on_person, which
+-- 20261203111020 wrote, and adds check/ci_target, check/ci_test and
+-- check/ci_config as literal attribute nodes and tuples. Those three, plan_role
+-- and ci_repo stay uncreatable until 17, so this release creates no document
+-- content that requires schema 17.
+-- Only migrations write supertag and attribute nodes. Every update below is one
+-- primary-key write to a complete literal value: each of the nine existing
+-- nodes it updates carries its complete prior attributes from the preceding type
+-- migrations, and the update changes only version or creatable_since. The three
+-- new attribute ids have no prior writer. The literal tuple inserts append the
+-- changed facts at this transaction's time without rewriting history; earlier
+-- values remain in it. This migration reads no application row and refuses or
+-- rewrites no existing document.
 --
 -- Rollback is the earlier image alone. Keep the schema nodes, tuples and
 -- migration record. Older builds project the stored schema to their supported

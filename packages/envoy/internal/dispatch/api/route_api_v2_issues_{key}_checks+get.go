@@ -9,7 +9,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
-			"(ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent " +
+			"(ci_repo, the repository, owner/repo, whose CI proves the check's ci_check or ci_target, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
@@ -38,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"request of the issue, or with none open the final head of the newest merged one, the one that merged " +
 			"last; its state from the results at its own commit " +
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
-			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
+			"read_failed (Dispatch could not read the evidence needed to decide that head). A pass of the check " +
 			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
 			"merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
@@ -48,16 +48,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, " +
 			"and retracted where a " +
-			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
-			"read from that check run at the head of each open pull request of " +
+			"retraction stands against it, which makes it no evidence. A check CI proves carries ci " +
+			"at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
-			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
-			"of the open pull request of the highest number among its heads, each subject carries " +
-			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
+			"with and its subjects, and Dispatch reads no CI evidence of another repository for it. ci is the read " +
+			"of the open pull request of the highest number among its heads, and each subject carries " +
+			"the read at its own head. For a check with ci_check, a result is derived from the run at each head " +
+			"on every read, standing at the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"dropped words with one … in its place. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
 			"where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
@@ -72,7 +73,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
-			"404 ISSUE_NOT_FOUND.",
+			"404 ISSUE_NOT_FOUND.\n\n" +
+			ciTargetResultsDescription,
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,
 		Query:    issueChecksV2Query{},

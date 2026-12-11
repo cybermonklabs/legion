@@ -78,6 +78,18 @@ type escapeContext struct {
 	// reference is written `\\`, and tildeBackslash whether an escaped tilde is written `\~`
 	// (runSpelling).
 	pairBackslash, tildeBackslash bool
+	// cuts advances the escape spelling at each unmarked space of a segmented run.
+	cuts    []runCut
+	segment int
+}
+
+func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
+	c.schemeColons = spelling.schemeColons && !hasLink || bareURL
+	c.wwwDots = spelling.wwwDots && !hasLink
+	c.ats = spelling.ats && !hasLink
+	c.delimiters = spelling.escapes
+	c.pairBackslash = spelling.pairBackslash
+	c.tildeBackslash = spelling.tildeBackslash
 }
 
 // needsInlineEscape decides one character from the text alone.

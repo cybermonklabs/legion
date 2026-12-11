@@ -11,16 +11,43 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// ciTargetResultsDescription is what GET /api/v1/issues/{key}/results says of a check that
+// carries ci_target: how ciTargetAnswer and citarget.Derive derive it from the stored reports,
+// and what its ci and its derived result hold.
+var ciTargetResultsDescription = routeDescriptionNumbers.Sprintf("A check that carries ci_target names one absolute Bazel test target, never a pattern; ci_test, which requires it, names one exact reported case, and ci_config, which requires it too, one exact set of declared --config names other than ci. Each is served as written, but a blank ci_config, which selects no configuration, is left out; the rules read the label in Bazel's main-repository spelling. "+
+	"ci_target excludes ci_check and keeps the other rules of a check CI proves, and a check with ci_target that does not meet them, or already holds a recorded result, reads as an ordinary check. "+
+	"Dispatch reads no check run for such a check and never takes a job's conclusion as its outcome: it derives the check at each head from the target observations and selection snapshots stored through POST /api/v1/projects/{key}/ci-targets and POST /api/v1/projects/{key}/ci-selections. "+
+	"The read walks the target's evidence one commit at a time, from the head back through explicit nonselection links alone, at most %d of them (citarget.MaxBaseLinks), inside one read-only repeatable-read transaction, so every commit is read from one snapshot. "+
+	"Each commit's read takes every stored row of the target under the head repository's name, at most %d target rows and %d selection rows by the writers' bounds, and that commit's overflow marks, drops none and keeps only the current commit's rows, so one derivation reads at most %d × %d rows. "+
+	"Within one (repository, commit, job, unit, bazel_configuration, target) the report of the highest verified check-run ID is the newest, across workflow runs and reruns; a run attempt and the order reports arrived in decide nothing. "+
+	"Final Bazel retries are folded within each configured run and shard, apart from CI attempts, an effective failure takes precedence, and external reuse is refused. "+
+	"A failure is explained by the failing report of the greatest (check_run_id, report_id). "+
+	"At one head the selection report of the highest check-run ID, for each configuration the check accepts, decides whether the target was selected and which base it names; equally new reports that disagree give no base. "+
+	"An older selection report decides nothing, its graph tags included: only the newest selection rows of each configuration, and the effective target reports of each commit the walk reads, mark a target external. "+
+	"A report at the head decides whatever a selection report says. "+
+	"At a commit with a target's overflow mark, a stored newest failure still fails at the head and denies a borrowed pass at a base; otherwise the commit gives no pass, with a reason naming the bound, its value and the commit. "+
+	"At a commit with a selection overflow mark, no nonselection there permits a base, and a report at the head still decides. "+
+	"An exact case passes only where, in each configured Bazel run, exactly one shard holds the case's one terminal pass; a failing copy anywhere fails.\n\n"+
+	"For a target check, ci.run and ci.target are the target the check selects, never a job's name, and ci.test is its case. At a head, case is target_pass, target_fail or target_no_result; no_head, read_failed and not_derived_at read as for a job check. "+
+	"ci names the immediate base in selection_base and, where it is a further ancestor, the terminal source commit in source_commit, the effective records' execution kinds (executed, reused-local or reused-remote) in execution, the deciding job in job_name and job_url with its run_id, run_attempt and check_run_id, and the target reports used as evidence in reports. "+
+	"line is - Check <id> (before_merge): <state> at <sha>, from Bazel target <label>, followed by its case, configuration, selection base, terminal source and execution kinds where they apply, then the detail's words; with no result it is - Check <id> (before_merge): Bazel target <label> has no result (<case>). "+
+	"The label and case keep all their words or the line says the Bazel target the check names instead, and a configuration none of whose words may stand reads the set the check names. "+
+	"A passing or failing head contributes a derived result whose id is ci-run:target:<check run id>:<document>:<block>:<repository>:<head>: as a job check's id names its check run, it names the deciding report's verified check run, so an identical delivery retry derives the same result, though the explaining report may change, and a newer check run derives another. "+
+	"Its run names the target with its case, configuration, base, source and execution kinds, observed is the detail and the line, actor is {kind: github_app, id: github-actions}, and created_at is when the deciding report was stored. "+
+	"A read at a cut derives no target result, so no observation written after the cut reaches it.",
+	citarget.MaxBaseLinks, citarget.MaxTargetRows, citarget.MaxSelectionReports, citarget.MaxBaseLinks+1, citarget.MaxTargetRows+citarget.MaxSelectionReports)
 
 // ciTargetAnswer derives a target check at head with the canonical target/case outcome
 // calculation, reading the stored evidence one commit at a time (ciTargetEvidence) inside one
 // read-only repeatable-read transaction, so every commit of the walk is read from one snapshot.
 // It makes no GitHub job read. The outer CI reader has already selected the same repository/head
 // as comparison.
-func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, head delivery.NewestHead, words lineWords) (*model.CheckCI, *model.CheckResult, error) {
+func (s *server) ciTargetAnswer(ctx context.Context, check displaymodel.CheckBlock, head delivery.NewestHead, words lineWords) (*model.CheckCI, *displaymodel.CheckResult, error) {
 	attributes := docs.CheckAttributesOfBlock(check)
 	label, test := attributes.CITarget, attributes.CITest
 	configuration := citarget.ConfigurationKey(attributes.CIConfig)
@@ -81,7 +108,7 @@ func (s *server) ciTargetAnswer(ctx context.Context, check model.CheckBlock, hea
 	// name's place.
 	id := ciResultIDPrefix + "target:" + strconv.FormatInt(answer.CheckRunID, 10) + ":" + check.ArtifactID + ":" + check.BlockID + ":" + head.Repo + ":" + head.HeadSHA
 	ci.Result = id
-	result := &model.CheckResult{ID: id, IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey, CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: check.Version, CheckSHA256: check.SHA256, Role: ciResultRole, Surface: check.Surface, Run: source, Observed: answer.Detail + "\n" + ci.Line, CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: answer.State, Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: "github-actions"}, CreatedAt: recordedAt}
+	result := &displaymodel.CheckResult{ID: id, IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey, CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: check.Version, CheckSHA256: check.SHA256, Role: ciResultRole, Surface: check.Surface, Run: source, Observed: answer.Detail + "\n" + ci.Line, CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: answer.State, Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: "github-actions"}, CreatedAt: recordedAt}
 	return ci, result, nil
 }
 

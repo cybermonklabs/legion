@@ -5,13 +5,7 @@
 --
 -- Apply the reader release holding 20261209215000_graph_supertags_check_ci_target
 -- and 20261209215100_ci_target_reports before this release, so every live build
--- reads the selectors this one creates. The deployment must also have applied
--- legion-envoy-v35.152.0 through 20261209083726_primary_version_issue_lock_order
--- before that reader release. While pending, the create sequences of
--- 20261129073743 and 20261202010918, the question-map triggers of 20261203165024
--- and 20261203165025, the function and trigger changes through 20261209083726,
--- and the function and triggers of 20261209215100 take the census's bounded-write
--- admission of graph_nodes or graph_tuples from later migrations.
+-- reads the selectors this one creates.
 --
 -- Every update is one primary-key write to the complete literal attributes the
 -- reader migration left, changing only version or creatable_since. In particular,

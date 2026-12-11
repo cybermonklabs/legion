@@ -108,12 +108,17 @@ So no argument of the command reaches this refusal: a program that ran every com
 Once an attempt may have reached a handler, a call without a definitive keyed answer throws `DispatchWriteUnsettledError`, not the last attempt's raw error.
 It carries the write's key as `key` and the last safe error as `last` and `cause`.
 It is deliberately not a `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
-The message gives the last answer, attempt count and possible effect, and says to read the write back before a new command sends a new key.
+Without `running`, the message gives the last answer, attempt count and possible effect.
+It says to read the write back before a new command sends a new key.
+When a deadline ends the wait for a write that Dispatch is, or may be, still running, the error carries `running`.
+Its `running.told` is true when Dispatch answered `409 KEY_IN_FLIGHT`, and false when the run is inferred from silence.
+The message then says to collect the outcome with the same request under the same `Idempotency-Key`, not a new-key command.
 
 A write that ends with no answer at all is a `DispatchWriteUnsettledError` too, and its message names the request.
 The client cut off its last attempt for silence ("made no progress for 20 s, so it was cut off").
 Or the call's deadline ended it, while an attempt was out or after one that may have reached Dispatch.
-The message then says that the write "had no definitive answer when its deadline ended it".
+Without `running`, the message says that the write "had no definitive answer when its deadline ended it".
+With `running`, it says that the deadline ended the wait, and that the write "is" or "may still be running" on Dispatch.
 Its `last` is the cut or the timeout.
 The client does not send an attempt that the deadline ends before it goes out.
 Neither that attempt nor a credential that could not present counts as an attempt that may have reached Dispatch.
