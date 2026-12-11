@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -97,6 +98,17 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	if call.fields.Labels != nil {
+		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+	}
+	if call.fields.LabelsAdd != nil {
+		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+	}
+	if call.fields.ExternalLinks != nil {
+		for _, link := range *call.fields.ExternalLinks {
+			warnOfALoneCR(r, "external_links.url", link.URL)
+		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
@@ -265,7 +277,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(*input.Title)
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is, and as
+		// a create stores the title.
+		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -339,6 +353,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	// Each link's kind, free text, is stored with line feeds alone (pmdoc.LineFeeds), as every
+	// free text a write stores is. It is rewritten here, before the closed-issue gate compares the
+	// links with the stored ones.
+	if input.ExternalLinks != nil {
+		for i := range *input.ExternalLinks {
+			link := &(*input.ExternalLinks)[i]
+			link.Kind = pmdoc.LineFeeds(link.Kind)
+		}
 	}
 
 	key := call.key

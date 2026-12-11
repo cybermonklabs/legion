@@ -129,8 +129,10 @@ var _ = declareRoute(routeDecl{
 		"caller uses them only for that request.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
-		"A writer's reads share a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute lookup interval for each repository and commit, regardless of " +
-		"how often clients ask. A read-only request takes no lookup claim.\n\n" +
+		"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute interval before applying its answer. " +
+		"An existing claim or settle holds later reads of that pair until its deadline. " +
+		"Reads planned before any claim can each fetch the pair from GitHub. " +
+		"Only the writer whose claim succeeds stores that answer. A read-only request takes no lookup claim.\n\n" +
 		"Lookup eligibility is per repository and commit, not per result. Dispatch skips the lookup if it " +
 		"already holds an open or merged pull request at that head, regardless of issue. If GitHub identifies " +
 		"pull requests but none has that head, Dispatch waits " + countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before trying that pair again. A later " +

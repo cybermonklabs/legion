@@ -35,6 +35,7 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
+        "importer_line_endings_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
         "importer_supersede_test.go",
@@ -52,6 +53,9 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -65,8 +69,10 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
@@ -85,5 +91,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from architecture_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

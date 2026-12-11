@@ -102,7 +102,7 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DeployInput, err.Error())
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, input)
+	deploy, created, err := s.recordDeploy(r, actor, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -118,7 +118,7 @@ func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	deploy, created, err := s.recordDeploy(r.Context(), actor, v2Body[deployInput](r))
+	deploy, created, err := s.recordDeploy(r, actor, v2Body[deployInput](r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,7 +141,8 @@ func deployStatus(created bool) int {
 // image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
 // the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
 // program's current one, or a generation below the program's newest.
-func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
+func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
+	ctx := r.Context()
 	repo, err := deployRepository(input.Repo)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
@@ -154,6 +155,10 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	}
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
+	}
+	warnOfALoneCR(r, "url", input.URL)
+	if input.ConfigFingerprint != nil {
+		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)

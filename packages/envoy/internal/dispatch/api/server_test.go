@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -82,6 +83,7 @@ const apiTestParallelism = 8
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
 // walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -142,6 +144,10 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
+	// not drain search_items_queue first, as production's, for a test that holds a search to the
+	// reads alone. False, the default, drains it, so a search reads every write the test made.
+	searchItemsWorkerRuns bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -156,6 +162,7 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
+	conflictWorker       *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -305,6 +312,10 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// referencesBound is the bound an issue's references read runs under
+	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
+	// passes referencesClosureBound.
+	referencesBound time.Duration
 	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
 	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
@@ -315,6 +326,11 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// slotWait is how long an interactive search waits in line for a meaning slot
+	// (server.slotWait); zero keeps production's meaningSlotWait. A case that needs a search to
+	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
+	// busySlotWait, which it holds every slot through.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -364,6 +380,8 @@ type testServerOptions struct {
 	// the person scope nor the legion-status scope. False is the deployment that has not turned
 	// it on, which every test but legion_status_scope_test.go's runs as.
 	legionStatusScope bool
+	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
+	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -388,6 +406,15 @@ type testServerOptions struct {
 // try took under half a second, which a test whose take-over answers on the second try relies on,
 // and the second, 500 ms later, never does, so a window run out costs about a quarter second.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// testReferencesClosureBound is the bound an issue's references read runs under on a test server
+// that sets none. Production's referencesClosureBound measures the machine as much as the read: on
+// a CI database the package's other tests share, a read with nothing wrong in it can pass it and
+// be refused 503 REFERENCES_TIMEOUT. A product bound a test does not mean to race takes a value
+// past any run
+// (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md),
+// so a read that hangs is ended by the test binary's deadline, not by this bound.
+const testReferencesClosureBound = pastTheRun
 
 // testServerURL is the public origin every test server serves under: what a link a handler
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
@@ -581,6 +608,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Docs:             documentService,
 		Events:           broker,
 		MergeWindowRepos: options.mergeWindowRepos,
+		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
@@ -616,6 +644,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
@@ -626,6 +655,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
+	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
@@ -634,11 +664,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
 	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
+	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
