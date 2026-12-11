@@ -1,7 +1,7 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** sharedCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and the refusal tests generate corpora from the recorded GitHub payloads; TestADerivedPayloadThatFailsItsSchemaIsRefused and TestTheManifestNamesEachDerivedPayload derive from them
-//ci:reads packages/envoy/scripts/fixtures/slack/** sharedCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
+//ci:reads packages/envoy/scripts/fixtures/github/recorded/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and the refusal tests generate corpora from the recorded GitHub payloads; TestADerivedPayloadThatFailsItsSchemaIsRefused and TestTheManifestNamesEachDerivedPayload derive from them
+//ci:reads packages/envoy/scripts/fixtures/slack/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
 
 import (
 	"bufio"
@@ -73,6 +73,40 @@ func sharedCorpus(t *testing.T) string {
 		t.Fatalf("the corpus of %s at seed 1: %s", provisionalMix, shared.err)
 	}
 	return shared.dir
+}
+
+// builtReading is the reading sharedReadCorpus names in the mix it builds from withActionRead.
+const builtReading = "the test read session-capture.json"
+
+// sharedRead is the mix built from withActionRead and its corpus at seed 1, made once for the
+// tests that read them, under shared.root, which TestMain removes.
+var sharedRead struct {
+	once sync.Once
+	mix  string
+	dir  string
+	err  string
+}
+
+// sharedReadCorpus answers the path of the mix built from withActionRead and the directory of its
+// corpus at seed 1.
+func sharedReadCorpus(t *testing.T) (mixPath, dir string) {
+	t.Helper()
+	sharedRead.once.Do(func() {
+		sharedRead.mix = filepath.Join(shared.root, "read-mix.json")
+		sharedRead.dir = filepath.Join(shared.root, "read-mix-seed-1")
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mix", "-read", withActionRead, "-reading", builtReading, "-out", sharedRead.mix}, &stdout, &stderr); code != 0 {
+			sharedRead.err = fmt.Sprintf("the mix builder: exit %d: %s", code, stderr.String())
+			return
+		}
+		if code, stderr := generate("-mix", sharedRead.mix, "-seed", "1", "-out", sharedRead.dir); code != 0 {
+			sharedRead.err = fmt.Sprintf("the corpus of the built mix: exit %d: %s", code, stderr)
+		}
+	})
+	if sharedRead.err != "" {
+		t.Fatalf("the mix built from %s and its corpus at seed 1: %s", withActionRead, sharedRead.err)
+	}
+	return sharedRead.mix, sharedRead.dir
 }
 
 func readManifest(t *testing.T, dir string) manifest {
@@ -196,20 +230,17 @@ func TestTheCorpusFollowsItsMixFile(t *testing.T) {
 
 // A mix built from the captured session-listener answer holds the read's pair shares under the
 // listener's own event and action labels, its exclusions and its route histograms, names the
-// reading and is not provisional, and a corpus made at it follows it. The expectations come from
-// the read file itself, so another capture can replace it with no change here.
+// reading and is not provisional, and a corpus made at it follows it (sharedReadCorpus). The
+// expectations come from the read file itself, so another capture can replace it with no change
+// here.
 func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	t.Parallel()
-	mixPath := filepath.Join(t.TempDir(), "read-mix.json")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"mix", "-read", withActionRead, "-reading", "the test read session-capture.json", "-out", mixPath}, &stdout, &stderr); code != 0 {
-		t.Fatalf("the mix builder: exit %d: %s", code, stderr.String())
-	}
+	mixPath, out := sharedReadCorpus(t)
 	mix, err := readMix(mixPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mix.Provisional || mix.Reading != "the test read session-capture.json" || !strings.Contains(strings.Join(mix.About, " "), filepath.Base(withActionRead)) {
+	if mix.Provisional || mix.Reading != builtReading || !strings.Contains(strings.Join(mix.About, " "), filepath.Base(withActionRead)) {
 		t.Errorf("the built mix: provisional %v, reading %q, about %q", mix.Provisional, mix.Reading, mix.About)
 	}
 	b, err := os.ReadFile(withActionRead)
@@ -318,10 +349,6 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 				t.Errorf("%s bucket %d: %+v, want le %v and share %v", route.Route, i, got, le, want)
 			}
 		}
-	}
-	out := filepath.Join(t.TempDir(), "corpus")
-	if code, stderr := generate("-mix", mixPath, "-seed", "1", "-out", out); code != 0 {
-		t.Fatalf("the corpus of the built mix: exit %d: %s", code, stderr)
 	}
 	requireFollows(t, out, mix)
 	if m := readManifest(t, out).Mix; m.Provisional || m.File != "read-mix.json" {
@@ -728,9 +755,10 @@ func TestAProvisionalMixIsNamedSoInTheManifest(t *testing.T) {
 }
 
 // The committed provisional mix keeps the listener's labels: GitHub push with the action none,
-// and Slack's message kind with the action none. A copy that brings back the empty action or
-// names a Slack inner event and action is refused by parseMix, naming the pair, and the
-// generator writes no manifest of it; a copy with Slack's other kind, mention, parses.
+// and Slack's message kind with the action none. A copy, relabelled in its decoded JSON and
+// encoded again by encodeMix, that brings back the empty action or names a Slack inner event and
+// action is refused by parseMix, naming the pair, and the generator writes no manifest of it; a
+// copy with Slack's other kind, mention, parses.
 func TestAMixFileUsesTheListenersLabels(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(provisionalMix)
@@ -740,26 +768,55 @@ func TestAMixFileUsesTheListenersLabels(t *testing.T) {
 	if _, err := parseMix(b); err != nil {
 		t.Fatalf("the committed provisional mix: %v", err)
 	}
-	const push = "\"event\": \"push\",\n      \"action\": \"none\""
-	const message = "\"event\": \"message\",\n      \"action\": \"none\""
-	const excluded = "\"action\": \"status_changed\""
+	push := pairKey{"github", "push", "none"}
+	message := pairKey{"slack", "message", "none"}
+	excluded := pairKey{"github", "issues", "status_changed"}
 	for _, row := range []struct {
-		name, old, new, refusal string
+		name          string
+		old           pairKey // the committed pair to relabel, an exclusion where excluded is set
+		excluded      bool
+		event, action string
+		refusal       string
 	}{
-		{name: "push with an empty action", old: push, new: "\"event\": \"push\",\n      \"action\": \"\"", refusal: "github/push/: "},
-		{name: "Slack's inner event and action", old: message, new: "\"event\": \"event_callback\",\n      \"action\": \"reaction_added\"", refusal: "slack/event_callback/reaction_added: "},
-		{name: "Slack's outer event with action none", old: message, new: "\"event\": \"event_callback\",\n      \"action\": \"none\"", refusal: "slack/event_callback/none: "},
-		{name: "Slack's message with a payload action", old: message, new: "\"event\": \"message\",\n      \"action\": \"reaction_added\"", refusal: "slack/message/reaction_added: "},
-		{name: "Slack's message with an empty action", old: message, new: "\"event\": \"message\",\n      \"action\": \"\"", refusal: "slack/message/: "},
-		{name: "an exclusion with an empty action", old: excluded, new: "\"action\": \"\"", refusal: "excluded github/issues/: "},
-		{name: "Slack's mention kind", old: message, new: "\"event\": \"mention\",\n      \"action\": \"none\""},
+		{name: "push with an empty action", old: push, event: "push", action: "", refusal: "github/push/: "},
+		{name: "Slack's inner event and action", old: message, event: "event_callback", action: "reaction_added", refusal: "slack/event_callback/reaction_added: "},
+		{name: "Slack's outer event with action none", old: message, event: "event_callback", action: "none", refusal: "slack/event_callback/none: "},
+		{name: "Slack's message with a payload action", old: message, event: "message", action: "reaction_added", refusal: "slack/message/reaction_added: "},
+		{name: "Slack's message with an empty action", old: message, event: "message", action: "", refusal: "slack/message/: "},
+		{name: "an exclusion with an empty action", old: excluded, excluded: true, event: "issues", action: "", refusal: "excluded github/issues/: "},
+		{name: "Slack's mention kind", old: message, event: "mention", action: "none"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			planted := bytes.Replace(b, []byte(row.old), []byte(row.new), 1)
-			if bytes.Equal(planted, b) {
-				t.Fatalf("%s holds no %q to replace", provisionalMix, row.old)
+			var mix mixFile
+			if err := json.Unmarshal(b, &mix); err != nil {
+				t.Fatal(err)
 			}
-			_, err := parseMix(planted)
+			relabelled := false
+			if row.excluded {
+				for i := range mix.Excluded {
+					p := &mix.Excluded[i]
+					if (pairKey{p.Route, p.Event, p.Action}) == row.old {
+						p.Event, p.Action = row.event, row.action
+						relabelled = true
+					}
+				}
+			} else {
+				for i := range mix.Pairs {
+					p := &mix.Pairs[i]
+					if (pairKey{p.Route, p.Event, p.Action}) == row.old {
+						p.Event, p.Action = row.event, row.action
+						relabelled = true
+					}
+				}
+			}
+			if !relabelled {
+				t.Fatalf("%s holds no %s to relabel", provisionalMix, row.old)
+			}
+			planted, err := encodeMix(&mix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = parseMix(planted)
 			if row.refusal == "" {
 				if err != nil {
 					t.Errorf("parseMix: %v, want the copy to parse", err)

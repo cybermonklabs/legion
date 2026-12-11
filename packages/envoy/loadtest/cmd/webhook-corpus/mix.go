@@ -135,23 +135,25 @@ func (m *mixFile) check() error {
 
 // checkLabels holds a pair to the event and action labels the listener counts it under: the
 // action none for an event with no action, and on Slack the kind message or mention with the
-// action none. An excluded Slack pair may name a kind the generator has no body of.
+// action none. A retained Slack pair names a kind the generator has a body of (slackBodies); an
+// excluded one may name a kind it has no body of.
 func checkLabels(key pairKey, retained bool) error {
 	switch {
 	case key.Action == "":
 		return fmt.Errorf("%s: an empty action is no listener label: an event with no action has the action none", key)
 	case key.Route == "slack" && key.Action != "none":
 		return fmt.Errorf("%s: the listener counts every Slack delivery with the action none", key)
-	case key.Route == "slack" && retained && key.Event != "message" && key.Event != "mention":
+	case key.Route == "slack" && retained && slackBodies[key.Event] == "":
 		return fmt.Errorf("%s: a Slack event is the listener's kind, message or mention", key)
 	}
 	return nil
 }
 
 // targetQuantile is the histogram quantile of body index (zero-based) among count bodies.
-// Midpoints sample dense routes as before. For 2–99 bodies, pin the nearest-rank p50 and p99
-// positions to those quantiles; their midpoint samples can otherwise miss a sparse route's tail.
-// A single body keeps its midpoint: it cannot represent two distinct quantiles.
+// Each body targets the midpoint of its equal slice of the quantiles, (index+0.5)/count. For
+// 2–99 bodies, the nearest-rank p50 and p99 positions target those quantiles instead; their
+// midpoints can otherwise miss a sparse route's tail. A single body keeps its midpoint: it
+// cannot represent two distinct quantiles.
 func targetQuantile(index, count int) float64 {
 	if count >= 2 && count < 100 {
 		switch index {

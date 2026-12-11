@@ -18,7 +18,7 @@ body: |-
   payload or fixed derivation.
   Routes with 2–99 mixed deliveries pin their nearest-rank p50 and p99 sizes to
   the histogram's quantiles without changing shares, buckets or delivery counts.
-  Dense routes keep their existing sampling.
+  Dense routes sample at evenly spaced quantile midpoints.
   Supplemental check-run bodies provide 2 MiB and 25 MiB minute templates and
   exactly 604,604,194 bytes for a 61-minute CI-lane phase, padded only in
   output.text and signed with the manifest's test secret.

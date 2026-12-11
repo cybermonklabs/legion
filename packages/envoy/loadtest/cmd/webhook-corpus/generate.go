@@ -55,7 +55,8 @@ const (
 	ciLanePhaseName = "ci-lane"
 	ciLaneMinutes   = 61
 	ciLaneChunk     = 128 << 10
-	// Ten times the largest hour, scaled to 61 minutes, rounded down to whole bytes.
+	// Ten times the relay reading's largest hour of GitHub requests above 512 KiB (headers
+	// included; README.md, "Replaying the CI-lane phase"), scaled to 61 minutes, rounded down.
 	ciLaneBytes = int64(59_469_265) * 10 * ciLaneMinutes / 60
 	ciLaneBody  = 2 << 20
 )
@@ -233,13 +234,8 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 			if doc, err = decodeJSON(b); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
-			got, hasAction := lookup(doc, "action")
-			if key.Action == "none" {
-				if hasAction {
-					return nil, nil, fmt.Errorf("%s: %s requires no action field", name, key)
-				}
-			} else if got != key.Action {
-				return nil, nil, fmt.Errorf("%s: its action is %v, not %s", name, got, key.Action)
+			if err := checkRecordedAction(name, key, doc); err != nil {
+				return nil, nil, err
 			}
 			p.file, p.sha256, display = name, sha256Hex(b), name
 		case errors.Is(err, fs.ErrNotExist):
@@ -307,6 +303,22 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 	i := bytes.Index(marked, []byte(padSentinel))
 	p.prefix, p.suffix = marked[:i], marked[i+len(padSentinel):]
 	return p, findings, nil
+}
+
+// checkRecordedAction holds the recorded GitHub payload name to its pair's action: no action
+// field for the action none, else an action field equal to it.
+func checkRecordedAction(name string, key pairKey, doc any) error {
+	got, hasAction := lookup(doc, "action")
+	if key.Action == "none" {
+		if hasAction {
+			return fmt.Errorf("%s: %s requires no action field", name, key)
+		}
+		return nil
+	}
+	if got != key.Action {
+		return fmt.Errorf("%s: its action is %v, not %s", name, got, key.Action)
+	}
+	return nil
 }
 
 // writeCorpus writes the corpus of cfg's mix and answers what it wrote.
@@ -434,15 +446,11 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	}
 
 	var payloads []manifestPayload
-	derivedDirReady := false
 	for i, mp := range mix.Pairs {
 		p := loaded[pairKey{mp.Route, mp.Event, mp.Action}]
 		if p.derived != nil {
-			if !derivedDirReady {
-				if err := os.MkdirAll(filepath.Join(cfg.out, "payloads", "derived"), 0o755); err != nil {
-					return "", err
-				}
-				derivedDirReady = true
+			if err := os.MkdirAll(filepath.Join(cfg.out, "payloads", "derived"), 0o755); err != nil {
+				return "", err
 			}
 			if err := w.file(p.file, p.derivedBody); err != nil {
 				return "", err

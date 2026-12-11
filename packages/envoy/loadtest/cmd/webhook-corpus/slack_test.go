@@ -1,6 +1,6 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** TestTheGeneratedSlackMentionIsDerivedAndSigned generates a corpus with the committed GitHub payloads
+//ci:reads packages/envoy/scripts/fixtures/github/recorded/** TestTheGeneratedSlackMentionIsDerivedAndSigned reads the corpus sharedReadCorpus generates with the committed GitHub payloads
 //ci:reads packages/envoy/scripts/fixtures/slack/** TestTheGeneratedSlackMentionIsDerivedAndSigned and TestTheSlackMentionRequiresItsDocumentedFields derive app_mention from the unchanged published callback
 
 import (
@@ -18,37 +18,12 @@ import (
 )
 
 // A mention is derived only in output, with complete provenance and documented field types.
-// Its generated delivery verifies under the manifest's secret. Changing its kind or signed
-// bytes is caught by the classification and signature checks, respectively.
+// Each of its deliveries in the corpus of the mix built from withActionRead (sharedReadCorpus)
+// verifies under the manifest's secret. Changing its kind or signed bytes is caught by the
+// classification and signature checks, respectively.
 func TestTheGeneratedSlackMentionIsDerivedAndSigned(t *testing.T) {
 	t.Parallel()
-	mix, err := readMix(provisionalMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mentions := 0
-	for i := range mix.Pairs {
-		if mix.Pairs[i].Route == "slack" && mix.Pairs[i].Event == "message" {
-			mix.Pairs[i].Event = "mention"
-			mentions++
-		}
-	}
-	if mentions != 1 {
-		t.Fatalf("the provisional mix holds %d Slack message pairs, want one to replace in this test copy", mentions)
-	}
-	b, err := encodeMix(mix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	mixPath := filepath.Join(root, "mention-mix.json")
-	if err := os.WriteFile(mixPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(root, "corpus")
-	if code, stderr := generate("-mix", mixPath, "-seed", "1", "-out", out); code != 0 {
-		t.Fatalf("the mention mix: exit %d: %s", code, stderr)
-	}
+	_, out := sharedReadCorpus(t)
 	m := readManifest(t, out)
 	var mention manifestPayload
 	for _, p := range m.Payloads {
@@ -199,7 +174,8 @@ func TestTheGeneratedSlackMentionIsDerivedAndSigned(t *testing.T) {
 }
 
 // Required AppMentionEvent fields cannot be missing or non-string. user is optional but must
-// also be a string when present.
+// also be a string when present. event.type selects the mention kind itself, so a body without
+// app_mention there is refused as no mention (TestTheGeneratedSlackMentionIsDerivedAndSigned).
 func TestTheSlackMentionRequiresItsDocumentedFields(t *testing.T) {
 	t.Parallel()
 	key := pairKey{"slack", "mention", "none"}
@@ -207,7 +183,7 @@ func TestTheSlackMentionRequiresItsDocumentedFields(t *testing.T) {
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("the committed mention derivation: %v, scan %v", err, findings)
 	}
-	for _, path := range []string{"event.type", "event.channel", "event.text", "event.ts", "event.event_ts", "event.user"} {
+	for _, path := range []string{"event.channel", "event.text", "event.ts", "event.event_ts", "event.user"} {
 		for _, missing := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/missing=%t", path, missing), func(t *testing.T) {
 				doc, err := decodeJSON(p.natural)
@@ -227,8 +203,8 @@ func TestTheSlackMentionRequiresItsDocumentedFields(t *testing.T) {
 					if err != nil {
 						t.Errorf("optional user absent: %v", err)
 					}
-				} else if err == nil {
-					t.Errorf("%s missing=%v: want a documented-field refusal", path, missing)
+				} else if err == nil || !strings.Contains(err.Error(), path+": AppMentionEvent requires a string") {
+					t.Errorf("%s missing=%v: %v, want a documented-field refusal naming %s", path, missing, err, path)
 				}
 			})
 		}

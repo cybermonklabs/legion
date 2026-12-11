@@ -83,7 +83,8 @@ For this phase, select `large == true` and `phase == "ci-lane"`, then separate m
 Apply the replay rules above, rather than replay every supplemental entry once as mixed traffic.
 The generator provides the inputs and metadata, not a scheduler or a separate corpus mode.
 
-The seven-day size reading used by the provisional mix measured a maximum one-hour total of 59,469,265 bytes in GitHub bodies larger than 512 KiB.
+The relay reading that the provisional mix's `about` text cites counts each request with its headers: 3,172 GitHub requests above 512 KiB in its 7 days, the largest 13,976,537 bytes.
+The same reading's largest hour held 59,469,265 bytes of such requests.
 The volume is `floor(59,469,265 * 10 * 61 / 60) = 604,604,194` body bytes.
 It uses 288 bodies of 2 MiB and one remainder of 624,418 bytes, each above 512 KiB.
 These bounded sizes are chunk-packing choices, not a measured traffic distribution.
@@ -167,7 +168,7 @@ The provisional mix names it under `excluded_pairs` (The mix file, below).
 
 Slack's published callback (`scripts/fixtures/slack/event_callback.json`) has the inner event `reaction_added`, so it is a `message`.
 A `slack/mention/none` pair takes a body derived from it only in the generated output, and the committed callback and its source hashes stay as they are.
-`loadSlackPayload` in `slack.go` makes the derived body:
+`loadSlackPayload` in `slack.go` makes the derived body by applying the edits `slackMention` lists with `applyFields`, the code that applies each GitHub derivation's edits:
 
 | Fields | Change |
 | --- | --- |
@@ -306,7 +307,8 @@ The production reading remains to be taken, and the production corpus must be re
 The committed captured read comes from a fresh session listener built from commit `da67df11d1d53b299ca696c978749a0efdb5b539`, the listener whose webhook series this builder reads.
 A builds Job runs the procedure below: the listener, its NATS server and a Prometheus server run in one pod and talk over loopback, so it needs no user namespace and no cluster service.
 It needs Go 1.27.3, `git`, `curl` and `python3` on the `PATH`, and a checkout of this repository at the head under test in `$SRC`; `W` names an empty work directory (a new one by default).
-It leaves the listener, NATS and Prometheus running, so a check can post to them after the read; end them by their process ids, or with the pod.
+It leaves the listener, NATS and Prometheus running, so a check can post to them after the read.
+It prints each one's process id as it starts it (`nats_pid=`, `listener_pid=` and `prometheus_pid=`) and keeps it in `NATS_PID`, `LISTENER_PID` and `PROMETHEUS_PID`; end them by those process ids, or with the pod.
 
 The replay is the mixed deliveries of a bootstrap test mix: the provisional mix's GitHub pairs scaled to 90% of the deliveries, Slack `message` at 5% and the generated Slack `mention` at 5%.
 It exercises every class the listener counts; it is no production reading, and it changes no share of the committed provisional mix.
@@ -347,11 +349,15 @@ SECRET=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["test_
 
 # NATS with JetStream on a port of its own, then the listener on 127.0.0.1:9020.
 "$W/natsd" -p -1 -store_dir "$W/nats-store" >"$W/nats.log" 2>&1 &
+NATS_PID=$!
+printf 'nats_pid=%s\n' "$NATS_PID"
 for _ in $(seq 120); do grep -q 'Server is ready' "$W/nats.log" && break; sleep 0.5; done
 NATS_ADDR=$(sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$W/nats.log" | head -n1)
 PORT=9020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=webhook-corpus-capture NATS_URLS="nats://$NATS_ADDR" \
   ENVOY_WEBHOOKS=github,slack ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" ENVOY_SLACK_SIGNING_SECRET="$SECRET" \
   ENVOY_VERDICT_APP_ID=2 "$W/listener" >"$W/listener.log" 2>&1 &
+LISTENER_PID=$!
+printf 'listener_pid=%s\n' "$LISTENER_PID"
 for _ in $(seq 240); do
   grep -q 'webhooks open' "$W/listener.log" && curl -fsS http://127.0.0.1:9020/healthz | grep -q '"status":"healthy"' && break
   sleep 0.5
@@ -369,6 +375,8 @@ scrape_configs:
 YAML
 "$W/prometheus-3.16.0.linux-amd64/prometheus" --config.file="$W/prom.yml" --storage.tsdb.path="$W/prom-data" \
   --web.listen-address=127.0.0.1:9090 >"$W/prometheus.log" 2>&1 &
+PROMETHEUS_PID=$!
+printf 'prometheus_pid=%s\n' "$PROMETHEUS_PID"
 for _ in $(seq 120); do curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && break; sleep 0.5; done
 
 # The signed replay: each mixed delivery with the headers its index line holds, and each Slack
@@ -492,15 +500,15 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheSameMixAndSeedGiveTheSameCorpus` | Exact file inventory and byte-for-byte determinism. |
 | `TestTheCorpusFollowsItsMixFile` | Mixed shares within one percentage point and nearest-rank p50 and p99 within 5% for GitHub and the provisional mix's three Slack deliveries, excluding supplemental bodies. |
 | `TestSparseRoutesKeepTheirHistogramQuantiles` | For every route size from 2 through 99, ordered targets with exact nearest-rank p50/p99 and unchanged other midpoint samples; unchanged dense sampling at 100, 101, 1000 and 10,000 bodies. |
-| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus. |
+| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus once (`sharedReadCorpus`), which `TestTheGeneratedSlackMentionIsDerivedAndSigned` also reads. |
 | `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse one missing action label without writing a mix, then restore it and check the built mix's restored pair share and reading. |
 | `TestTheMixBuilderExcludesPairsWithoutUsablePayloads` | Original-read shares of other-action, schema-less and unknown Slack-kind exclusions, retained `none`, `message` and `mention` pairs, retained normalization, histograms with every delivery, and refusal of a bucket that carries event. |
 | `TestTheMixBuilderRefusesInvalidReadings` | Refusal of bad answers, labels, values and buckets, of a counted empty action and of a Slack action other than `none`; fractional counts and zero-valued cells, Slack's `other` among them. |
 | `TestTheSameFractionalReadingGivesTheSameMix` | Exact encoded mix bytes across repeated builds with fractional counts at disparate magnitudes. |
 | `TestTheSlackPayloadUsesTheListenersKind` | The `message` kind's published body and the `mention` kind's derived body, each classified by the generator's Slack rule, and refusal of a kind with no body, another outer type, an inner `app_mention` declared as `message`, a Slack action and an empty Slack action. |
-| `TestTheGeneratedSlackMentionIsDerivedAndSigned` | The derived mention's exact manifest metadata and sha256, its documented field types, its `mention` kind, each mention delivery's Slack signature over the generated bytes, a copy with `event.type` `reaction_added` refused as no mention, a body changed after signing failing `verify.Slack`, and the published callback's unchanged sha256. |
-| `TestTheSlackMentionRequiresItsDocumentedFields` | Refusal of a derived mention that lacks a required `AppMentionEvent` field or gives one a non-string value, and of a non-string `user`; an absent `user` passes. |
-| `TestAMixFileUsesTheListenersLabels` | The committed provisional mix parses; copies with `github/push/` (empty action), `slack/event_callback/reaction_added`, `slack/message/` or an excluded pair with an empty action are refused, naming the pair, with no manifest written; a copy with `slack/mention/none` parses. |
+| `TestTheGeneratedSlackMentionIsDerivedAndSigned` | In the corpus of the mix built from the captured answer (`sharedReadCorpus`): the derived mention's exact manifest metadata, sha256 and file inventory entry, its documented field types, its `mention` kind, its published `event.user` and `event.event_ts`, its safety scan, and for every mention delivery its Slack signature over the generated bytes, a copy with `event.type` `reaction_added` refused as no mention, a body changed after signing failing `verify.Slack`, and no difference from the derived body but `event_context` padding; and the published callback's unchanged sha256. |
+| `TestTheSlackMentionRequiresItsDocumentedFields` | Refusal, naming the field, of a derived mention that lacks a required `AppMentionEvent` string field (`channel`, `text`, `ts` or `event_ts`) or gives one a non-string value, and of a non-string `user`; an absent `user` passes. |
+| `TestAMixFileUsesTheListenersLabels` | The committed provisional mix parses. Copies relabelled in its decoded JSON and encoded by `encodeMix` are refused, naming the pair, with no manifest written: `github/push/` (empty action), `slack/event_callback/reaction_added`, `slack/event_callback/none`, `slack/message/reaction_added`, `slack/message/` and an excluded `github/issues/` (empty action). A copy with `slack/mention/none` parses. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
 | `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
