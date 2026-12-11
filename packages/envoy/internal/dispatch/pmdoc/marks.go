@@ -31,7 +31,7 @@ func markAttributeKey(mark Mark) string {
 	if !anchorMarkTypes[mark.Type] {
 		return mark.Type
 	}
-	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs)})
+	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
 	digest := sha256.Sum256(canonical)
 	return mark.Type + "--" + base64.StdEncoding.EncodeToString(digest[:6])
 }
@@ -111,7 +111,7 @@ func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 			first = false
 			for _, mark := range node.Marks {
 				if anchorMarkTypes[mark.Type] || renderedMarkTypes[mark.Type] {
-					covering = append(covering, Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)})
+					covering = append(covering, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
 				}
 			}
 			return len(covering) > 0
@@ -161,7 +161,7 @@ func addMarks(node *Node, marks []Mark, skip bool) {
 			if skip && containsMark(node.Marks, mark.Type) {
 				continue
 			}
-			node.Marks = append(node.Marks, Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)})
+			node.Marks = append(node.Marks, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
 			added = true
 		}
 		if added {
@@ -730,7 +730,8 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if mark.Type != "link" {
 		return false
 	}
-	if title, _ := mark.Attrs["title"].(string); title != "" {
+	link, _ := mark.Attrs.Core.(LinkAttrs)
+	if link.Title.Value() != "" {
 		return false
 	}
 	text := ""
@@ -743,7 +744,7 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if text == "" {
 		return false
 	}
-	href, _ := mark.Attrs["href"].(string)
+	href := link.Href.Value()
 	if href == text {
 		return util.FindURLIndex([]byte(text)) == len(text)
 	}
@@ -838,7 +839,7 @@ func sharedMarks(left, right []Mark) int {
 }
 
 func sameMark(left, right Mark) bool {
-	return left.Type == right.Type && attrsEqual(left.Attrs, right.Attrs)
+	return left.Type == right.Type && markAttrsEqual(left.Attrs, right.Attrs)
 }
 
 func containsSameMark(marks []Mark, mark Mark) bool {
@@ -886,9 +887,8 @@ func openMark(mark Mark) string {
 
 func closeMark(mark Mark, escapePipes bool) string {
 	if mark.Type == "link" {
-		href, _ := mark.Attrs["href"].(string)
-		title, _ := mark.Attrs["title"].(string)
-		return "](" + escapeLinkDestination(href, escapePipes) + titleSuffix(title, escapePipes) + ")"
+		link := attrsOf[LinkAttrs](mark.Attrs.Core)
+		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
 	}
 	return openMark(mark)
 }

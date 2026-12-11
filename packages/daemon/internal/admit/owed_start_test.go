@@ -126,7 +126,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
 	return token
 }
 

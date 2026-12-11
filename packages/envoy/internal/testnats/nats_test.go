@@ -1037,6 +1037,63 @@ func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing
 	}
 }
 
+// A Reload whose barrier gives up leaves no hold in force. The hold succeeds, and the barrier
+// (relay.barrier), like awaitServed after it, fails t when its end comes, which ends the goroutine
+// inside reloadHeld before its own release of the hold; a hold left in force would stop every
+// client of the server at the end of its next operation until the relay closed, the connects of
+// the failed test's own cleanups among them. The row runs reloadHeld on a goroutine of its own, on
+// a client port's relay with no server behind it whose one connection has sent its CONNECT and
+// ends at the end of an operation, so the hold succeeds at once, and whose server answers no PING
+// (unansweredConn), under a recorder whose Fatalf ends that goroutine (fatalRecorder) and an end
+// that has already come (the zero moment). It requires reloadHeld to have failed at the barrier's
+// end without returning, and then the relay to hold nothing: no hold in force, and the
+// connection's next write let through enter at once.
+//
+// The negative control is a reloadHeld that releases the hold only on the paths that reach its
+// own release: the relay is left with one hold in force, and the row fails naming it.
+func TestAReloadWhoseBarrierGivesUpLeavesNoHoldInForce(t *testing.T) {
+	t.Parallel()
+	r, j := relayWithConn(unansweredConn{}, "CONNECT {\"verbose\":false}\r\n")
+	server := &Server{relay: r}
+
+	failed := &fatalRecorder{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The barrier gives up before awaitServed and the reload, the only readers of srv and opts.
+		_ = server.reloadHeld(failed, nil, nil, waitEnd{bounded: true})
+		returned = true
+	}()
+	receive(t, boundOf(t), "the Reload whose barrier's end has already come to end", done)
+	if want := "gave up waiting for the server's answer to the relay's PING on every connection"; returned || !strings.Contains(failed.message, want) {
+		t.Fatalf("control: the Reload returned (%t) and failed its test with %q, want no return and a failure saying %q", returned, failed.message, want)
+	}
+
+	r.mu.Lock()
+	holds := r.holds
+	r.mu.Unlock()
+	if holds != 0 {
+		// A hold in force would keep the write below, at the end of an operation, waiting until the
+		// shared wait gives up.
+		t.Fatalf("the relay has %d hold(s) in force once a Reload whose barrier gave up failed its test, want none", holds)
+	}
+	publish := []byte("PUB notes.after 2\r\nab\r\n")
+	var passed int
+	testwait.Returns(t, "enter to let the connection's next write through", func() { passed = r.enter(j, publish) })
+	r.leave(j, publish[:passed])
+	if passed != len(publish) {
+		t.Errorf("enter let %d of the %d bytes of the connection's next PUB through, want all of them", passed, len(publish))
+	}
+}
+
+// unansweredConn is a relay's connection to a server that answers nothing: it takes each write and
+// sends it nowhere, so the relay's own PING on it (relay.barrier) draws no PONG, and it names a TCP
+// address, which the relay's waits read of a connection (joined.port).
+type unansweredConn struct{ addressedConn }
+
+func (unansweredConn) Write(b []byte) (int, error) { return len(b), nil }
+
 // nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose
 // Nats-Trace-Dest is not a subject, and drops it without processing or counting it (msgtrace.go
 // 470-475 and parser.go 512-538 in 2.15.1: no in_msgs for it in /connz). A Reload after one still

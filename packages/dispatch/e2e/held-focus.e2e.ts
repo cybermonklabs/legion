@@ -2,6 +2,9 @@
  * The rows drive controls through real Dispatch reads and writes while the harness holds
  * their responses. The deployment rule for Dispatch page changes requires driving each
  * control in Chromium against the real server, not testing against recorded answers.
+ *
+ * @stack real each row holds a real Dispatch write and the read after it while it reads where
+ * the focus is, which a recorded answer cannot hold
  */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { RecordResponse } from "../web/src/api/types";
@@ -583,7 +586,9 @@ for (const label of ["Decline", "decline note box"] as const) {
     const { ask } = await seedAsk();
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    await button(card, "Decline to answer").press("Enter");
+    // The card's menu holds Decline to answer, which opens its dialog.
+    await button(card, "More actions").press("Enter");
+    await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     const note = dialog.getByLabel("Note (optional)");
     await expect(note, `${label}: dialog opens on the note field`).toBeFocused();

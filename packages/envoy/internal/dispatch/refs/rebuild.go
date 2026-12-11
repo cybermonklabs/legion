@@ -15,7 +15,7 @@ import (
 
 // Pool is the part of the Dispatch connection pool a rebuild uses.
 type Pool interface {
-	Queryer
+	store.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
@@ -40,14 +40,23 @@ type Rebuild struct {
 // RebuildAll reparses every reference source with this build's whole grammar, the bare issue
 // keys, `#id`s and short ids it resolves against the database included (Mentions), and
 // reconciles refs with it, one transaction per source, so the index converges on what the live
-// write paths produce: the latest version of every document, every ask question, every comment
-// body, and every issue message (issue-less messages are never indexed), each read by
-// sourceText. An edge that survives keeps its created_at and source_seq; one the rebuild
-// introduces has no source_seq, since no event introduced it, and no current excerpt: a
+// write paths produce: the latest version of every document that is not retired, every ask
+// question, every comment body, and every issue message (issue-less messages are never indexed),
+// each read by sourceText. An edge that survives keeps its created_at and source_seq; one the
+// rebuild introduces has no source_seq, since no event introduced it, and no current excerpt: a
 // document mention's excerpt is cut from the document's tree, which only the document service
 // reads, so its reconciliation
 // (docs.Service.RunReferenceExcerptReconciliation) stores it. An edge that survives keeps its
 // payload, but StoredExcerpts hides it until the row has a current excerpt_version.
+//
+// A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
+// stood when it was retired, since it takes no new version (docs' retiredWriteRefusal): the
+// rebuild writes none of its refs rows, and the orphan sweep leaves them too, since the document
+// still stands. The read that decides is replaceInTx's, under the document's owner lock, the lock
+// the retirement takes, so a document retired after the rebuild listed it is left as it is there.
+// The document listing leaves out the documents retired before it was read (DocumentRetired), and
+// decides nothing: it only spares the rebuild a transaction, and a wait on an owner lock, for
+// each of them. A retired document is counted in no Documents.
 //
 // A document's blocks and the mentions they hold are cut from its tree too, so the rebuild marks
 // every document owed a block index, which the block-index reconciliation
@@ -99,6 +108,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
+			  and not ` + DocumentRetired(`a.id`) + `
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
@@ -268,7 +278,8 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 }
 
 // replaceInTx reconciles one source's refs with its text in a transaction of its own, and
-// reports false for a source gone since it was listed, whose edges the orphan sweep deletes.
+// reports false for a source gone since it was listed, whose edges the orphan sweep deletes, and
+// for a retired document, whose edges it leaves as they are.
 //
 // It reads the text under the lock every writer of that text takes, the source's owner lock
 // (readSourceUnderOwner), so this index of the text and a concurrent edit of it are ordered
@@ -287,10 +298,24 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 // It reads the source's own references alone, and its blocks wait for the block index RebuildAll
 // marks owed, so it settles the whole grammar's queue and leaves the forms queue owed
 // (replaceRefs).
+//
+// A retired document (artifact_retirements, docs' RetireDocument) keeps its references as they
+// stood when it was retired, so a document's text is read with the retirement probe in the same
+// statement (unretiredDocumentRead), the statement readSourceUnderOwner runs after the owner
+// lock, whose snapshot is taken once the lock is held. docs' RetireDocument takes the same lock
+// (lockArtifactOwner), and the lock is a transaction advisory lock held to this transaction's
+// end, so a retirement that committed before that read is read, and none commits until this
+// transaction ends. That read is the one that decides: RebuildAll's listing leaves retired
+// documents out, but it is read before this lock, so a document retired since passes it. The
+// read answers no row of a retired document, so it is answered false and nothing is written, as
+// for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
+	}
+	if fromKind == "artifact" {
+		read = unretiredDocumentRead
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -313,6 +338,14 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	}
 	return true, tx.Commit(ctx)
 }
+
+// unretiredDocumentRead is sourceRead's statement of a document with the retirement probe in its
+// `where` (DocumentRetired): a document's latest version's markdown, the first of its authors and
+// its created_at, and no row for a retired document, as for one gone. replaceInTx reads a
+// document's text with it, so the probe runs in the statement after the owner lock.
+var unretiredDocumentRead = `select markdown, authors->0, created_at from artifact_versions
+			where artifact_id = $1::uuid and markdown is not null and not ` + DocumentRetired(`$1::uuid`) + `
+			order by number desc limit 1`
 
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its
@@ -342,7 +375,7 @@ func sourceRead(kind, id string) (string, error) {
 // sourceText reads one reference source's text, and the time it was written, with sourceRead's
 // statement, whose author it skips. found is false when no such source exists: a deleted row, a
 // document with no markdown version, a direct message, which nothing indexes.
-func sourceText(ctx context.Context, q Queryer, kind, id string) (string, time.Time, bool, error) {
+func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, time.Time, bool, error) {
 	read, err := sourceRead(kind, id)
 	if err != nil {
 		return "", time.Time{}, false, err
@@ -397,7 +430,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 // which holds it for every caller. A direct message has none: its conversation is no owner, and no
 // site rewrites a message's body. The read takes no lock, since no source moves between owners.
 // found is false when the source is gone.
-func sourceOwner(ctx context.Context, q Queryer, kind, id string) (*store.Owner, bool, error) {
+func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
 	var query string
 	switch kind {
 	case "artifact":
@@ -592,7 +625,7 @@ func (queue OwedQueue) Table() string {
 }
 
 // Count is how many rows the queue holds.
-func (queue OwedQueue) Count(ctx context.Context, q Queryer) (int, error) {
+func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
 	if err := q.QueryRow(ctx, `select count(*) from `+queue.table).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
@@ -608,7 +641,7 @@ func (queue OwedQueue) settleOwedStatement() string {
 }
 
 // ListOwed lists at most limit sources queue owes an index, oldest first, and locks nothing.
-func ListOwed(ctx context.Context, q Queryer, queue OwedQueue, limit int) ([]Owed, error) {
+func ListOwed(ctx context.Context, q store.Queryer, queue OwedQueue, limit int) ([]Owed, error) {
 	return ListOwedAfter(ctx, q, queue, Owed{}, limit)
 }
 
@@ -617,7 +650,7 @@ func ListOwed(ctx context.Context, q Queryer, queue OwedQueue, limit int) ([]Owe
 // one batch a pass, so a row it leaves owed is passed over until the walk comes round again
 // rather than listed first on every pass. A zero after lists from the start. A row a write owes
 // again meanwhile takes a later enqueued_at, which sorts past the cursor, so the walk reaches it.
-func ListOwedAfter(ctx context.Context, q Queryer, queue OwedQueue, after Owed, limit int) ([]Owed, error) {
+func ListOwedAfter(ctx context.Context, q store.Queryer, queue OwedQueue, after Owed, limit int) ([]Owed, error) {
 	query, args := queue.listQuery(), []any{limit}
 	if !after.EnqueuedAt.IsZero() {
 		query, args = queue.listAfterQuery(), []any{limit, after.EnqueuedAt, after.Kind, after.ID}
@@ -673,7 +706,7 @@ func SettleOwed(ctx context.Context, q Execer, source Owed) (bool, error) {
 // reading one of its own statements' results before the rest are sent. A drain outside this
 // package that writes the text itself - the forms drain's index of a document
 // (docs.Service.indexOwedDocument) - reads it the same way.
-func StillOwed(ctx context.Context, q Queryer, source Owed) (bool, error) {
+func StillOwed(ctx context.Context, q store.Queryer, source Owed) (bool, error) {
 	var enqueuedAt time.Time
 	switch err := q.QueryRow(ctx,
 		`select enqueued_at from `+source.Queue.table+` where kind = $1 and id = $2::uuid`,
@@ -935,7 +968,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 // SourceText is the text one reference source writes, with the time it was written, taking no
 // lock: what a drain reads to decide whether that text has anything a re-index would move. found
 // is false for a source that is gone, a document with no markdown version and a direct message.
-func SourceText(ctx context.Context, q Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
+func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
 	return sourceText(ctx, q, kind, id)
 }
 

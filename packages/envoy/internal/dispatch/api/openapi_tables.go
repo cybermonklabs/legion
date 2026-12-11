@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -41,6 +43,10 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// Both API versions keep their published answer type names. The v1 row embeds
+	// the frozen item and adds context, while v2 reflects only that item.
+	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
+	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
@@ -59,6 +65,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
+	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
+	// each selection the component answers is a part of it, named apart from it.
+	reflect.TypeOf(definitionRead{}):      "Definition",
+	reflect.TypeOf(reviewer.Definition{}): "DefinitionMeaning",
 
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
@@ -69,19 +79,19 @@ var schemaNames = map[reflect.Type]string{
 	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
 	// them are names main already exports. Declared under their Go names, every one of these
 	// shapes would reach a client under two exported names at once.
-	reflect.TypeOf(shapedAsk{}):               "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):           "AskOptionWithTrees",
-	reflect.TypeOf(model.AskAnswerWithTree{}): "AskAnswerWithTrees",
-	reflect.TypeOf(askResolutionRead{}):       "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):             "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):     "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):           "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):           "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):          "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):            "ArtifactWithTrees",
-	reflect.TypeOf(artifactApprovalRead{}):    "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):        "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):           "GraphEdgeWithTrees",
+	reflect.TypeOf(shapedAsk{}):                      "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):                  "AskOptionWithTrees",
+	reflect.TypeOf(displaymodel.AskAnswerWithTree{}): "AskAnswerWithTrees",
+	reflect.TypeOf(askResolutionRead{}):              "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                    "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):            "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):                  "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):                  "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):                 "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                   "ArtifactWithTrees",
+	reflect.TypeOf(artifactApprovalRead{}):           "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):               "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):                  "GraphEdgeWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these
@@ -94,6 +104,13 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(handoffRead{}):          "Handoff",
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
+	// The proposed node's excerpt keeps the plain name rather than the edge's
+	// GraphExcerptWithTrees: GraphExcerpt is the schema ProposedNode.excerpt was published under
+	// before it carried a tree, so a client of the older document still finds that schema with
+	// every field it read, and the tree is one added optional field. The name is free because
+	// model.GraphExcerpt is reached as no schema of its own: each shape of the route table that
+	// carries it embeds it, which flattens it (graphExcerptRead).
+	reflect.TypeOf(proposedExcerptRead{}): "GraphExcerpt",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

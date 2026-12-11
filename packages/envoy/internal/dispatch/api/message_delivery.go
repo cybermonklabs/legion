@@ -87,6 +87,9 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
 const acceptedAsUserTurn = "user_turn"
 
+// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
+var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
+
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
 // wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
 // claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
@@ -1123,6 +1126,9 @@ type messageReplyInput struct {
 	Attempt int          `json:"attempt" required:"true"`
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
+	// CommandOutcome is optional terminal metadata from the original session of an accepted
+	// direct command Send or Aside. A notice that the command is still running leaves it out.
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
 	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
@@ -1238,9 +1244,20 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+		return
+	}
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
+		return
+	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
@@ -1341,6 +1358,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
+	// Acceptance proves the message was the person's own direct message to this session.
+	// Unlike the reply itself, its command outcome cannot come from a replacement session.
+	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		return
+	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
 	// commit, publish and write.
 	var response any
@@ -1356,6 +1379,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		answer, err := s.loadMessage(r.Context(), tx, messageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.CommandOutcome != nil && followUp && input.Body != nil &&
+			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
@@ -1431,6 +1459,18 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+	}
+	// Only a newly written reply or failed receipt can settle a command, never a duplicate.
+	// The attempt lock above serializes the first outcome with all other replies. now() is
+	// the transaction time used by both the reply and the receipt in the historical read.
+	if input.CommandOutcome != nil && len(events) != 0 {
+		if _, err := tx.Exec(r.Context(), `
+			update message_deliveries set command_outcome = $3, command_outcome_at = now()
+			where message_id = $1 and attempt = $2 and command_outcome is null
+		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

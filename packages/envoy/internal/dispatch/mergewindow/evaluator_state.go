@@ -195,12 +195,25 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 	return value, nil
 }
 
-// A memo keeps only the current pass's needed answers. Successful answers survive unrelated
-// wakes; errors other than the deterministic stale-stack result are retried with pass backoff.
+// A memo holds one repository's worker answers at one base, the default branch's head, at which
+// an answer never changes. answers keeps only the conflict answers the last pass that asked the
+// worker needed (ask); carries keeps every forward-merge answer whose pair's To, and whose base
+// where it is not the memo's, is still the head of a pull request of the snapshot (carry). A
+// stacked layer's pairs are asked at the head of the layer below it, so carries keys each answer
+// by the base it was asked at too, and a memo never resets for a lower layer's head. Successful
+// answers survive unrelated wakes; errors other than the deterministic stale-stack result are
+// retried with pass backoff.
 type workerMemo struct {
 	base    string
-	carries map[conflicts.ForwardMergePair]bool
+	carries map[carryKey]conflicts.ForwardMergeAnswer
 	answers Answers
+}
+
+// carryKey is a forward-merge pair and the base the worker was asked it at: the head of the base
+// branch of the pull request whose pair it is (baseHeads).
+type carryKey struct {
+	Base string
+	Pair conflicts.ForwardMergePair
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -211,7 +224,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 	}
 	m := e.work[repo]
 	if m == nil || m.base != base {
-		m = &workerMemo{base: base, carries: map[conflicts.ForwardMergePair]bool{}, answers: Answers{}}
+		m = &workerMemo{base: base, carries: map[carryKey]conflicts.ForwardMergeAnswer{}, answers: Answers{}}
 		e.work[repo] = m
 	}
 	return m

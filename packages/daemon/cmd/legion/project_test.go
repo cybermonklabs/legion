@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -63,8 +64,13 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, "LEGION", s.now()); err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, "legion")
 	return state, claims, err
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
 }
 
 // ObservedState answers the empty state for the observed view: the pause commands read the whole
@@ -205,7 +211,7 @@ func TestPauseCommands(t *testing.T) {
 
 		state := d.succeed("state")
 		lines := stateLines(state, "paused: ")
-		want := "paused: " + pauseLine + "; waits on 1 role — LEGION-208 implementer"
+		want := "paused: " + pauseLine + "; waits on 1 claim — LEGION-208 implementer"
 		if len(lines) != 1 || lines[0] != want {
 			t.Fatalf("legion state while paused printed %q among\n%s\nwant the one line %q", lines, state, want)
 		}
@@ -296,7 +302,10 @@ func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
 		name, got, want string
 	}{
 		{name: "an open pause", got: pausedSummary(&api.PausedView{ID: 7, Since: since, By: by, Reason: reason}),
-			want: "paused: " + words + "; waits on no role"},
+			want: "paused: " + words + "; waits on no claim"},
+		{name: "an open pause waiting on a second agent's claim", got: pausedSummary(&api.PausedView{ID: 7, Since: since, By: by, Reason: reason,
+			WaitsOn: []api.PauseStopView{{Issue: "LEGION-208", Role: "implementer", Claim: "legion-legion-legion-208-implementer-2"}}}),
+			want: "paused: " + words + "; waits on 1 claim — LEGION-208 implementer (claim legion-legion-legion-208-implementer-2)"},
 		{name: "the last pause", got: lastPauseSummary(&api.PauseView{ID: 7, Since: since, By: by, Reason: reason,
 			EndedAt: &ended, EndedBy: &api.PauseActorView{Kind: "operator"}}),
 			want: "last pause: " + words + "; ended 2026-11-16T09:20:00Z by the operator"},

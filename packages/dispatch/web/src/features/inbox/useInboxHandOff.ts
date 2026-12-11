@@ -13,6 +13,7 @@ import {
   ARM_ON_PRESS,
   armHandOff,
   causedByReader,
+  focusLost,
   focusNoScroll,
   holdHandOff,
   inSightNow,
@@ -60,6 +61,7 @@ export function useInboxHandOff({
   leftByReader,
   listScroller,
   mode,
+  ownSendLeaving,
   paneRef,
   paneScroller,
   paneSelection,
@@ -73,6 +75,9 @@ export function useInboxHandOff({
   leftByReader: (id: string) => boolean;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
+  /** Whether the reader's own write on item `id` lets it leave (`InboxOwnSend.leaving`): a form
+   *  that write takes away lands through the Inbox's own-send landing (`landAfterOwnSend`). */
+  ownSendLeaving: (id: string) => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: Pick<PaneSelection, "id" | "nextAfterSelected">;
@@ -80,6 +85,22 @@ export function useInboxHandOff({
   rows: () => readonly HTMLElement[];
 }) {
   const keyDismiss = useRef<WritePress>(null);
+  /** Whether the reader's last press was a pointer's rather than a key's. */
+  const pressByPointer = useRef(false);
+  useEffect(() => {
+    const byPointer = () => {
+      pressByPointer.current = true;
+    };
+    const byKey = () => {
+      pressByPointer.current = false;
+    };
+    document.addEventListener("pointerdown", byPointer, true);
+    document.addEventListener("keydown", byKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", byPointer, true);
+      document.removeEventListener("keydown", byKey, true);
+    };
+  }, []);
   const readingHandOff = useRef<HandOff | null>(null);
   const itemPlace = useRef<ItemPlace | null>(null);
 
@@ -123,7 +144,9 @@ export function useInboxHandOff({
         );
       }
       if (mode === "list") return inboxRef.current;
-      if (place.ask) return nextPaneControl(place, "scroller");
+      // Beside the list, an ask, and a thread a pointer's press took away, hand the focus to the
+      // next item's scroller; a thread a key took away hands it to the row now at its place.
+      if (place.ask || pressByPointer.current) return nextPaneControl(place, "scroller");
     }
     const remaining = rows();
     const clips = new Map<Element, boolean>();
@@ -146,7 +169,13 @@ export function useInboxHandOff({
     if (place === null || place.element.isConnected) return false;
     // A later press must not take responsibility for a loss we decline now.
     itemPlace.current = null;
-    if (!lostInSight(place.element)) return false;
+    if (!lostInSight(place.element) || !focusLost()) return false;
+    // A row the reader's own write took away - their Send, a decline, a review from the column's
+    // head - and a form it took away from the column land by the Inbox's own-send rules
+    // (`landAfterOwnSend`, `Inbox.tsx`), not here.
+    const itemId = place.kind === "pane" ? place.id : place.container.dataset.inboxRow;
+    const ownLanding = place.kind === "row" || place.element.closest("form") !== null;
+    if (itemId !== undefined && ownLanding && ownSendLeaving(itemId)) return false;
     // A control can go without its item going. Leave that loss to the local walk or dialog return.
     const left =
       place.kind === "row"
@@ -165,8 +194,16 @@ export function useInboxHandOff({
     }
     const target = replacementOf(place);
     if (target === null) return false;
+    // The Inbox and its list are stops only while they hold a focus handed to them, as
+    // `focusOwnStop` makes them, so a press between the rows still leaves the focus where it put
+    // it.
+    const madeStop =
+      (target === inboxRef.current || target === listScroller.current) &&
+      !target.hasAttribute("tabindex");
+    if (madeStop) target.tabIndex = -1;
     const landed =
       place.kind === "pane" ? focusNoScroll(target) : landFirstInSight([target]) !== null;
+    if (madeStop && !landed) target.removeAttribute("tabindex");
     if (landed) keepFocusThroughRedraw(press, target);
     return landed;
   };
@@ -218,7 +255,13 @@ export function useInboxHandOff({
   const noteFocus = useFocusPlace(
     (element) =>
       paneRef.current?.contains(element) ? null : closestMatching(element, ROW_SELECTOR),
-    (container) => (container instanceof HTMLElement && container.isConnected ? container : null)
+    (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
+    undefined,
+    // A row the reader's own write lets leave is the Inbox's own-send landing's to hand on.
+    (container) => {
+      const id = container instanceof HTMLElement ? container.dataset.inboxRow : undefined;
+      return id !== undefined && ownSendLeaving(id);
+    }
   );
 
   const noteItemFocus = (event: FocusEvent) => {

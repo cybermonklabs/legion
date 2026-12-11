@@ -165,6 +165,12 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
 				"approved_version", superseded.Approval.ApprovedVersion, "asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
+		for _, rebuilt := range result.Rebuilt {
+			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
+				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
+				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
+				"replaced_history_clients", rebuilt.ReplacedHistoryClients, "dry_run", dryRun)
+		}
 		pass.Done = append(pass.Done, result)
 	}
 	return pass, nil
@@ -202,6 +208,10 @@ func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []gr
 		if err = ledger.Commit(ctx); err != nil {
 			err = fmt.Errorf("commit the restore of %s: %w", issue, err)
 		}
+	}
+	if err == nil {
+		// Reported only now: until the commit, a later write of the pass could still roll a rebuild back.
+		result.Rebuilt = ledger.stepRebuilt
 	}
 	s.log().Info("dispatch: decisions step ended the transaction of an issue's restore",
 		"issue", issue, "held", time.Since(began), "committed", err == nil && !dryRun, "dry_run", dryRun)
@@ -243,6 +253,16 @@ func (s *DecisionStep) rewriteGatedSteps(ctx context.Context, project string, dr
 var ErrDryRunOwesBackfill = errors.New("docs: the decisions step's first phase owes rows the release before wrote, " +
 	"which it commits, and a dry run writes nothing; run the step without the dry run, or boot a server of this build, first")
 
+// ErrDryRunSchedulesCompaction refuses a dry run of the decisions step (RunByHand) through a
+// document service whose compaction queue runs (Service.SchedulesCompaction): each document the dry
+// run loads would be noted there, and the queue's compaction commits on a transaction of its own,
+// which the dry run's rollback does not reach. A dry run writes through a service built with
+// Deps.NoCompactionQueue.
+//
+// kept for one release: decisions-step
+var ErrDryRunSchedulesCompaction = errors.New("docs: the decisions step's dry run writes through a document service whose compaction queue runs, " +
+	"which would compact what the dry run reads on a transaction of its own; build that service with Deps.NoCompactionQueue")
+
 // RunByHand is the step as a command runs it (`envoy-dispatch restore-answered-asks` and
 // `convert-decisions`): it waits for the step's lock, so no process's tick runs the first two
 // phases beside it, runs phase 1 where a row stands unmarked and phase 2 once, then releases that
@@ -253,14 +273,20 @@ var ErrDryRunOwesBackfill = errors.New("docs: the decisions step's first phase o
 // answers what phase 3 did (DecisionPass), the issues it left for their block index among it, so
 // the command reports an issue it still owes.
 //
-// dryRun writes nothing: it refuses a database phase 1 owes a row of (ErrDryRunOwesBackfill), since
-// phase 1 commits, runs no phase 2, which commits each ask it catches up, and runs phase 3 with
-// each of its transactions rolled back. A dry run's phase 3 reads an answer another build wrote
-// since the last catch-up as the node holds it, as a tick's would before its catch-up. Its context
-// is marked for the pool's nested-acquire guard, as Boot's and Tick's are.
+// dryRun writes nothing: it refuses a document service whose compaction queue runs
+// (ErrDryRunSchedulesCompaction) before it takes a lock or reads a row, refuses a database phase 1
+// owes a row of (ErrDryRunOwesBackfill), since phase 1 commits, runs no phase 2, which commits each
+// ask it catches up, and runs phase 3 with each of its transactions rolled back. A dry run's phase
+// 3 reads an answer another build wrote since the last catch-up as the node holds it, as a tick's
+// would before its catch-up. Its context is marked for the pool's nested-acquire guard, as Boot's
+// and Tick's are.
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, dryRun bool) (DecisionPass, error) {
+	// kept for one release: decisions-step
+	if dryRun && s.documents != nil && s.documents.SchedulesCompaction() {
+		return DecisionPass{}, ErrDryRunSchedulesCompaction
+	}
 	ctx = store.WithTransactionTracking(ctx)
 	conn, err := s.acquireStepConn(ctx)
 	if err != nil {

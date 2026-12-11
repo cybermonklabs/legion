@@ -2,6 +2,9 @@
  * The real Dispatch server supplies the Inbox rows and answers the writes that change them.
  * The harness holds each write so Chromium can check focus before and after the answer,
  * without replacing the server's reads or writes with recorded answers.
+ *
+ * @stack real each row holds a real write's answer and the read it brings, and reads where the
+ * focus lands once that read takes the row away
  */
 import { setLiveSessions } from "./agents";
 import {
@@ -183,7 +186,9 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     };
   }
   if (write === "decline") {
-    await card.getByRole("button", { name: "Decline to answer" }).press("Enter");
+    // The card's menu holds Decline to answer, which opens its confirmation.
+    await card.getByRole("button", { exact: true, name: "More actions" }).press("Enter");
+    await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     return {
       control: dialog.getByRole("button", { name: "Decline to answer" }),
@@ -329,21 +334,27 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
       await page.goto("/");
       const card = await askCard(page, ask.id);
-      const handTo = listTrigger(card, "Hand this question to");
-      // The reset seeds Alice and Bob. ArrowDown opens the list on its text box and reads the
-      // people; the typed word leaves Bob, and Enter in the text box picks him. The pick puts
-      // the focus back on the list's trigger, which is held while the write is out.
-      await handTo.focus();
-      await page.keyboard.press("ArrowDown");
-      const search = listOf(handTo).getByRole("combobox");
+      // The reset seeds Alice and Bob. The card hands its ask on from its menu: Hand this
+      // question to… opens the people with the focus in their text box, the typed word leaves
+      // Bob, and Enter there picks him. The pick gives the focus back to More actions, which
+      // keeps it while the hand-on is out.
+      const more = card.getByRole("button", { exact: true, name: "More actions" });
+      await more.press("Enter");
+      await page.getByRole("menuitem", { name: "Hand this question to…" }).press("Enter");
+      const people = page.getByRole("dialog", { name: "Hand this question to" });
+      const search = people.getByRole("textbox", { name: "Hand this question to" });
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
-      await expect(
-        listOf(handTo).getByRole("option", { name: /^bob(?: \(the issue's assignee\))?$/ })
-      ).toHaveCount(1);
-      await pressAndRelease(search, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`), {
-        whileHeld: handTo,
-      });
+      await expect(people.getByRole("button", { name: /^bob(?: · assignee)?$/ })).toHaveCount(1);
+      const held = await holdRequests(page, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`));
+      try {
+        await page.keyboard.press("Enter");
+        await expect.poll(held.count, { message: "Enter sends one hand-on" }).toBe(1);
+        await afterPress(page);
+        await expect(more).toBeFocused();
+      } finally {
+        await held.release();
+      }
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
     });

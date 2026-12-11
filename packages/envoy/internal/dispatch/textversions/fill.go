@@ -83,6 +83,19 @@ func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon
 	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
 }
 
+// FillToHorizonUnpaced is FillToHorizon with no rest between batches: it runs the same batches,
+// with the same bounds and rules, to the same horizon, and writes the same rows, but starts each
+// batch once the one before it commits rather than after waiting as long as that one ran. The
+// rest keeps a fill to at most half of one backend's time on a database a server serves; this is
+// for a database no server serves, where the rest protects nothing and about doubles the fill's
+// time. Its callers are the seed's keyword fill step (cmd/dispatch-seed's settleKeywordFill) and
+// tests.
+func FillToHorizonUnpaced(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
+	fill := newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin)
+	fill.rest = func(context.Context, time.Duration) error { return nil }
+	return fill.toHorizon(ctx)
+}
+
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
 // FillToHorizon writes through, and *pgxpool.Pool, a lease pool's reservation, both satisfy it.
 type txBeginner interface {
@@ -107,7 +120,9 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which a test replaces.
+	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced replaces
+	// with no wait and a test may replace with its own, such as testFiller's, which waits for
+	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
 	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
 	maxEvents int
@@ -130,11 +145,13 @@ type filler struct {
 	// version each new one replaced from them (specVectors). Only a fill that runs the pass keeps
 	// them (newRunner); nil keeps none. A reset of the log forgets them with the rows.
 	kept map[string]struct{}
-	// maxSweepRows bounds one batch of the pass (sweepRows), maxStaleMarks the marks of a table a
-	// reset emptied that one batch of a first sweep deletes (sweepStaleMarks), and sweepWritten,
-	// when set, is called in each batch of the pass once it has written, before it commits, with
-	// its transaction and what it did: a test reads the batch's locks and writes there.
+	// maxSweepRows and maxSweepBytes bound one batch of the pass and of the restore (sweepRows,
+	// sweepBytes; filler.batchFull), maxStaleMarks the marks of a table a reset emptied that one
+	// batch of a first sweep deletes (sweepStaleMarks), and sweepWritten, when set, is called in
+	// each batch of the pass once it has written, before it commits, with its transaction and what
+	// it did: a test reads the batch's locks and writes there.
 	maxSweepRows  int
+	maxSweepBytes int64
 	maxStaleMarks int
 	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
@@ -160,6 +177,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
+		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
 	}
 }
@@ -440,7 +458,10 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rollback runs on the batch's context: once that has ended, pgx closes the connection
+	// rather than wait on a database that may not answer, and Postgres rolls back the transaction
+	// of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the batch: %w", err)
 	}

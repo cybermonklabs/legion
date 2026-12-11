@@ -1,15 +1,23 @@
 import { type Mock, mock, spyOn } from "bun:test";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   ApiError,
   api,
+  type CreateArtifactReviewInput,
+  type DeclineAskInput,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
 import type {
+  AnswerAskInput,
+  ArtifactReview,
+  Ask,
   AskSnooze,
+  Comment,
   CreateAgentMessageInput,
+  CreateCommentInput,
   InboxDismissRequest,
   InboxDismissResponse,
   InboxReadRequest,
@@ -208,11 +216,72 @@ export const answerInboxDismisses = () =>
     "/api/v1/me/inbox/dismiss"
   );
 
+/** `POST /api/v1/asks/{id}/answer` (`answerAskRequest`). */
+export const answerAskAnswers = () =>
+  answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/answer"
+  );
+
+/** `POST /api/v1/asks/{id}/decline` (`declineAskRequest`). */
+export const answerAskDeclines = () =>
+  answerRoute<(id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/decline"
+  );
+
+/** `POST /api/v1/artifacts/{id}/reviews` (`createArtifactReviewRequest`). */
+export const answerArtifactReviews = () =>
+  answerRoute<
+    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/reviews");
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`askSnoozeRequest`). */
 export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
+
+/** `DELETE /api/v1/me/asks/{id}/snooze` (`askUnsnoozeRequest`): called with the ask's id, no body
+ *  and the bounds. */
+export const answerAskUnsnoozes = () =>
+  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
+    "DELETE",
+    "/api/v1/me/asks/*/snooze"
+  );
+
+/** `PUT /api/v1/asks/{id}/asked-of` (`askHandOnRequest`): a hand-on, called with the ask's id,
+ *  the body that names whom it is handed to and the bounds. */
+export const answerAskHandOns = () =>
+  answerRoute<(id: string, body: { asked_of: string }, bounds: WriteBounds) => Promise<Ask>>(
+    "PUT",
+    "/api/v1/asks/*/asked-of"
+  );
+
+/** `POST /api/v1/issues/{key}/comments` (`createCommentRequest`): a comment of an issue - a reply
+ *  to an ask, Ask back, a decision's Change, a composer's comment - called with the issue's key,
+ *  the comment and the bounds. */
+export const answerIssueComments = () =>
+  answerRoute<(key: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/issues/*/comments"
+  );
+
+/** `POST /api/v1/artifacts/{id}/comments` (`createArtifactCommentRequest`): a comment of a
+ *  document, called with the document's id, the comment and the bounds. */
+export const answerArtifactComments = () =>
+  answerRoute<(id: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/artifacts/*/comments"
+  );
+
+/** `PUT /api/v2/comments/{id}/body` (`commentBodyRequest`): the save of a comment's edit, called
+ *  with the comment's id, the body with the block ids its editor carried, and the bounds. */
+export const answerCommentBodies = () =>
+  answerRoute<(id: string, input: CommentBodyInput, bounds: WriteBounds) => Promise<CommentBodyV2>>(
+    "PUT",
+    "/api/v2/comments/*/body"
+  );
 
 /** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
 export const answerAgentMessages = () =>

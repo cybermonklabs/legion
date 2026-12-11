@@ -385,11 +385,14 @@ export function focusLossOwnerOf(control: Element): FocusLossReader | null {
  * A component with its own replacement rule reads it in a layout effect before this hook.
  * It can register that rule with `useFocusLossOwner` so a lost held
  * control or dialog opener can also reach it after a descendant-only commit.
+ * A loss whose container `releases` names, read as the loss is, is another landing's: the hook
+ * drops it and moves nothing.
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
   fallback: (container: Element, index: number) => HTMLElement | null,
-  stopOf?: (container: Element) => HTMLElement | null
+  stopOf?: (container: Element) => HTMLElement | null,
+  releases?: (container: Element) => boolean
 ): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
   useLayoutEffect(() => {
@@ -414,7 +417,7 @@ export function useFocusPlace(
     // the list's to hand on, as `MultiSelect` does in an effect of this commit or a later one. The
     // place is kept for the focus the list hands on (`portalRegionOf`).
     if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
-    if (!lostInSight(held.element)) {
+    if (!lostInSight(held.element) || releases?.(held.container) === true) {
       place.current = null;
       return;
     }
@@ -1040,9 +1043,18 @@ export const CLIPPING_OVERFLOW: Record<string, true> = {
  *  viewport's. `clips` keeps whether each ancestor read clips, so a walk that measures many
  *  controls of one list reads each box's style once. */
 function clippingBoxes(element: Element, clips?: Map<Element, boolean>): HTMLElement[] {
+  return clippingBoxesFrom(element.parentElement, clips);
+}
+
+/** The boxes that clip what overflows them from `nearest` outward, `nearest` itself included
+ *  (`clippingBoxes`). */
+function clippingBoxesFrom(
+  nearest: HTMLElement | null,
+  clips?: Map<Element, boolean>
+): HTMLElement[] {
   const boxes: HTMLElement[] = [];
   for (
-    let box = element.parentElement;
+    let box = nearest;
     box !== null && box !== document.body && box !== document.documentElement;
     box = box.parentElement
   ) {
@@ -1055,6 +1067,17 @@ function clippingBoxes(element: Element, clips?: Map<Element, boolean>): HTMLEle
     if (clipping) boxes.push(box);
   }
   return boxes;
+}
+
+/** Where `box`, the box of what `inside` holds - a selection's words, under the node that holds
+ *  them all - stands in the reader's sight now: `box` itself while any of it meets the viewport
+ *  and every box that clips what `inside` holds, `inside` included where it is an element
+ *  (`clippingBoxesFrom`), else null once the reader can see none of it. A box whose edge only
+ *  touches the edge of what is in sight counts as in sight. Define's answer follows its words by
+ *  it, and closes once they are out of sight (`DefinePopover`). */
+export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
+  const nearest = inside instanceof HTMLElement ? inside : inside.parentElement;
+  return meets(box, sightOf(clippingBoxesFrom(nearest))) ? box : null;
 }
 
 /** The element the focus was last noted on while a press is armed, and whether the reader has

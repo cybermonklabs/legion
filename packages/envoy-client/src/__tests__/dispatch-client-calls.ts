@@ -52,6 +52,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueArtifact: (client) => client.getIssueArtifact("DSP-1", "notes", AT),
   search: (client) => client.search("notes", {}, AT),
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
+  deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
@@ -80,6 +81,9 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
   syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
+  putArchitectureSource: (client) =>
+    client.putArchitectureSource("DSP", "acme/infra", "main", actor),
+  deleteArchitectureSource: (client) => client.deleteArchitectureSource("DSP", "acme/infra", actor),
   listSpecSources: (client) => client.listSpecSources("DSP"),
   putSpecSource: (client) => client.putSpecSource("DSP", "acme/app", "main", actor),
   deleteSpecSource: (client) => client.deleteSpecSource("DSP", "acme/app"),

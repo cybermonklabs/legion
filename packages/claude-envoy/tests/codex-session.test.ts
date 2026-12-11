@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -8,10 +8,14 @@ import {
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+} from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -48,10 +52,7 @@ import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/c
 import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
 
@@ -637,13 +638,15 @@ describe("the Codex router of a person's messages", () => {
       /** Every reply is one Dispatch made and gave no copy of its answer for: it is recorded,
        *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
+      readonly sessionId?: () => string
       /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
     } = {},
   ) {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const delivered: CodexInboxItem[] = []
-    const replies: { body?: string; error?: string }[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const replySessions: (string | undefined)[] = []
     const expected: string[] = []
     const asked: string[] = []
     const warnings: string[] = []
@@ -665,11 +668,12 @@ describe("the Codex router of a person's messages", () => {
           },
         }) as unknown as DispatchClient,
       expect: (text, id) => expected.push(`${id}:${text}`),
-      reply: async (_delivery, result) => {
+      reply: async (_delivery, result, acceptingSessionId) => {
         replies.push(result)
+        replySessions.push(acceptingSessionId)
         if (options.repliesLand) throw REPLY_LANDED
       },
-      sessionId: () => "s1",
+      sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
       warn: (text) => {
         warnings.push(text)
@@ -681,7 +685,9 @@ describe("the Codex router of a person's messages", () => {
       delivered,
       expected,
       replies,
+      replySessions,
       router: {
+        prepare: router.prepare,
         async route(rendered: RenderInboundResult) {
           const write = await router.prepare(
             rendered,
@@ -720,13 +726,35 @@ describe("the Codex router of a person's messages", () => {
     expect(delivered).toEqual([])
   })
 
-  test("a / message is answered that it was not run", async () => {
-    const { delivered, replies, router } = await harness("/model gpt-y")
-    expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await Bun.sleep(10)
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
-    expect(delivered).toEqual([])
-  })
+  for (const [body, command, bodySuffix] of [
+    ["/model gpt-y", "/model", ""],
+    ["/", "This message", " for a bare slash"],
+    ["/ reply with one word", "This message", " for words after a nameless slash"],
+    ["/ ", "This message", " for a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
+  ] as const) {
+    test(`a / message is answered that it was not run${bodySuffix}`, async () => {
+      let live = "s1"
+      const { delivered, replies, replySessions, router } = await harness(body, {
+        sessionId: () => live,
+      })
+      const write = await router.prepare(
+        frame("steer", "/model gpt-y"),
+        () => undefined,
+        () => undefined,
+      )
+      expect(write?.acceptedKind).toBe("command")
+      expect(replies).toEqual([])
+      live = "s2"
+      await write?.handoff()
+      await waitFor(async () => replies.length === 1, "the Codex command refusal")
+      expect(replies).toEqual([
+        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+      ])
+      expect(replySessions).toEqual(["s1"])
+      expect(delivered).toEqual([])
+    })
+  }
 
   // A reply Dispatch made and gave no copy of its answer for answered the attempt: an error reply
   // after it would answer the person a second time with the error of a write that was made, and
@@ -747,7 +775,9 @@ describe("the Codex router of a person's messages", () => {
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
+    expect(replies).toEqual([
+      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+    ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])
@@ -800,13 +830,60 @@ describe("the environment a side question and codex queue run in", () => {
 
   test("reads a process's environment from /proc on Linux, non-ASCII values intact", async () => {
     if (process.platform !== "linux") return
-    const child = Bun.spawn(["sh", "-c", "sleep 5; :"], { env: { NAME: "José", PATH: "/bin" } })
+    // The shell reports that exec completed, then stays in its own read until cleanup closes stdin.
+    const child = Bun.spawn(["sh", "-c", "echo ready; read line; :"], {
+      env: { NAME: "José", PATH: "/bin" },
+      stdin: "pipe",
+      stdout: "pipe",
+    })
+    const stdout = collected(child.stdout)
+    let stdoutEnded = false
+    let readFailure: { readonly error: unknown } | undefined
+    const drained = stdout.ended.then(
+      () => {
+        stdoutEnded = true
+      },
+      (error: unknown) => {
+        readFailure = { error }
+        stdoutEnded = true
+      },
+    )
+    const state = () =>
+      `exit ${child.exitCode}, signal ${child.signalCode}; stdout ${JSON.stringify(stdout.text())}${
+        readFailure === undefined ? "" : `; stdout read error: ${String(readFailure.error)}`
+      }`
+    let cleanup: PromiseSettledResult<unknown>[]
     try {
-      await Bun.sleep(50)
+      await until("the environment child to print a complete ready line", async () => {
+        if (stdoutEnded || child.exitCode !== null || child.signalCode !== null) {
+          if (readFailure === undefined) {
+            await settled(`the environment child's startup exit (${state()})`, child.exited)
+            await settled("the environment child's stdout to drain after its exit", drained)
+          }
+          throw new Error(`environment child failed before a complete ready line: ${state()}`, {
+            cause: readFailure?.error,
+          })
+        }
+        return stdout.text().startsWith("ready\n")
+      })
       expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
     } finally {
-      child.kill()
+      // Attempt every cleanup even if one rejects, without replacing a startup or assertion failure.
+      cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => child.stdin.end()),
+        Promise.resolve().then(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+        }),
+        child.exited,
+        drained,
+      ])
     }
+    const errors = cleanup.flatMap((outcome) =>
+      outcome.status === "rejected" ? [outcome.reason] : [],
+    )
+    if (readFailure !== undefined) errors.push(readFailure.error)
+    if (errors.length > 0)
+      throw new AggregateError(errors, `environment child cleanup failed: ${state()}`)
   })
 })
 
@@ -828,11 +905,11 @@ describe("codex queue", () => {
 })
 
 describe("the Codex thread a tool call comes from", () => {
-  test("is the _meta threadId Codex sends, else its turn metadata's thread_id", () => {
+  test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
     expect(callingThread({ threadId: "t-1", "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe(
       "t-1",
     )
-    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe("t-2")
+    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBeUndefined()
     expect(callingThread({ progressToken: 1 })).toBeUndefined()
     expect(callingThread(undefined)).toBeUndefined()
     expect(callingThread({ threadId: "" })).toBeUndefined()

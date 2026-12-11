@@ -136,9 +136,8 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 }
 
 type Registry struct {
-	// requestWait is the JetStream MaxWait Open gave the handles it opened both buckets with,
-	// registryRequestWait unless a test set another (WithRequestWait); Rewatch reopens the role
-	// claim bucket with it too.
+	// requestWait is the JetStream MaxWait of the registry's bucket handles and each watcher's
+	// move (Rewatch), registryRequestWait unless a test set another (WithRequestWait).
 	requestWait time.Duration
 	// kvMu guards roleKV, which Rewatch moves to a replacement connection. The interest bucket's
 	// handle is the watcher's (kvwatch.Watcher.KV).
@@ -187,23 +186,12 @@ type Registry struct {
 	// renewalFailures is this registry's record of the role claim renewals that failed, by role
 	// and holder session (RenewalFailedWithin), under a mutex of its own (role_renewal.go).
 	renewalFailures renewalFailures
-	// changedRoles is every role whose holder the work under holdersMu stored or removed, which
-	// unlockHoldersAndNotify reports once that lock is released. Guarded by holdersMu.
-	changedRoles []string
-	// roleChangeMu guards onRoleChange, the functions OnRoleHolderChange registered, by
-	// registration number.
-	roleChangeMu   sync.Mutex
-	onRoleChange   map[uint64]func(role string)
-	nextRoleChange uint64
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
-	// chunkBarrierWait bounds how long collectInterestChunks waits for the copy to catch up with
-	// the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
-	chunkBarrierWait time.Duration
 }
 
 // OpenOption configures the registry.
@@ -226,11 +214,11 @@ type openOpts struct {
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
 // its own, so the registry's lines and the watcher's (internal/kvwatch) are the JSON records with
-// machine_id that the rest of its output is; the default is slog.Default(), which is what every
-// other caller and the tests use. The listener must not set that default instead: it also routes
-// the stdlib log package's output into the same handler, and the deployed CloudWatch metric filters
-// for publish failures, webhook refusals and dropped stream subjects are space-delimited text
-// patterns anchored on that package's date and time prefix
+// machine_id that the rest of its output is; the default is slog.Default(), which every other
+// caller uses, and a test that reads the lines passes a logger of its own. The listener must not
+// set that default instead: it also routes the stdlib log package's output into the same handler,
+// and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
+// stream subjects are space-delimited text patterns anchored on that package's date and time prefix
 // (defined in the deployment repository's listener infrastructure), so JSON there silently stops three
 // alarms. No deployed pattern matches a line from this package or from internal/kvwatch.
 func WithLogger(log *slog.Logger) OpenOption {
@@ -258,8 +246,18 @@ func WithClock(now func() time.Time) OpenOption {
 // listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake. WithClock is the
-// time the registry records and judges windows by.
+// that fake.
+//
+// It also runs the tick of each pass of StartReaper, StartRoleClaimReaper and
+// StartInterestMarkerCollector, the idle bound (kvwatch.ScanIdleTimeout) of the collector's scan
+// of the interest bucket and of the role claim listing's scan of the role bucket (roleClaimsUntil,
+// which the deregistration's fallback, ReleaseRefusedRoleClaims' fallback and the role claim
+// reaper's pass run), and the window a claim's rollback or topic merge runs in when its caller's
+// context has no deadline (claimCleanupWindow). A delete's history reconciliation (reconcileDeleted)
+// also runs its bus.RequestTimeout bound on it. A test moves its fake past a loop's tick once the
+// loop has armed it, so it waits out no interval, and a bound it does not move past never ends under
+// the test's load. WithClock is the time the registry records and judges windows by; a test that
+// wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }
@@ -274,23 +272,23 @@ func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 
 // registryRequestWait is the wait every JetStream request the registry makes through the handles
 // it opens gets unless a test sets another (WithRequestWait), which no deployment does: the opens
-// of both buckets (Open), the role claim bucket's reopen (Rewatch), and the reads, writes and cache
-// watches made through those handles, while callers' own contexts bound them besides
-// (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans). The one
-// exception is the delete-marker read of a key a read found missing (bus.KeyValue.GetLatest): it
+// of both buckets (Open), the role claim bucket's reopen and each watcher's move (Rewatch), and the
+// reads, writes and cache watches made through those handles, while callers' own contexts bound
+// them besides (bus.BoundedOn for reads and writes, and bus.Bounded for the two role-bucket scans).
+// The one exception is the delete-marker read of a key a read found missing (bus.KeyValue.GetLatest): it
 // waits the request wait of the bus client that owns the handle's connection (bus.WithRequestWait),
 // or bus.RequestTimeout where none does, so a test whose rows reach it gives that client the same
 // wait.
 const registryRequestWait = 10 * time.Second
 
-// WithRequestWait sets the JetStream MaxWait Open gives the handles it opens the interest and role
-// claim buckets with, and Rewatch the role claim bucket's, which bounds every bucket open, read,
-// write, claim and cache watch the registry makes on them, registryRequestWait (10 s) unless a test
-// sets it, except the delete-marker read of GetLatest on a key that is missing, which waits the
-// owning bus client's request wait (bus.WithRequestWait) and bus.RequestTimeout where none owns the
-// connection: a test whose rows need each call answered sets the time left to its shared give-up
-// here and on that client, so a call the server answers late is not ended at 10 s. A d of zero or
-// less keeps registryRequestWait. No deployment sets it.
+// WithRequestWait sets the JetStream MaxWait of the interest and role claim bucket handles opened
+// by Open and Rewatch, including each watcher's move (kvwatch.Watcher.Rewatch). It bounds every
+// bucket open, read, write, claim and cache watch the registry makes on them, registryRequestWait
+// (10 s) unless a test sets it, except the delete-marker read of GetLatest on a key that is missing.
+// That read waits the owning bus client's request wait (bus.WithRequestWait), or bus.RequestTimeout
+// where none owns the connection. A test whose rows need each call answered sets the time left to
+// its shared give-up here and on that client, so a call the server answers late is not ended at
+// 10 s. A d of zero or less keeps registryRequestWait. No deployment sets it.
 func WithRequestWait(d time.Duration) OpenOption {
 	return func(o *openOpts) {
 		if d > 0 {
@@ -359,7 +357,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log))
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	// No eager load: the watchers populate the caches asynchronously. A synchronous load of N
 	// individual kv.Get() calls blocks indefinitely when the KV stream leader is on a remote node.
@@ -375,7 +373,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 // counts what each such read repaired). options follow the watcher's own, so one of them replaces
 // the scheduled read's interval (WithRoleClaimWatch).
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
-	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval)}, options...)
+	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait)}, options...)
 	return kvwatch.New("role claims", kv, roleCache{r}, options...)
 }
 

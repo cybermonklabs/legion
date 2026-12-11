@@ -36,6 +36,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -119,7 +120,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
-import { EditorBox } from "./StagedDocument";
+import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { FAILED_READ_RETRY } from "./slots/failed-read-line";
@@ -777,7 +778,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
 test("Enter sends the change the reader typed, instead of putting a caret in the row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const sent = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
+  const sent = answerIssueComments().mockResolvedValue({ id: "comment-1" } as never);
   const read = readSpecText();
   const root = node({
     children: [
@@ -880,7 +881,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
   setViewport(1440);
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
-  const sent = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const sent = answerIssueComments().mockReturnValue(answer.promise);
   const read = readSpecText();
   const view = renderTree(decisionTree(), {
     artifacts: [specDocument],
@@ -3944,20 +3945,18 @@ test("the keys that would change a block inside the node's decision leave it as 
   );
 });
 
-// The editor answers Backspace, Delete and Enter itself, on its own selection, which it reads from
-// the page only once the browser reports a move of the caret, a task later. Measured in a Job like
-// CI's, Backspace pressed right after ArrowRight at a heading's start acted at the start, where
-// Milkdown lowers the heading a level: the editor refused that (`holdEditsToBlock`), and the
-// letter before the caret stayed. Milkdown lowers a heading a level for Delete at its start too
-// (DowngradeHeading), so a Delete the editor answered on its own caret would be that lowering, and
-// the letter after the caret would stay. The row has the editor read the caret first
-// (`confineKey`), so each key there is the browser's delete of its letter, and the heading keeps
-// its level. happy-dom moves no caret for an arrow and deletes nothing for either key, so each
-// case makes each move and each delete the browser would, and drops happy-dom's report of a move
-// made inside the call that makes it. It moves the caret and presses the key in one task: a timer
-// the editor set as the caret went in, which a reader's first keys come long after, could
-// otherwise run between them, and read the move, or write the editor's own selection back over it
-// (its focus handler's, 20 ms on).
+// The editor answers Backspace, Delete and Enter itself, on its own selection. Milkdown lowers a
+// heading a level for Backspace and for Delete at its start (DowngradeHeading), which the editor
+// refuses (`holdEditsToBlock`): either key answered on the editor's own caret, still at the
+// heading's start right after ArrowRight, would leave the letter beside the caret as it was. The
+// editor reads the caret from the page as it handles each key (`prosemirror-view`'s keydown flush,
+// `patches/prosemirror-view@1.42.3.patch`), so each key there is the browser's delete of its
+// letter, and the heading keeps its level. happy-dom moves no caret for an arrow and deletes
+// nothing for either key, so each case makes each move and each delete the browser would, and
+// drops happy-dom's report of a move made inside the call that makes it. It moves the caret and
+// presses the key in one task: a timer the editor set as the caret went in, which a reader's first
+// keys come long after, could otherwise run between them, and read the move, or write the editor's
+// own selection back over it (its focus handler's, 20 ms on).
 for (const [key, side, at, remaining] of [
   ["Backspace", "before", 0, "A heading"],
   ["Delete", "after", 1, "Y heading"],
@@ -3997,10 +3996,11 @@ for (const [key, side, at, remaining] of [
 // Milkdown bolds the selection for Ctrl+B (Meta+B on a Mac, `Mod-b`), the editor's own: right
 // after Shift+ArrowRight selected two letters, before the browser reported the last move, the bold
 // went on the editor's own selection, still short of them - an empty one's bold is a mark for the
-// next letter typed - and the letters selected stayed as they were. The row has the editor read
-// the selection first (`confineKey`), so the bold goes on the letters selected. happy-dom moves no
-// selection for an arrow, so the case makes each move the browser would, in one task with the
-// keys, and drops happy-dom's report of it, as the Backspace case above does.
+// next letter typed - and the letters selected stayed as they were. The editor reads the selection
+// from the page as it handles the key (its keydown flush, as in the Backspace case above), so the
+// bold goes on the letters selected. happy-dom moves no selection for an arrow, so the case makes
+// each move the browser would, in one task with the keys, and drops happy-dom's report of it, as
+// the Backspace case above does.
 test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the letters selected", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4046,22 +4046,21 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 });
 
 // While the reader composes with an input method, the input method holds the caret, and
-// ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
-// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
-// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
-// the move and the delete the browser would, as the Backspace case above does.
+// ProseMirror reads the page itself as the composition starts and as it ends. Its keydown handler
+// (`prosemirror-view`'s `editHandlers.keydown`, with the flush of
+// `patches/prosemirror-view@1.42.3.patch`) reads no caret for an input method's key: it returns
+// before any read while a composition is in progress (`view.composing`, `inOrNearComposition`),
+// and it skips the flush for keyCode 229, which Chromium and Firefox send for each key in a
+// composition, marked `isComposing`, and Safari unmarked for the key that ends one (WebKit bug
+// 165004). It reads the caret as it handles a plain key pressed after, as for Backspace. The case
+// sends no `compositionstart`, so each of its input method's keys is skipped for its keyCode 229,
+// and it makes the move and the delete the browser would, as the Backspace case above does.
 test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
   const before = blocksOf(view);
   const restore = dropSelectionReports();
-  let reports = 0;
-  const count = () => {
-    reports += 1;
-  };
-  document.addEventListener("selectionchange", count);
   try {
     const words = wordsOf(editable, "r1");
     const ownOffset = () => view.state.selection.$head.parentOffset;
@@ -4074,19 +4073,15 @@ test("an input method's key has the row's editor read no caret, and a plain Back
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
       ["Process", KEY_CODE_229],
-      ["a", COMPOSING],
-      ["Backspace", COMPOSING],
+      ["a", { ...COMPOSING, keyCode: 229 }],
+      ["Backspace", { ...COMPOSING, keyCode: 229 }],
       ["Backspace", KEY_CODE_229],
     ] as const) {
-      reports = 0;
       pressIn(editable, key, modifiers);
-      expect(reports, `${key} pressed in a composition had the editor read the caret`).toBe(0);
+      expect(ownOffset(), `${key} pressed in a composition had the editor read the caret`).toBe(0);
     }
     expect(ownOffset(), "the editor read the caret during the composition").toBe(0);
-    reports = 0;
-    const left = pressIn(editable, "Backspace");
-    expect(reports, "Backspace after the composition had the editor read no caret").toBe(1);
-    if (left) {
+    if (pressIn(editable, "Backspace")) {
       await changePage(() => {
         words.deleteData(0, 1);
         window.getSelection()?.collapse(words, 0);
@@ -4097,19 +4092,17 @@ test("an input method's key has the row's editor read no caret, and a plain Back
       "Backspace after the composition did not delete the letter before the caret"
     ).toEqual(withWords(before, "r1", "A heading"));
   } finally {
-    document.removeEventListener("selectionchange", count);
     restore();
   }
 });
 
-// The row has its editor read the caret before a key the editor answers (`confineKey`), and that
-// read is the document's `selectionchange`, which every listener on the page hears. The editor's
-// action bar reads each one on a touch selection as the reader's new selection, which it hides and
-// shows again 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every
-// key, the bar blinked at each Ctrl+C on a touch device with a keyboard. The read is made only
-// where the page's selection is not the editor's own, so Ctrl+C on a selection the editor holds
-// leaves the bar showing. The bar reads a selection as a touch one from the reader's last touch on
-// the editable, which the case makes as the browser reports it, before the selection.
+// The editor's action bar reads each `selectionchange` of the document on a touch selection as the
+// reader's new selection, which it hides and shows again 400 ms later (`@legion/proof-editor`'s
+// `dispatch-action-bar.ts`). The editor reads the caret itself as it handles a key
+// (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`) and sends no
+// `selectionchange`, so nothing the bar hears happens on Ctrl+C, and the bar stays showing. The
+// bar reads a selection as a touch one from the reader's last touch on the editable, which the
+// case makes as the browser reports it, before the selection.
 test("Ctrl+C on a touch selection the row's editor holds leaves its action bar showing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -5032,6 +5025,184 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
       updates.mockRestore();
     }
     expect(changes, "letting go of the hold changed the editor's plugins").toBe(0);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// Two rows of one document share its one editor, and the hold goes with the row being edited.
+// The page makes that editor with its own history (`StagedDocument.tsx`'s `ROW_EDITOR_UNDO`), so
+// Mod+Z is a transaction of the editor's own, which the hold checks (`holdEditsToBlock`): in row B
+// it takes back row B's edit, and not the reader's earlier edit in row A's block.
+test("Mod+Z in a row's editor takes back that row's edit and none an earlier row made", async () => {
+  const room = liveRoom();
+  room.server.getXmlFragment("prosemirror").insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  try {
+    const held = Promise.withResolvers<void>();
+    nodeCaret.holdEditsToBlock(view, () => rowBlock, nodeCaret.loadEditsHold(), held.resolve);
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    typeInRow();
+    const rowA = withWords(before, "r0", "XThe words above the statement.");
+    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
+    rowBlock = "r1";
+    typeInRow();
+    expect(blocksOf(view), "row B's edit did not go in").toEqual(
+      withWords(rowA, "r1", "XA statement of the spec.")
+    );
+
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// What this row guards against is an Undo or Redo key that goes on to a keymap once the row's
+// editor has none of its own history left. The collaboration's keymap (`@milkdown/plugin-collab`)
+// undoes through y-prosemirror, whose Undo comes back from the room as the collaboration's change,
+// which the hold lets through, so a manager there that recorded the editor's own Undo in row A as
+// a step would put the edit the reader undid back into row A's block while row B holds the editor.
+// And `prosemirror-keymap` reads a Mod+Shift+Z whose key is "z", as a browser reports it with Caps
+// Lock on, again as Mod+Z once Redo declines it, so its Undo would take row B's redone edit back.
+// Two guards close it (`ROW_EDITOR_UNDO`): the editor answers each Undo and Redo key with its own
+// history before any keymap sees it, even with nothing left to undo or redo
+// (`@legion/proof-editor`'s `withLocalUndoKeys`), and y-prosemirror's manager records nothing
+// (`connectWithLocalUndo`). So neither Mod+Z, nor any Redo key once row B's own edit is redone,
+// changes the document or the room's.
+// The row takes the editor as the page constructs it (`beforeBuild`), so its hold is on before
+// the collaboration's plugins are made, and nothing changes the editor's plugins after them:
+// y-prosemirror's manager stops recording once its plugin's view is made again. The reader undoes
+// row A's edit later, past the 500 ms within which each history joins one edit to the next.
+test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent change nothing", async () => {
+  const room = liveRoom();
+  // The document as the room holds it.
+  const roomDocument = room.server.getXmlFragment("prosemirror");
+  roomDocument.insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  const parts = nodeCaret.loadEditsHold();
+  await parts;
+  const held = Promise.withResolvers<void>();
+  const handle = await createEditor(root, {
+    awareness: null,
+    beforeBuild: (view) => {
+      nodeCaret.holdEditsToBlock(view, () => rowBlock, parts, held.resolve);
+    },
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  // Each Redo key as a browser reports it: Shift+Z as key "Z" with key code 90, through which
+  // `prosemirror-keymap` finds `Mod-Shift-z`, and, with Caps Lock on, as key "z", which it finds by
+  // that name.
+  const redoKeys = [
+    ["Mod+Shift+Z", "Z", { keyCode: 90, shiftKey: true }],
+    ["Mod+Y", "y", { keyCode: 89 }],
+    ["Mod+Shift+Z read as key z", "z", { keyCode: 90, shiftKey: true }],
+  ] as const;
+  try {
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    jest.useFakeTimers();
+    try {
+      typeInRow();
+      expect(blocksOf(view), "row A's edit did not go in").toEqual(
+        withWords(before, "r0", "XThe words above the statement.")
+      );
+      await jump(1000);
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row A did not take back row A's edit").toEqual(before);
+      rowBlock = "r1";
+      typeInRow();
+      const rowB = withWords(before, "r1", "XA statement of the spec.");
+      expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
+      const typed = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit").toEqual(before);
+      const spent = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(
+        blocksOf(view),
+        "Mod+Z in row B with its own history spent changed the document"
+      ).toEqual(before);
+      expect(
+        roomDocument.toString(),
+        "Mod+Z in row B with its own history spent changed the room's"
+      ).toBe(spent);
+
+      const [, redoKey, redoHeld] = redoKeys[0];
+      pressIn(view.dom, redoKey, { [mod]: true, ...redoHeld });
+      expect(blocksOf(view), "Mod+Shift+Z in row B did not redo row B's edit").toEqual(rowB);
+      expect(
+        roomDocument.toString(),
+        "Mod+Shift+Z in row B left the room's document unlike row B's"
+      ).toBe(typed);
+      for (const [name, key, keyHeld] of redoKeys) {
+        pressIn(view.dom, key, { [mod]: true, ...keyHeld });
+        expect(blocksOf(view), `${name} with nothing left to redo changed the document`).toEqual(
+          rowB
+        );
+        expect(
+          roomDocument.toString(),
+          `${name} with nothing left to redo changed the room's`
+        ).toBe(typed);
+      }
+    } finally {
+      realClock();
+    }
   } finally {
     await handle.destroy();
     root.remove();

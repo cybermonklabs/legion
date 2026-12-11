@@ -16,7 +16,7 @@ const REASONS = {
   4: "4. The issue picker is an Agents row's (`AgentMessageComposer`), and the thread view draws no Agents row's composer.",
   5: "5. `draft-matrix.issue-page.test.tsx` makes these cells, with the issue page drawn around the Conversation: another issue's address draws the page afresh (`IssueDetail` keyed by `route.key`), and another tab hides the Conversation's panel and keeps it drawn. The composer's `owner` and send name follow `issueKey`, which only that remount changes.",
   6: "6. Another comment's thread opened with Expand thread, while the composer answers Comment A, hides the composer (`hidden={!phoneReplyTargetsThread}`) and keeps it mounted at A's address, so nothing it holds moves; A's Reply shows it again, as the first row's return does.",
-  7: "7. The Conversation draws a loading line or an error in place of the list while its reads are out or failed (`loading`, `failed`), which unmounts the thread composer as leaving the issue does, and the composer drawn when they land again is the one the issue-left row draws on return.",
+  7: "7. The Conversation draws a loading line in place of the list until each of its reads has answered its first time (`loading`), which unmounts the thread composer as leaving the issue does, and the composer drawn when they land is the one the issue-left row draws on return. A read that fails takes neither down: the tab says which failed beside what the others returned.",
   8: "8. A comment link opens the thread view as it lands (`ConversationTab`'s focus effect), as the comment's Reply opens it here, and a decision landing on the comment closes the view as Back does (`phone.hide`), the first row's move; the composer stays mounted while its reply is set (`phone.replyTo`).",
   9: "9. Widening the page past the phone layout closes the view as Back does, unless a send from it is out, which keeps the view open at any width until Back (`usePhoneThread`'s `outlived`); the composer stays mounted while its reply is set, whatever the width. The Jump to latest pill and the read mark's ref on the newest card move no composer, and the app shell's forms are the sign-in file's.",
 } as const;
@@ -31,11 +31,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[5] }
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | early return | if (loading) return …",
-    { reason: REASONS[7] }
-  ),
-  ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | early return | if (failed) return …",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | !(loading) ? …",
     { reason: REASONS[7] }
   ),
   ...answers(
@@ -53,12 +49,12 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · Reply on another comment, then back`),
     cells(`${HOST} · Cancel reply`),
     cells(`${HOST} · Escape in the field`),
-    cells(`${HOST} · the comment replied to leaves the list`, ["typed"]),
+    cells(`${HOST} · the comment replied to is omitted by a refetch`, ["typed"]),
     { reason: REASONS[1] }
   ),
   ...answers(
     "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | address prop | intake={phone.threadIntake}",
-    cells(`${HOST} · put away, then its comment leaves the list`)
+    cells(`${HOST} · put away, then its comment is omitted by a refetch`)
   ),
   ...answers(
     "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | <div hidden={!phoneReplyTargetsThread}>",

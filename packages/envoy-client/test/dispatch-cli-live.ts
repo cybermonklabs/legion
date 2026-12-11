@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
 // What every file that proves a clause of what the `dispatch` CLI prints over the whole path it is
@@ -8,9 +8,11 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // Dispatch server of this checkout, and the writes over the server's own routes that make what a
 // row writes about. The files are design-gate-advice.live.test.ts and
 // moved-approval-advice.live.test.ts, on a document write's advice, comment-mention.live.test.ts,
-// on a comment's --mention, result-role.live.test.ts, on the role a recorded result stores, and
-// typed-block-insert.live.test.ts, on where a document insert lands; each keeps the constants, the
-// writes and the sentences that are its own, and reads the harness they share from here.
+// on a comment's --mention, result-role.live.test.ts, on the role a recorded result stores,
+// typed-block-insert.live.test.ts, on where a document insert lands, and
+// retired-document-read.live.test.ts, on the reads of a retired document; each keeps the
+// constants, the writes and the sentences that are its own, and reads the harness they share
+// from here.
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
@@ -196,16 +198,13 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     args: readonly string[]
   ): Promise<DispatchRun> => {
     const child = Bun.spawn([...COMMAND, command, ...args], {
-      env: {
-        ...bunCacheOff,
-        PATH: SHELL_PATH,
-        HOME: directories.state,
-        DISPATCH_STATE_DIR: directories.state,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: actingSession,
-        DISPATCH_URL: server().url,
-        DISPATCH_TOKEN: server().token,
-      },
+      env: dispatchCliEnvironment({
+        path: SHELL_PATH,
+        state: directories.state,
+        session: actingSession,
+        url: server().url,
+        token: server().token,
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });

@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgmigrate",
+    srcs = [
+        "edits.go",
+        "identity.go",
+        "lock.go",
+        "nontransactional.go",
+        "parse_tree.go",
+        "scan.go",
+        "scanl.go",
+        "set.go",
+        "touched.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/migrationid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+    ],
+)
+
+go_test(
+    name = "pgmigrate_test",
+    srcs = [
+        "context_cut_test.go",
+        "counts_in_documents_test.go",
+        "edits_test.go",
+        "identity_test.go",
+        "lock_cut_test.go",
+        "lock_lull_test.go",
+        "lock_test.go",
+        "nontransactional_test.go",
+        "parse_tree_test.go",
+        "redaction_differential_test.go",
+        "redaction_test.go",
+        "scan_test.go",
+        "scanl_test.go",
+        "set_test.go",
+        "testmain_test.go",
+        "touched_test.go",
+    ],
+    # testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap builds with
+    # cmdtest from its main.go and this package.
+    data = glob(["testdata/**"]) + [
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
+    ],  # keep
+    embed = [":pgmigrate"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/docnumbers",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)

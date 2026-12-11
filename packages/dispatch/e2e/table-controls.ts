@@ -29,7 +29,7 @@ import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -70,7 +70,8 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  *
  * The Inbox's search box stands in its header line, beside the title, and the bar holds the
  * switch, **Filter**, the chips, **View**, **More** with **Mark all read**, and **New message**
- * (a `bar-action`, drawn filled). An issue's Artifacts tab draws its actions as `bar-action`s
+ * (a `bar-action`, drawn filled). The Inbox and its drawer draw an open question's card, whose
+ * actions stand in its split button. An issue's Artifacts tab draws its actions as `bar-action`s
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
@@ -92,6 +93,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.moreMenu,
     CONTROL.barAction,
     CONTROL.selectionBar,
+    CONTROL.splitButton,
   ],
   "Inbox drawer": [
     CONTROL.controlRow,
@@ -103,6 +105,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.moreMenu,
     CONTROL.barAction,
     CONTROL.selectionBar,
+    CONTROL.splitButton,
   ],
   "project List": [
     CONTROL.controlRow,
@@ -554,7 +557,10 @@ export async function expectPhoneInboxOneRow(
   await expect(bar).toBeHidden();
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
-  await expect(strip).toContainText("HIGH");
+  // The ask card shows no urgency label on any surface but a decision block, the strip included;
+  // its edge and its name keep the urgency.
+  await expect(strip).not.toContainText("HIGH");
+  await expect(card).toHaveAccessibleName("Urgency: High");
   const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
@@ -762,13 +768,16 @@ export async function drawnControlNames(root: Locator): Promise<string[]> {
 
 /** The controls R1 refuses that are drawn between `top` and `bottom` and sit outside the one
  *  control row: the reading of "no other element between the page's title and the first row of
- *  its list draws a search box, a panel trigger or a chip". Each is described by its value and
- *  its accessible name. */
+ *  its list draws a search box, a panel trigger or a chip". An open question's card is no part
+ *  of the page's chrome: the Inbox's reading column draws it beside the list, with its own
+ *  shared controls (its asker's panel trigger among them), so a control inside a card
+ *  (`[data-ask-card]`) is left out. Each is described by its value and its accessible name. */
 export async function straysBetween(root: Locator, top: number, bottom: number): Promise<string[]> {
   return root.evaluate(
     (node, [from, to, wanted]) =>
       [...node.querySelectorAll<HTMLElement>(wanted.map((n) => `[data-control="${n}"]`).join(","))]
         .filter((element) => element.closest('[data-control="control-row"]') === null)
+        .filter((element) => element.closest("[data-ask-card]") === null)
         .filter((element) => {
           const box = element.getBoundingClientRect();
           return box.height > 0 && box.top >= from - 0.5 && box.top < to;
@@ -820,8 +829,7 @@ export async function gapBoxes(root: Locator, top: number, bottom: number): Prom
  */
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
-  if ((await expandedState("the row's filter trigger", trigger)) === "open") await trigger.click();
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
 /** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
@@ -835,11 +843,10 @@ export async function pickInboxField(
 ): Promise<void> {
   await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: `Filter by ${field}` });
-  if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
+  await setExpanded(`the ${field} filter`, trigger, "open");
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
-  await trigger.click();
-  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await clickExpandedControl(`the ${field} filter`, trigger, "shut");
   await closeControlPanel(within);
 }
 
@@ -1031,11 +1038,11 @@ async function openAgentsPage(page: Page): Promise<Surface> {
     narrow: async () => {
       await openFilterPanel(page, root);
       const trigger = page.getByRole("button", { name: "Filter by machine" });
-      if ((await expandedState("the machine filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the machine filter", trigger, "open");
       // The popover's own options: the page's window control is a `select`, whose options
       // carry the same role and are never visible.
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the machine filter", trigger, "shut");
       await closeControlPanel(root);
     },
     panel: async () => {
@@ -1065,9 +1072,9 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
       const trigger = page.getByRole("dialog", { name: "Filter" }).getByRole("button", {
         name: /^Repository: /,
       });
-      if ((await expandedState("the Repository filter", trigger)) === "shut") await trigger.click();
+      await setExpanded("the Repository filter", trigger, "open");
       await page.getByRole("listbox").getByRole("option").first().click();
-      await trigger.click();
+      await clickExpandedControl("the Repository filter", trigger, "shut");
       await closeControlPanel(root);
     },
     panel: async () => {

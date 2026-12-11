@@ -104,7 +104,7 @@ func blockIDOfType(t *testing.T, tree *pmdoc.Node, kind string) string {
 			return
 		}
 		if node.Type == kind {
-			found, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
+			found = node.ID()
 			return
 		}
 		for _, child := range node.Children {

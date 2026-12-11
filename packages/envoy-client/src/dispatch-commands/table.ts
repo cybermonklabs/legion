@@ -1,6 +1,7 @@
 import type { dispatchToolSpecs } from "@legion/contracts";
 import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
+import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import type {
   CommandContext,
@@ -23,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -39,8 +41,6 @@ import {
   issuesCommand,
   issueUpdateCommand,
   relatedCommand,
-  resultCommand,
-  resultsCommand,
   searchCommand,
 } from "./issues";
 import { plansCommand } from "./plans";
@@ -65,6 +65,7 @@ import {
   settleCommand,
   stateCommand,
 } from "./reasoning";
+import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
@@ -171,12 +172,14 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_delivery_rank: acting(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
   dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
+  dispatch_architecture_source: acting(architectureSourceCommand),
   dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),

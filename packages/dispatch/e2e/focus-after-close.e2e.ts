@@ -3,6 +3,9 @@
  * responses the rows hold while checking where focus goes. The deployment rule for Dispatch
  * page changes requires driving each control in Chromium against the real server, not
  * testing against recorded answers.
+ *
+ * @stack real each row holds the real server's write and the read after it while it reads where
+ * the focus goes as the control that held it leaves
  */
 import { inboxThreadRow } from "@legion/contracts";
 

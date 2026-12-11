@@ -15,7 +15,7 @@ import { type ChangeEvent, type KeyboardEvent, type MouseEvent, useEffect, useSt
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { armHeldControl, holdHandOff, pressIsArmedOwn } from "./focus-place";
+import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
 
 /** Arms before a button's click handler or a form's submit. Enter from a text field can click
  *  the form's submit button without focusing it. That click belongs to the field's armed press,
@@ -129,12 +129,13 @@ export function heldField(held: boolean): {
  * itself, as the Inbox does a row's snooze (`useAskSnoozeWrites`) and its Assign to me
  * (`AskAssignWritesProvider`), lets go of the row in the answer's own commit, while this hold is
  * still on. The hold keeps the armed hand-off of the press that started the write live while it
- * is on (`holdHandOff`): it is begun as the commit that first draws `pending` runs its effects,
- * of the press armed then, the one that started the write, and stays on that press however the
- * reader presses again while the write is out. The hand-off reads the going of what the press
- * held as the press's doing (`causedByReader`). With nothing armed, the hold arms nothing.
+ * is on (`holdHandOff`). For a write that captured its press, the hold uses that press. Otherwise
+ * it uses the press armed when the first commit drawing `pending` runs its effects, the one that
+ * started the write, and stays on that press however the reader presses again while the write is
+ * out. The hand-off reads the going of what the press held as the press's doing
+ * (`causedByReader`). With nothing armed, the hold arms nothing.
  */
-export function useHeldThroughAnswer(pending: boolean): boolean {
+export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {
   const [answering, setAnswering] = useState(false);
   useEffect(() => {
     if (!pending) return;
@@ -142,6 +143,6 @@ export function useHeldThroughAnswer(pending: boolean): boolean {
     return () => setAnswering(false);
   }, [pending]);
   const held = pending || answering;
-  useEffect(() => (held ? holdHandOff() : undefined), [held]);
+  useEffect(() => (held ? holdHandOff(press) : undefined), [held, press]);
   return held;
 }
