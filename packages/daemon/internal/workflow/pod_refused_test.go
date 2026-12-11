@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -429,5 +430,43 @@ func TestAQueuedStartOfAnotherRoleOfTheClaimBringsItBack(t *testing.T) {
 	reportRefusal(t, pool, engine, "pod-refused:legion-legion-legion-209-tester:1", refusedTester)
 	if got := queuedStarts(t, pool); len(got) != 1 || got[0].Role != claim.RoleReviewer {
 		t.Fatalf("after the report the outbox holds the starts %+v, want the reviewer's start of the claim alone: it brings the claim back", got)
+	}
+}
+
+// A refused launch's retry follows its current role, not its agent's name: checker:a
+// implementer:a's claim keeps its start after checker is dropped. A launch still running as
+// checker gets no start while that role is absent, even though its implementer-named slot is
+// canonical. Both defined-role twins keep the owed entry, and a later report adds no duplicate.
+func TestARefusedLaunchRetriesTheStoredClaimByItsCurrentRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range mergeForwardLaunchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, token := seedMergeForwardLaunch(t, pool, tc)
+			fact := intake.PodRefusedLaunch{Issue: "LEGION-208", Role: tc.role, Claim: token, Generation: 1,
+				Pod: "pod-1", Detail: "the slot's launcher does not wait for a start's credential"}
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the refused launch", apply("refused", fact))
+			mustTake(t, "the later report of the refused launch", apply("refused-again", fact))
+			starts := superviseRowsOf(t, pool, "LEGION-208", "start")
+			if !tc.sends {
+				if len(starts) != 0 {
+					t.Fatalf("the removed current role was sent the starts %+v, want none", starts)
+				}
+			} else {
+				if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != plan.RunsAs(string(tc.role)) ||
+					startClaim(t, "LEGION-208", starts[0]) != token || starts[0].Entry != 1 ||
+					!starts[0].ResendEntry || starts[0].RefusedPod != "pod-1" || !strings.HasPrefix(starts[0].Task, "Do this step.") {
+					t.Fatalf("the reports queued %+v, want one resend of this claim's owed entry, marked with pod-1", starts)
+				}
+			}
+			if posted := messageBodies(t, pool); len(posted) != 2 {
+				t.Fatalf("the issue was told %q, want one message per refusal report", posted)
+			}
+			if kinds := controllerNoticesOn(t, pool, "LEGION-208"); len(kinds) != 2 ||
+				kinds[0] != string(record.PodWaitHeldNotice) || kinds[1] != string(record.PodWaitHeldNotice) {
+				t.Fatalf("the controller was told %v, want one refused-launch notice per report", kinds)
+			}
+		})
 	}
 }

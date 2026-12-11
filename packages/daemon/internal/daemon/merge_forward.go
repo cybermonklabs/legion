@@ -110,13 +110,13 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 // (intake.SerializeFacts): it deletes the row under the lease this attempt holds
 // (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
 // and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
-// the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
-// the lock, 0 where the claim has failed or retired or the daemon supervises none
-// (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is one the claim read
-// shows the launch of, since a launch's ready comes after the decision that relaunched the claim
-// published that launch (supervise.Machine.View); one applied after it finds the row gone. The
-// settle that follows finds the row finished. A lease another attempt took since is
-// record.ErrOutboxLeaseLost, and that attempt ends the row.
+// the delivery reached (0 for a row that ends undelivered), and the claim's current launch and
+// role as read together under the lock, launch 0 where the claim has failed or retired or the
+// daemon supervises none (workflow.MergeForwardAskEnded). A ready applied before the lock was
+// taken is one the claim read shows the launch of, since a launch's ready comes after the
+// decision that relaunched the claim published that launch (supervise.Machine.View); one applied
+// after it finds the row gone. The settle that follows finds the row finished. A lease another
+// attempt took since is record.ErrOutboxLeaseLost, and that attempt ends the row.
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
@@ -128,11 +128,12 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 			return err
 		}
 		launch = 0
-		if held := r.supervisedClaim(token); !record.ClaimEnded(held.State) {
+		held := r.supervisedClaim(token)
+		if !record.ClaimEnded(held.State) {
 			launch = held.Generation
 		}
 		var err error
-		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
+		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, r.deployment, row.Issue, payload, token, held.Role, delivered, told, launch, r.now().UTC())
 		return err
 	}); err != nil {
 		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Merge-forward replays and refused-launch retries use the claim's current launch role,
+    not the role its agent name originally came from. Removing checker does not stop an
+    agent named checker that now runs as a defined implementer from receiving its owed
+    merge request or restart on the same claim. A launch whose current deployment role
+    has been removed is not re-asked or queued for restart; the restart skip is logged
+    and its report explains that the role must be defined again before starting the claim.
+time: 2026-12-11T04:11:16Z
+custom:
+    Issue: pr6120

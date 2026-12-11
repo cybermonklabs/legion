@@ -293,7 +293,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody. stored is the plan of issue's run, which the ready's fact read once (claimReady).
 func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, runs []record.Run) error {
-	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -362,10 +362,10 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 		return err
 	}
 	var launch uint64
-	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
+	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) && !lostRole(merger.Role, e.cfg.Deployment) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -426,8 +426,13 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // askAgain sends the record's ask of issue's pull request again at launch, a launch of the claim
 // token later than the one the ask was last told (record.MergeForward.SentLaunch), while the merge
 // of the head is still owed to the asked role where issue stands (record.OwedMergeForward) and no
-// row of that ask is queued for that role and head (queueAsk). token is
-// the claim of role's worker. Where role is the role asked, that is the claim the ask goes to.
+// row of that ask is queued for that role and head (queueAsk). token is the claim of role's worker.
+// At a ready, role is the current launch role; at an ask row's end it is the row's asked role,
+// after MergeForwardAskEnded has judged the current launch role separately. A removed role is
+// asked nothing (lostRole). A defined launch role gets its own slot in a new pod
+// (sandbox.issueSlots), even where its agent's name is a removed role. A slot missing from an
+// older pod waits for that pod's update, not for the role to return.
+// Where role is the role asked, that is the claim the ask goes to.
 // Where role is another, the ask goes only where token is also the claim of the worker on the
 // asked role's step (RoleWorker, the claim of the open run the asked role works): one agent works
 // both steps, so a launch of that claim is a launch of the asked role's. The row names the asked
@@ -444,9 +449,10 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // the end of a row of the ask (MergeForwardAskEnded), with the row's role and the claim the
 // executor's row reached and no runs, which askAgain then reads where it needs them; the executor
 // makes that end without an engine, so askAgain writes the row through store (queueAsk, queuedRow).
-func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+// Each caller supplies the deployment of the daemon running now.
+func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
-	if launch == 0 || !record.InWorkflow(issue) {
+	if launch == 0 || !record.InWorkflow(issue) || lostRole(role, deployment) {
 		return nil, nil
 	}
 	task, err := agentTask(ctx, store, tx, issue, stored, role, token)
@@ -562,8 +568,10 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // claim of the worker on the row's role's step as the executor read it when the row ran (the
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
 // claim the delivery reached, which the executor reads before the publish, and 0 for a row that
-// ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
+// ends undelivered; launch and launchRole are the claim's current launch and role as the executor
+// reads them together in tx, launch 0 where the claim has failed or retired or the daemon holds
+// none. The role is the one a launch runs as, not the row's asked role or the agent's name.
+// deployment is the executing daemon's deployment. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -587,8 +595,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
 // launch that came up and took the publish between that read and the publish is told the ask again
 // here. No launch is left untold.
-func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, token claim.Token,
-	delivered bool, told, launch uint64, now time.Time) (bool, error) {
+func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, ask record.MergeForwardMessage, token claim.Token,
+	launchRole claim.Role, delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return false, err
@@ -596,11 +604,14 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err := recordAskEnd(ctx, store, tx, key, ask, delivered, told); err != nil {
 		return false, err
 	}
+	if lostRole(launchRole, deployment) {
+		return false, nil
+	}
 	stored, err := store.Plan(ctx, tx, key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil)
+	pr, err := askAgain(ctx, store, tx, deployment, *issue, stored, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 

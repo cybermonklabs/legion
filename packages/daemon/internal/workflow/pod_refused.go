@@ -35,6 +35,9 @@ import (
 // member of, each of which queues a start of its own (queueRefusedStart); and nothing, for an issue
 // out of the workflow with no start of the claim standing, such as one whose look or retro had its
 // launch refused after its start row finished, where no start waits on the pod to open its round.
+// With no standing start, a launch whose current role the deployment no longer defines queues
+// no restart (restartedByLostRole); its report says to define that role again before starting
+// the claim.
 //
 // The report is judged against the claim the store holds, in this transaction (refusalStands): a
 // claim that launched since the refusal tells nobody it cannot be started and is queued nothing.
@@ -124,6 +127,9 @@ const (
 	// round, which for a launcher runtime.DriftCredentialWait names only a waiting start opens
 	// (internal/daemon's waitingStartDrift).
 	restartedByNothing
+	// restartedByLostRole is a refused launch whose current role the deployment no longer defines:
+	// no start of that role can run until the role is defined again.
+	restartedByLostRole
 )
 
 // told is the sentence of the refusal's report that says what starts the claim of role again.
@@ -135,6 +141,8 @@ func (r refusedRestart) told(role claim.Role) string {
 		return fmt.Sprintf("the issue's tree lingers, so the daemon starts the %s again only if the tree is re-admitted.", role)
 	case restartedByNothing:
 		return fmt.Sprintf("the issue is out of the workflow and no start of the %s is queued, so nothing starts it again until one is, and no start waits to open that pod's update round for it.", role)
+	case restartedByLostRole:
+		return fmt.Sprintf("the deployment no longer defines the %s's role, so no start is queued; define that role again before starting the claim.", role)
 	}
 	return fmt.Sprintf("the daemon starts the %s again once another pod stands.", role)
 }
@@ -178,6 +186,12 @@ func startBringsBack(queued []record.QueuedSupervise) bool {
 // while that pod stands (supervise's podStillRefuses) and resumes the claim once another stands or
 // none.
 //
+// A launch whose current role the deployment no longer defines is queued no start (lostRole),
+// and the skip is logged. The role is the refused launch's, not the role its agent's name came
+// from: a checker-named claim now running as a defined implementer still gets its restart.
+// That launch role gets the claim's slot in a new pod (sandbox.issueSlots); a missing slot in an
+// older pod is an update wait, not a lost role.
+//
 // Either start is marked with the pod whose refusal queued it (pod,
 // record.SuperviseRequest.RefusedPod), so that its end asks for no further start while that pod
 // refuses the claim (the daemon outbox's startRowEnded says why).
@@ -198,6 +212,11 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of a claim whose issue is out of the workflow; nothing starts it until a start of it is queued",
 			"issue", issue.Key, "status", issue.Status, "role", role, "claim", token)
 		return restartedByNothing, nil
+	}
+	if lostRole(role, e.cfg.Deployment) {
+		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch whose current role the deployment no longer defines",
+			"issue", issue.Key, "role", role, "claim", token)
+		return restartedByLostRole, nil
 	}
 	scope, err := e.scopeOfRole(ctx, tx, issue, role, token)
 	if err != nil {

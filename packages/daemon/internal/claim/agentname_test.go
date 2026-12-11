@@ -61,3 +61,26 @@ func TestARoleIsNoNumberedAgentOfItself(t *testing.T) {
 		t.Errorf("NumberedAgentRole(%q) among itself and %s = %q, %t; want %s", self, other, role, ok, other)
 	}
 }
+
+// A role's own name and its numbered agents' names belong to that role (AgentOfRole), including
+// a long role whose numbered name is cut. Another role's name and a number NumberedAgentName
+// never writes belong to none of them.
+func TestAnAgentsNameBelongsToItsRole(t *testing.T) {
+	t.Parallel()
+	long := Role(strings.Repeat("r", 32))
+	for _, role := range []Role{RoleImplementer, "checker", long} {
+		for _, name := range []Agent{RoleAgentName(role), NumberedAgentName(role, FirstAgentNumber), NumberedAgentName(role, 123)} {
+			if !AgentOfRole(name, role) {
+				t.Errorf("AgentOfRole(%q, %q) = false, want true: the role gives its agent that name", name, role)
+			}
+		}
+		for _, name := range []Agent{
+			"reviewer", "reviewer-2", Agent(string(role) + "-1"), Agent(string(role) + "-02"),
+			Agent(string(role) + "-+2"), Agent(string(role) + "-"), "",
+		} {
+			if AgentOfRole(name, role) {
+				t.Errorf("AgentOfRole(%q, %q) = true, want false: the role gives no agent that name", name, role)
+			}
+		}
+	}
+}

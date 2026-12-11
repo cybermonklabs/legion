@@ -27,6 +27,8 @@ import (
 // its end (MergeForwardAskEnded) with the claim the row reached, the worker on its role's step,
 // delivered and told, the launch the delivery reached (0 for an undelivered row), and launch, the
 // claim's launch as the executor reads it at the end.
+// The fixture passes the row's role as the current launch role: these cases keep the claim
+// in that role.
 func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool, told, launch uint64) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -46,7 +48,7 @@ func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool
 		if err != nil {
 			return err
 		}
-		_, err = MergeForwardAskEnded(ctx, engine.store, tx, "LEGION-208", ask, reached, delivered, told, launch, engine.now())
+		_, err = MergeForwardAskEnded(ctx, engine.store, tx, engine.Deployment(), "LEGION-208", ask, reached, ask.Role, delivered, told, launch, engine.now())
 		return err
 	})
 }

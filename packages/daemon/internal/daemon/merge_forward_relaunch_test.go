@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -836,26 +837,33 @@ func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 // first, each as the outbox decodes it.
 func (r *freshSessionRig) queuedMergeForwards() []record.MergeForwardMessage {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindMergeForward), r.issue.Key)
+	return queuedMergeForwardMessages(r.t, r.pool, r.issue.Key)
+}
+
+// queuedMergeForwardMessages reads issue's queued merge-forward messages in row id order,
+// decoding each payload as the outbox does.
+func queuedMergeForwardMessages(t *testing.T, pool *store.Pool, issue string) []record.MergeForwardMessage {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
+		string(record.OutboxKindMergeForward), issue)
 	if err != nil {
-		r.t.Fatalf("read the merge-forward rows: %v", err)
+		t.Fatalf("read the merge-forward rows: %v", err)
 	}
 	defer rows.Close()
 	var messages []record.MergeForwardMessage
 	for rows.Next() {
 		var row record.OutboxRow
 		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-			r.t.Fatalf("scan a merge-forward row: %v", err)
+			t.Fatalf("scan a merge-forward row: %v", err)
 		}
 		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
-			r.t.Fatalf("decode merge-forward row %d: %v", row.ID, err)
+			t.Fatalf("decode merge-forward row %d: %v", row.ID, err)
 		}
 		messages = append(messages, payload.(record.MergeForwardMessage))
 	}
 	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the merge-forward rows: %v", err)
+		t.Fatalf("read the merge-forward rows: %v", err)
 	}
 	return messages
 }
@@ -893,5 +901,61 @@ func (r *freshSessionRig) testerHeld(when string) {
 	}
 	if asked := r.recordedAsk(); asked.Landed != "" || asked.Withdrawn || asked.Asked() != claim.RoleImplementer {
 		r.t.Errorf("%s the record's ask is %+v, want the implementer's, neither landed nor withdrawn", when, asked)
+	}
+}
+
+// The executor ends an ask with the role of the claim's current launch, not the row's
+// implementer role. A checker-named claim now running as implementer is re-asked after checker
+// is removed; a claim still running as checker is not. The defined-checker twins are re-asked,
+// so the skip depends on the current deployment rather than the name or the asked role.
+func TestAnAskEndUsesTheSupervisedClaimsCurrentRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		agent   claim.Agent
+		role    claim.Role
+		defined bool
+		asks    int
+	}{
+		{name: "checker removed after the claim became implementer", agent: "checker", role: claim.RoleImplementer, asks: 1},
+		{name: "control: the origin checker still defined", agent: "checker", role: claim.RoleImplementer, defined: true, asks: 1},
+		{name: "the current checker role removed", agent: "implementer", role: "checker"},
+		{name: "control: the current checker still defined", agent: "implementer", role: "checker", defined: true, asks: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := implementersAsk()
+			runner, sup, pool, _ := mergeForwardRunner(t, &holderPublisher{}, &asked)
+			runner.deployment = stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+			if tc.defined {
+				runner.deployment.Roles["checker"] = stepplan.RoleDef{Name: "checker", Type: stepplan.TypeTesting}
+			}
+			token, err := claim.AgentToken("legion", "LEGION-208", tc.agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-208", Role: tc.role, Generation: 2, State: supervise.StateSuspended,
+				SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-key-a", SessionFile: "/sessions/key-a.jsonl"}, ""); err != nil {
+				t.Fatalf("record the claim's current launch: %v", err)
+			}
+			ask := owedAsk
+			ask.Claim = token
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now()))
+			if err := runner.endMergeForwardAsk(t.Context(), row, ask, token, false, 0, nil); err != nil {
+				t.Fatalf("end the undelivered ask: %v", err)
+			}
+			messages := queuedMergeForwardMessages(t, pool, "LEGION-208")
+			if len(messages) != tc.asks {
+				t.Fatalf("the end queued %+v, want %d ask(s) for current role %s", messages, tc.asks, tc.role)
+			}
+			if len(messages) == 1 {
+				message := messages[0]
+				reached, err := record.ClaimOrOwn("legion", "LEGION-208", message.Role, message.Claim)
+				if err != nil || reached != token || message.Role != claim.RoleImplementer ||
+					message.Step != record.MergeForwardAsk || message.SentLaunch != 2 {
+					t.Fatalf("the end queued %+v, reaching %s (%v), want launch 2 of the stored claim %s", message, reached, err, token)
+				}
+			}
+		})
 	}
 }
