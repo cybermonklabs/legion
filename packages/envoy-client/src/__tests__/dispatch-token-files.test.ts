@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins";
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -298,16 +299,6 @@ function expectFileCredential(
       htu: `${dispatchUrl}${presented.url.pathname}`,
     },
   ]);
-}
-
-/** Polls `done` until it holds, failing after five seconds. What it waits on is a file another
- *  process writes, which sends this one no event to await, so it is read every 5 ms. */
-async function until(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await Bun.sleep(5);
-  }
 }
 
 /** The first run of eight characters of `bytes` that `text` holds, or undefined. */
@@ -746,7 +737,7 @@ describe("the dispatch command's token files", () => {
       }
     );
     try {
-      await until(() => landed() > 0);
+      await until("the renamer to write its first token", () => landed() > 0);
       for (let read = 0; read < 50; read += 1) {
         const before = landed();
         // Every read succeeds: a failure throws here.
@@ -756,7 +747,9 @@ describe("the dispatch command's token files", () => {
         expect([read, carried(sent) >= before]).toEqual([read, true]);
         // Every tenth read but the last waits for the next rename, so renames land all through
         // the loop.
-        if (read % 10 === 9 && read < 49) await until(() => landed() > before);
+        if (read % 10 === 9 && read < 49) {
+          await until("the renamer to write the next token", () => landed() > before);
+        }
       }
     } finally {
       renamer.kill();

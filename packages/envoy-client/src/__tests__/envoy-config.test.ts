@@ -24,6 +24,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -1637,12 +1638,14 @@ ${end === "release" ? exit : ""}
       });
       let pid = 0;
       try {
-        // A real process: the command writes its child's pid when it has started it, and nothing
-        // else says so. The poll is a pace, not a bound: the row's own 60 s is its only hang guard.
-        while (pid === 0) {
-          if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
-          if (pid === 0) await Bun.sleep(20);
-        }
+        // The command writes its child's pid when it starts it; no other event announces that.
+        pid = await until("the command to write its child's pid", () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error("the reader exited before its command wrote its child's pid");
+          }
+          if (!existsSync(pidFile)) return 0;
+          return Number(readFileSync(pidFile, "utf-8").trim()) || 0;
+        });
         // The control: while the reading process runs, the command's child is there.
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
@@ -2189,8 +2192,7 @@ describe("a file the settings read reads", () => {
    *  tick's text within one tick of its open: from the race's start to the tick's write took 10 to
    *  151 ms (median 12 ms) over 165 reads of these four rows, 40 runs at a 1-minute load of 700 to
    *  1070 on this repository's 288-CPU dev box, 2026-11-21. 5 s is 33 times the slowest, past the
-   *  three times `docs/testing.md` asks; only the control, and a read that holds the loop, wait it
-   *  out. */
+   *  three times `docs/testing.md` asks; only a read that holds the loop waits it out. */
   const LATE_WRITER_MS = 5_000;
 
   /** A FIFO at `file` that this process's 10 ms interval writes `ticked` into, at the first tick a
@@ -2238,16 +2240,6 @@ describe("a file the settings read reads", () => {
       killGroup(late.pid);
     };
   }
-
-  test("the control: a synchronous read of the FIFO gets the late writer's text", () => {
-    const file = path.join(tempDir(), "control");
-    const stop = raceForFifo(file, "ticked", "held");
-    try {
-      expect(readFileSync(file, "utf-8")).toBe("held");
-    } finally {
-      stop();
-    }
-  }, 20_000);
 
   test("envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");

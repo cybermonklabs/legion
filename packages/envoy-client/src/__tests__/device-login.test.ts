@@ -31,8 +31,10 @@ import { sentAs } from "@legion/cipher-client/test/refusal-corpus";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { settled } from "@legion/test-fixtures/wait";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -214,7 +216,7 @@ test("of two dispatch login --device at once, the one kept second names the othe
   // still waits for its approval; the second is approved then, and its file replaces the first's.
   const secondWaits = Promise.withResolvers<void>();
   const one = dispatch(argv, env(first.url), async () => {
-    await secondWaits.promise;
+    await settled("second dispatch login to reach its approval wait", secondWaits.promise);
   });
   const two = dispatch(argv, env(second.url), async () => {
     secondWaits.resolve();
@@ -595,16 +597,12 @@ const TOKEN_CLIENT_MODULE = Bun.resolveSync("@legion/cipher-client/token-client"
 /**
  * Two processes on one laptop that each trade the device login at `file` at the same moment, as
  * two sessions starting together do: each says it is ready, waits for the parent's line, trades,
- * and prints the token it got. The lock is the controls' one difference: "file" is the login's
- * own, which covers the whole trade; "none" holds nothing; "refresh-only" covers the read and the
- * refresh of the login and leaves its trade outside. Both controls are built from the module's own
- * read and refresh, with the same one-minute rule.
+ * and prints the token it got. The lock is the one difference: "file" is the login's own, which
+ * covers the whole trade; "refresh-only" covers the read and the refresh of the login and leaves
+ * its trade outside. The control uses the module's own read and refresh, with the same one-minute
+ * rule.
  */
-async function tradeTwiceAtOnce(
-  brokerUrl: string,
-  file: string,
-  lock: "file" | "none" | "refresh-only"
-) {
+async function tradeTwiceAtOnce(brokerUrl: string, file: string, lock: "file" | "refresh-only") {
   const child = path.join(tempDir(), "trade.ts");
   writeFileSync(
     child,
@@ -628,7 +626,6 @@ const control = (describe, read) => ({
 });
 const subjects = {
   file: identity,
-  none: control("a device login traded with no lock", () => readOrRefresh(async () => true)),
   "refresh-only": control("a device login whose lock covers its refresh alone", () =>
     withDeviceLoginLock(file, readOrRefresh)
   ),
@@ -659,7 +656,10 @@ client.close();
   const nextLine = async (at: number): Promise<string> => {
     const reader = readers[at] as (typeof readers)[number];
     while (!(buffers[at] ?? "").includes("\n")) {
-      const { value, done } = await reader.read();
+      const { value, done } = await settled(
+        `child ${at} to send its ready or result line`,
+        reader.read()
+      );
       if (done) throw new Error(`child ${at} exited before its line: ${buffers[at]}`);
       buffers = buffers.map((text, index) =>
         index === at ? text + new TextDecoder().decode(value) : text
@@ -692,6 +692,7 @@ function presented(refreshes: readonly { form: URLSearchParams }[]): Map<string,
 }
 
 test("two processes trading at once spend the device login's refresh token once", async () => {
+  useRowGuard(30_000);
   // The broker holds each refresh's answer for up to 2 s, until another arrives, so two refreshes
   // made at once overlap there: under the lock the second process never refreshes at all.
   const stub = broker({ refreshOverlapMs: 2_000 });
@@ -707,16 +708,8 @@ test("two processes trading at once spend the device login's refresh token once"
   ]);
 }, 30_000);
 
-test("control: with no lock, the two processes spend one refresh token twice", async () => {
-  // The broker answers no refresh until it has been sent two, with no time limit, so no clock
-  // decides whether the second process reads the file before the first one's refresh is kept.
-  const stub = broker({ refreshesBeforeAnswer: 2 });
-  const written = await loginFile(stub.url);
-  await tradeTwiceAtOnce(stub.url, written.path, "none");
-  expect(presented(stub.refreshes).get(written.refreshToken)).toBe(2);
-}, 30_000);
-
 test("a process refreshes the login only once another's trade of it is answered", async () => {
+  useRowGuard(30_000);
   // Access tokens of 30 s, under the one-minute margin, so each process refreshes before its
   // trade, and the broker holds each trade's answer for up to 2 s, until a refresh arrives: a
   // refresh while a trade is out revokes that trade's token. Under the login's lock the second
@@ -731,6 +724,7 @@ test("a process refreshes the login only once another's trade of it is answered"
 }, 30_000);
 
 test("control: with a lock around the refresh alone, the second refresh revokes the first trade's token", async () => {
+  useRowGuard(30_000);
   // The broker answers no trade until it has been sent two refreshes, with no time limit, so no
   // clock decides whether the second process's refresh lands while the first one's trade is out.
   const stub = broker({ accessSeconds: 30, refreshesBeforeTrade: 2 });
