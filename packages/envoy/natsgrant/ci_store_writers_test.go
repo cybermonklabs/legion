@@ -99,15 +99,22 @@ func isProcessorGrant(call string) bool {
 	return strings.HasPrefix(call, "IntakeProcessor(")
 }
 
-// isOperatorGrant reports whether the row call of grantTable is a grant of the deployment's
-// provisioning and recovery rather than a serving grant: the operator's (Operator), in each phase
-// of the writer hold, whose held phase makes, changes, removes, snapshots and restores the CI
-// store's bucket while the hold refuses every other client, and that of the writer hold's probe
-// (HoldProbe), which only shows whether the hub admits a connection. Neither serves the
-// deployment's clients, and TestOperatorIsExactly holds each to its list entry for entry, so a
-// subject added to either fails there rather than here.
-func isOperatorGrant(call string) bool {
-	return strings.HasPrefix(call, "Operator(") || call == "HoldProbe()"
+// isProvisioningGrant reports whether a grantTable row names a provisioning or recovery grant.
+// It includes the operator's grant (Operator) in each phase of the writer hold.
+// In the held phase, the operator makes, changes, removes, snapshots and restores the CI
+// store's bucket while the hold refuses every other client.
+// It includes the writer hold's probe (HoldProbe), which only shows whether the hub admits
+// a connection.
+// It also includes the topology service's grant, Topology().
+// The provisioning Job uses it to make and update the stores of topology.Declared(),
+// including ENVOY_CI_REVISIONS.
+// The broker (internal/cipher/natscallout) answers it only for a topology service entry.
+// That entry's token reaches no serving process.
+// TestTheTopologyGrantChangesOnlyTheDeclaredStreams holds Topology()'s publish list entry for entry.
+// TestOperatorIsExactly holds the operator's and the probe's lists entry for entry.
+// A subject added to any of these grants fails in those tests rather than here.
+func isProvisioningGrant(call string) bool {
+	return strings.HasPrefix(call, "Operator(") || call == "HoldProbe()" || call == "Topology()"
 }
 
 // sessionListenerGrants are the grants, by function name, of the program that serves sessions,
@@ -129,8 +136,9 @@ var sessionListenerGrants = []string{"Listener", "ListenerHost", "WebhookListene
 // listener's grant like any other.
 //
 // It walks every serving grant of grantTable, so a grant added later is held to it with no edit
-// here. The operator's and the hold probe's grants are provisioning and recovery, not serving
-// grants, and stay out of the walk (isOperatorGrant). The controls are a grant of every subject,
+// here. The operator's, hold probe's and topology Job's grants are provisioning and recovery,
+// not serving grants.
+// They stay out of the walk (isProvisioningGrant). The controls are a grant of every subject,
 // which reaches each write and the lane; Dispatch's request-only calls, which write nothing; a
 // settlement key, keys wider than the read requests', an evidence key and the revisions' subjects,
 // each a write; and one deny entry over a bucket's keys, which refuses that bucket's write alone.
@@ -139,7 +147,7 @@ func TestOnlyIntakesProcessorMayWriteTheCIStore(t *testing.T) {
 	require.NotEmpty(t, grants, "the grant table lists no grant, so the walk read nothing")
 	walked := 0
 	for _, call := range slices.Sorted(maps.Keys(grants)) {
-		if isOperatorGrant(call) {
+		if isProvisioningGrant(call) {
 			continue
 		}
 		name, _, _ := strings.Cut(call, "(")
