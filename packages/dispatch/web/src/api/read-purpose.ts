@@ -118,24 +118,25 @@
  * person's read has met, and as a background read otherwise (`readInPlaceOf`).
  *
  * A targeted refresh of a query whose fetch out is a whole-query background read no person's read
- * has met, `targeted` or `recovery` alike, that has composed nothing of its answer yet is answered
- * by that fetch (`retargetFetchOut`). All of its answer is composed after the refresh was asked,
- * so an event that names the query while its read waits for its start owes no read after it. A fetch
- * has begun to compose its answer once an attempt of it was handed to transport, or once its read
- * was given to fetches of other queries (`readingAs`), whose answers it may build on
- * (`ReadOwner.composing`), and from then on it answers no refresh asked later. A targeted refresh
- * also moves a background read of the whole-cache refresh after an incomplete replay
- * (`recovery`) that no person's read has met to `targeted` (`ReadOwner.targeted`), whether or not
- * it has composed: from then on its attempts wait for the budget as a targeted read's. A fetch the
- * network paused as it started has no read yet, since its function has not run, and answers no
- * refresh, since it may be given up before it ever runs. Where its fetch metadata says a recovery
- * read, a targeted refresh marks that fetch, and the fetch's first call of its function decides
- * its read as a recovery read already moved to `targeted`. The mark goes once the query is idle
- * with no read decided for it, or once the query leaves the cache. `fetchOutComposesAfterNow`
- * asks, and moves nothing, whether the fetch out composes its whole answer after now: a whole-query
- * background read no person's read has met that has composed nothing, or a whole-query fetch with
- * no read yet whose fetch metadata says a recovery read. A next- or previous-page fetch
- * (`fetchMore`) refreshes no held pages, so neither call treats it as answering a refresh.
+ * has met, `targeted` or `recovery` alike, that has composed nothing of its answer yet can answer
+ * that refresh (`retargetFetchOut`). All of its answer is composed after the refresh was asked.
+ * The scheduler waits for that fetch, or a newer whole-query replacement, to answer; cancellation
+ * without such a replacement leaves the refresh owed. A fetch has begun to compose its answer
+ * once an attempt of it was handed to transport, or once its read was given to fetches of other
+ * queries (`readingAs`), whose answers it may build on (`ReadOwner.composing`), and from then on it
+ * answers no refresh asked later. A targeted refresh also moves a background read of the whole-cache
+ * refresh after an incomplete replay (`recovery`) that no person's read has met to `targeted`
+ * (`ReadOwner.targeted`), whether or not it has composed: from then on its attempts wait for the
+ * budget as a targeted read's. A fetch the network paused as it started has no read yet, since
+ * its function has not run, and answers no refresh, since it may be given up before it ever runs.
+ * Where its fetch metadata says a recovery read, a targeted refresh marks that fetch, and the
+ * fetch's first call of its function decides its read as a recovery read already moved to
+ * `targeted`. The mark goes once the query is idle with no read decided for it, or once the query
+ * leaves the cache. `fetchOutComposesAfterNow` asks, and moves nothing, whether the fetch out
+ * composes its whole answer after now: a whole-query background read no person's read has met
+ * that has composed nothing, or a whole-query fetch with no read yet whose fetch metadata says
+ * a recovery read. A next- or previous-page fetch (`fetchMore`) refreshes no held pages, so
+ * neither call treats it as answering a refresh.
  *
  * Each fetch's query function is handed a client bound to the fetch's read, which it reads through
  * `readerOf`: the wrapper adds it to the very context object TanStack made for the call, with
@@ -216,7 +217,7 @@ export function readFetchMeta(read: ReadRequestContext): ReadFetchMeta {
  *  the cache), its read context, the client bound to it, and what promotes, releases and ends it
  *  (`ReadOwner`). `composesAfter` answers whether the fetch composes its whole answer after now:
  *  it is a whole-query background read no person's read has met, and it has composed nothing yet.
- *  `retarget` answers, as `composesAfter` does, whether it answers a targeted refresh asked now,
+ *  `retarget` answers, as `composesAfter` does, whether it can answer a targeted refresh asked now,
  *  and moves it to `targeted` where it is a recovery read no person's read has met
  *  (`retargetFetchOut`). */
 interface FetchRead {
@@ -551,7 +552,7 @@ export class ReadPurposes {
     }
   }
 
-  /** Answers whether the fetch of `query` out now answers a targeted refresh, and moves it to
+  /** Answers whether the fetch of `query` out now can answer a targeted refresh, and moves it to
    *  `targeted` where it is a recovery read (`retargetFetchOut`). A fetch out with no read decided
    *  yet answers no refresh, since it may be given up before it runs; where its fetch metadata says
    *  a recovery read, it is marked, so its read is decided as one already moved. Next- or
@@ -830,17 +831,20 @@ export function promoteFetchOutOf(client: QueryClient, queryKey: QueryKey): void
 }
 
 /**
- * Answers whether the fetch of `query` out on `client` answers a targeted refresh asked now: true
- * where it is a whole-query background read no person's read has met that has composed nothing of
- * its answer yet (`ReadOwner.composing`), `targeted` or `recovery` alike. All of its answer is then
- * composed after this call (`drive` in `query-refresh.ts`). Where that fetch is a background read
- * of the whole-cache refresh after an incomplete replay (`recovery`) that no person's read has
- * met, it also moves it to `targeted`, whether or not it has composed: it waits for the budget as
- * a targeted read from then on (`ReadOwner.targeted`). A fetch the network paused as it started
- * has no read yet, and the answer for it is false, since it may be given up before it runs: where
- * its fetch metadata says a recovery read, it is marked, and its read is decided as a recovery
- * read already moved once its function first runs. A next- or previous-page fetch (`fetchMore`)
- * answers false, since it refreshes no held pages. A client that keeps no purposes moves nothing.
+ * Answers whether the fetch of `query` out on `client` can answer a targeted refresh asked now:
+ * true where it is a whole-query background read no person's read has met that has composed
+ * nothing of its answer yet (`ReadOwner.composing`), `targeted` or `recovery` alike. All of its
+ * answer is then composed after this call. The scheduler waits for that fetch or a newer whole-query
+ * replacement to answer; cancellation without such a replacement restores its debt (`coverRefresh`
+ * in `query-refresh.ts`). Where that fetch is a background read of the whole-cache refresh after
+ * an incomplete replay (`recovery`) that no person's read has met, it also moves it to `targeted`,
+ * whether or not it has composed: it waits for the budget as a targeted read from then on
+ * (`ReadOwner.targeted`). A fetch the network
+ * paused as it started has no read yet, and the answer for it is false, since it may be given up
+ * before it runs: where its fetch metadata says a recovery read, it is marked, and its read is
+ * decided as a recovery read already moved once its function first runs. A next- or previous-page
+ * fetch (`fetchMore`) answers false, since it refreshes no held pages. A client that keeps no
+ * purposes moves nothing.
  */
 export function retargetFetchOut(client: QueryClient, query: Query): boolean {
   return readPurposes.get(client)?.retarget(query) ?? false;

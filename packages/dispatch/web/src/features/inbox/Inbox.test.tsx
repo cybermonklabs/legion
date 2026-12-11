@@ -15671,11 +15671,21 @@ describe("the Dismissed window", () => {
     async (waiting) => {
       const sent: { cursor: string | null; purpose: string | null }[] = [];
       let waited = 0;
+      let outstanding = 0;
       const admission: ReadAdmission = {
         admit: ({ signal }) => {
           waited += 1;
+          if (signal?.aborted === true) return Promise.reject(signal.reason);
+          outstanding += 1;
           const { promise, reject } = Promise.withResolvers<never>();
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal?.addEventListener(
+            "abort",
+            () => {
+              outstanding -= 1;
+              reject(signal.reason);
+            },
+            { once: true }
+          );
           return promise;
         },
       };
@@ -15717,6 +15727,12 @@ describe("the Dismissed window", () => {
       });
       openPageLoadScope(client);
       const view = openDismissed(() => [], "page", client);
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        view.close();
+      };
       const user = userEvent.setup();
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
@@ -15733,6 +15749,7 @@ describe("the Dismissed window", () => {
           });
         }
         await waitFor(() => expect(waited).toBe(1));
+        expect(outstanding).toBe(1);
         const query = client.getQueryCache().find({ exact: true, queryKey });
         const out = query?.promise;
         expect(query?.state.fetchStatus).toBe("fetching");
@@ -15757,16 +15774,32 @@ describe("the Dismissed window", () => {
         await user.click(more);
         expect(sent).toHaveLength(2);
         await act(async () => next.resolve(Response.json(threadsAnswer(dismissedThreads(40, 41)))));
-        await waitFor(() => expect(client.isFetching()).toBe(0));
+        await waitFor(() =>
+          expect(screen.queryByRole("button", { name: "Loading…" })).not.toBeInTheDocument()
+        );
+        if (waiting === "automatic near-end page") {
+          await waitFor(() => expect(client.isFetching()).toBe(0));
+        } else {
+          await waitFor(() => expect(waited).toBe(2));
+          expect(outstanding).toBe(1);
+        }
+        expect(sent).toHaveLength(2);
         await scrollDismissed(view.box(), 40 * DISMISSED_STRIDE_PX);
         await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
         expect(sent).toHaveLength(2);
-        expect(waited).toBe(1);
+        expect(waited).toBe(waiting === "automatic near-end page" ? 1 : 2);
+        expect(outstanding).toBe(waiting === "automatic near-end page" ? 0 : 1);
         expect(screen.queryByRole("button", { name: "Loading…" })).not.toBeInTheDocument();
+        close();
+        await waitFor(() => expect(outstanding).toBe(0));
+        expect(sent).toHaveLength(2);
       } finally {
         next.resolve(Response.json(threadsAnswer([])));
-        view.close();
-        for (const stub of stubs) stub.mockRestore();
+        try {
+          close();
+        } finally {
+          for (const stub of stubs) stub.mockRestore();
+        }
       }
     }
   );

@@ -15,6 +15,11 @@ body: |-
   Each physical background attempt waits for admission before transport.
   Initial loads, interactive reads and writes bypass the budget.
   The scheduler retains refresh debt during admission and requests.
+  Cancellation alone does not settle it.
+  A newer whole-query replacement settles the old covered refresh when it answers.
+  A change arriving after the replacement begins composing still gets its own fresh answer.
+  A next- or previous-page answer does not refresh pages already held: an event refresh or a write's
+  invalidation still ends on a whole-query read.
   A person's read can promote a queued background read.
   Hidden tabs pause automatic reads without losing pending updates.
   An automatic refresh of a failed read keeps the failure and its Retry on the page while it waits.

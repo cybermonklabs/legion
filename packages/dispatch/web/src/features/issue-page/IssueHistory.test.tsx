@@ -2625,10 +2625,6 @@ test("two presses of the next page's Retry before a render read that page once, 
   }
 });
 
-// A live event refetches the log, often on a busy issue. A press of Show more made while that
-// refetch was out joined it, since `cancelRefetch: false` joins whatever read of the log is out,
-// and read no page. Only the reader's own read of the next page takes a press made meanwhile, so
-// a press while a refetch is out reads the next page.
 test("Show more pressed while a refetch of the log is out reads the next page", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
@@ -2639,6 +2635,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
   // The refetch is held out until the case ends.
   const refetched = Promise.withResolvers<DispatchEvent[]>();
   let unmount: (() => void) | undefined;
+  let invalidation: Promise<void> | undefined;
 
   try {
     const drawn = drawHistory(undefined);
@@ -2647,7 +2644,11 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
     const more = await screen.findByRole("button", { name: SHOW_MORE });
     readFirst = () => refetched.promise;
     act(() => {
-      void drawn.queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+      invalidation = drawn.queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+      void invalidation.then(
+        () => undefined,
+        () => undefined
+      );
     });
     await waitFor(() => expect(fetchStatus()).toBe("fetching"));
 
@@ -2662,9 +2663,15 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
       ).not.toBeNull()
     );
   } finally {
-    refetched.resolve([...firstPage]);
-    unmount?.();
-    restoreReads();
+    try {
+      await act(async () => {
+        refetched.resolve([...firstPage]);
+        await invalidation;
+      });
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
   }
 });
 

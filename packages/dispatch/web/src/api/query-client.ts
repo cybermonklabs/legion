@@ -208,8 +208,10 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
  * fetch. Every mutation's own `invalidateQueries` call keeps its shape. A refetch answers once the
  * fetch it waits on settles, but where a cancel ends that fetch and the query then has a newer
  * fetch running - the read `replaceQueryData` asks again in the same step as its cancel - the
- * refetch waits for that newer fetch, by the same rule (`#answered`), so a hold over the read
- * (`api/read-bound.ts`) ends on an answer and not at the cancel. A bare cancel - a board move's
+ * refetch waits for that newer whole-query fetch, by the same rule (`#answered`). A replacing next-
+ * or previous-page fetch cannot refresh held pages: one whole-query fetch follows it, for the
+ * original read purpose, before the refetch answers. A hold over the read (`api/read-bound.ts`)
+ * thus ends on an answer and not at the cancel. A bare cancel - a board move's
  * (`board-moves.ts`), an optimistic write's in its `onMutate` - starts no fetch. For a caller
  * whose hold over the read has a bound of its own (`waitingForPausedReads`) it is no answer
  * either: that refetch answers once a fetch of the query begun after the cancel answers
@@ -327,7 +329,7 @@ export class DispatchQueryClient extends QueryClient {
           (query) => !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query)
         )
         .map((query) => {
-          const ended = this.#refetch(query, options, read);
+          const ended = this.#refetch(query, options, read, bounded);
           return bounded
             ? ended.then((cancelled) => (cancelled ? this.#answerAfter(query) : undefined))
             : ended;
@@ -378,8 +380,14 @@ export class DispatchQueryClient extends QueryClient {
 
   /** Fetches `query` again for `read`, at once or once the fetch out settles (`refetchQueries`),
    *  and answers whether that ended at a bare cancel, one that left no fetch of the query running
-   *  (`#answered`). */
-  #refetch(query: Query, options: RefetchOptions, read: ReadRequestContext): Promise<boolean> {
+   *  (`#answered`). A continuation waits for its follow-up even if the network paused the
+   *  replacing page fetch: that page has not answered the original whole-query read. */
+  #refetch(
+    query: Query,
+    options: RefetchOptions,
+    read: ReadRequestContext,
+    holdThroughPause: boolean
+  ): Promise<boolean> {
     const running = fetchOut(query);
     if (running === undefined) {
       const fetched = query.fetch(undefined, {
@@ -390,7 +398,9 @@ export class DispatchQueryClient extends QueryClient {
       // `query.fetch` has made the fetch's retryer by now, and `query.promise` is its promise,
       // which a cancel rejects even where `fetched` then answers the data the cancel put back.
       const rethrow = options.throwOnError === true;
-      const answered = this.#answered(query, query.promise ?? fetched, fetched, rethrow);
+      const answered = this.#answered(query, query.promise ?? fetched, fetched, rethrow, () =>
+        this.#refetch(query, options, read, true)
+      );
       return rethrow ? answered : answered.catch(() => false);
     }
     // A person's call that meets the fetch out joins it: if it is a background read still waiting
@@ -418,15 +428,15 @@ export class DispatchQueryClient extends QueryClient {
             ) {
               return false;
             }
-            // A fetch that began after the one waited on was composed after this call: it
-            // answers, or the newer fetch a cancel of it leaves running does (`#answered`), and a
-            // person's call promotes it as it would the fetch it waited on.
+            // Only a newer whole-query fetch can answer this call. A replacing page fetch must
+            // settle before the whole-query follow-up, which keeps this call's read purpose.
             const newer = fetchOut(query);
-            if (newer !== undefined) {
+            const continueRead = () => this.#refetch(query, options, waiting.read, true);
+            if (newer !== undefined && query.state.fetchMeta?.fetchMore === undefined) {
               if (waiting.read.purpose === "interactive") this.#purposes.promote(query);
-              return this.#answered(query, newer, newer, false).catch(() => false);
+              return this.#answered(query, newer, newer, false, continueRead).catch(() => false);
             }
-            return this.#refetch(query, options, waiting.read);
+            return continueRead();
           }),
         read,
       };
@@ -441,7 +451,9 @@ export class DispatchQueryClient extends QueryClient {
     // `waitingForPausedReads` is answered when that follow-up is, as for a query that was idle:
     // its hold has a bound of its own, so a read the network never answers still lets its
     // controls go (`api/read-bound.ts`).
-    return query.state.fetchStatus === "paused" && !waitingForPaused.has(this)
+    // A continuation after a replacing page fetch also waits through pause: that page has not
+    // answered the original whole-query read.
+    return query.state.fetchStatus === "paused" && !holdThroughPause
       ? Promise.resolve(false)
       : followUp.ended;
   }
@@ -449,24 +461,31 @@ export class DispatchQueryClient extends QueryClient {
   /** Whether `fetched`, a fetch of `query` whose request is `request`, ended at a bare cancel,
    *  once it settles: false where it answers, data or an error, which it rejects with where
    *  `rethrow` is set. Where a cancel ends that request and the query then has a newer fetch
-   *  running, it is what that newer fetch ends on, by the same rule: such a fetch began after the
-   *  cancelled one, as the read `replaceQueryData` asks again in the same step as its cancel does,
-   *  and asks for what the cancelled one was asked for. A bare cancel leaves no fetch running. */
+   *  running, it waits for that newer whole-query fetch by the same rule. A replacing next- or
+   *  previous-page fetch answers no refresh of held pages, so `continueRead` continues the original
+   *  read after that page settles. A bare cancel leaves no fetch running and starts none. */
   #answered(
     query: Query,
     request: Promise<unknown>,
     fetched: Promise<unknown>,
-    rethrow: boolean
+    rethrow: boolean,
+    continueRead: () => Promise<boolean>
   ): Promise<boolean> {
     return request.then(
       () => fetched.then(() => false),
       (error: unknown) => {
         if (!(error instanceof CancelledError)) return fetched.then(() => false);
         const newer = fetchOut(query);
-        if (newer !== undefined && newer !== request) {
+        if (
+          newer !== undefined &&
+          newer !== request &&
+          this.getQueryCache().get(query.queryHash) === query
+        ) {
           // `fetched` rejects with the cancel where the query held no data; nothing reads it now.
           void fetched.catch(() => undefined);
-          return this.#answered(query, newer, newer, rethrow);
+          return query.state.fetchMeta?.fetchMore === undefined
+            ? this.#answered(query, newer, newer, rethrow, continueRead)
+            : continueRead();
         }
         // `fetched` answers the data the cancel put back, or rejects with the cancel where the
         // query held none.

@@ -1,4 +1,5 @@
 import {
+  CancelledError,
   focusManager,
   hashKey,
   type Query,
@@ -11,6 +12,7 @@ import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 import {
   callerRead,
+  fetchOut,
   fetchOutComposesAfterNow,
   promoteFetchOut,
   readFetchMeta,
@@ -61,13 +63,14 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * - any other query is fetched now.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
- * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it, except for a read of an infinite
- * query's next or previous page (`fetchNextPage`, TanStack's `fetchMore`). That read does not
- * refresh pages already held. A new comment thread can precede the cursor while the Conversation
- * walks its pages (`features/conversation/conversation-comments.ts`), so only a fetch from the
- * first page can read it. The live-owned queries
- * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
+ * it settles. A refresh is owed from the moment it is asked for, and any whole-query fetch that
+ * begins later - one this scheduler starts, a mount's, a mutation's - pays it only once it answers.
+ * Cancellation without a whole-query replacement leaves it owed. An infinite query's next or
+ * previous page (`fetchNextPage`, TanStack's `fetchMore`) pays nothing: it refreshes no held pages.
+ * A new comment thread can precede the cursor while the Conversation walks its pages
+ * (`features/conversation/conversation-comments.ts`), so only a fetch from the first page can read
+ * it. The live-owned queries (`meta.live`, `api/live-socket.ts`) are never touched: their
+ * subscription keeps them current.
  *
  * Every fetch it starts says in TanStack's fetch metadata what it reads for
  * (`api/read-purpose.ts`). It is a background read, with where its debt came from: `recovery` for
@@ -79,17 +82,19 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * owner's later reads, made while the query holds data, are background reads. A targeted refresh
  * that finds a whole-query background read out, `targeted` or `recovery`, which no person's read
  * has met and which has composed nothing of its answer yet - it still waits for its start, say -
- * has that read pay it (`retargetFetchOut`): its answer is composed after the refresh was asked,
- * so no fetch follows it. A read that has begun to compose pays nothing, and a fetch follows it.
+ * has that read cover it (`retargetFetchOut`): its answer is composed after the refresh was asked,
+ * so no fetch follows if it answers. Cancellation restores the debt unless a newer whole-query
+ * fetch covers it. A read that has begun to compose pays nothing, and a fetch follows it.
  * The refresh also moves a recovery read out to `targeted`, whether or not that read pays, so what
  * is left of it waits for the background budget before the replay's backlog. A recovery fetch the
- * network paused as it started has no read yet. The refresh marks it, so it waits as a targeted
- * read once the network returns. It pays nothing, since it may be given up before it runs, so a
- * fetch follows it, as one follows any fetch the network paused before its read was decided. A
- * target that tests the answer (`RefreshTarget.when`) of a query whose fetch out composes its
- * whole answer after the refresh was asked (`fetchOutComposesAfterNow`) tests the query's data at
- * the refresh, as for an idle query. Accepted, the query is refreshed as any target's is. Rejected,
- * it is left alone and owes nothing, since that fetch's answer is composed after the refresh anyway.
+ * network paused as it started has no read yet.
+ * The refresh marks it, so it waits as a targeted read once the network returns. It pays nothing,
+ * since it may be given up before it runs, so a fetch follows it, as one follows any fetch the
+ * network paused before its read was decided. A target that tests the answer (`RefreshTarget.when`)
+ * of a query whose fetch out composes its whole answer after the refresh was asked
+ * (`fetchOutComposesAfterNow`) tests the query's data at the refresh, as for an idle query.
+ * Accepted, the query is refreshed as any target's is. Rejected, it is left alone and owes nothing,
+ * since that fetch's answer is composed after the refresh anyway.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -125,15 +130,24 @@ interface DeferredCheck {
   readonly when: readonly RefreshCheck[];
 }
 
+/** Debt covered until a whole-query fetch answers; cancellation without a replacement restores it. */
+interface CoveredRefresh {
+  readonly request: Promise<unknown>;
+  requestedAt: number;
+  origin: ReadOrigin;
+  opened: ReadRequestContext | undefined;
+}
+
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
-// `fetch` action), the moment each owed refresh was asked for and where it came from, the read an
-// owner's view asked it for as it opened (`QueryOwner.open`), the timer that will start a refresh
-// the interval holds back, and the checks waiting for the response of a fetch that is out (a first
-// load or a refetch) to land. Every entry of a hash leaves when its query is removed, but for
-// `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove. `unhold` is
-// the subscription to `focusManager` held while the hidden page holds a fetch back, and only then,
-// so no client stays subscribed to the page's visibility once it owes nothing.
+// `fetch` action), the moment each owed refresh was asked for and where it came from, the debts
+// covered by fetches that have not answered yet, the read an owner's view asked it for as it opened
+// (`QueryOwner.open`), the timer that will start a refresh the interval holds back, and the checks
+// waiting for the response of a fetch that is out (a first load or a refetch) to land. Every entry
+// leaves when its query is removed, but for `owners`, whose listeners their owners remove. `unhold`
+// is the subscription to `focusManager` held while the hidden page holds a fetch back, and only
+// then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
+  readonly covered: Map<string, CoveredRefresh>;
   readonly started: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly origins: Map<string, ReadOrigin>;
@@ -152,6 +166,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     return existing;
   }
   const state: SchedulerState = {
+    covered: new Map(),
     deferred: new Map(),
     opened: new Map(),
     origins: new Map(),
@@ -171,6 +186,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
+      state.covered.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
       return;
@@ -180,6 +196,13 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
+      // The retryer is installed after the fetch notice. Inspect its native promise once the
+      // fetch call returns, before an answer can settle it.
+      if (state.owed.has(hash)) {
+        queueMicrotask(() => {
+          if (cache.get(hash) === query) drive(state, queryClient, hash);
+        });
+      }
       // A next or previous page's read starts no fetch of the pages the query holds.
       if (action.meta?.fetchMore === undefined) {
         state.started.set(hash, Date.now());
@@ -208,10 +231,11 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         }
       }
     }
-    // A query that owes a refresh settled: drive it, outside this notification, since the cache
-    // is still dispatching the action that settled it.
-    if (query.state.fetchStatus === "idle" && state.owed.has(hash) && !state.timers.has(hash)) {
-      driveAfter(state, queryClient, hash, 0);
+    // Keep unpaid debt stale even if this answer only appended a page. Arm the drive before
+    // invalidating, since invalidation notifies the cache again.
+    if (query.state.fetchStatus === "idle" && state.owed.has(hash)) {
+      if (!state.timers.has(hash)) driveAfter(state, queryClient, hash, 0);
+      query.invalidate();
     }
   });
   return state;
@@ -268,9 +292,7 @@ export function ownQuery(
   const listener = () => onRefresh();
   owners.add(listener);
   const read = () => {
-    const requestedAt = Date.now();
-    state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
-    state.origins.set(hash, "targeted");
+    recordDebt(state, hash, Date.now(), "targeted");
     drive(state, queryClient, hash);
   };
   return {
@@ -289,6 +311,17 @@ export function ownQuery(
   };
 }
 
+/** Records the latest unpaid refresh request; a targeted origin wins. */
+function recordDebt(
+  state: SchedulerState,
+  hash: string,
+  requestedAt: number,
+  origin: ReadOrigin
+): void {
+  state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+  if (state.origins.get(hash) !== "targeted") state.origins.set(hash, origin);
+}
+
 /** Marks a query stale and, while something renders it or a fetch of it is out, records that it
  *  owes a fetch begun after `requestedAt`, for a refresh that came from `origin`: a query that
  *  owes a targeted refresh owes a targeted fetch, whatever else it owes. A fetch out settles by
@@ -304,9 +337,7 @@ function owe(state: SchedulerState, query: Query, requestedAt: number, origin: R
   ) {
     return;
   }
-  const hash = query.queryHash;
-  state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
-  if (state.origins.get(hash) !== "targeted") state.origins.set(hash, origin);
+  recordDebt(state, query.queryHash, requestedAt, origin);
 }
 
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
@@ -318,24 +349,27 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   const started = state.started.get(hash);
-  if (started !== undefined && started > requestedAt) {
-    // A fetch begun after the request already answers it, whoever started it.
-    forgive(state, hash);
-    return;
-  }
   // While the query holds no data, the person who opened an owner's view waits on its fetch
   // (`QueryOwner.open`).
   const opened = query.state.data === undefined ? state.opened.get(hash) : undefined;
   if (query.state.fetchStatus !== "idle") {
-    // In flight: the cache subscription drives it again when it settles. A whole-query background
-    // read out that no person's read has met and that has composed nothing of its answer yet
-    // composes all of it after the request, so it pays the request where that is a targeted one
-    // (`retargetFetchOut`). A targeted request also moves a recovery read out to `targeted`, so
-    // what is left of it waits for the budget before the replay's backlog. A recovery fetch the
-    // network paused before its read was decided is marked to be decided as moved, and pays
-    // nothing. A person who waits on the fetch out has it promoted, so it waits for no budget.
-    if (state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query)) {
+    // A whole-query fetch begun after the debt, or retargeted before composition, can cover it.
+    // Only that fetch's native promise can pay it; Query.fetch's async promise adopts replacements.
+    // A targeted request still moves a recovery read ahead of the replay's backlog even where it
+    // cannot cover the debt. A person's open also promotes the fetch out.
+    const request = query.promise;
+    const retargeted =
+      state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query);
+    if (
+      request !== undefined &&
+      (retargeted ||
+        (query.state.fetchMeta?.fetchMore === undefined &&
+          started !== undefined &&
+          started > requestedAt))
+    ) {
+      const origin = state.origins.get(hash) ?? "targeted";
       forgive(state, hash);
+      coverRefresh(state, queryClient, query, { opened, origin, request, requestedAt });
     }
     if (opened !== undefined) promoteFetchOut(queryClient, query);
     return;
@@ -377,12 +411,65 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   }
   const origin = state.origins.get(hash) ?? "targeted";
   forgive(state, hash);
-  void query
-    .fetch(undefined, {
-      cancelRefetch: false,
-      meta: readFetchMeta(opened ?? { origin, purpose: "background" }),
-    })
-    .catch(() => undefined);
+  const fetched = query.fetch(undefined, {
+    cancelRefetch: false,
+    meta: readFetchMeta(opened ?? { origin, purpose: "background" }),
+  });
+  const request = query.promise ?? fetched;
+  coverRefresh(state, queryClient, query, { opened, origin, request, requestedAt });
+  void fetched.catch(() => undefined);
+}
+
+/** Holds debt apart from later requests until its fetch, or a whole-query replacement, answers. */
+function coverRefresh(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  query: Query,
+  cover: CoveredRefresh
+): void {
+  const hash = query.queryHash;
+  const existing = state.covered.get(hash);
+  if (existing?.request === cover.request) {
+    existing.requestedAt = Math.max(existing.requestedAt, cover.requestedAt);
+    if (cover.origin === "targeted") existing.origin = "targeted";
+    existing.opened ??= cover.opened;
+    return;
+  }
+  state.covered.set(hash, cover);
+  const settled = (error?: unknown) => {
+    // An older fetch must not drop a newer fetch's cover.
+    if (state.covered.get(hash) === cover) state.covered.delete(hash);
+    if (!(error instanceof CancelledError) || queryClient.getQueryCache().get(hash) !== query) {
+      return;
+    }
+    const request = fetchOut(query);
+    if (
+      request !== undefined &&
+      request !== cover.request &&
+      query.state.fetchMeta?.fetchMore === undefined
+    ) {
+      // This newer whole-query fetch began after the debt covered by its predecessor. Keep that
+      // debt covered without touching later requests that still owe a fresh answer.
+      coverRefresh(state, queryClient, query, { ...cover, request });
+      return;
+    }
+    // A cancelled fetch's start is no answer to its restored debt. Keep that start for the
+    // minimum interval, but do not let it cover the same debt again.
+    recordDebt(
+      state,
+      hash,
+      Math.max(cover.requestedAt, state.started.get(hash) ?? cover.requestedAt),
+      cover.origin
+    );
+    if (cover.opened !== undefined && !state.opened.has(hash)) {
+      state.opened.set(hash, cover.opened);
+    }
+    if (query.state.fetchStatus === "idle" && !state.timers.has(hash)) {
+      driveAfter(state, queryClient, hash, 0);
+    }
+    query.invalidate();
+  };
+  void cover.request.then(() => settled(), settled);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page

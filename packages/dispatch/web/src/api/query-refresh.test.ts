@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import {
   focusManager,
   type InfiniteData,
@@ -752,3 +753,253 @@ for (const left of ["off screen", "unmounted"] as const) {
     }
   });
 }
+
+test("a cancelled refresh re-reads once after the interval, while a terminal error or removed query does not", async () => {
+  const cancelledClient = newClient();
+  const cancelled = servedQuery(cancelledClient, ["issue", "CORE-1"], 400);
+  try {
+    await advance(2_000);
+    await turnsUntil(
+      "the initial issue read to settle",
+      () => cancelledClient.getQueryState(["issue", "CORE-1"])?.fetchStatus === "idle"
+    );
+    refreshQueries(cancelledClient, [{ exact: true, queryKey: ["issue", "CORE-1"] }]);
+    await turnsUntil("the refresh to start", () => cancelled.starts.length === 2);
+    await advance(100);
+    await cancelledClient.cancelQueries({ exact: true, queryKey: ["issue", "CORE-1"] });
+    await advance(900);
+    await turnsUntil("the cancelled refresh to re-read", () => cancelled.starts.length === 3, {
+      state: () => JSON.stringify(cancelled.starts),
+    });
+    await advance(400);
+    await turnsUntil(
+      "the cancelled refresh's replacement to settle",
+      () => cancelledClient.getQueryState(["issue", "CORE-1"])?.fetchStatus === "idle"
+    );
+    await advance(1_700);
+    expect(cancelled.starts).toEqual([0, 2_000, 3_000]);
+    expect(cancelledClient.getQueryState(["issue", "CORE-1"])?.isInvalidated).toBe(false);
+  } finally {
+    cancelled.stop();
+    cancelledClient.clear();
+  }
+
+  const failedClient = newClient();
+  const failed = servedQuery(failedClient, ["issue", "CORE-2"], 400, (fetch) =>
+    fetch === 2 ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "boom" })) : fetch
+  );
+  try {
+    await advance(2_000);
+    await turnsUntil(
+      "the initial issue read to settle",
+      () => failedClient.getQueryState(["issue", "CORE-2"])?.fetchStatus === "idle"
+    );
+    refreshQueries(failedClient, [{ exact: true, queryKey: ["issue", "CORE-2"] }]);
+    await turnsUntil("the refresh to start", () => failed.starts.length === 2);
+    await advance(400);
+    await turnsUntil(
+      "the refresh to end with a terminal error",
+      () => failedClient.getQueryState(["issue", "CORE-2"])?.status === "error"
+    );
+    await advance(2_600);
+    expect(failed.starts).toEqual([0, 2_000]);
+  } finally {
+    failed.stop();
+    failedClient.clear();
+  }
+
+  const removedClient = newClient();
+  const removed = servedQuery(removedClient, ["issue", "CORE-3"], 400);
+  try {
+    await advance(2_000);
+    await turnsUntil(
+      "the initial issue read to settle",
+      () => removedClient.getQueryState(["issue", "CORE-3"])?.fetchStatus === "idle"
+    );
+    refreshQueries(removedClient, [{ exact: true, queryKey: ["issue", "CORE-3"] }]);
+    await turnsUntil("the refresh to start before removal", () => removed.starts.length === 2);
+    await advance(100);
+    removed.stop();
+    removedClient.removeQueries({ exact: true, queryKey: ["issue", "CORE-3"] });
+    await advance(3_000);
+    expect(removed.starts).toEqual([0, 2_000]);
+  } finally {
+    removed.stop();
+    removedClient.clear();
+  }
+});
+
+test("a foreign fetch started after a refresh is owed that cancels before answering leaves the refresh owed", async () => {
+  const queryClient = newClient();
+  const queryKey = ["issue", "CORE-1"];
+  const issue = servedQuery(queryClient, queryKey, 400);
+  try {
+    await advance(100);
+    refreshQueries(queryClient, [{ exact: true, queryKey }]);
+    await advance(300);
+    await turnsUntil(
+      "the issue's first read to settle",
+      () => queryClient.getQueryState(queryKey)?.fetchStatus === "idle"
+    );
+    await advance(100);
+    // Bypass the scheduler: this fetch starts after the event, but never answers it.
+    void queryClient
+      .getQueryCache()
+      .find({ exact: true, queryKey })
+      ?.fetch()
+      .catch(() => undefined);
+    await turnsUntil("the foreign issue fetch to start", () => issue.starts.length === 2);
+    await advance(100);
+    await queryClient.cancelQueries({ exact: true, queryKey });
+    await advance(900);
+    await turnsUntil(
+      "the refresh owed after the cancelled foreign fetch to start",
+      () => issue.starts.length === 3,
+      { state: () => JSON.stringify(issue.starts) }
+    );
+    await advance(400);
+    await turnsUntil(
+      "the refresh owed after the cancelled foreign fetch to settle",
+      () => queryClient.getQueryState(queryKey)?.fetchStatus === "idle"
+    );
+    await advance(1_700);
+    expect(issue.starts).toEqual([0, 500, 1_500]);
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
+  } finally {
+    issue.stop();
+    queryClient.clear();
+  }
+});
+
+// A whole-query fetch that replaces the scheduler's own, cancelling it, answers the refresh that
+// fetch was covering: all of its answer is composed after the event, so the query is read once
+// more and not twice. A replacement that starts in the same millisecond as the fetch it replaced
+// is that same case: the cancelled fetch's start says nothing about the order of the debt and the
+// answer.
+// An event that reaches the query once the replacement has begun composing - its query function
+// has run - is a debt of its own that the replacement cannot pay: the query is read once more, a
+// second after the replacement began, and ends on that later answer. So the read that does not
+// happen above is asserted beside the read the scheduler still owes here.
+// The other composition boundary - a read handed to another query's fetch (`readingAs`), which
+// begins composing before its child's request goes to transport - is covered by "delegating a
+// background fetch begins composition before its child's transport starts" in
+// `query-client.test.ts`.
+test.each([
+  { name: "with different fetch start times", replacementDelayMs: 100 },
+  { name: "with fetches in the same millisecond", replacementDelayMs: 0 },
+])(
+  "a whole-query replacement answers the refresh it replaced, and a refresh asked once it composes is read after it $name",
+  async ({ replacementDelayMs }) => {
+    const queryClient = newClient();
+    const queryKey = ["issue", "CORE-1"];
+    const issue = servedQuery(queryClient, queryKey, 400);
+    try {
+      await advance(500);
+      await turnsUntil(
+        "the initial held issue read to settle",
+        () => queryClient.getQueryState(queryKey)?.fetchStatus === "idle"
+      );
+      expect(queryClient.getQueryData<number>(queryKey)).toBe(1);
+
+      refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      await advance(MIN_REFETCH_INTERVAL_MS - 500);
+      await turnsUntil("the scheduler's issue refresh to start", () => issue.starts.length === 2);
+      expect(issue.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+      await advance(replacementDelayMs);
+
+      const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+      if (query === undefined) throw new Error("the held issue query is missing");
+      const schedulerRequest = query.promise;
+      expect(schedulerRequest).toBeDefined();
+
+      let replacementResult: { value: unknown } | { error: unknown } | undefined;
+      // Replace the whole query synchronously; no page read or newer event owes another refresh.
+      void query.fetch(undefined, { cancelRefetch: true }).then(
+        (value) => {
+          replacementResult = { value };
+        },
+        (error) => {
+          replacementResult = { error };
+        }
+      );
+      expect(query.promise).toBeDefined();
+      expect(query.promise).not.toBe(schedulerRequest);
+      await settle();
+      const replacedAt = MIN_REFETCH_INTERVAL_MS + replacementDelayMs;
+      const expectedStarts = [0, MIN_REFETCH_INTERVAL_MS, replacedAt];
+      expect(issue.starts).toEqual(expectedStarts);
+
+      await advance(400);
+      await turnsUntil(
+        "the whole-query replacement to answer the original refresh",
+        () => replacementResult !== undefined
+      );
+      expect(replacementResult).toEqual({ value: 3 });
+      await settle();
+      await advance(2 * MIN_REFETCH_INTERVAL_MS);
+
+      expect(issue.starts).toEqual(expectedStarts);
+      expect(queryClient.getQueryData<number>(queryKey)).toBe(3);
+
+      // A second cycle, where the replacement cannot pay every debt. This event is read at once,
+      // and the event during that read is owed a read begun after it, which waits out the second
+      // since the read it came during began.
+      const secondEventAt = replacedAt + 400 + 2 * MIN_REFETCH_INTERVAL_MS;
+      refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      await turnsUntil("the issue's next read to start", () => issue.starts.length === 4, {
+        state: () => JSON.stringify(issue.starts),
+      });
+      await advance(100);
+      refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      await advance(MIN_REFETCH_INTERVAL_MS - 100);
+      await turnsUntil("the refresh owed that read to start", () => issue.starts.length === 5, {
+        state: () => JSON.stringify(issue.starts),
+      });
+      await advance(replacementDelayMs);
+
+      let laterResult: { value: unknown } | { error: unknown } | undefined;
+      void query.fetch(undefined, { cancelRefetch: true }).then(
+        (value) => {
+          laterResult = { value };
+        },
+        (error) => {
+          laterResult = { error };
+        }
+      );
+      await turnsUntil(
+        "the later whole-query replacement to start",
+        () => issue.starts.length === 6,
+        { state: () => JSON.stringify(issue.starts) }
+      );
+      // The replacement's query function has run, so it composes its answer from here: this event
+      // is a debt it cannot pay, though the clock reads the millisecond of its start.
+      refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      const replacedAgainAt = secondEventAt + MIN_REFETCH_INTERVAL_MS + replacementDelayMs;
+      const laterStarts = [
+        ...expectedStarts,
+        secondEventAt,
+        secondEventAt + MIN_REFETCH_INTERVAL_MS,
+        replacedAgainAt,
+      ];
+
+      await advance(400);
+      await turnsUntil(
+        "the later whole-query replacement to answer the refresh it replaced",
+        () => laterResult !== undefined
+      );
+      expect(laterResult).toEqual({ value: 6 });
+      expect(issue.starts).toEqual(laterStarts);
+      expect(queryClient.getQueryData<number>(queryKey)).toBe(6);
+      // The event that came while it composed is still owed.
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+      await advance(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(issue.starts).toEqual([...laterStarts, replacedAgainAt + MIN_REFETCH_INTERVAL_MS]);
+      expect(queryClient.getQueryData<number>(queryKey)).toBe(7);
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
+    } finally {
+      issue.stop();
+      queryClient.clear();
+    }
+  }
+);

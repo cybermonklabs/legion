@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS, sleep } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import {
   focusManager,
   InfiniteQueryObserver,
@@ -35,6 +36,7 @@ import {
   readerOf,
   readInBackground,
   readingAs,
+  requestQueryRead,
   watchReadGestures,
 } from "./read-purpose";
 import type { DispatchEvent, IssueDetails } from "./types";
@@ -1276,7 +1278,7 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and stops at each timer until the observation window ends.
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
@@ -1296,6 +1298,7 @@ async function refusedReadStarts(
       },
     },
   });
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
   jest.useFakeTimers();
   try {
     void queryClient
@@ -1304,12 +1307,17 @@ async function refusedReadStarts(
         queryKey: ["search", "navigation"],
       })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    let windowEnded = false;
+    windowTimer = setTimeout(() => {
+      windowEnded = true;
+    }, ms);
+    while (!windowEnded) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersToNextTimer();
     }
     await settle();
   } finally {
+    clearTimeout(windowTimer);
     jest.useRealTimers();
     queryClient.clear();
   }
@@ -2343,6 +2351,267 @@ test("a queued background next-page read leaves refresh debt for held pages", as
     queryClient.clear();
   }
 });
+
+// Show more replaces the waiting whole-query refresh, but reads none of the pages already held.
+test("a whole-query refresh waiting for admission replaced by a person's next page still refreshes held pages", async () => {
+  jest.useFakeTimers();
+  const held = heldAdmission();
+  const titles: Record<string, string> = { "CORE-1": "v1", "CORE-2": "v1" };
+  const sent: string[] = [];
+  const api = createApiClient(
+    async (input, init) => {
+      const path = String(input);
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${path}`);
+      const key = path.split("/").at(-1) ?? "";
+      return Response.json({ key, title: titles[key] });
+    },
+    undefined,
+    sleep,
+    "initial",
+    held.admission
+  );
+  const queryClient = new DispatchQueryClient({
+    api,
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  trackQueryFetches(queryClient);
+  const queryKey = ["issue-pages"];
+  queryClient.setQueryData(queryKey, { pageParams: [1], pages: [{ key: "CORE-1", title: "v1" }] });
+  const observer = new InfiniteQueryObserver(queryClient, {
+    getNextPageParam: (_page: IssueDetails, pages: readonly IssueDetails[]) => pages.length + 1,
+    initialPageParam: 1,
+    queryFn: (context) => readerOf(context).getIssue(`CORE-${context.pageParam}`),
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    titles["CORE-1"] = "v2";
+    refreshQueries(queryClient, [{ exact: true, queryKey }]);
+    await turnsUntil("the whole-query refresh to wait for admission", () => held.waiting() === 1, {
+      state: () => JSON.stringify({ sent, waiting: held.waiting() }),
+    });
+    expect({ sent, waiting: held.waiting() }).toEqual({ sent: [], waiting: 1 });
+
+    requestQueryRead(queryClient, queryKey);
+    const forward =
+      queryClient.getQueryCache().find({ exact: true, queryKey })?.state.fetchMeta?.fetchMore
+        ?.direction === "forward";
+    expect(forward).toBe(false);
+    let nextPageDone = false;
+    const nextPage = readingAs(queryClient, INTERACTIVE_READ, () =>
+      observer.fetchNextPage({ cancelRefetch: !forward })
+    );
+    void nextPage.then(
+      () => {
+        nextPageDone = true;
+      },
+      () => {
+        nextPageDone = true;
+      }
+    );
+    await turnsUntil("the person's next page to settle", () => nextPageDone, {
+      state: () => JSON.stringify({ sent, waiting: held.waiting() }),
+    });
+    await nextPage;
+    expect({
+      invalidated: queryClient.getQueryState(queryKey)?.isInvalidated,
+      pages: observer.getCurrentResult().data?.pages.map(({ key, title }) => `${key} ${title}`),
+      sent,
+    }).toEqual({
+      invalidated: true,
+      pages: ["CORE-1 v1", "CORE-2 v1"],
+      sent: ["interactive /api/v1/issues/CORE-2"],
+    });
+
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    await turnsUntil(
+      "the replacement's follow-up refresh to wait for admission",
+      () => held.waiting() === 1,
+      { state: () => JSON.stringify({ sent, waiting: held.waiting() }) }
+    );
+    expect(held.waiting()).toBe(1);
+    held.grant();
+    await turnsUntil(
+      "the follow-up refresh to wait for its second page",
+      () => held.starts() === 1 && held.waiting() === 1,
+      { state: () => JSON.stringify({ sent, starts: held.starts(), waiting: held.waiting() }) }
+    );
+    held.grant();
+    await turnsUntil(
+      "the follow-up refresh's second page to settle",
+      () => queryClient.getQueryState(queryKey)?.fetchStatus === "idle",
+      { state: () => JSON.stringify({ sent, waiting: held.waiting() }) }
+    );
+    await advance(2 * MIN_REFETCH_INTERVAL_MS);
+    expect({
+      invalidated: queryClient.getQueryState(queryKey)?.isInvalidated,
+      pages: observer.getCurrentResult().data?.pages.map(({ key, title }) => `${key} ${title}`),
+      sent,
+      starts: held.starts(),
+      waiting: held.waiting(),
+    }).toEqual({
+      invalidated: false,
+      pages: ["CORE-1 v2", "CORE-2 v1"],
+      sent: [
+        "interactive /api/v1/issues/CORE-2",
+        "background /api/v1/issues/CORE-1",
+        "background /api/v1/issues/CORE-2",
+      ],
+      starts: 2,
+      waiting: 0,
+    });
+  } finally {
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A next-page answer pays neither an event refresh nor a write's invalidation of held pages.
+test.each(["event refresh", "write invalidation", "existing-fetch invalidation"] as const)(
+  "a whole-query refresh in flight replaced by a person's next page still refreshes held pages (%s)",
+  async (source) => {
+    jest.useFakeTimers();
+    const heldResponses: (() => void)[] = [];
+    const titles: Record<string, string> = { "CORE-1": "v1", "CORE-2": "v1" };
+    const sent: string[] = [];
+    const api = createApiClient(async (input, init) => {
+      const path = String(input);
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${path}`);
+      const key = path.split("/").at(-1) ?? "";
+      const body = { key, title: titles[key] };
+      if (key === "CORE-1") {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        heldResponses.push(resolve);
+        await promise;
+      }
+      return Response.json(body);
+    });
+    const queryClient = new DispatchQueryClient({
+      api,
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    trackQueryFetches(queryClient);
+    const queryKey = ["issue-pages"];
+    queryClient.setQueryData(queryKey, {
+      pageParams: [1],
+      pages: [{ key: "CORE-1", title: "v1" }],
+    });
+    const observer = new InfiniteQueryObserver(queryClient, {
+      getNextPageParam: (_page: IssueDetails, pages: readonly IssueDetails[]) => pages.length + 1,
+      initialPageParam: 1,
+      queryFn: (context) => readerOf(context).getIssue(`CORE-${context.pageParam}`),
+      queryKey,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const firstPurpose = source === "write invalidation" ? "interactive" : "background";
+    const followUpPurpose = source === "event refresh" ? "background" : "interactive";
+    try {
+      if (source === "existing-fetch invalidation") {
+        const refetch = readInBackground(queryClient, () =>
+          observer.refetch({ cancelRefetch: false })
+        );
+        void refetch.then(
+          () => undefined,
+          () => undefined
+        );
+        await turnsUntil(
+          "the existing background refetch to hold its first response",
+          () => heldResponses.length === 1,
+          { state: () => JSON.stringify({ held: heldResponses.length, sent }) }
+        );
+      }
+      titles["CORE-1"] = "v2";
+      let invalidation: Promise<void> | undefined;
+      let invalidationDone = false;
+      if (source === "event refresh") {
+        refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      } else {
+        invalidation = queryClient.invalidateQueries({ exact: true, queryKey });
+        void invalidation.then(
+          () => {
+            invalidationDone = true;
+          },
+          () => {
+            invalidationDone = true;
+          }
+        );
+      }
+      await turnsUntil(
+        "the whole-query refresh's first response to wait",
+        () => heldResponses.length === 1,
+        { state: () => JSON.stringify({ held: heldResponses.length, sent }) }
+      );
+      expect({ held: heldResponses.length, sent }).toEqual({
+        held: 1,
+        sent: [`${firstPurpose} /api/v1/issues/CORE-1`],
+      });
+
+      requestQueryRead(queryClient, queryKey);
+      let nextPageDone = false;
+      const nextPage = readingAs(queryClient, INTERACTIVE_READ, () =>
+        observer.fetchNextPage({ cancelRefetch: true })
+      );
+      void nextPage.then(
+        () => {
+          nextPageDone = true;
+        },
+        () => {
+          nextPageDone = true;
+        }
+      );
+      await turnsUntil("the person's next page to settle", () => nextPageDone, {
+        state: () => JSON.stringify({ held: heldResponses.length, sent }),
+      });
+      await nextPage;
+      if (invalidation !== undefined) expect(invalidationDone).toBe(false);
+      heldResponses.shift()?.();
+
+      await advance(MIN_REFETCH_INTERVAL_MS + 100);
+      await turnsUntil(
+        "the replacement's follow-up refresh to hold its first response",
+        () => heldResponses.length === 1,
+        { state: () => JSON.stringify({ held: heldResponses.length, sent }) }
+      );
+      expect(heldResponses).toHaveLength(1);
+      if (invalidation !== undefined) expect(invalidationDone).toBe(false);
+      heldResponses.shift()?.();
+      await turnsUntil(
+        "the follow-up whole-query refresh to settle",
+        () => queryClient.getQueryState(queryKey)?.fetchStatus === "idle",
+        { state: () => JSON.stringify({ held: heldResponses.length, sent }) }
+      );
+      if (invalidation !== undefined) {
+        await turnsUntil("the write invalidation to settle", () => invalidationDone, {
+          state: () => JSON.stringify({ held: heldResponses.length, sent }),
+        });
+        await invalidation;
+      }
+      await advance(2 * MIN_REFETCH_INTERVAL_MS);
+      expect({
+        held: heldResponses.length,
+        invalidated: queryClient.getQueryState(queryKey)?.isInvalidated,
+        pages: observer.getCurrentResult().data?.pages.map(({ key, title }) => `${key} ${title}`),
+        sent,
+      }).toEqual({
+        held: 0,
+        invalidated: false,
+        pages: ["CORE-1 v2", "CORE-2 v1"],
+        sent: [
+          `${firstPurpose} /api/v1/issues/CORE-1`,
+          "interactive /api/v1/issues/CORE-2",
+          `${followUpPurpose} /api/v1/issues/CORE-1`,
+          `${followUpPurpose} /api/v1/issues/CORE-2`,
+        ],
+      });
+    } finally {
+      for (const release of heldResponses) release();
+      jest.useRealTimers();
+      unsubscribe();
+      queryClient.clear();
+    }
+  }
+);
 
 // A background read waiting for its start whose query leaves the cache - removed, or every query
 // but the sign-in check's removed at a sign-out (`AuthGate`) - withdraws its request for a start

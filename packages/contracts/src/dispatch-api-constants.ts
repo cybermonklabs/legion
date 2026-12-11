@@ -486,9 +486,7 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
- * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
- * page reads as Dispatch's refusal before it asks this rule.
+ * the same key would be answered with it again.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
