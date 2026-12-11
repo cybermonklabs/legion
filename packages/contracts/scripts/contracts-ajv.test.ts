@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { cases } from "@legion/test-fixtures/contracts";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020 } from "ajv/dist/2020";
 import { entryReportProblems, reportOf } from "../../../scripts/contracts/report";
@@ -283,6 +284,45 @@ describe("the fixture contract", () => {
       expect(() => parseRegisterFile(entry.file, text)).toThrow(
         "a report part is off with no reason"
       );
+    });
+  });
+
+  /** A case of the table of integer bounds and null lists: an answer to GET /things/{id}, and,
+   * for these rows alone, the report to run on the fixture's document with Thing.count's maximum
+   * as emitted, removed, or set to a number, with the places unbounded-integers then finds. */
+  interface BoundsAndListsInput {
+    body: unknown;
+    typescriptReport?: {
+      countMaximum: "as emitted" | "removed" | number;
+      unboundedIntegers: string[];
+    };
+  }
+
+  // The rules of docs/contracts.md, "Integer bounds and null lists", held by one table that
+  // TestIntegerBoundsAndNullListsAsSharedCases in packages/envoy/contracttest reads too. Each
+  // case's input body is an answer to the fixture's open Thing, whose list is never null, whose
+  // nullable_list may be, and whose count has a maximum. Its want is whether the reader module's
+  // isThing takes the answer and, where it does, the value the reader
+  // holds after the check. Where the input names a typescriptReport, the row also runs the
+  // report on a copy of the fixture's document with count's maximum as it names.
+  describe("integer bounds and null lists", () => {
+    cases("packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json", (input) => {
+      const { body, typescriptReport } = input as BoundsAndListsInput;
+      if (typescriptReport !== undefined) {
+        const changed = structuredClone(document);
+        const thing = changed.components.schemas.Thing as {
+          properties: { count: { maximum?: number } };
+        };
+        const { countMaximum, unboundedIntegers } = typescriptReport;
+        if (countMaximum === "removed") delete thing.properties.count.maximum;
+        else if (typeof countMaximum === "number") thing.properties.count.maximum = countMaximum;
+        expect(
+          reportOf(changed)
+            .filter(({ part }) => part === "unbounded-integers")
+            .flatMap(({ at }) => at)
+        ).toEqual(unboundedIntegers);
+      }
+      return guards.isThing?.(body) === true ? { accepted: true, body } : { accepted: false };
     });
   });
 

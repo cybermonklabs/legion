@@ -71,6 +71,7 @@ function fixtureRepository(): string {
     "packages/envoy/contracttest/answer_test.go",
     "packages/envoy/contracttest/replay_test.go",
     "packages/test-fixtures/src/contracts.test.ts",
+    "packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json",
     "scripts/contracts/fixture-register.test.ts",
     "contracts/replay/contracts-test-replay",
     "tools/go.mod",

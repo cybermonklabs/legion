@@ -231,7 +231,7 @@ The command's tests also read a fixture register: the production register's entr
 No field turns a check off for a fixture entry, and one that takes a production entry's id, writes a production output or names a production step with another invocation fails.
 `bun run contracts` and `bun run contracts:check` read `contracts/register` alone, so neither sees a fixture entry.
 The fixture contract, `contracts-fixture`, is the document its own emitter step writes: `packages/envoy/contracttest/internal/fixturedoc`, a package of the Dispatch server's module on that module's swaggest pins, which the step runs through `cmd/emit` and the Go tests of `contracttest` call in their own process.
-It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer, and the emitter also writes a `values` output.
+It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a list that is never `null` and one that may be, a no-content answer and a `text/plain` answer, and the emitter also writes a `values` output.
 Its reader step writes its reader module, which checks two answers and one request.
 Its gotypes step writes the Go types of its document into `packages/contracts/scripts/testdata/gotypes` (below, "A Go reader in another module").
 The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract, and those of `packages/contracts/scripts/contracts-ajv.test.ts` build its reader module through the same steps into a directory of their own.
@@ -383,8 +383,15 @@ Held by the one-shape-per-operation instruction in `packages/daemon/internal/pro
 
 ## Integer bounds and null lists
 
-A 64-bit integer a TypeScript reader decodes carries a bound at or below 2^53 − 1, and a list that may be absent is declared so in the document, never sent as `null` where the document says a list.
-`bun run contracts:check` reports each schema with an `int64` member and no such bound (`unbounded-integers`, above); review holds the lists.
+A writer sends an empty list as `[]`, never `null`, and its schema says so: the list's `type` is `array` alone.
+A list that a released writer can send as `null` keeps `null` in its schema and in its generated types, and its readers handle `null`.
+The Dispatch server's emitter reflects a Go slice field without `omitempty` as `type: [array, null]`, and `nullable:"false"` on the field makes its `type` `array` alone.
+A 64-bit integer reaches TypeScript as a number only with a declared bound below 2^53: a `maximum` at or below 9007199254740991.
+`bun run contracts:check` fails on each schema with an `int64` member and no such bound (`unbounded-integers`, above), unless its entry turns that part off in `report_off` with a reason that names the child or the rule that ends it.
+Review holds the lists of each writer's document.
+The table `packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json` holds both rules on the fixture contract's `Thing`, whose `list` is never `null`, whose `nullable_list` may be, and whose `count` has a `maximum` of 9007199254740991.
+`TestIntegerBoundsAndNullListsAsSharedCases` in `packages/envoy/contracttest` checks each row's answer with `contracttest.Answer` and reads it back through the writer's `fixturedoc.Thing`.
+The `integer bounds and null lists` rows of `packages/contracts/scripts/contracts-ajv.test.ts` check the same answers with the reader module's `isThing`, and run `reportOf` on the fixture's document with `count`'s `maximum` as emitted, removed or one above 9007199254740991.
 
 ## The change census
 

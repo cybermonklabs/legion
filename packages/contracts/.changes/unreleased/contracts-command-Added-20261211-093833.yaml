@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `docs/contracts.md`, "Integer bounds and null lists", says that a writer sends an empty list as
+  `[]` and that a list a released writer can send as `null` keeps `null` in its schema and its
+  generated types. One case table, read by a Go test and by a TypeScript test, holds that rule and
+  the int64 bound on the fixture contract: the generated check takes `[]`, takes `null` only where
+  the schema allows it, and the report fails an int64 member with no maximum at or below
+  9007199254740991.
+time: 2026-12-11T09:38:33Z
+custom:
+  Issue: contracts-command

@@ -60,6 +60,9 @@ readers:
 checks: {answers: [Thing, Receipt], requests: [NewThing]}
 report_off:
   closed-objects: "the fixture's closed answer, Receipt, and the component Label are closed on purpose: a generated reader opens them, and the writer's check keeps them closed (R6)"
+cases:
+  - path: packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json
+    readers: [packages/envoy/contracttest/answer_test.go, packages/contracts/scripts/contracts-ajv.test.ts]
 compatibility: {none: "a test fixture: no release ships it, so no deployed reader reads it"}
 notes: >-
   The fixture contract of the fixture register (scripts/contracts/fixture-register.test.ts), which
@@ -69,8 +72,11 @@ notes: >-
   swaggest pins. contracttest's own tests build the document by calling that package in their
   process, and the answer rows of packages/test-fixtures/src/contracts.test.ts run this entry's
   emitter step into a directory of their own. Its reader step writes the reader module
-  contracts-ajv.test.ts reads. Its gotypes step runs the oapi-codegen that tools/go.mod pins, and
-  writes the Go types of its document into the module of a Go reader that cannot import the
-  writer's package, packages/contracts/scripts/testdata/gotypes, where git tracks the file.
+  contracts-ajv.test.ts reads. Its case table holds the integer bounds and null lists of
+  docs/contracts.md on the document's Thing: answer_test.go reads it with contracttest.Answer and
+  the writer's Thing, and contracts-ajv.test.ts with the reader module's isThing and the report.
+  Its gotypes step runs the oapi-codegen that tools/go.mod pins, and writes the Go types of its
+  document into the module of a Go reader that cannot import the writer's package,
+  packages/contracts/scripts/testdata/gotypes, where git tracks the file.
   oapi-codegen cannot list what it writes, so the step's list prints the one file its -o names.
   packages/contracts/scripts/contracts-gotypes.test.ts holds that file to the step.

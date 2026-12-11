@@ -22,10 +22,12 @@ type Receipt struct {
 
 // Thing defines model for Thing.
 type Thing struct {
-	Count int64  `json:"count"`
-	Id    string `json:"id"`
-	Label *Label `json:"label,omitempty"`
-	State string `json:"state"`
+	Count        int64     `json:"count"`
+	Id           string    `json:"id"`
+	Label        *Label    `json:"label,omitempty"`
+	List         *[]string `json:"list,omitempty"`
+	NullableList *[]string `json:"nullable_list"`
+	State        string    `json:"state"`
 }
 
 // PostThingsJSONRequestBody defines body for PostThings for application/json ContentType.

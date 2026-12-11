@@ -9,6 +9,12 @@ type Thing struct {
 	Count int64      `json:"count" required:"true" maximum:"9007199254740991"`
 	State ThingState `json:"state" required:"true"`
 	Label Label      `json:"label"`
+	// List is a list the writer never sends as null: nullable:"false" makes its schema an array
+	// alone, and the writer sends an empty list as [].
+	List []string `json:"list" nullable:"false"`
+	// NullableList is a list a released writer can send as null: a slice without omitempty, which
+	// the emitter reflects as an array or null, as it reflects a released writer's list.
+	NullableList []string `json:"nullable_list"`
 }
 
 // Receipt is a closed answer: its object takes no member it does not declare.

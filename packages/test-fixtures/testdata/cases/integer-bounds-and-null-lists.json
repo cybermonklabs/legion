@@ -1,0 +1,139 @@
+{
+  "rule": "integer-bounds-and-null-lists",
+  "source": "packages/envoy/contracttest/internal/fixturedoc/shapes.go#Thing",
+  "cases": [
+    {
+      "name": "an empty list is taken and kept as []",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        }
+      },
+      "want": {
+        "accepted": true,
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        }
+      }
+    },
+    {
+      "name": "a nullable list takes null and keeps it",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": null
+        }
+      },
+      "want": {
+        "accepted": true,
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": null
+        }
+      }
+    },
+    {
+      "name": "a list that is not nullable refuses null",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": null,
+          "nullable_list": []
+        }
+      },
+      "want": { "accepted": false }
+    },
+    {
+      "name": "an int64 whose maximum is 9007199254740991 passes the report and takes that value",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 9007199254740991,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        },
+        "typescriptReport": { "countMaximum": "as emitted", "unboundedIntegers": [] }
+      },
+      "want": {
+        "accepted": true,
+        "body": {
+          "id": "first",
+          "count": 9007199254740991,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        }
+      }
+    },
+    {
+      "name": "an int64 one above 9007199254740991 is refused as a value and reported as a maximum",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 9007199254740992,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        },
+        "typescriptReport": {
+          "countMaximum": 9007199254740992,
+          "unboundedIntegers": ["#/components/schemas/Thing/properties/count"]
+        }
+      },
+      "want": { "accepted": false }
+    },
+    {
+      "name": "an int64 with no maximum is named under unbounded-integers",
+      "input": {
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        },
+        "typescriptReport": {
+          "countMaximum": "removed",
+          "unboundedIntegers": ["#/components/schemas/Thing/properties/count"]
+        }
+      },
+      "want": {
+        "accepted": true,
+        "body": {
+          "id": "first",
+          "count": 1,
+          "state": "new",
+          "label": { "key": "colour", "value": "green" },
+          "list": [],
+          "nullable_list": []
+        }
+      }
+    }
+  ]
+}

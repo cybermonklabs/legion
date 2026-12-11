@@ -1,6 +1,7 @@
 package contracttest_test
 
 //ci:reads packages/test-fixtures/testdata/cases/answer-route.json TestAnswerRoutesAsTheSharedRouteTableSays reads it through contracttest.Cases, by its path from the repository's root
+//ci:reads packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json TestIntegerBoundsAndNullListsAsSharedCases reads it through contracttest.Cases, by its path from the repository's root
 
 import (
 	"encoding/json"
@@ -202,4 +203,34 @@ func routeCase(t *testing.T, input json.RawMessage) any {
 		return template
 	}
 	return nil
+}
+
+// The rules of docs/contracts.md, "Integer bounds and null lists", held by one table that the
+// rows `integer bounds and null lists` of packages/contracts/scripts/contracts-ajv.test.ts read
+// too. Each case's input body is an answer to GET /things/{id}, the fixture's open Thing, whose
+// list is never null, whose nullable_list may be, and whose count has a maximum. Its want is
+// whether the fixture contract takes the answer and, where it does, the answer the writer's own
+// Thing sends after reading it: Answer checks it against the document fixturedoc builds, and
+// fixturedoc.Thing reads and writes it. The input's typescriptReport is the TypeScript rows'
+// alone, which run the report on the document with count's maximum as it names; Go reads no
+// report.
+func TestIntegerBoundsAndNullListsAsSharedCases(t *testing.T) {
+	document := fixtureDocument(t)
+	contracttest.Cases(t, "packages/test-fixtures/testdata/cases/integer-bounds-and-null-lists.json", func(t *testing.T, input json.RawMessage) any {
+		var read struct {
+			Body json.RawMessage `json:"body"`
+		}
+		if err := json.Unmarshal(input, &read); err != nil {
+			t.Fatalf("read the case's input: %v", err)
+		}
+		if refused := answer(t, document, http.MethodGet, "/things/first", http.StatusOK, string(read.Body)); len(refused) > 0 {
+			t.Logf("Answer refused the answer: %s", strings.Join(refused, "\n"))
+			return map[string]any{"accepted": false}
+		}
+		var thing fixturedoc.Thing
+		if err := json.Unmarshal(read.Body, &thing); err != nil {
+			t.Fatalf("the writer's Thing cannot read the answer Answer took: %v", err)
+		}
+		return map[string]any{"accepted": true, "body": thing}
+	})
 }

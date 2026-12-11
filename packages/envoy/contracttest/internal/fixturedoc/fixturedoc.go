@@ -4,9 +4,9 @@
 // OpenAPI document as `envoy-dispatch openapi --out` does. The document holds what the tests of
 // the contracts command and of contracttest read: an open answer (Thing), a closed answer
 // (Receipt), a component a request and an answer share (Label), an open set (ThingState), a
-// bounded integer (Thing.count), a no-content answer and a text/plain one. Values is the entry's
-// values output: data of one of its schemas, a Thing, which the entry's reader module exports
-// typed.
+// bounded integer (Thing.count), a list that is never null (Thing.list), a list that may be null
+// (Thing.nullable_list), a no-content answer and a text/plain one. Values is the entry's values
+// output: data of one of its schemas, a Thing, which the entry's reader module exports typed.
 //
 // The registered emitter step runs cmd/emit, which writes both; contracttest's own tests call
 // Document in their process, so they need no step to run first.
@@ -24,8 +24,11 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 )
 
-// values is the data of the values output.
-var values = Thing{ID: "first", Count: 1, State: "new", Label: Label{Key: "colour", Value: "green"}}
+// values is the data of the values output. Its lists are empty, which the writer sends as [].
+var values = Thing{
+	ID: "first", Count: 1, State: "new", Label: Label{Key: "colour", Value: "green"},
+	List: []string{}, NullableList: []string{},
+}
 
 // thingPath is the path of one thing, whose id the request names.
 type thingPath struct {

@@ -35,14 +35,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Both language harnesses read these same rule/case tables by repository-relative path.
+# The Go contracttest harness reads these shared rule/case tables by repository-relative path.
 filegroup(
     name = "contract_case_tables",
     srcs = [
         "testdata/cases/answer-route.json",
+        "testdata/cases/integer-bounds-and-null-lists.json",
         "testdata/cases/replay-directory.json",
     ],
     visibility = ["//packages/envoy/contracttest:__pkg__"],
+)
+
+# The contracts package's fixture tests read this shared rule/case table.
+exports_files(
+    ["testdata/cases/integer-bounds-and-null-lists.json"],
+    visibility = ["//packages/contracts:__pkg__"],
 )
 
 # A reader the fixture register (packages/contracts/scripts/testdata/register) names, which the
