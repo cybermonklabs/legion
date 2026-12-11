@@ -714,10 +714,11 @@ func latestSavedStartRun(t *testing.T, pool *pgxpool.Pool, key, task string) rec
 	return run
 }
 
-// A first start names no own pull request in its text, but it resolves its row before it composes
-// its given work, so the given work, its saved selection, start commit and run share X. A later
-// child wait keeps X even once Y ranks first. Its control is composing the given work before the
-// first start resolves its row: the saved selection is then unknown, and the return selects Y.
+// A task's first start (startReady, firstStartPull) names no own pull request in its text, but it
+// resolves its row before it composes its given work, so the given work, its saved selection,
+// start commit and run share X. A later child wait keeps X even once Y ranks first. Its control is
+// composing the given work before the first start resolves its row: the saved selection is then
+// unknown, and the return selects Y.
 func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *testing.T) {
 	t.Parallel()
 	const (
@@ -732,7 +733,11 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	// A version taken once the work is under way starts the waiting task through startReady with
+	// no open child, so the first start runs at once.
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
+	})
 
 	first := latestSavedStartRun(t, pool, root.Key, "a")
 	want := record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}
