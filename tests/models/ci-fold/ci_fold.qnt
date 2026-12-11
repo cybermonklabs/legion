@@ -53,15 +53,16 @@ module ci_fold {
     shared: bool,
   }
 
-  // An imported PR display is not a source observation. It can keep an uncertain state pending
-  // a read, but cannot advance or replace the source fields of a known run.
-  type Imported = { state: RunState, unresolved: bool, seq: int }
-  // A run's established source state (status, conclusion, unresolved, read, seq), its separate
-  // imported display, and its per-series guard record (guard, covered). A source status of ABSENT
-  // means only the imported display is known: revisions omit that run until a source confirms it.
-  // read is the resolving read time (0 for a webhook); seq is the version that took a completed
-  // source state or marked it unresolved. The guard record is never part of a revision.
-  type Run = { status: int, conclusion: str, unresolved: bool, read: int, seq: int, imported: Imported, guard: int, covered: bool }
+  // The last full source row carried by a revision.
+  type RunText = { status: int, conclusion: str, unresolved: bool }
+  // Working source state includes genuine sparse facts even while held for missing full fields.
+  // provenance is 0 for source-established state, or the earliest bridge version of an unknown
+  // in-progress display's queued lower bound. Such a lower bound establishes no source status.
+  // full retains the last full source row while held; an unknown run's full row stays ABSENT.
+  // read is the resolving read time (0 for a webhook); seq stamps a completion or unresolved state.
+  // Guards (guard, covered) never enter revisions.
+  type Run = { status: int, conclusion: str, unresolved: bool, read: int, seq: int,
+    provenance: int, held: bool, full: RunText, guard: int, covered: bool }
   // An observation (read 0) or a read answer of one run, as CompareRun takes it.
   type Incoming = { status: int, conclusion: str, read: int, boundary: int }
   // The evidence record of the head in its current series. `named` is the name's run: the
@@ -80,7 +81,6 @@ module ci_fold {
   type Reads = { started: int, pending: Set[Read] }
 
   // A revision's text: the record's projection, frozen when its version commits.
-  type RunText = { status: int, conclusion: str, unresolved: bool }
   type Text = { named: int, runs: int -> RunText }
   type Revision = { series: int, seq: int, text: Text }
   // The revision loop: the owed revisions in sequence order, and the first of them where it was
@@ -126,8 +126,9 @@ module ci_fold {
   var events: Events
 
   pure val NOT_CREATED: RunState = { status: ABSENT, conclusion: NONE }
-  pure val NO_IMPORT: Imported = { state: NOT_CREATED, unresolved: false, seq: 0 }
-  pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, seq: 0, imported: NO_IMPORT, guard: 0, covered: false }
+  pure val NO_RUN_TEXT: RunText = { status: ABSENT, conclusion: NONE, unresolved: false }
+  pure val NOT_HELD: Run = { status: ABSENT, conclusion: NONE, unresolved: false, read: 0, seq: 0,
+    provenance: 0, held: false, full: NO_RUN_TEXT, guard: 0, covered: false }
   pure val NO_ENTRY: Entry = { id: 0, conclusion: NONE, unresolved: false }
   pure val NO_PROJECTED: Projected = { id: 0, status: ABSENT, conclusion: NONE, guarded: false }
   pure val NO_PROJECTION: Projection = { id: 0, status: ABSENT, conclusion: NONE, guarded: false, legacy: false, other: NO_PROJECTED }
@@ -146,28 +147,22 @@ module ci_fold {
 
   pure def newRecord(series: int): Record = { ...noRecord(series), present: true }
 
-  // Revisions carry source-established runs, not imported displays. A display arriving for a
-  // known run cannot erase that run's established state or fields from a later revision.
+  // A sparse source advance still counts for working source order, projection and settlement.
+  // Revisions retain the whole last full row while held; without one the run stays ABSENT.
   pure def text(r: Record): Text = {
-    named: IDS.fold(0, (n, id) => if (id > n and r.runs.get(id).status != ABSENT) id else n),
-    runs: IDS.mapBy(id => {
-      status: r.runs.get(id).status,
-      conclusion: r.runs.get(id).conclusion,
-      unresolved: r.runs.get(id).unresolved,
-    }),
+    named: IDS.fold(0, (n, id) => if (id > n and r.runs.get(id).full.status != ABSENT) id else n),
+    runs: IDS.mapBy(id => r.runs.get(id).full),
   }
 
   pure val NO_REVISION: Revision = { series: 0, seq: 0, text: text(noRecord(0)) }
 
-  // The state used by PR projections: an imported display may still hold a later uncertain state,
-  // separately from the source fields of the run. The source fields alone enter revisions.
-  pure def displayed(held: Run): Run =
-    if (held.imported.state.status == ABSENT) held
-    else { ...held, status: held.imported.state.status, conclusion: held.imported.state.conclusion,
-      unresolved: held.unresolved or held.imported.unresolved, read: 0, seq: held.imported.seq }
+  pure def sourceStatus(held: Run): int = if (held.provenance == 0) held.status else ABSENT
+
+  pure def runText(held: Run): RunText =
+    { status: held.status, conclusion: held.conclusion, unresolved: held.unresolved }
 
   // The name's displayed run, NOT_HELD where the record names none.
-  pure def namedRunOf(r: Record): Run = if (r.named == 0) NOT_HELD else displayed(r.runs.get(r.named))
+  pure def namedRunOf(r: Record): Run = if (r.named == 0) NOT_HELD else r.runs.get(r.named)
 
   // ---- The order of one check run (cievidence.CompareRun) ----
 
@@ -192,50 +187,48 @@ module ci_fold {
     else if (incoming.read > 0) settledByRead(held, incoming.boundary)
     else UNRESOLVED
 
-  // Order genuine source input without consulting a display. Equal source observations change
-  // nothing; the first source input confirming an imported run changes its provenance once.
+  // Order genuine source input, including sparse completed and pre-start legacy entries.
+  // Confirming a display's lower bound establishes source provenance even at equal status.
   pure def takeSource(held: Run, incoming: Incoming, at: int): Run = {
     val order = compareRun(held, incoming)
     if (order == NEWER and incoming.status < COMPLETED)
-      { ...held, status: incoming.status, conclusion: NONE, unresolved: false, read: 0, seq: 0 }
+      { ...held, status: incoming.status, conclusion: NONE, unresolved: false, read: 0, seq: 0, provenance: 0 }
     else if (order == NEWER)
-      { ...held, status: COMPLETED, conclusion: incoming.conclusion, unresolved: false, read: incoming.read, seq: at }
+      { ...held, status: COMPLETED, conclusion: incoming.conclusion, unresolved: false, read: incoming.read, seq: at, provenance: 0 }
     else if (order == UNRESOLVED and not(held.unresolved))
       { ...held, unresolved: true, seq: at }
-    else
-      held
-  }
-
-  // Fold a source observation or read answer, then order it against the pending imported display.
-  // A confirming input clears that display. A conflicting completion keeps the source result
-  // unresolved until a read covers the conflicting state; an earlier source status cannot clear
-  // a later display. None of these operations lets a display replace established source fields.
-  pure def takeRun(held: Run, incoming: Incoming, at: int): Run = {
-    val taken = takeSource(held, incoming, at)
-    val shown = displayed(held)
-    val order = compareRun(shown, incoming)
-    if (held.imported.state.status == ABSENT or incoming.status == ABSENT) taken
-    else if (order == NEWER or order == EQUAL)
-      { ...taken, imported: NO_IMPORT }
-    else if (order == UNRESOLVED) {
-      val conflict = if (shown.unresolved) shown.seq else at
-      { ...taken, unresolved: true, seq: conflict,
-        imported: { ...held.imported, unresolved: true, seq: conflict } }
-    } else taken
-  }
-
-  // Import an unmasked display without making it a source observation. For a known run, preserve
-  // its established source fields even when a sparse legacy entry reports a later state.
-  pure def importRun(held: Run, incoming: Incoming, at: int): Run = {
-    val shown = displayed(held)
-    val order = compareRun(shown, incoming)
-    if (order == NEWER)
-      { ...held, imported: { state: { status: incoming.status, conclusion: incoming.conclusion }, unresolved: false, seq: at } }
-    else if (order == UNRESOLVED and not(shown.unresolved))
-      if (held.status == COMPLETED) { ...held, unresolved: true, seq: at }
-      else { ...held, imported: { ...held.imported, unresolved: true, seq: at } }
+    else if (order == EQUAL and incoming.status != ABSENT and held.provenance > 0)
+      { ...held, provenance: 0 }
     else held
   }
+
+  // A full source observation or read confirms held fields once. Older input confirms nothing.
+  // A conflicting completion retains the first source conclusion, unresolved, until a covering read.
+  pure def takeRun(held: Run, incoming: Incoming, at: int): Run = {
+    val taken = takeSource(held, incoming, at)
+    val order = compareRun(held, incoming)
+    if (incoming.status == ABSENT or order == OLDER) taken
+    else if (order == NEWER or order == EQUAL) {
+      val confirmed = if (held.held and incoming.read > 0 and incoming.status == COMPLETED)
+        { ...taken, read: incoming.read } else taken
+      { ...confirmed, held: false, full: runText(confirmed) }
+    }
+    else if (not(taken.held)) { ...taken, full: runText(taken) }
+    else taken
+  }
+
+  // A genuine sparse source fact can advance working source state but lacks full revision fields.
+  pure def importRun(held: Run, incoming: Incoming, at: int): Run = {
+    val taken = takeSource(held, incoming, at)
+    if (compareRun(held, incoming) == NEWER) { ...taken, held: true }
+    else if (compareRun(held, incoming) == UNRESOLVED) taken else held
+  }
+
+  // Every in-progress empty-conclusion PR entry is a display, with or without ext or a marker.
+  // It is inert for a known run. An unknown run keeps only a queued lower bound stamped once.
+  pure def importDisplay(held: Run, at: int): Run =
+    if (held.status != ABSENT) held
+    else { ...held, status: QUEUED, provenance: at, held: true }
 
   // The name's run after a state of run id: the higher check-run id is the newer run of the name.
   pure def namedRun(r: Record, id: int): int =
@@ -245,25 +238,25 @@ module ci_fold {
 
   pure def anyGuarded(runs: int -> Run): bool = IDS.exists(id => runs.get(id).guard > 0)
 
-  pure def anyImported(runs: int -> Run): bool =
-    IDS.exists(id => runs.get(id).imported.state.status != ABSENT)
+  pure def anyHeld(runs: int -> Run): bool = IDS.exists(id => runs.get(id).held)
 
   // The series holds proof of a run where it holds the run unresolved, holds a read answer's state
   // of it, or holds a guard record of it, live or cleared: a marker or a record the build before
   // wrote then seeds no guard of it.
-  pure def proven(held: Run): bool = displayed(held).unresolved or held.read > 0 or held.guard > 0 or held.covered
+  pure def proven(held: Run): bool = held.unresolved or held.read > 0 or held.guard > 0 or held.covered
 
   // A run the record holds unresolved or guarded: every projection of it is in progress, with no
   // conclusion. No run of id 0.
   pure def hiddenRun(r: Record, id: int): bool =
-    id > 0 and (displayed(r.runs.get(id)).unresolved or r.runs.get(id).guard > 0)
+    id > 0 and (r.runs.get(id).unresolved or r.runs.get(id).guard > 0)
 
   // A webhook observation of one run at the version `at` (takeRun). A completed observation of a
   // guarded run makes it unresolved, at that version: a later completion alone clears no guard.
   pure def observeRun(held: Run, incoming: Incoming, at: int): Run = {
     val taken = takeRun(held, incoming, at)
     if (held.guard > 0 and incoming.status == COMPLETED and not(taken.unresolved))
-      { ...taken, unresolved: true, seq: at }
+      { ...taken, unresolved: true, seq: at,
+        full: if (taken.held) taken.full else { ...taken.full, unresolved: true } }
     else
       taken
   }
@@ -273,38 +266,33 @@ module ci_fold {
     val runs = r.runs.set(o.id, observeRun(r.runs.get(o.id), { status: o.status, conclusion: o.conclusion, read: 0, boundary: 0 }, at))
     val named = namedRun(r, o.id)
     if (runs == r.runs and named == r.named) r
-    else { ...r, runs: runs, named: named, readAsked: r.readAsked or anyUnresolved(runs) or anyImported(runs) }
+    else { ...r, runs: runs, named: named, readAsked: r.readAsked or anyUnresolved(runs) or anyHeld(runs) }
   }
 
-  // The bridge imports a display separately from source state. A masked display cannot even
-  // establish a displayed status: preserve a known run, or import only an unknown queued lower
-  // bound. Its marker independently seeds a guard, so only a qualifying read can release it.
-  pure def bridgeEntry(r: Record, e: Projected, guard: bool, masked: bool, at: int): Record =
+  // Display imports never advance known source state. Markers independently seed guards; genuine
+  // sparse completed or pre-start entries remain source facts even while held for full fields.
+  pure def bridgeEntry(r: Record, e: Projected, guard: bool, at: int): Record =
     if (e.id == 0) r
     else {
       val current = r.runs.get(e.id)
       val incoming: Incoming = { status: e.status, conclusion: e.conclusion, read: 0, boundary: 0 }
       val taken =
-        if (not(masked)) importRun(current, incoming, at)
-        else if (displayed(current).status != ABSENT) current
-        else importRun(current, { ...incoming, status: QUEUED, conclusion: NONE }, at)
+        if (e.status == IN_PROGRESS and e.conclusion == NONE) importDisplay(current, at)
+        else importRun(current, incoming, at)
       val held = if (guard and not(proven(taken))) { ...taken, guard: at } else taken
       val named = namedRun(r, e.id)
       if (held == r.runs.get(e.id) and named == r.named) r
-      else { ...r, runs: r.runs.set(e.id, held), named: named, readAsked: true }
+      else { ...r, runs: r.runs.set(e.id, held), named: named, complete: r.complete and not(held.held), readAsked: true }
     }
 
   // Bridge the latest persisted projection of one pull request, not the last published
   // settlement: the name's entry, then the other App's run. The marker guards each run it holds.
-  // A masked primary entry can be masked by another App's marked run of the same name, even when
-  // the primary's own id is not marked. A legacy record keeps no marker, so where the change has
-  // no active evidence it guards every run of that record, completed runs included (Option X).
+  // All in-progress empty-conclusion entries are displays, including a legacy carry with no
+  // marker. Without active evidence, Option X independently guards every legacy entry.
   pure def bridgeProjection(r: Record, o: Projection, at: int, active: bool): Record = {
     val optionX = o.legacy and not(active)
     val named: Projected = { id: o.id, status: o.status, conclusion: o.conclusion, guarded: o.guarded }
-    val masked = not(o.legacy) and o.status == IN_PROGRESS and o.conclusion == NONE and (o.guarded or o.other.guarded)
-    val otherMasked = not(o.legacy) and o.other.status == IN_PROGRESS and o.other.conclusion == NONE and o.other.guarded
-    bridgeEntry(bridgeEntry(r, named, o.guarded or optionX, masked, at), o.other, o.other.guarded or optionX, otherMasked, at)
+    bridgeEntry(bridgeEntry(r, named, o.guarded or optionX, at), o.other, o.other.guarded or optionX, at)
   }
 
   // The bridge of every pull request's record of the head, in PR order 1 then 2.
@@ -313,7 +301,7 @@ module ci_fold {
 
   // The highest check-run id that runs holds, or named where that is higher.
   pure def highest(runs: int -> Run, named: int): int =
-    IDS.fold(named, (n, id) => if (id > n and displayed(runs.get(id)).status != ABSENT) id else n)
+    IDS.fold(named, (n, id) => if (id > n and runs.get(id).status != ABSENT) id else n)
 
   // A read answer clears a live guard of a run only where the answer holds the run and its
   // boundary is at or above the guard's version; the cleared record stays as the series' proof.
@@ -336,8 +324,8 @@ module ci_fold {
       read: rd.time,
       boundary: rd.boundary,
     }, at), rd.answer.get(id), rd.boundary))
-    { ...base, runs: runs, named: highest(runs, base.named), complete: whole and not(anyImported(runs)),
-      readAsked: anyUnresolved(runs) or anyGuarded(runs) or anyImported(runs) }
+    { ...base, runs: runs, named: highest(runs, base.named), complete: whole and not(anyHeld(runs)),
+      readAsked: anyUnresolved(runs) or anyGuarded(runs) or anyHeld(runs) }
   }
 
   // The record after an answer of a read that read GitHub not whole (RecordUnreadable), at the
@@ -352,20 +340,20 @@ module ci_fold {
     { ...base, complete: false, readAsked: newer and base.readAsked }
   }
 
-  pure def namedStatusOf(r: Record): int = if (r.named == 0) ABSENT else r.runs.get(r.named).status
+  pure def namedStatusOf(r: Record): int = if (r.named == 0) ABSENT else sourceStatus(r.runs.get(r.named))
 
   pure def resolvedFailure(held: Run): bool =
-    held.status == COMPLETED and not(held.unresolved) and held.conclusion == FAILURE
+    sourceStatus(held) == COMPLETED and not(held.unresolved) and held.conclusion == FAILURE
 
   // The latest source state of each check after version r of the series.
   pure def reach(before: Reached, r: Record): Reached =
     if (before.series != r.series)
-      { series: r.series, status: IDS.mapBy(id => r.runs.get(id).status), failed: IDS.filter(id => resolvedFailure(r.runs.get(id))), named: r.named, namedStatus: namedStatusOf(r) }
+      { series: r.series, status: IDS.mapBy(id => sourceStatus(r.runs.get(id))), failed: IDS.filter(id => resolvedFailure(r.runs.get(id))), named: r.named, namedStatus: namedStatusOf(r) }
     else {
       val higherName = r.named > before.named or (r.named == before.named and namedStatusOf(r) > before.namedStatus)
       {
         series: r.series,
-        status: IDS.mapBy(id => if (r.runs.get(id).status > before.status.get(id)) r.runs.get(id).status else before.status.get(id)),
+        status: IDS.mapBy(id => if (sourceStatus(r.runs.get(id)) > before.status.get(id)) sourceStatus(r.runs.get(id)) else before.status.get(id)),
         failed: before.failed.union(IDS.filter(id => resolvedFailure(r.runs.get(id)))),
         named: if (higherName) r.named else before.named,
         namedStatus: if (higherName) namedStatusOf(r) else before.namedStatus,
@@ -386,7 +374,7 @@ module ci_fold {
   // The other App's newest run of a shared name, which `ext.other_runs` holds: run 1 beside App
   // B's run 2 where the record names run 2. For one App the older run is not projected.
   pure def otherOf(r: Record, shared: bool): int =
-    if (shared and r.named == 2 and displayed(r.runs.get(1)).status != ABSENT) 1 else 0
+    if (shared and r.named == 2 and r.runs.get(1).status != ABSENT) 1 else 0
 
   // One run of the record as a check entry: in progress with no conclusion where `hidden`, and
   // held by the marker where the record holds it unresolved or guarded.
@@ -394,8 +382,8 @@ module ci_fold {
     if (id == 0) NO_PROJECTED
     else {
       id: id,
-      status: if (hidden) IN_PROGRESS else displayed(r.runs.get(id)).status,
-      conclusion: if (hidden) NONE else displayed(r.runs.get(id)).conclusion,
+      status: if (hidden) IN_PROGRESS else r.runs.get(id).status,
+      conclusion: if (hidden) NONE else r.runs.get(id).conclusion,
       guarded: hiddenRun(r, id),
     }
 
@@ -443,7 +431,7 @@ module ci_fold {
   pure def evidenceBlocksPass(r: Record, shared: bool): bool =
     r.present and IDS.exists(id =>
       (id == r.named or id == otherOf(r, shared)) and
-      (hiddenRun(r, id) or resolvedFailure(displayed(r.runs.get(id)))))
+      (hiddenRun(r, id) or resolvedFailure(r.runs.get(id))))
 
   // The build before settled the current generation of a record (its claim and mark).
   pure def legacySettled(s: Settlement, l: Published): bool = l.entry.id > 0 and l.generation == s.generation
@@ -459,8 +447,8 @@ module ci_fold {
     else
       checkOf(before) != checkOf(after) or otherCheckOf(before) != otherCheckOf(after)
 
-  // rearm and sealRecord together advance a changed snapshot exactly once per write. Restoring
-  // matching legacy groups and changing only marker/schema metadata advances it zero times.
+  // Each snapshot-changing write of an existing record advances generation by one, except a
+  // restoring-only write. Creation is 0 to 1; the build before's snapshot hash ignores `ext`.
   pure def rearmProjections(ss: int -> Settlement, before: int -> Projection, after: int -> Projection, ls: int -> Published): int -> Settlement =
     PULL_REQUESTS.mapBy(p => {
       val s = ss.get(p)
@@ -748,6 +736,27 @@ module ci_fold {
     }
   }
 
+  // The build before's metadata-only MarkVerified rewrite drops `ext` while carrying the masked
+  // primary CI entry unchanged. It changes no generation and supplies no evidence input.
+  action legacyCarryMasked(p: int): bool = {
+    val o = projections.get(p)
+    all {
+      github.pullRequests.contains(p),
+      not(o.legacy),
+      o.status == IN_PROGRESS and o.conclusion == NONE and (o.guarded or o.other.guarded),
+      github' = github,
+      record' = record,
+      seq' = seq,
+      reached' = reached,
+      reads' = reads,
+      sender' = sender,
+      projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED }),
+      settlements' = settlements,
+      legacySettlements' = legacySettlements,
+      events' = events,
+    }
+  }
+
   // The build before's summary loop settles pull request p from its record by its own rules, the
   // name's entry alone, and publishes on its own channel, which this build's property does not
   // judge. Its claim and its mark write the record: they drop `ext`, the marker and the other App's
@@ -819,6 +828,8 @@ module ci_fold {
     r.present and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
   }
 
+  // A bare read answer writes no PR record. A later real summary authorization restores a legacy
+  // or stale derived projection, only after record eligibility, debounce and claim selection.
   pure def summarizePull(pass: SummaryPass, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryPass = {
     val o = pass.projections.get(p)
     val s = pass.settlements.get(p)
@@ -903,7 +914,7 @@ module ci_fold {
     {
       nondet p = PULL_REQUESTS.oneOf()
       nondet o = github.inflight.oneOf()
-      any { legacyWrite(p, o), legacyObserve(p) }
+      any { legacyWrite(p, o), legacyObserve(p), legacyCarryMasked(p) }
     },
     publishRevision,
     crashBeforeRevisionMark,
@@ -933,7 +944,7 @@ module ci_fold {
   // Within a series, the record holds each check at the latest source state it reached.
   val recordNeverBackward: bool =
     (record.present and reached.series == record.series) implies and {
-      IDS.forall(id => record.runs.get(id).status >= reached.status.get(id)),
+      IDS.forall(id => sourceStatus(record.runs.get(id)) >= reached.status.get(id)),
       reached.failed.forall(id => {
         val held = record.runs.get(id)
         not(held.status == COMPLETED and not(held.unresolved) and held.conclusion == SUCCESS)
@@ -944,7 +955,7 @@ module ci_fold {
   // The owed revisions, in the loop's order of publishing: within a series, each has a higher
   // sequence than the one before it and a text forward of its text; a revision published before a
   // crash is sent again as the first owed one, with its sequence and text.
-  val revisionsNeverBackward: bool = and {
+  invariant revisionsNeverBackward = and {
     1.to(sender.owed.length() - 1).forall(i => {
       val a = sender.owed[i - 1]
       val b = sender.owed[i]
@@ -958,7 +969,7 @@ module ci_fold {
   // Each pull request's settlements in generation order never name a lower check-run id or move
   // the same id from failure back to success. A resend carries its generation's entry, and no
   // settlement passes a run the evidence held unresolved or guarded when it was published.
-  val settlementsNeverBackward: bool = PULL_REQUESTS.forall(p => {
+  invariant settlementsNeverBackward = PULL_REQUESTS.forall(p => {
     val s = settlements.get(p)
     and {
       entryRank(s.entry) >= s.top,
@@ -974,9 +985,12 @@ module ci_fold {
     settlementsNeverBackward,
   }
 
+  // Imported displays and unconfirmed held lower bounds are not source-established statuses.
+  invariant sourceNeverAhead = IDS.forall(id => sourceStatus(record.runs.get(id)) <= github.runs.get(id).status)
+
   // A name's group cannot pass at emission time while the live evidence holds any App's newest
   // run of it failed, unresolved or guarded. Old publications are not rejudged against later input.
-  invariant passNeverHidesEvidence = PULL_REQUESTS.forall(p => settlements.get(p).passSafe)
+  invariant settlementGroupsSafe = PULL_REQUESTS.forall(p => settlements.get(p).passSafe)
 
   // ---- The witnesses ----
 
@@ -1143,7 +1157,7 @@ module ci_fold {
       .then(publishSettlements)
       .then(expire)
       .then(recreate(completed(1, SUCCESS)))
-      .expect(record.runs.get(1).conclusion == SUCCESS and displayed(record.runs.get(1)).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and neverBackward)
+      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and neverBackward)
       .then(startRead)
       .then(answerReadOf(1))
       .expect(record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved) and ready(record) and neverBackward)
@@ -1160,7 +1174,7 @@ module ci_fold {
       .then(publishSettlements)
       .then(expire)
       .then(answerReadOf(1))
-      .expect(record.runs.get(1).conclusion == SUCCESS and displayed(record.runs.get(1)).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and not(record.complete) and neverBackward)
+      .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).unresolved and record.readAsked and not(ready(record)) and not(record.complete) and neverBackward)
 
   // A read begun before the rerun existed cannot discard its higher id after expiry. The bridge
   // alone keeps the settlement forward; the summary loop has no lower-id guard.
@@ -1188,7 +1202,7 @@ module ci_fold {
       .then(publishRevision)
       .then(expire)
       .then(recreate(QUEUED_1))
-      .expect(record.runs.get(1).status == QUEUED and displayed(record.runs.get(1)).status == IN_PROGRESS and record.readAsked and projections.get(1).status == IN_PROGRESS and neverBackward)
+      .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and record.readAsked and projections.get(1).status == QUEUED and neverBackward)
 
   // Seed 0x51a7, trace_6, state 7: the read is equal to the bridged, unpublished completion.
   run aReadAcrossExpiryKeepsAnUnpublishedCompletionTest =
@@ -1200,7 +1214,7 @@ module ci_fold {
       .then(startRead)
       .then(expire)
       .then(answerReadOf(1))
-      .expect(record.runs.get(1).status == COMPLETED and record.runs.get(1).imported == NO_IMPORT and record.runs.get(1).read == 1 and record.runs.get(1).seq == 2 and neverBackward)
+      .expect(record.runs.get(1).status == COMPLETED and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0 and record.runs.get(1).read == 1 and record.runs.get(1).seq == 2 and neverBackward)
 
   // Seed 0x51a7, trace_7, state 15: an equal observation creates both PR projections.
   run aReadAcrossExpiryKeepsTheUnsettledQueuedRerunTest =
@@ -1220,7 +1234,7 @@ module ci_fold {
       .then(observe(QUEUED_2))
       .then(expire)
       .then(answerReadOf(2))
-      .expect(record.named == 2 and record.runs.get(2).status == ABSENT and displayed(record.runs.get(2)).status == QUEUED and projections.get(1).id == 2 and projections.get(2).id == 2 and not(record.complete) and record.readAsked and neverBackward)
+      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and record.runs.get(2).held and record.runs.get(2).provenance == 0 and projections.get(1).id == 2 and projections.get(2).id == 2 and not(record.complete) and record.readAsked and neverBackward)
 
   // Seed 0x51a9, trace_2, state 8: taking the run whole does not clear the series' read ask.
   run aBridgeReadAskSurvivesANewerObservationTest =
@@ -1249,7 +1263,7 @@ module ci_fold {
       .then(expire)
       .then(startRead)
       .then(recreate(QUEUED_1))
-      .expect(record.runs.get(1).status == QUEUED and displayed(record.runs.get(1)).status == IN_PROGRESS and record.readAsked and neverBackward)
+      .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and record.readAsked and neverBackward)
 
   // Seed 0x51a9, trace_8, state 12: run 2's latest projection, not a settlement, seeds it.
   run theUnsettledRerunsProjectionSurvivesExpiryTest =
@@ -1266,7 +1280,7 @@ module ci_fold {
       .then(observe({ id: 2, status: IN_PROGRESS, conclusion: NONE }))
       .then(expire)
       .then(recreate(QUEUED_2))
-      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and displayed(record.runs.get(2)).status == IN_PROGRESS and record.readAsked and neverBackward)
+      .expect(record.named == 2 and record.runs.get(2).status == QUEUED and record.runs.get(2).provenance == 0 and record.readAsked and neverBackward)
 
   // Seed 0x51a7, trace_0, state 5, reconstructed from the unchanged model and matching
   // the preserved action list: queued recreation asks even while a read is already pending.
@@ -1405,7 +1419,7 @@ module ci_fold {
       .then(legacyWrite(1, completed(1, SUCCESS)))
       .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED and projections.get(1).conclusion == SUCCESS)
       .then(publishSettlements)
-      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).status == ABSENT and displayed(record.runs.get(1)).conclusion == SUCCESS and not(record.runs.get(1).unresolved) and record.readAsked and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 0 and neverBackward)
+      .expect(record.runs.get(1).guard == 3 and record.runs.get(1).status == COMPLETED and record.runs.get(1).conclusion == SUCCESS and record.runs.get(1).held and record.runs.get(1).provenance == 0 and not(record.runs.get(1).unresolved) and record.readAsked and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 0 and neverBackward)
       .then(startRead)
       .then(answerReadOf(1))
       .expect(record.runs.get(1).conclusion == FAILURE and record.runs.get(1).guard == 0 and neverBackward)
@@ -1587,16 +1601,40 @@ module ci_fold {
       .expect(settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false } and neverBackward)
       .then(publishRevision)
       .then(observe(completed(1, SUCCESS)))
+      .expect(neverBackward)
       .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS and neverBackward)
       .then(legacyWrite(1, completed(2, SUCCESS)))
       .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED and neverBackward)
       .then(publishSettlements)
-      .expect(neverBackward and passNeverHidesEvidence and seq == 3 and not(projections.get(1).legacy)
+      .expect(neverBackward)
+      .expect(neverBackward and settlementGroupsSafe and seq == 3 and not(projections.get(1).legacy)
         and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 2)
+
+  // The same unresolved sibling is unsafe even when this build has never published the name.
+  run anUnpublishedSharedNameUnresolvedRunCannotPassAfterALegacyWriteTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(changeConclusion(1))
+      .then(secondApp)
+      .then(advance(2))
+      .then(advance(2))
+      .then(recreate(completed(1, FAILURE)))
+      .then(observe(completed(2, SUCCESS)))
+      .then(publishRevision)
+      .then(observe(completed(1, SUCCESS)))
+      .expect(record.runs.get(1).unresolved and projections.get(1).status == IN_PROGRESS
+        and settlements.get(1).published.generation == 0)
+      .then(legacyWrite(1, completed(2, SUCCESS)))
+      .expect(projections.get(1).legacy and projections.get(1).status == COMPLETED)
+      .then(publishSettlements)
+      .expect(settlementGroupsSafe)
+      .expect(neverBackward and seq == 3 and not(projections.get(1).legacy)
+        and projections.get(1).status == IN_PROGRESS and settlements.get(1).published.generation == 0)
 
   // The PR record is derived, not legacy. A bare answer adds App A's failure beside App B's
   // completed pass without writing the PR. Restore must happen before a claim or a publication.
-  run aBareAnswerAddingAnotherAppsFailureRestoresADerivedRecordTest =
+  run aBareReadAnswerCannotHideAnotherAppsFailureInADerivedRecordTest =
     init
       .then(advance(1))
       .then(advance(1))
@@ -1612,17 +1650,17 @@ module ci_fold {
       .expect(record.runs.get(1).conclusion == FAILURE and projections.get(1).other == NO_PROJECTED
         and not(projections.get(1).legacy) and seq == 2 and settlements.get(1).generation == 1)
       .then(publishSettlements)
-      .expect(passNeverHidesEvidence)
-      .expect(neverBackward and passNeverHidesEvidence and seq == 2
+      .expect(settlementGroupsSafe)
+      .expect(neverBackward and settlementGroupsSafe and seq == 2
         and projections.get(1).other.conclusion == FAILURE and settlements.get(1).generation == 2
         and settlements.get(1).published.generation == 0)
       .then(publishSettlements)
-      .expect(neverBackward and passNeverHidesEvidence and settlements.get(1).published.generation == 2
+      .expect(neverBackward and settlementGroupsSafe and settlements.get(1).published.generation == 2
         and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
 
   // A legacy write drops another App's resolved failure. Rank alone cannot see this missing group:
   // the emission-time property must judge the whole name against the live evidence.
-  run aSharedNameResolvedFailureCannotBeHiddenByALegacyWriteTest =
+  run aResolvedSharedNameFailureCannotPassAfterALegacyWriteTest =
     init
       .then(advance(1))
       .then(advance(1))
@@ -1640,14 +1678,72 @@ module ci_fold {
         and record.runs.get(1).conclusion == FAILURE and not(record.runs.get(1).unresolved))
       .then(publishSettlements)
       .expect(seq == 3 and projections.get(1).other.conclusion == FAILURE
-        and settlements.get(1).published.generation == 0 and passNeverHidesEvidence)
+        and settlements.get(1).published.generation == 0 and settlementGroupsSafe)
       .then(publishSettlements)
-      .expect(neverBackward and passNeverHidesEvidence
+      .expect(neverBackward and settlementGroupsSafe
         and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
+
+  // A bare answer learns the same App's newer failing rerun without refreshing its older pass.
+  run aBareReadAnswerCannotHideASameAppRerunFailureTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(recreate(completed(1, SUCCESS)))
+      .then(rerun)
+      .then(advance(2))
+      .then(advance(2))
+      .then(changeConclusion(2))
+      .then(startRead)
+      .then(answerReadOf(1))
+      .expect(not(github.shared) and record.named == 2 and record.runs.get(2).conclusion == FAILURE
+        and projections.get(1).id == 1 and projections.get(1).conclusion == SUCCESS and seq == 2)
+      .then(publishSettlements)
+      .expect(settlementGroupsSafe)
+      .expect(neverBackward and projections.get(1).id == 2 and projections.get(1).conclusion == FAILURE
+        and settlements.get(1).generation == 2 and settlements.get(1).published.generation == 0 and seq == 2)
+      .then(publishSettlements)
+      .expect(settlementGroupsSafe and neverBackward and settlements.get(1).published.generation == 2
+        and settlements.get(1).published.entry == { id: 2, conclusion: FAILURE, unresolved: false })
+
+  // Only the same App's newest run decides its current group; its older failure cannot block it.
+  run aSameAppRerunCanPassAfterItsOlderFailureTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(changeConclusion(1))
+      .then(recreate(completed(1, FAILURE)))
+      .then(publishSettlements)
+      .then(rerun)
+      .then(advance(2))
+      .then(advance(2))
+      .then(observe(completed(2, SUCCESS)))
+      .then(publishSettlements)
+      .expect(not(github.shared) and record.runs.get(1).conclusion == FAILURE
+        and projections.get(1).other == NO_PROJECTED and settlements.get(1).published.generation == 2
+        and settlements.get(1).published.entry == { id: 2, conclusion: SUCCESS, unresolved: false }
+        and settlementGroupsSafe and neverBackward and sourceNeverAhead)
+
+  // Group safety is latched at emission, not rejudged when later evidence makes the run unresolved.
+  run aValidPublishedPassRemainsValidAfterLaterEvidenceTest =
+    init
+      .then(advance(1))
+      .then(advance(1))
+      .then(recreate(completed(1, SUCCESS)))
+      .then(publishSettlements)
+      .expect(settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
+        and settlementGroupsSafe)
+      .then(changeConclusion(1))
+      .then(observe(completed(1, FAILURE)))
+      .expect(evidenceBlocksPass(record, github.shared) and projections.get(1).status == IN_PROGRESS
+        and settlements.get(1).published.generation == 1 and settlementGroupsSafe and neverBackward)
+      .then(publishSettlements)
+      .expect(settlements.get(1).published.generation == 1
+        and settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
+        and settlementGroupsSafe and neverBackward)
 
   // A live queued source is displayed in progress while guarded. Re-importing that mask must not
   // fabricate progress that would make the covering queued read look older.
-  run aMaskedDisplayDoesNotAdvanceAKnownQueuedSourceTest =
+  run aMaskedQueuedProjectionNeverAdvancesKnownSourceProgressTest =
     init
       .then(legacyWrite(1, QUEUED_1))
       .then(startRead)
@@ -1655,54 +1751,55 @@ module ci_fold {
       .expect(record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 1
         and projections.get(1).status == IN_PROGRESS and projections.get(1).guarded)
       .then(answerReadOf(1))
+      .expect(sourceNeverAhead)
       .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 1
-        and record.runs.get(1).imported == NO_IMPORT and record.readAsked and neverBackward)
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and record.readAsked and neverBackward)
       .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).imported == NO_IMPORT
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
         and projections.get(1).guarded and record.readAsked and neverBackward)
       .then(startRead)
       .then(publishRevision)
       .then(answerReadOf(2))
       .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).guard == 0
-        and record.complete and not(record.readAsked) and neverBackward and passNeverHidesEvidence)
+        and record.complete and not(record.readAsked) and neverBackward and settlementGroupsSafe and sourceNeverAhead)
 
-  // An actual legacy in-progress entry is not a masked placeholder. Keep its reported progress
-  // as a separate pending display until genuine source input confirms it, without losing queued.
+  // An actual legacy in-progress entry has no marker, but is still only a display. Against a
+  // known run it changes no source state, provenance, hold or version; only source input advances it.
   run aLegacyProgressEntryIsNotMistakenForAMaskTest =
     init
       .then(recreate(QUEUED_1))
       .then(advance(1))
       .then(legacyWrite(1, { id: 1, status: IN_PROGRESS, conclusion: NONE }))
       .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED
-        and displayed(record.runs.get(1)).status == IN_PROGRESS and not(projections.get(1).guarded)
+      .expect(seq == 1 and record.runs.get(1).status == QUEUED
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and not(projections.get(1).guarded)
         and text(record).runs.get(1).status == QUEUED and record.readAsked and neverBackward)
       .then(publishRevision)
       .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .expect(seq == 3 and record.runs.get(1).status == IN_PROGRESS
-        and record.runs.get(1).imported == NO_IMPORT and neverBackward)
+      .expect(seq == 2 and record.runs.get(1).status == IN_PROGRESS
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and neverBackward)
       .then(observe({ id: 1, status: IN_PROGRESS, conclusion: NONE }))
-      .expect(seq == 3 and neverBackward and passNeverHidesEvidence)
+      .expect(seq == 2 and neverBackward and settlementGroupsSafe)
 
   // Only a masked PR entry survives expiry. It imports no genuine source status and no invented
   // in-progress state: a held queued lower bound is omitted from revisions until the read returns.
-  run aMaskedEntryAloneAfterExpiryWaitsForAQueuedAnswerTest =
+  run aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest =
     init
       .then(legacyWrite(1, QUEUED_1))
       .then(recreate(QUEUED_1))
       .then(startRead)
       .then(expire)
       .then(answerUnreadableOf(1))
-      .expect(seq == 2 and record.runs.get(1).status == ABSENT
-        and record.runs.get(1).imported.state == { status: QUEUED, conclusion: NONE }
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED
+        and record.runs.get(1).provenance == 2 and record.runs.get(1).held
         and text(record).runs.get(1).status == ABSENT and text(record).named == 0
         and record.runs.get(1).guard == 2 and projections.get(1).status == IN_PROGRESS
         and record.readAsked and not(record.complete) and neverBackward)
       .then(startRead)
       .then(answerReadOf(2))
-      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).imported == NO_IMPORT
+      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held)
         and record.runs.get(1).guard == 0 and record.complete and not(record.readAsked)
-        and neverBackward and passNeverHidesEvidence)
+        and neverBackward and settlementGroupsSafe and sourceNeverAhead)
 
   // The highest-id primary entry is masked only by another App's marker. It too imports an
   // unknown queued lower bound, never the raw in-progress placeholder or genuine progress.
@@ -1723,14 +1820,14 @@ module ci_fold {
       .then(expire)
       .then(answerUnreadableOf(1))
       .expect(seq == 4 and record.named == 2 and text(record).named == 0
-        and IDS.forall(id => record.runs.get(id).status == ABSENT
-          and record.runs.get(id).imported.state == { status: QUEUED, conclusion: NONE })
+        and IDS.forall(id => record.runs.get(id).status == QUEUED
+          and record.runs.get(id).provenance == 4 and record.runs.get(id).held)
         and record.runs.get(1).guard == 4 and record.runs.get(2).guard == 0
-        and neverBackward and passNeverHidesEvidence)
+        and neverBackward and settlementGroupsSafe)
 
-  // A sparse legacy completion arrives after a revision carried the genuine queued source.
-  // Keep that source in the next revision; the imported completion remains separate uncertainty.
-  run aPublishedSourceRunSurvivesALaterImportedDisplayTest =
+  // A sparse legacy completion advances working source state after a revision carried queued.
+  // Both revisions keep the full queued row while held; full confirmation carries completed once.
+  run aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest =
     init
       .then(recreate(QUEUED_1))
       .then(publishRevision)
@@ -1739,21 +1836,68 @@ module ci_fold {
       .then(advance(1))
       .then(legacyWrite(1, completed(1, SUCCESS)))
       .then(observe(QUEUED_1))
-      .expect(seq == 2 and record.runs.get(1).status == QUEUED
-        and record.runs.get(1).imported.state == { status: COMPLETED, conclusion: SUCCESS }
+      .expect(seq == 2 and record.runs.get(1).status == COMPLETED
+        and record.runs.get(1).held and record.runs.get(1).provenance == 0 and sourceNeverAhead
         and sender.owed[0].text.runs.get(1).status == QUEUED and neverBackward)
       .then(publishRevision)
       .expect(sender.published.seq == 2 and sender.published.text.runs.get(1).status == QUEUED)
       .then(observe(completed(1, SUCCESS)))
       .expect(seq == 3 and record.runs.get(1).status == COMPLETED
-        and record.runs.get(1).imported == NO_IMPORT
+        and not(record.runs.get(1).held) and record.runs.get(1).provenance == 0
         and sender.owed[0].text.runs.get(1).status == COMPLETED and neverBackward)
       .then(observe(completed(1, SUCCESS)))
-      .expect(seq == 3 and neverBackward and passNeverHidesEvidence)
+      .expect(seq == 3 and neverBackward and settlementGroupsSafe)
 
-  // A new imported run is omitted from revisions. Its first full source confirmation commits
-  // exactly one version even at the same visible status; duplicate confirmations commit none.
-  run aSourceConfirmationCommitsOneVersionTest =
+  // Genuine sparse completed-with-conclusion facts advance source order even while full fields
+  // are held. The prior full queued row remains visible to revisions.
+  run aLegacyCompletedEntryStillAdvancesAKnownRunTest =
+    init
+      .then(recreate(QUEUED_1))
+      .then(advance(1))
+      .then(advance(1))
+      .then(legacyWrite(1, completed(1, SUCCESS)))
+      .then(observe(QUEUED_1))
+      .expect(seq == 2 and record.runs.get(1).status == COMPLETED
+        and record.runs.get(1).conclusion == SUCCESS and record.runs.get(1).provenance == 0
+        and record.runs.get(1).held and reached.status.get(1) == COMPLETED
+        and text(record).runs.get(1).status == QUEUED and sourceNeverAhead and neverBackward)
+      .then(publishSettlements)
+      .expect(seq == 2 and settlements.get(1).published.entry == { id: 1, conclusion: SUCCESS, unresolved: false }
+        and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+
+  // Dropping ext carries no source progress, even when the marker is gone on the next bridge.
+  // After expiry the unknown display retains its earliest lower-bound provenance until confirmed.
+  run aCarryOfAMaskedEntryIsNotGenuineProgressTest =
+    init
+      .then(legacyWrite(1, QUEUED_1))
+      .then(recreate(QUEUED_1))
+      .expect(seq == 1 and projections.get(1).status == IN_PROGRESS and settlements.get(1).generation == 2)
+      .then(legacyCarryMasked(1))
+      .expect(seq == 1 and projections.get(1).legacy and projections.get(1).status == IN_PROGRESS
+        and settlements.get(1).generation == 2 and record.runs.get(1).status == QUEUED
+        and record.runs.get(1).provenance == 0 and not(record.runs.get(1).held) and sourceNeverAhead)
+      .then(observe(QUEUED_1))
+      .expect(seq == 1 and settlements.get(1).generation == 2
+        and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
+        and not(record.runs.get(1).held) and sourceNeverAhead and neverBackward)
+      .then(legacyCarryMasked(1))
+      .then(expire)
+      .then(startRead)
+      .then(answerUnreadableOf(1))
+      .expect(seq == 2 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 2
+        and record.runs.get(1).held and text(record).runs.get(1).status == ABSENT and sourceNeverAhead)
+      .then(startRead)
+      .then(answerReadOf(2))
+      .expect(seq == 3 and record.runs.get(1).status == QUEUED and record.runs.get(1).provenance == 0
+        and not(record.runs.get(1).held) and record.runs.get(1).guard == 0
+        and text(record).runs.get(1).status == QUEUED and sourceNeverAhead and neverBackward)
+      .then(observe(QUEUED_1))
+      .then(observe(QUEUED_1))
+      .expect(seq == 3 and not(record.readAsked) and sourceNeverAhead and settlementGroupsSafe and neverBackward)
+
+  // A new sparse source run is ordered but omitted from revisions until full confirmation,
+  // which commits exactly one version; duplicate confirmations commit none.
+  run aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest =
     init
       .then(recreate(QUEUED_1))
       .then(advance(1))
@@ -1763,21 +1907,23 @@ module ci_fold {
       .then(advance(2))
       .then(legacyWrite(1, completed(2, SUCCESS)))
       .then(publishSettlements)
-      .expect(seq == 2 and record.runs.get(2).status == ABSENT
-        and displayed(record.runs.get(2)).status == COMPLETED
+      .expect(seq == 2 and record.runs.get(2).status == COMPLETED
+        and record.runs.get(2).held and record.runs.get(2).provenance == 0
         and sender.owed[1].text.runs.get(2).status == ABSENT
         and sender.owed[1].text.runs.get(1).status == QUEUED and neverBackward)
       .then(publishRevision)
       .then(observe(completed(2, SUCCESS)))
       .expect(seq == 3 and record.runs.get(2).status == COMPLETED
-        and record.runs.get(2).imported == NO_IMPORT
+        and not(record.runs.get(2).held) and record.runs.get(2).provenance == 0
         and sender.owed[1].text.runs.get(2).status == COMPLETED)
       .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 3 and neverBackward and passNeverHidesEvidence)
+      .expect(seq == 3 and neverBackward and settlementGroupsSafe)
+      .then(observe(completed(2, SUCCESS)))
+      .expect(seq == 3 and not(record.runs.get(2).held) and record.runs.get(2).provenance == 0 and neverBackward and settlementGroupsSafe)
 
-  // Active evidence: the build before publishes run 2's pass alone at generation 2. Restoring
-  // the missing failure changes groups once, so this build publishes exactly prior + 1.
-  run anActiveEvidenceRestoreAdvancesOneGenerationTest =
+  // Active evidence restores at g+1. After expiry, Option X guards at g+1 and the qualifying
+  // answer plus a real projection write completes at g+2, with no extra generations on repeats.
+  run optionXGenerationsMatchBothEvidenceBranchesTest =
     init
       .then(advance(1))
       .then(advance(1))
@@ -1795,35 +1941,23 @@ module ci_fold {
       .expect(seq == 2 and settlements.get(1).generation == 3)
       .then(publishSettlements)
       .expect(settlements.get(1).published.generation == legacySettlements.get(1).generation + 1
-        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and passNeverHidesEvidence)
-
-  // No active evidence: the build before published generation 2. Guard entry is exactly prior + 1;
-  // repeated guarded writes and a bare answer leave it there; release is exactly prior + 2.
-  run aNoEvidenceGuardAndReleaseAdvanceTwoGenerationsTest =
-    init
-      .then(advance(1))
-      .then(advance(1))
-      .then(changeConclusion(1))
-      .then(secondApp)
-      .then(advance(2))
-      .then(advance(2))
-      .then(legacyWrite(1, completed(1, FAILURE)))
-      .then(legacyWrite(1, completed(2, SUCCESS)))
+        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and settlementGroupsSafe)
+      .then(expire)
       .then(legacyObserve(1))
-      .expect(legacySettlements.get(1).generation == 2 and not(record.present))
+      .expect(legacySettlements.get(1).generation == 3 and not(record.present))
       .then(recreate(completed(2, SUCCESS)))
-      .expect(seq == 1 and settlements.get(1).generation == 3
-        and record.runs.get(2).guard == 1 and projections.get(1).status == IN_PROGRESS)
+      .expect(seq == 3 and settlements.get(1).generation == 4
+        and record.runs.get(2).guard == 3 and projections.get(1).status == IN_PROGRESS)
       .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 1 and settlements.get(1).generation == 3)
+      .expect(seq == 3 and settlements.get(1).generation == 4)
       .then(startRead)
       .then(answerReadOf(1))
-      .expect(seq == 2 and settlements.get(1).generation == 3 and record.runs.get(2).guard == 0)
+      .expect(seq == 4 and settlements.get(1).generation == 4 and record.runs.get(2).guard == 0)
       .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 2 and settlements.get(1).generation == 4)
+      .expect(seq == 4 and settlements.get(1).generation == 5)
       .then(observe(completed(2, SUCCESS)))
-      .expect(seq == 2 and settlements.get(1).generation == 4)
+      .expect(seq == 4 and settlements.get(1).generation == 5)
       .then(publishSettlements)
       .expect(settlements.get(1).published.generation == legacySettlements.get(1).generation + 2
-        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and passNeverHidesEvidence)
+        and settlements.get(1).published.entry.conclusion == FAILURE and neverBackward and settlementGroupsSafe)
 }

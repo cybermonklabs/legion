@@ -1,12 +1,12 @@
-# publish-gate-removed: remove only the per-run publish gate; leave full projection restoration intact.
+# live-legacy-restore-removed: remove full live-evidence restoration while retaining the per-run gate, violating settlementGroupsSafe.
 --- a/tests/models/ci-fold/ci_fold.qnt
 +++ b/tests/models/ci-fold/ci_fold.qnt
-@@ -831,7 +831,7 @@ module ci_fold {
+@@ -853,7 +853,7 @@ module ci_fold {
        val active = pass.evidence.present
        val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
        val trial = bridgeProjection(base, o, pass.sequence + 1, active)
 -      if (trial != pass.evidence or gated(pass.evidence, o) or requiresRestore(pass.evidence, o, shared)) {
-+      if (trial != pass.evidence or requiresRestore(pass.evidence, o, shared)) {
++      if (trial != pass.evidence or gated(pass.evidence, o)) {
          val r = bridgedRecord(base, pass.projections, pass.sequence + 1, active)
          val ps = project(pass.projections, Set(p), r, shared)
          val ss = rearmProjections(pass.settlements, pass.projections, ps, ls)

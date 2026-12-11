@@ -1,0 +1,12 @@
+# display-counted-as-source: count an in-progress PR display as established source progress, violating sourceNeverAhead.
+--- a/tests/models/ci-fold/ci_fold.qnt
++++ b/tests/models/ci-fold/ci_fold.qnt
+@@ -227,7 +227,7 @@ module ci_fold {
+   // Every in-progress empty-conclusion PR entry is a display, with or without ext or a marker.
+   // It is inert for a known run. An unknown run keeps only a queued lower bound stamped once.
+   pure def importDisplay(held: Run, at: int): Run =
+-    if (held.status != ABSENT) held
++    if (held.status != ABSENT) takeSource(held, { status: IN_PROGRESS, conclusion: NONE, read: 0, boundary: 0 }, at)
+     else { ...held, status: QUEUED, provenance: at, held: true }
+ 
+   // The name's run after a state of run id: the higher check-run id is the newer run of the name.

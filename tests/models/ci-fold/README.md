@@ -17,18 +17,22 @@ GitHub stops changing after the first evidence expiry; earlier observations can 
 
 ### Source state and imported displays
 
-A PR record is a display, not a source observation.
-`Run` keeps its established source fields (`status`, `conclusion`, `unresolved`, `read`, `seq`) separately from an `Imported` display (`state`, `unresolved`, `seq`).
-A run with source status `ABSENT` and a nonempty import is held: its source fields are unknown.
-A sparse legacy entry that reports a later state cannot overwrite a known run's source status or erase its established fields.
-It remains separate uncertainty, asks a read and can be used by the PR projection through `displayed`.
-A differing completed display can make the known source unresolved without replacing its conclusion.
+A PR in-progress entry with an empty conclusion is a display, whether legacy or derived, masked or unmarked.
+Against a known run, importing it changes no status, conclusion, provenance or hold, commits no evidence version and asks no read.
+Against an unknown run, it imports only a held queued lower bound with no invented time.
+Its `provenance` is the earliest bridge version and stays there until real source input confirms it.
 
-Only `takeRun` takes genuine webhook observations or read answers into source state.
-`importRun` takes displays into the separate import.
-A source input confirming an import commits one version even when the visible status and conclusion match.
-An equal source observation thereafter commits none.
-A PR-only projection write also commits no evidence version.
+Genuine sparse completed-with-conclusion and pre-start queued entries remain source facts, ordered by `compareRun` even while held for missing full fields.
+Their provenance is 0, as for full observations and read answers.
+`sourceNeverAhead` and source-order tracking count those sparse states, not just the last full revision row.
+`Run` keeps the working source fields (`status`, `conclusion`, `unresolved`, `read`, `seq`), `provenance`, `held` and a separate `full` row.
+While held by a sparse update, `full` retains the whole last full source state; without one it stays `ABSENT`.
+
+`takeRun` takes full webhook observations and read answers.
+`importRun` takes genuine sparse facts; `importDisplay` imports only an unknown display lower bound.
+The first full source confirmation clears the hold and commits one version even at the same visible status and conclusion.
+Equal repeated confirmations commit none.
+A PR-only projection write commits no evidence version.
 
 Source comparison is status first, for reads and observations alike.
 Equal source observations change nothing.
@@ -41,10 +45,8 @@ A stale observation differing from a held read answer makes the run unresolved a
 An unresolved or guarded run displays `in_progress` with no conclusion.
 For a shared name, the primary entry does so while either App's newest run is unresolved or guarded.
 That primary entry may therefore be masked even though its own id is not marked.
-`bridgeProjection` recognizes both forms of mask.
-A mask changes no known run, including after a bare read answer has made the PR record stale.
-If no run is known, the mask imports only a held queued lower bound with no source provenance or invented time, never the raw in-progress placeholder.
-A genuine legacy in-progress entry has no marker and is not mistaken for a mask.
+`bridgeProjection` treats every in-progress empty-conclusion entry as a display, including one carried by a legacy metadata write that dropped the marker.
+The same rule deliberately loses progress known only from an old writer's genuine in-progress entry until a real source observation or read confirms it.
 
 ### Bridge, marker and guards
 
@@ -75,15 +77,15 @@ A completed webhook observation of a guarded run makes it unresolved and asks a 
 
 The head sequence never restarts, including after expiry.
 Every observation-created series is incomplete and asks a whole read, including queued creation.
-A whole read answer commits a version and marks the record complete unless an imported display remains unresolved.
+A whole read answer commits a version and marks the record complete unless a run remains held.
 A partial answer commits but leaves the record incomplete.
 An unreadable answer commits without taking run state or clearing guards; it renews the read only for input its bridge took or a version newer than its boundary.
 Bare answers name no PR and update no PR projection.
 
-A revision contains established source state, not an imported display or a guard record.
-A held unknown run is omitted, represented by `ABSENT` in the bounded text map.
-If an earlier published revision contained a known run, a later imported display cannot remove that run from a later revision in the same series.
-The known source stays in the revision while any new display remains separate uncertainty.
+A revision contains full source rows, never an unconfirmed display lower bound or a guard record.
+A held run without a prior full row is omitted, represented by `ABSENT` in the bounded text map.
+If an earlier revision carried a run, a sparse source advance retains its whole last full row in later revisions of the same series while held.
+The working source state still advances and governs ordering, projection and settlement.
 Each committed version freezes its text in an owed revision.
 At most two revisions are owed; a third change waits for a slot.
 Publication takes the first owed revision only.
@@ -116,21 +118,25 @@ It never writes evidence.
 Its claim and mark drop `ext` without advancing generation.
 Its mark stands while that generation and legacy record remain unchanged.
 
-`rearmProjections` models both `rearm` and `sealRecord`: each changed existing snapshot advances generation once, even if not claimed or published yet.
-A mutation that already moved generation is not counted twice.
+`rearmProjections` models both `rearm` and `sealRecord`: each snapshot-changing write of an existing record advances generation by 1, except a restoring-only write.
+Creation goes from 0 to 1.
+The build before's snapshot hash ignores `ext`.
 Restoring legacy `ext` with matching groups advances nothing; restoring different groups after the legacy publication advances once.
 Marker-only changes and repeated writes advance nothing.
-The model numbers the first nonempty projection generation 1, keeping 0 as the no-publication sentinel; the exact subsequent deltas match the store's rules.
 With active evidence the measured restore republishes at prior + 1.
 Without active evidence guard entry is prior + 1, repeated guarded writes and a bare answer stay there, and release and publication are prior + 2.
 The claimed/published entry remains separate from the projection for crash recovery.
+
+`legacyCarryMasked(p)` models a metadata-only write by the build before.
+It drops `ext` while retaining the masked primary CI entry, moves no generation and adds no evidence input.
+The record stays legacy.
 
 ## State and actions
 
 | State | Meaning |
 | --- | --- |
 | `github` | Source run states, the one conclusion change, all observations, listed PRs and whether the name has two Apps. |
-| `record` | Current evidence series, established source fields, separate imported displays, guard records, name's run, completeness and read ask. |
+| `record` | Current evidence series, working source fields, provenance, holds, last full rows, guards, name's run, completeness and read ask. |
 | `seq` | Last committed head version, retained across expiry. |
 | `reached` | Highest genuine source statuses and resolved failures reached in the current series, and the name's highest id/source status. |
 | `reads` | Number of reads begun and at most one pending snapshot, its time and source boundary. |
@@ -140,26 +146,39 @@ The claimed/published entry remains separate from the projection for crash recov
 | `legacySettlements` | The build before's separate publication channel. |
 | `events` | Expiry and crash counts. |
 
-`step` chooses GitHub advances or a conclusion change; `rerun` or `secondApp`; `listOnSecondPullRequest`; `recreate(o)` or `observe(o)`; `expire`; `startRead`; `answerRead(rd)`, `answerPartialRead(rd)` or `answerUnreadable(rd)`; `legacyWrite(p, o)` or `legacyObserve(p)`; revision publication/crash; or settlement publication/crash.
+`step` chooses GitHub advances or a conclusion change; `rerun` or `secondApp`; `listOnSecondPullRequest`; `recreate(o)` or `observe(o)`; `expire`; `startRead`; `answerRead(rd)`, `answerPartialRead(rd)` or `answerUnreadable(rd)`; `legacyWrite(p, o)`, `legacyObserve(p)` or `legacyCarryMasked(p)`; revision publication/crash; or settlement publication/crash.
 `recreate` and `observe` bridge before taking the webhook and update every listed PR even for an equal or older webhook.
 `answerRead`, `answerPartialRead` and `answerUnreadable` bridge but name no PR.
 A summary pass with nothing to publish changes nothing.
 The settlement crash preserves both PRs' claimed generation/snapshot identities; it models the store/claim/mark boundary, not transport durability.
 The Go replay must use real PR identities and operations, not insert a synthetic delivery or PR-free observation to conceal a mismatch.
 
+| Action | Replay operation |
+| --- | --- |
+| `secondApp` | A distinct `app_id` for a second App's run of the same name. |
+| `answerPartialRead` | `RecordPartialAnswer` with a nonempty cause. |
+| `legacyCarryMasked` | A frozen main-shaped `MarkVerified` metadata-only conditional KV rewrite, not head `Writer.MarkVerified`, `update` or `sealRecord`; it asserts a moved KV revision, unchanged generation and primary CI entries, schema 1, no `ext` and zero new evidence input. |
+
 ## Properties and witnesses
 
-`neverBackward` remains the conjunction of:
+The five hold properties are:
 
-- `recordNeverBackward`: no genuine source status falls, the name's id/source status does not fall, and a resolved source failure cannot later be resolved success within its series, including through an unresolved interval.
-- `revisionsNeverBackward`: owed revision sequences and source texts move forward within a series; the last published source text is not lost from current evidence in that series; a resend retains its exact frozen text and sequence.
+- `sourceNeverAhead`: every source-established run's status is at most GitHub's current status for that run; imported displays and unconfirmed held lower bounds do not establish source status.
 - `settlementsNeverBackward`: each PR's publications retain the highest published run/group rank, preserve generation/snapshot identity and never pass an unresolved or guarded entry.
+- `revisionsNeverBackward`: owed revision sequences and source texts move forward within a series; the last published source text is not lost from current evidence in that series; a resend retains its exact frozen text and sequence.
+- `settlementGroupsSafe`: the emission-time group check below.
+- `neverBackward`: the conjunction of `recordNeverBackward`, `revisionsNeverBackward` and `settlementsNeverBackward`.
 
-`passNeverHidesEvidence` is an additional hold property.
-At each publication, `settle` records in `passSafe` whether a passing group would hide a failure, an unresolved run or a guarded run among any App's newest runs of the name in live evidence.
-It checks the whole name, not just entries surviving in the PR record.
+`recordNeverBackward` requires genuine source statuses, including sparse source facts, and the name's id/source status not to fall.
+A resolved source failure cannot later become resolved success within its series, including through an unresolved interval.
+`revisionsNeverBackward` has no `ABSENT` exemption.
+
+`settlementGroupsSafe` checks every authorization of a settlement emitted by this build.
+At each emission, `settle` records in `passSafe` whether a passing group would hide a failure, an unresolved run or a guarded run among any App's newest runs of the name in live evidence, including the emitted entry's own App.
+It checks the whole name, not just run IDs surviving in the PR projection.
 It does not compare an old publication against evidence received later.
 It also checks crash resends at their actual emission.
+The build before's own publications remain on the separate `legacySettlements` channel.
 
 The five witnesses remain `expiredAndMadeAgain`, `readAnswered`, `crashBetweenPublishAndMark`, `rerunOnOneSHA` and `oneSHAOnTwoPullRequests`.
 Each has its own scripted `run` test.
@@ -169,9 +188,9 @@ The rerun witness uses one App; the shared-name tests use two.
 
 The scripted suite covers witnesses, source ordering, read ordering, crashes and both bridge paths.
 The preserved replay prefixes cover seed `0x51a9` traces 2, 3, 8 and 11 and seed `0x51a7` traces 0, 6, 7 and 11.
-Their assertions distinguish source state from its separate surviving display.
-An equal read that first confirms an imported completion records genuine read provenance rather than calling the display a webhook observation.
-A read omitting a held rerun leaves that run absent from source/revision text, still displayed and asking a read.
+Their assertions distinguish working source facts from unconfirmed display lower bounds and retained full revision rows.
+An equal read that first confirms a sparse completion records read provenance and supplies its full row.
+A read omitting a held rerun keeps its genuine sparse source state, omits it from revision text without a prior full row and keeps the read ask.
 
 | Test | Required case |
 | --- | --- |
@@ -190,16 +209,21 @@ A read omitting a held rerun leaves that run absent from source/revision text, s
 | `twoPullRequestsKeepTheGuardTest` | One PR's legacy record and the other's marker retain the same guard. |
 | `aSharedNameIsInProgressWhileEitherAppsRunIsUnresolvedTest` | Only App A is marked, but the higher-id primary is also masked until a read. |
 | `aSharedNameFailureCannotPassAfterABuildBeforeWriteTest` | Live evidence retains App A's unresolved run when a legacy overwrite drops its entry; restore prevents a backward pass. |
-| `aBareAnswerAddingAnotherAppsFailureRestoresADerivedRecordTest` | A bare answer adds App A's failure to live evidence while a derived PR record still contains only App B's pass; restore occurs before publication, with no source commit. |
-| `aSharedNameResolvedFailureCannotBeHiddenByALegacyWriteTest` | Legacy loss of another App's resolved failure is caught by emission-time group safety, not just rank. |
-| `aMaskedDisplayDoesNotAdvanceAKnownQueuedSourceTest` | A queued source stays queued under a mask, including after a bare low-boundary answer; a covering queued answer ends the guard. |
-| `aLegacyProgressEntryIsNotMistakenForAMaskTest` | Genuine legacy in-progress display remains pending progress, without replacing queued source; a source observation confirms it once. |
-| `aMaskedEntryAloneAfterExpiryWaitsForAQueuedAnswerTest` | A mask surviving expiry imports only a held queued lower bound, omitted from revisions until a queued read confirms it. |
+| `anUnpublishedSharedNameUnresolvedRunCannotPassAfterALegacyWriteTest` | An unresolved sibling hidden by a legacy overwrite cannot pass even without an earlier publication. |
+| `aResolvedSharedNameFailureCannotPassAfterALegacyWriteTest` | A bare read advances live evidence alone; a real legacy write then drops another App's resolved failure, which restoration recovers before a failed settlement. |
+| `aBareReadAnswerCannotHideAnotherAppsFailureInADerivedRecordTest` | A bare answer adds App A's failure while a derived PR record still contains only App B's pass; restoration precedes authorization and commits no source version. |
+| `aBareReadAnswerCannotHideASameAppRerunFailureTest` | A bare answer adds the same App's newer failing rerun while its PR record still contains the older pass. |
+| `aSameAppRerunCanPassAfterItsOlderFailureTest` | The App's newer passing rerun may settle despite its older failure. |
+| `aValidPublishedPassRemainsValidAfterLaterEvidenceTest` | Later unresolved evidence does not retroactively invalidate an earlier valid pass. |
+| `aMaskedQueuedProjectionNeverAdvancesKnownSourceProgressTest` | A queued source stays queued under a mask, including after a bare low-boundary answer; a covering queued answer ends the guard. |
+| `aLegacyProgressEntryIsNotMistakenForAMaskTest` | An unmarked legacy in-progress entry is still a display: it changes no known source or version; a genuine source observation advances it. |
+| `aMaskedProjectionAfterExpiryAcceptsAQueuedReadTest` | A mask surviving expiry imports only a held queued lower bound, omitted from revisions until a queued read confirms it. |
+| `aLegacyCompletedEntryStillAdvancesAKnownRunTest` | A genuine sparse legacy completion still advances a known run. |
+| `aCarryOfAMaskedEntryIsNotGenuineProgressTest` | A metadata-only legacy rewrite carries a mask without supplying genuine source progress. |
 | `aSharedNameMaskImportsNoSourceProgressTest` | A primary masked by another App's marker also imports no source progress after expiry. |
-| `aPublishedSourceRunSurvivesALaterImportedDisplayTest` | A known run carried by a published revision remains in the next revision when a sparse legacy completion arrives. |
-| `aSourceConfirmationCommitsOneVersionTest` | A new held run is omitted until first source confirmation, which commits once; an equal repeated observation commits none. |
-| `anActiveEvidenceRestoreAdvancesOneGenerationTest` | Legacy publication, active-evidence restore and repeat: final publication is exactly prior + 1. |
-| `aNoEvidenceGuardAndReleaseAdvanceTwoGenerationsTest` | Guard entry is exactly prior + 1, repeated guard/bare-answer writes are stable, release and publication are exactly prior + 2. |
+| `aCarriedRevisionRunStaysVisibleUnderASparseLegacyUpdateTest` | A known run carried by a published revision remains visible at its last full source state in the next revision while a sparse legacy completion holds it. |
+| `aProvenanceConfirmationCommitsOneVersionAndDuplicatesCommitNoneTest` | An unknown held run stays omitted until its first full source confirmation, which commits once; repeated confirmations commit none. |
+| `optionXGenerationsMatchBothEvidenceBranchesTest` | Active-evidence restore publishes at exactly `g+1`; without active evidence the guard write is `g+1`, repeats and a bare answer are stable, and completion publishes at exactly `g+2`. |
 
 No model-only trace establishes a production outcome.
 
@@ -208,13 +232,25 @@ No model-only trace establishes a production outcome.
 [`lower-id-replaces-completed`](faults/lower-id-replaces-completed.patch) lets a lower id replace the name after completion.
 It violates `recordNeverBackward`, hence `neverBackward`.
 
-[`publish-gate-removed`](faults/publish-gate-removed.patch) removes only the per-run predicate from authorization, leaving full restoration intact.
-Full snapshot restoration also refreshes these completed hidden entries in this atomic model: their derived entry is in progress or has a different id/slot.
-The gate-only control does not establish a violation of its manifest target `neverBackward`.
+[`authorization-restore-removed`](faults/authorization-restore-removed.patch) removes both full restoration (`requiresRestore`) and the per-run gate (`or gated(pass.evidence, o)`) from authorization.
+It targets `neverBackward`.
 
-[`restore-legacy-only`](faults/restore-legacy-only.patch) restricts the restore predicate to legacy records while leaving the per-run gate intact.
+[`display-counted-as-source`](faults/display-counted-as-source.patch) counts an in-progress PR display as source-established progress.
+It targets `sourceNeverAhead`.
+
+[`live-legacy-restore-removed`](faults/live-legacy-restore-removed.patch) removes full live-evidence restoration while retaining the per-run gate.
+It targets `settlementGroupsSafe`.
+
+[`legacy-only-restore`](faults/legacy-only-restore.patch) restricts restoration to legacy records while leaving the per-run gate intact.
 A derived record can then publish App B's pass after a bare answer added App A's failure.
-`aBareAnswerAddingAnotherAppsFailureRestoresADerivedRecordTest` fails specifically on `passNeverHidesEvidence` with this fault.
+It targets `settlementGroupsSafe`.
+
+With full live-evidence restoration present, removing only the per-run gate is an equivalent change on every reachable schedule, including an unrestored build-before record.
+With no active evidence, the evidence holds no hidden run and Option X bridges and guards every entry before claim or publish.
+With active evidence, any completed primary or other-run entry whose run is unresolved or guarded differs from `projectionOf`, which projects it in progress with no conclusion or selects a newer run ID.
+`requiresRestore` therefore always triggers first: full restoration strictly subsumes the per-run gate.
+`gated` (`gatesPublish` in Go) stays as a zero-state, defense-in-depth local invariant guard at the authorization boundary, outside accounting, so a future projection-comparison change cannot authorize a completed entry for an unresolved or guarded run.
+With the gate-only patch planted, all 46 scripted tests passed at exit 0.
 
 ## Bounds and omissions
 
@@ -229,8 +265,8 @@ A derived record can then publish App B's pass after a bare answer added App A's
 | Runs / PRs / names | 2 / 2 / 1 | Rerun or two Apps sharing one name, and one head listed by two PRs. |
 
 The model omits exact times, individual required metadata fields, `EqualReads` bookkeeping, statuses, suites, workflow runs, size refusals, revision coalescing, activation/settings and accounting.
-Source provenance abstracts the required fields: a full source confirmation makes them known, and imported displays cannot erase established fields.
-A new unknown run remains held and omitted from revisions.
+`held` and `full` abstract the required fields: full source confirmation supplies them without losing the last carried full row while held.
+An unknown held run stays omitted from revisions, even when genuine sparse source facts establish its working status.
 It also omits guard telemetry and the distinction between `AskReason` and the request key except for the unreadable-answer renewal abstraction.
 There is at most one read in flight.
 The legacy settlement hash is abstracted by its generation mark.

@@ -1,0 +1,12 @@
+# authorization-restore-removed: remove full restoration and the per-run gate from settlement authorization, violating neverBackward.
+--- a/tests/models/ci-fold/ci_fold.qnt
++++ b/tests/models/ci-fold/ci_fold.qnt
+@@ -853,7 +853,7 @@ module ci_fold {
+       val active = pass.evidence.present
+       val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
+       val trial = bridgeProjection(base, o, pass.sequence + 1, active)
+-      if (trial != pass.evidence or gated(pass.evidence, o) or requiresRestore(pass.evidence, o, shared)) {
++      if (trial != pass.evidence) {
+         val r = bridgedRecord(base, pass.projections, pass.sequence + 1, active)
+         val ps = project(pass.projections, Set(p), r, shared)
+         val ss = rearmProjections(pass.settlements, pass.projections, ps, ls)

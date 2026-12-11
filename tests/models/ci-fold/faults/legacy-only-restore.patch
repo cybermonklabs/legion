@@ -1,7 +1,7 @@
-# restore-legacy-only: a stale derived PR record can hide another App's failure after a bare read answer.
+# legacy-only-restore: a stale derived PR record can hide another App's failure after a bare read answer.
 --- a/tests/models/ci-fold/ci_fold.qnt
 +++ b/tests/models/ci-fold/ci_fold.qnt
-@@ -817,7 +817,7 @@ module ci_fold {
+@@ -826,6 +826,6 @@ module ci_fold {
  
    pure def requiresRestore(r: Record, o: Projection, shared: bool): bool = {
      val derived = projectionOf(r, shared)
@@ -9,4 +9,3 @@
 +    r.present and o.legacy and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
    }
  
-   pure def summarizePull(pass: SummaryPass, p: int, marked: bool, shared: bool, ls: int -> Published): SummaryPass = {

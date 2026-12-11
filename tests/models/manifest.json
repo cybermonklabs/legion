@@ -52,7 +52,10 @@
       "quint": { "main": "ci_fold.qnt", "module": "ci_fold", "tests": ["ci_fold.qnt"] },
       "properties": [
         { "name": "neverBackward", "kind": "hold" },
-        { "name": "passNeverHidesEvidence", "kind": "hold" },
+        { "name": "sourceNeverAhead", "kind": "hold" },
+        { "name": "settlementsNeverBackward", "kind": "hold" },
+        { "name": "revisionsNeverBackward", "kind": "hold" },
+        { "name": "settlementGroupsSafe", "kind": "hold" },
         { "name": "expiredAndMadeAgain", "kind": "witness" },
         { "name": "readAnswered", "kind": "witness" },
         { "name": "crashBetweenPublishAndMark", "kind": "witness" },
@@ -66,14 +69,24 @@
           "violates": "neverBackward"
         },
         {
-          "name": "publish-gate-removed",
-          "patch": "tests/models/ci-fold/faults/publish-gate-removed.patch",
+          "name": "authorization-restore-removed",
+          "patch": "tests/models/ci-fold/faults/authorization-restore-removed.patch",
           "violates": "neverBackward"
         },
         {
-          "name": "restore-legacy-only",
-          "patch": "tests/models/ci-fold/faults/restore-legacy-only.patch",
-          "violates": "passNeverHidesEvidence"
+          "name": "display-counted-as-source",
+          "patch": "tests/models/ci-fold/faults/display-counted-as-source.patch",
+          "violates": "sourceNeverAhead"
+        },
+        {
+          "name": "live-legacy-restore-removed",
+          "patch": "tests/models/ci-fold/faults/live-legacy-restore-removed.patch",
+          "violates": "settlementGroupsSafe"
+        },
+        {
+          "name": "legacy-only-restore",
+          "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
+          "violates": "settlementGroupsSafe"
         }
       ],
       "depths": {
