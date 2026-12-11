@@ -8,6 +8,7 @@ function stagingText(repo: string, day: string, report: MergeBotStagingsV2): str
   if (report.stagings.length === 0) lines.push("No staging started on this day.");
   for (const staging of report.stagings) {
     lines.push(`staging ${staging.id}: ${staging.verdict || "in flight"}`);
+    lines.push(`  commit: ${staging.sha.slice(0, 12) || "not built"}`);
     lines.push(
       `  members: ${staging.members.map((member) => `#${member.number}@${member.head.slice(0, 12)}`).join(", ") || "none"}`
     );
