@@ -1,5 +1,7 @@
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
@@ -35,9 +37,18 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 const Margin = lazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
 
 export function MarginColumn(props: MarginProps): ReactNode {
+  const { key } = useLocation();
+  const addressActs = useRef<AbortController | undefined>(undefined);
+  // Starts the margin's address watch before its lazy code loads; see the module doc of
+  // `components/focus-place.ts`.
+  useLayoutEffect(() => {
+    const acts = abortOnReaderAct();
+    addressActs.current = acts;
+    return () => acts.abort();
+  }, [key]);
   return (
     <Suspense fallback={<MarginColumnFallback {...props} />}>
-      <Margin {...props} />
+      <Margin {...props} addressActs={addressActs} />
     </Suspense>
   );
 }
