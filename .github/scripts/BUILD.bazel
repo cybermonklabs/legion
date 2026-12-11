@@ -861,7 +861,13 @@ harness_test(
     src = "dispatch-browser-shard-record.test.sh",
     data = [
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-shard-suite.test.sh",
+        "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -1083,6 +1089,7 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -1228,11 +1235,12 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The shard job's wait script, named in its step target's data.
+# The shard target owns the wait and declares the script beside its preparation helper.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 
@@ -1278,8 +1286,11 @@ exports_files(
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
         "dispatch-browser-run-reads.sh",
+        "dispatch-browser-runtime-inputs.py",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",

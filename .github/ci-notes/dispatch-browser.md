@@ -68,7 +68,7 @@ leg count, times the worst drift a row-time table up to a week old was measured 
 [the step's section](#shard-browser-budget)
 holds the derivation.
 Under Bazel a browser step's bound is held to what its job's ceiling leaves it; this one keeps its
-hang guard, 9 s past what its ceiling leaves:
+hang guard, whose historical budget accounting is below:
 [the section on the Bazel steps](#bazel-budgets) says why.
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
@@ -87,7 +87,7 @@ The modelled jobs run rows as Bazel targets; ask-card retains its complete nativ
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-Each job's `timeout-minutes` is a ceiling that no change raises.
+The execution-job ceilings below stay fixed on ordinary runs; the scheduled comparison and dashboard producer guards are derived separately.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
@@ -108,16 +108,26 @@ The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multi
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
-The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
+The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 that historical accounting left: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 115 s and 44 s below their sums, since no change raises a ceiling.
+That historical accounting put the ordinary 56, 18 and 15-minute ceilings 9 s, 115 s and 44 s below their sums.
+The scheduled paired comparison's shard bounds are accounted for below.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
-The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
+The suite script reads the placed binaries under GITHUB_WORKSPACE, writes into a fresh private directory under RUNNER_TEMP, and moves reports and diagnostics into TEST_UNDECLARED_OUTPUTS_DIR.
+The workflow restores that invocation's outputs through its BEP before uploading them.
+The legs also pass PLAYWRIGHT_BROWSERS_PATH for the image's browsers.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
-A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56.
+The full lane's historical sum was 3,369 s.
+These measurements predate target-owned file-store startup and the separate historical artifact, so they do not measure the current job.
+The wrapper now holds store preparation to 180 s and the final no-growth check to 120 s inside the browser step, rather than in separate workflow steps.
+The full lane's historical-dashboard download adds one 120 s bound outside that step.
+Scheduled-main CI runs each registered target twice through the shared paired-BEP action.
+Its full step has 68 minutes and its full shard job 90 (2 × 34 plus the old 22-minute remainder, before the added download bound); the pull-request and reference steps have 28 and 6 minutes within their unchanged 56-minute job.
+These are hang guards, not new runtime measurements; ordinary runs keep the 34, 14 and 3-minute step bounds and 56-minute job bound.
+A step cut at its bound fails by its name, which is this file's signal to derive it again; an ordinary run whose sum passes its ceiling is closed by making a step faster.
 
 The slowest measured alone leg took 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -142,25 +152,23 @@ The reference rows are a second selection of the pull-request lane's shard legs:
 project over every row of the eleven spec files the reference framework's Verification document
 names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
 request that changes the reference framework gets those rows from CI at its head rather than from
-a run by hand. They run only where the pull-request lane runs, so not where the run runs the full
-lane, whose `chromium` project already holds every one of them, and they gate nothing:
+a run by hand.
+On ordinary changes they run only with the pull-request lane, not beside the full lane, whose `chromium` project already holds every one of them.
+They do not gate ordinary pull requests; scheduled main runs both callers and requires each daily pair:
 .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
 says why. The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
 Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target
-`e2e_pull_request_shard_<n>`) and uploads their blob report, record and traces. The reference rows
-then run (the unit `references`, the target `e2e_references_shard_<n>`), and the script's
-references lane first removes what the first run left under `$RUNNER_TEMP` (`leg-report`,
-`dispatch-e2e-record` and the stacks' run directories) and the package's `e2e/test-results`, which
-this run would otherwise mix with its own. They run in a step of their own, with the same
-binaries, dashboard, install, Postgres and file store. That step
-carries `continue-on-error` and 3 minutes. Its blob report, row lists, record and traces are
-uploaded as `<job>-references-…` artifacts, and its stacks' buckets are
-`dispatch-e2e-files-references-worker-<n>`, since each stack PUTs its bucket (e2e/harness-pool.ts)
-and the first run's four are in the file store already. The stacks are a Playwright run's own, which
-its `globalSetup` starts and its `globalTeardown` stops, so the second run starts four of its own:
-13 to 17 s on a leg. The file store's check follows both runs.
+`e2e_pull_request_shard_<n>`) and uploads their blob report, record and traces.
+The reference rows then run in their own target (`references`, `e2e_references_shard_<n>`).
+Each target owns a fresh runtime directory, SeaweedFS process and four harness stacks; neither target reads the other's live store or logs.
+The reference step keeps `continue-on-error` and its ordinary 3-minute bound.
+Its outputs are restored from its own Bazel result before uploading `<job>-references-…` artifacts.
+Its worker buckets keep their existing names, `dispatch-e2e-files-references-worker-<n>`.
+Each target checks its own prepared store after the suite, including failures.
+On scheduled main, the existing pull-request caller also runs so its twelve target labels receive their own daily pairs.
+Reference execution and restoration failures are not ignored on that scheduled guard; the ordinary pull-request preview stays non-gating.
 
 Its units. The first job lists `dispatch-browser-pr/references` beside `dispatch-browser-pr/shard`,
 and the two units' targets read one list of data (`:e2e_data`), so they are reached by the same
@@ -290,8 +298,8 @@ The placement step therefore moves the completed download directory whole to
 bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
 the [same reason as the binaries artifact](#binaries-artifact).
 
-It builds the one bundle every lane serves and no second one. The two-process job's two-builds
-step serves a B that is no build of this source: the previous release's web dist, which that job
+It builds one bundle of this source.
+The two-process job's two-builds step serves a B that is no build of this source: the previous release's web dist, which that job
 restores or builds itself
 (.github/ci-notes/dispatch-browser.md#previous-build),
 and every other two-process step serves this bundle from both processes. Until that step, the
@@ -299,6 +307,13 @@ job built a second bundle of this source under another build id, read by its row
 built that one itself rather than taking it from here: an artifact of it would have been the same
 single build, uploaded and downloaded once for one reader, with its minute in front of every job
 that waits for this one.
+
+For the full lane only, this same producer also calls `ensureLegacyPre6421WebDist` from `packages/dispatch/e2e/legacy-web-dist.ts` once.
+The helper uses the existing pinned commit and builder, with the historical row's existing 300,000 ms allowance.
+It uploads the helper's output root separately as `<job>-legacy-dashboard`, containing `web/` and its sibling `COMMIT`.
+Full-lane shards download that artifact to `packages/dispatch/out/dispatch-e2e-legacy-dashboard` and set `DISPATCH_E2E_LEGACY_WEB_DIST` to its absolute `web/` path before declaring bytes.
+The primary artifact and every other consumer keep their existing layout.
+Pull-request and reference lanes cannot select the historical row, so neither prepares, downloads, requires nor hashes that bundle.
 
 No contracts build before the build step, where every job that runs Playwright carries one:
 Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
@@ -320,6 +335,9 @@ after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
 The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
 The 110 s measured remainder plus that bound fits in 6 minutes.
 This measurement does not guarantee future run times.
+The full lane adds the moved historical preparation's existing 300 s allowance to 330 s, giving 630 s within an 11-minute producer guard.
+Other lanes retain 6 minutes.
+The extra allowance is a hang bound for moved work, not a measured runtime or a new retry.
 
 ## Dashboard downloads
 
@@ -413,17 +431,16 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 This job runs no `go` command, directly or through a script: the binaries job builds every binary
 the suite's scripts would have built and hands them over in one artifact. This job pins no
 `defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
-each step's log shows, and must stay POSIX. The one step that names one is the step that tests the
-leg's target by name: its `shell: bash` lets it build the label with bash's `${VAR//-/_}`, which
-`sh` refuses as a bad substitution (the alone job's step of that name does the same). A script a
-step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
-PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The file store's wait script
-and the one-collection.sh it runs carry `#!/bin/sh` and begin with `set -eu`.
+each step's log shows, and must stay POSIX.
+The shard's direct-by-name step delegates label construction to `dispatch-browser-shard-by-name.sh`, whose Bash shebang supplies `${VAR//-/_}`.
+The alone job's direct-by-name step still uses `shell: bash` for that substitution.
+A script runs in the shell its own first line names, out of reach of the runner's `-e`.
+The suite, PostgreSQL, record and readiness scripts use `#!/usr/bin/env bash`.
+The shared `one-collection.sh` remains POSIX sh.
 
-The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
-passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
-a workflow-level `env:`. DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET stay
-in the browser step's own `env:` so no unrelated step inherits them.
+The stacks' PostgreSQL server binaries, this run's worker count and the browser-suite inputs are
+passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh`, not in a workflow-level `env:`.
+That wrapper also sets DISPATCH_E2E_FILE_STORE_ENDPOINT and the lane's DISPATCH_E2E_FILE_STORE_BUCKET for its owned store.
 
 The census the job's budget is read from, and the browser step's was: main's own full-lane runs, read from the
 jobs API on 2026-11-21 near 16:15Z at main 75bd096e02. It takes every run of ci.yaml with
@@ -529,18 +546,18 @@ budget at the census's 565 s: 1,885 s, 31 min 25 s, which rounded up to 32 minut
 file store's two steps raised it (below). The browser step's own budget still fires before
 the job's.
 
-THE FILE STORE'S TWO STEPS, AFTER THAT READING. Each has a budget of its own, so the job
-counts each at it. "Wait for the S3-compatible server" runs one-collection.sh's prepare and
+THE FILE STORE'S FORMER TWO WORKFLOW STEPS, AFTER THAT READING.
+Their bounds now run inside each target's wrapper rather than around a workflow-owned service.
+The historical job sum counted both separately.
+The former "Wait for the S3-compatible server" ran one-collection.sh's prepare and
 check around its readiness object, and took 17.9 to 24.3 s on a dev box, against the census's
 35 s above. Its first wait, for the S3 port, ends when the store answers, and its bound, 2
 minutes, decides only a store that never does; the section on why the store's readiness wait
-writes, reads and deletes an object derives it. Its `timeout-minutes` is 3: the port wait's
-120 s and the step's own 24 s are 144 s, so a store that answers in the bound's last second
-still fits. "Check that no write grew the file store", after the browser step, is a read of the
-store's log, one request to its master and one `weed shell` command: under a second in each of
-CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own bounds, 10 s
-for the request and 60 s for the shell, so a store that stops answering fails it by the request
-that hung, not by the step's end. Including dashboard placement, the steps without a budget sum
+writes, reads and deletes an object derives it.
+The wrapper keeps the 180 s outer readiness bound, including collection preparation.
+Its final no-growth check keeps a 120 s bound, past the request's 10 s and `weed shell`'s 60 s.
+These bounds now end a target's own preparation or cleanup and preserve that target's diagnostic record.
+Including dashboard placement, the historical steps without a budget sum
 to 565 - 35 - 45 + 1 = 486 s. The browser step (1,080 s), four artifact attempts (120 s each),
 and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The job allowed 40 minutes.
 
@@ -717,12 +734,11 @@ is this job's own.
 The file store the browser suite uploads through: the server runs with
 DISPATCH_FILE_STORE_BUCKET set (e2e/run-server.sh reads
 DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard makes goes
-through the store, as production's does. CI ran it as a `docker run` of this
-repository's copy of the SeaweedFS image; a job inside a container can neither start a
-container nor reach one, so that image's `weed` binary is baked into this job's image
-(.github/docker/browser.Dockerfile) and started here, in the background, on the same
-127.0.0.1:18333. Its data directory and its log go under $RUNNER_TEMP, which the run
-keeps and the checkout never sees.
+through the store, as production's does.
+The browser image carries the pinned SeaweedFS `weed` binary because a job inside a container cannot start a Docker service it could reach.
+Each shard target's `.github/scripts/dispatch-browser-shard-suite.sh` starts that binary itself on 127.0.0.1:18333.
+Its data and log live in the target's fresh private directory under RUNNER_TEMP, never in a preceding workflow step's directory.
+Cleanup stops that process and preserves its complete log in cached test outputs.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -757,22 +773,18 @@ what makes the rule a read at bump time rather than a check on every run. Read i
 
 ## Why the store's readiness wait writes, reads and deletes an object
 
-The readiness wait of the step that started it. An anonymous PUT makes the bucket, as
-each stack makes its own (dispatch-e2e-files-worker-N) with the same request
-(e2e/harness-pool.ts). Then an object is written, read back and deleted, because a
-bucket PUT is answered by the filer alone and says nothing about the volume server the
-objects land in: run 42404500479's job 128499619657 passed this wait with a bucket and
-then failed ten upload rows nineteen minutes later, every one of them a 502 from the
-Dispatch server's own PutObject. A store that cannot take an object now fails here, by
-this step's name, with the log the "Start an S3-compatible server for uploaded files" step redirected -- which is what a job in a
-container has in place of `docker logs`.
+The target's readiness helper receives the PID of the store that target started and refuses it if that process dies.
+An anonymous PUT makes the lane's bucket, as each stack makes its own (`dispatch-e2e-files-worker-N`, or the references-prefixed name) with the same request (`e2e/harness-pool.ts`).
+Then an object is written, read back and deleted.
+A bucket PUT is answered by the filer alone and says nothing about the volume server the objects land in.
+A store that cannot take an object fails readiness with that target's own weed.log, not another lane's service log.
 
 One collection is grown before anything is written, so that no write the run makes grows a
 collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
 is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
 runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
 `prepare` once the S3 port answers and before the first write, and its `check` after the
-readiness object; the step after the browser step runs `check` again over the whole run.
+readiness object; the target's cleanup runs `check` again after the suite or a failure after preparation.
 If the filer does not log the marker that follows its configuration change, `prepare`
 reissues that directory update at each poll within the same wait.
 This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
@@ -780,16 +792,15 @@ This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
-within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
-the job's 56: a
-store that is still starting refuses the connection at once instead, which the waits try again
+within it fails target readiness at once, by name, rather than holding it to the wrapper's 180 s readiness bound or the job's 56 minutes:
+A store that is still starting refuses the connection at once instead, which the waits try again
 a second later. The store's answers come well inside 10 s. By the server's log of each of CI
 run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
 the master both came within 0.29 s of the gateway's start, and the bucket, the readiness
 object's write, read and delete and check's request all came within 0.07 s. In three starts
 with the store held to a tenth of a CPU on a dev box, the slowest answered request took
 0.29 s. So 10 s is a store that stopped answering, and one that takes every connection and
-never answers fails the step 10 s into its first request, inside the step's 3 minutes. The object's write has 15 s, past the 10 s after which the filer
+never answers fails target readiness 10 s into its first request, inside the wrapper's 180 s bound. The object's write has 15 s, past the 10 s after which the filer
 answers 500 to a write that waits on storage being made, so that write is tried again and
 `check` names its growth. The waits count seconds, not tries, since a try can take its whole
 bound: the readiness wait's 60 tries of a 5 s bound held a store that never answered for
@@ -807,8 +818,9 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
-script is POSIX sh, as this job's steps that name no `shell:` are.
+some requests and not others; its caller's 180 s timeout ends preparation first.
+The readiness helper uses Bash for the existing PID-bound process library.
+The shared collection script remains POSIX sh.
 
 ## Shard browser budget
 
@@ -832,12 +844,10 @@ The memory and CPU sampler both this job and the alone job run is
 .github/scripts/dispatch-browser-samples.sh: MemAvailable and where the CPU goes,
 every 5 s for the length of this step, started by .github/scripts/dispatch-browser-shard-suite.sh and read back at the end of it.
 Its head says what each reading holds and what it does not; on this job `everything
-else` holds the file store too, which runs beside the stacks. Both sample files are
-written into the record directory that the step "What the run left behind" collects and
-the upload after it uploads, under
-$RUNNER_TEMP beside the stacks' own run directory: a file this step wrote into the
-checkout would leave it dirty afterwards. The blob report goes beside the list
-reporter's output, so a green run reports what it ran too.
+else` holds the file store too, which runs beside the stacks.
+Both sample files are written into the target's private record directory and cached with the store and worker logs.
+The workflow restores that record before its existing upload.
+The blob report and row files use the same cached-output route for successful and failed executions.
 
 The step's budget is `timeout-minutes: 34`, a hang guard: [the Bazel steps' section](#bazel-budgets) says why it is 34 beside the Bazel steps. The 34 are not the maximum plus 15 per
 cent of this file's head, because on this step that rule made the limit a verdict on the
@@ -977,18 +987,24 @@ would end near 2,170 s (1,025 x 1.75 x 1.21).
 
 ## File store environment
 
-The file store the "Start an S3-compatible server for uploaded files" step started. Set on the
-browser step alone rather than written to `$GITHUB_ENV`, so no later step inherits it.
+The shard wrapper sets the endpoint and exact lane bucket for the SeaweedFS process it owns.
+Before Bazel runs, `python3 .github/scripts/dispatch-browser-runtime-inputs.py <full|pull-request|references>` declares actual prepared executable bytes and modes, generated API/OpenAPI, contracts and current-dashboard bytes.
+It requires `CONNECTIONS` and an append-file `GITHUB_OUTPUT`, where it writes the existing `images` and `settings` JSON outputs.
+Only `full` requires and hashes `DISPATCH_E2E_LEGACY_WEB_DIST` plus its sibling `COMMIT`.
+The helper reuses `.github/actions/setup-bazel/runtime_inputs.py` for canonical identities, tree/file bytes and executable libraries, supplementing the shared runner tools with the browser image's tools.
+Image/options and the image's PostgreSQL 18 server bytes at `/usr/lib/postgresql/18/bin` remain declared; the harness still owns those servers.
+`tool_attributes` and `//bazel/tools:with_tools` supply declared Bun, checkout-install and PostgreSQL-client inputs.
+The shared action takes the prepared image/settings JSON.
+The direct native route, `.github/scripts/dispatch-browser-shard-by-name.sh <job> <shard> <lane>`, passes `SERVICE_IMAGES_JSON` and `SERVICE_SETTINGS_JSON` to that same shared service writer, then runs exactly the named target without affected-target selection.
+Its BEP is `$RUNNER_TEMP/bazel-test/<job>-shard-<shard>/bep.json`; only the full lane passes the legacy environment variable.
 
 ## File store check
 
-The file store's `check` again, over the whole run: no write of the suite grew storage, and
-the one collection is still the store's only one
-(packages/envoy/internal/tests3/one-collection.sh). After a failed suite as after a green one,
-since a write that grew storage is what a failed upload row then needs said by name, and only
-when the step that waits for the store passed, since without it there is nothing to check.
-The check follows both the pull-request and reference-row runs.
-Its two-minute step budget exceeds its own request bounds, 10 s for the master and 60 s for `weed shell`, so a stopped store fails by the request that hung rather than by the step's timeout.
+Each target runs the shared `one-collection.sh check` against its own prepared store after the suite, whether the suite passed or failed.
+The check also runs when readiness failed after collection preparation.
+Missing or empty logs, injected growth, another collection or a store that stopped cannot count as a pass.
+Cleanup stops the store afterwards and keeps the first failure status if the check also fails.
+The wrapper's 120 s bound exceeds the request's 10 s and `weed shell`'s 60 s.
 
 
 ## Shard blobs
@@ -1001,25 +1017,25 @@ first line of a multi-line path is translated into the container's own filesyste
 `${{ runner.temp }}` is the runner's `/home/runner/work/_temp` where the job writes the
 container's `/__w/_temp` - and upload-artifact reported `there will be 1 file uploaded`
 for a four-line path whose four files all existed (runs 42407623876 and 42409479235).
-The browser step writes blob-report/ and rows/ into one directory instead, so the
-artifact holds the same two entries under the same names, which is what
-.github/scripts/dispatch-browser-latest-blobs.sh and the merge job read.
+The target caches blob-report/ and rows/ together, and restoration recreates that one upload directory.
+Executed and reused results therefore reach `.github/scripts/dispatch-browser-latest-blobs.sh` and the merge job in the same layout.
+After a daily fresh invocation, restoration reads the shared action's retained first-invocation snapshot rather than the overwritten live testlogs.
+Missing required blobs, counts or row lists fail by leg; empty required files fail too.
 
 ## What the shard job collects after a run
 
-What the run left behind: in the job's own log, where a reader of a failed row looks
-first, and collected into the one directory the `${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}` artifact takes. A failed row's
-trace says what the browser saw; these say what its stack's own servers did, which is
-where a stack-only failure (a port, a migration, a server that never came up) is legible.
-CI read `docker logs dispatch-e2e-files` for the store before this job ran in a
-container of its own; the store's log is a file now, and the stacks' own servers write
-beside it. The sampler's two files are already in this directory, which is why the
-same artifact carries them in place of the samples artifact this job uploaded before.
+The target's cleanup prints the server diagnostics and collects them into `dispatch-e2e-record` in cached test outputs.
+The workflow restores that record before the `${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}` upload.
+A failed row's trace says what the browser saw; the record says what the store and each stack's servers did.
+The record also holds the sampler's two files and the Playwright log, including after readiness or suite failure.
+The cached record also keeps `file-store-prepared.txt` (collection and lane bucket after actual preparation) and `file-store-check.txt` (the actual final no-growth check status).
+Cleanup signals the owned direct child when a process group is not established yet, then bounds the group and child before reaping.
+Browser teardown receives INT with a 30 s grace period; in-flight preparation and the sampler receive TERM with 5 s each before a forced kill.
+Cleanup keeps the original suite or signal status and prints a diagnostic when a grace period expires.
+The existing shard-record harness invokes the lifecycle companion once; its focused command remains `bash .github/scripts/dispatch-browser-shard-suite.test.sh`.
 
-The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which the browser step
-(.github/scripts/dispatch-browser-shard-suite.sh) pointed at $RUNNER_TEMP; mkdtempSync gives the directory a random suffix and each
-stack writes under `worker-<its index>/log`, so the glob matches them however many
-stacks ran.
+The log glob reads the run directory `e2e/harness-pool.ts` made under the target's own TMPDIR.
+Each stack writes under `worker-<its index>/log`, so the glob matches every stack that started.
 
 Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
 binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
@@ -1032,9 +1048,8 @@ WARNING lines a hung row needs (the backends it ended, the table it waits for an
 among them, and a notice such as a `drop … if exists` of nothing - but not the warning of the
 ROLLBACK the session sends of its own after a failed statement. The browser step keeps the run's
 logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`, e2e/global-teardown.ts), so a
-green leg's record holds them too, and this job's step "What the run left behind"
-(.github/scripts/dispatch-browser-shard-record.sh) prints each stack's count of resets and its
-five slowest.
+green leg's record holds them too, and the target's cleanup calls
+`.github/scripts/dispatch-browser-shard-record.sh` to print each stack's reset count and its five slowest resets.
 
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg
@@ -1043,13 +1058,10 @@ one that did not.
 
 ## Shard traces
 
-The traces of the rows that failed, which the "What the run left behind" step does not collect: they are
-under the checkout, so this path needs no translation and stays as it was. Always, for
-the reason that step gives - `if: failure()` would upload nothing of a row that failed
-and passed on its retry, the trace the merge job's flake reading exists to explain among
-it. The trace it carries is of the attempt that failed: the config's
-`trace: 'retain-on-first-failure'` records the first attempt and keeps it when that
-attempt failed. A green run's upload is small.
+The traces of failed attempts are written into the target's private `test-results` directory with Playwright's `--output`.
+The wrapper caches that directory and the workflow restores it before the existing trace upload.
+The upload remains `always()`: `if: failure()` would lose a row that failed and passed on its retry.
+The config's unchanged `trace: 'retain-on-first-failure'` keeps the first attempt when it failed.
 
 ## Alone jobs
 

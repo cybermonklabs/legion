@@ -7,39 +7,20 @@ on:
     inputs:
       lane:
         description: >-
-          Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-          and the three stubbed projects, held to the rows tagged `@pr`, and after them the
-          reference rows, `chromium` alone over the spec files the `references)` arm of
-          .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
-          for every project, the `-alone` ones and the two-process job among them, over every
-          row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
-          `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
-          it for the browser step of its lane, and the jobs only one lane runs read it to skip
-          themselves; no job reads it to install a browser, since the image the shard and alone
-          jobs run in carries all three engines. In a call that passes ci-ok-changes, the shard
-          job's browser step runs the job's own unit whatever the value; in a call that passes
-          none, the value names the leg's target, and a value that names no target fails that
-          step before it starts a row.
+          Lane to run (`pull-request` or `full`); see
+          .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows.
         type: string
         required: true
       job:
         description: >-
-          The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
-          ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
-          `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
-          (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
-          under it; every artifact name starts with it, so callers that share a run upload and
-          download none of each other's; and the merge job's ci-ok report, where its caller asks
-          for one, names it.
+          Calling job id (`dispatch-browser` or `dispatch-browser-pr`) used to scope artifacts,
+          merge readings and ci-ok reporting; see .github/ci-notes/dispatch-browser.md.
         type: string
         required: true
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls
-          this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units),
-          which decide the legs that run. Empty for the nightly workflow, which reports no check
-          and lists no unit, so every leg of its lane runs its target by name.
+          Serialized `needs.changes` JSON for unit selection and ci-ok reporting, or empty on
+          nightly runs; see .github/ci-notes/dispatch-browser.md.
         type: string
         default: ""
 
@@ -102,7 +83,7 @@ jobs:
   dashboard:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#dashboard-budget
-    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
+    timeout-minutes: ${{ inputs.lane == 'full' && 11 || 6 }} # 330 s current + 300 s historical = 630 s < 660 s for full.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,6 +102,23 @@ jobs:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/web/dist
           if-no-files-found: error
+      - name: Prepare the pinned historical dashboard once for the full lane
+        if: inputs.lane == 'full'
+        id: legacy-dashboard
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: >-
+          bun -e 'import { appendFileSync } from "node:fs";
+          import { dirname } from "node:path";
+          import { ensureLegacyPre6421WebDist } from "./packages/dispatch/e2e/legacy-web-dist.ts";
+          const { dist } = await ensureLegacyPre6421WebDist(AbortSignal.timeout(300_000));
+          appendFileSync(process.env.GITHUB_OUTPUT, `root=${dirname(dist.dir)}\n`);'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.lane == 'full'
+        with:
+          name: ${{ inputs.job }}-legacy-dashboard
+          path: ${{ steps.legacy-dashboard.outputs.root }}
+          if-no-files-found: error
 
   shard:
     name: shard-share (${{ matrix.shard }})
@@ -134,7 +132,7 @@ jobs:
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 56 # 2040 + 5 × 120 + 486 + 4 + 59 + 180 + 2 = 3371 s; ceiling 3360 s.
+    timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.lane == 'full' && 90 || 56 }}
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
       BAZEL_TARGETS: >-
@@ -239,85 +237,87 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
-      # why: .github/ci-notes/dispatch-browser.md#file-store
-      - name: Start an S3-compatible server for uploaded files
-        run: |
-          mkdir -p "$RUNNER_TEMP/weed"
-          nohup weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
-            -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-            -master.raftHashicorp -master.raftBootstrap \
-            > "$RUNNER_TEMP/weed.log" 2>&1 &
-      - name: Wait for the S3-compatible server
-        id: file-store
-        # why: .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
-        timeout-minutes: 3 # Port wait 120 s + 24 s after readiness = 144 s < 180 s.
-        run: .github/scripts/dispatch-browser-wait-for-store.sh
+      - name: Download the full lane's pinned historical dashboard
+        if: inputs.lane == 'full'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2
+        with:
+          name: ${{ inputs.job }}-legacy-dashboard
+          path: packages/dispatch/out/dispatch-e2e-legacy-dashboard
+      - name: Declare the supplied historical dashboard path
+        if: inputs.lane == 'full'
+        run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard/web" >> "$GITHUB_ENV"
+      - name: Declare the prepared browser inputs through the shared runtime contract
+        id: browser-inputs
+        env:
+          CONNECTIONS: ${{ needs.binaries.outputs.connections }}
+        run: python3 .github/scripts/dispatch-browser-runtime-inputs.py "${{ inputs.lane }}"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
-        timeout-minutes: 34
+        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 68 || 34 }}
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
+          service-images: ${{ steps.browser-inputs.outputs.images }}
+          service-settings: ${{ steps.browser-inputs.outputs.settings }}
+          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: dispatch-browser
+          daily-targets: ${{ env.BAZEL_TARGETS }}
           flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
+            --run_under=//bazel/tools:with_tools --test_env=DISPATCH_E2E_LEGACY_WEB_DIST
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+            --remote_download_outputs=all
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-        timeout-minutes: 14
+        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 28 || 14 }}
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#file-store-environment
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
+          service-images: ${{ steps.browser-inputs.outputs.images }}
+          service-settings: ${{ steps.browser-inputs.outputs.settings }}
+          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: dispatch-browser
+          daily-targets: ${{ env.BAZEL_TARGETS_2 }}
           flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
+            --run_under=//bazel/tools:with_tools
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+            --remote_download_outputs=all
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
-          LANE: ${{ inputs.lane }}
-          SHARD: ${{ matrix.shard }}
-        run: >-
-          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS
-          --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT --test_env=DISPATCH_E2E_FILE_STORE_BUCKET
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
-          --test_env=LC_ALL --test_env=LANG
-          "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
+      - name: Restore the shard's reports and record from Bazel test outputs
+        if: always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "${{ inputs.lane }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
-      # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-collects-after-a-run
-      - name: What the run left behind
-        if: always()
-        run: .github/scripts/dispatch-browser-shard-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -328,37 +328,42 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
       - name: Browser-test the reference rows (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         id: references
-        if: ${{ !cancelled() && steps.file-store.outcome == 'success' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
-        continue-on-error: true
-        timeout-minutes: 3 # 1.75 × p90 90 s × 1.115 = 176 s < 180 s.
+        if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
+        continue-on-error: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 6 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-          DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files-references
         with:
           workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: references
           leg: ${{ matrix.shard }}
+          service-images: ${{ steps.browser-inputs.outputs.images }}
+          service-settings: ${{ steps.browser-inputs.outputs.settings }}
+          daily-compare: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+          daily-suite: dispatch-browser
+          daily-targets: ${{ env.BAZEL_TARGETS_3 }}
           flags: >-
-            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
-            --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
+            --run_under=//bazel/tools:with_tools
+            --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+            --remote_download_outputs=all
+      - name: Restore the reference rows' reports and record from Bazel test outputs
+        if: always() && steps.references.outcome != 'skipped'
+        continue-on-error: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" references "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-references-${{ matrix.shard }}/bep.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always() && steps.references.outcome != 'skipped'
         with:
           name: ${{ inputs.job }}-references-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
-      - name: What the reference rows left behind
-        if: always() && steps.references.outcome != 'skipped'
-        run: .github/scripts/dispatch-browser-shard-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always() && steps.references.outcome != 'skipped'
         with:
@@ -368,13 +373,8 @@ jobs:
         if: always() && steps.references.outcome != 'skipped'
         with:
           name: ${{ inputs.job }}-references-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
-      # why: .github/ci-notes/dispatch-browser.md#file-store-check
-      - name: Check that no write grew the file store
-        if: always() && steps.file-store.outcome == 'success'
-        timeout-minutes: 2 # Master 10 s + weed shell 60 s = 70 s < 120 s.
-        run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
 
   alone:
     name: alone-share (${{ matrix.project }})

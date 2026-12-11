@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "tool_attributes")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
@@ -218,19 +219,13 @@ filegroup(
 
 # The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
-# directory of the checkout, outside the sandbox, in its job's container or on its runner with the
-# Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
-# what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and the web
-# sources), the web app's build inputs (:build_inputs), the Go sources of the server's binaries
-# (//packages/envoy:dispatch_e2e_binaries, a go_srcs target, which compiles nothing), the
-# install, and the files of other packages the suite opens; a leg's suite script beside it. Both
-# lanes' shard legs (full and pull-request, whose legs run the reference rows too) name this one
-# list, so a change reaches both lanes' legs together and no lane's legs read a file the other's
-# do not. The unit passes what the steps take from the job (--test_env):
-# DISPATCH_E2E_PG_CONNECTIONS, which the binaries job's `connections` output sets and the legs
-# take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP,
-# which the suite scripts read the placed binaries and write their reports under; the file store's
-# address; DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_STALL_DIR for the docker-backed legs.
+# directory of the checkout, outside the sandbox, in its job's container or on its runner.
+# The shard wrapper owns SeaweedFS and the existing harness owns each worker's Postgres.
+# Data declare source/fixture/configuration inputs; _SHARD_TOOLS declares Bun, its exact checkout
+# install and PostgreSQL clients. The workflow keys the supplied binary/build bytes, browser
+# image, server/tools and effective settings through the shared runtime-input contract.
+# Reports and diagnostics are cached test outputs. All eighteen targets stay explicitly external
+# until their own matching daily-main pair permits a later eligibility change.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -259,6 +254,11 @@ filegroup(
 # lane's shard job, after that lane's rows on the same machine
 # (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
 _SHARDS = 6
+_SHARD_TOOLS = tool_attributes([
+    "bun",
+    "bun_checkout",
+    "postgresql",
+])
 
 [
     step_test(
@@ -274,14 +274,21 @@ _SHARDS = 6
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
             str(_SHARDS),
         ],
-        data = [
+        data = _SHARD_TOOLS.data + [
             ":e2e_data",
+            "//:dispatch_browser_runtime_inputs",
             "//.github/scripts:dispatch-browser-samples.sh",
+            "//.github/scripts:dispatch-browser-shard-record.sh",
             "//.github/scripts:dispatch-browser-shard-suite.sh",
+            "//.github/scripts:dispatch-browser-wait-for-store.sh",
+            "//packages/envoy/internal/tests3:one-collection.sh",
+            "//scripts/e2e/lib:process-tree.sh",
         ],
         directory = "packages/dispatch",
+        env = _SHARD_TOOLS.env,
         tags = [
             "cpu:4",
+            "external",
             "no-sandbox",
         ],
     )
@@ -527,6 +534,7 @@ filegroup(
 # keep
 exports_files(
     [
+        "e2e/legacy-web-dist.ts",
         "e2e/tools/leg-rows.ts",
         "e2e/tools/retention-pair.ts",
         "e2e/visual-run.sh",

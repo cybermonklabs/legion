@@ -6,7 +6,8 @@
 # beside it - runs the script over it and reads what the record directory holds and what the
 # script printed.
 #
-# NO CASE RUNS A BROWSER, A SUITE, A SERVER OR A NETWORK CALL: each one is files and the script.
+# Record/restoration cases use files alone. The lifecycle companion at the end uses executable
+# stand-ins and owned processes, never a browser, database, SeaweedFS or network call.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-shard-record.test.sh
 # CI runs it in ci-job-test.yaml.
@@ -18,6 +19,7 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 record_script="$script_dir/dispatch-browser-shard-record.sh"
+outputs_script="$script_dir/dispatch-browser-shard-outputs.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -121,4 +123,183 @@ run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "keeps no worker's log" "$(is "$(find "$dir/dispatch-e2e-record/workers" -type f | wc -l | tr -d ' ')" 0)"
 
-summary "dispatch-browser-shard-record.sh"
+# These file-only cases exercise the workflow consumer of Bazel's output names. The cache
+# markers are BEP fixtures, not evidence of a real local or remote cache hit.
+output_fixture() {
+  local dir shard=$2 lane=$3 kind=$4
+  dir=$(fixture "$1")
+  mkdir -p "$dir/source/leg-report/blob-report" "$dir/source/leg-report/rows" \
+    "$dir/source/dispatch-e2e-record/workers/worker-0" "$dir/source/test-results" "$dir/restored"
+  printf '%s\n' "$lane shard-$shard blob" > "$dir/source/leg-report/blob-report/report-shard-$shard.zip"
+  echo 4 > "$dir/source/leg-report/rows/shard-$shard.txt"
+  printf '{"lane":"%s","shard":%s}\n' "$lane" "$shard" > "$dir/source/leg-report/rows/shard-$shard.selection.jsonl"
+  cp "$dir/source/leg-report/rows/shard-$shard.selection.jsonl" "$dir/source/leg-report/rows/shard-$shard.ran.jsonl"
+  echo "$lane store log" > "$dir/source/dispatch-e2e-record/weed.log"
+  printf 'collection=dispatch-e2e-objects\nbucket=%s\n' "$lane" > "$dir/source/dispatch-e2e-record/file-store-prepared.txt"
+  printf 'collection=dispatch-e2e-objects\nstatus=0\n' > "$dir/source/dispatch-e2e-record/file-store-check.txt"
+  echo "worker log" > "$dir/source/dispatch-e2e-record/workers/worker-0/postgres.log"
+  echo "memory samples" > "$dir/source/dispatch-e2e-record/memory-samples.txt"
+  echo "cpu samples" > "$dir/source/dispatch-e2e-record/cpu-samples.txt"
+  echo "trace" > "$dir/source/test-results/trace.zip"
+  echo "test log" > "$dir/source/test.log"
+  jq -n --arg source "$dir/source" --arg shard "$shard" --arg lane "${lane//-/_}" --arg kind "$kind" '
+    ["leg-report/blob-report/report-shard-" + $shard + ".zip",
+     "leg-report/rows/shard-" + $shard + ".txt",
+     "leg-report/rows/shard-" + $shard + ".selection.jsonl",
+     "leg-report/rows/shard-" + $shard + ".ran.jsonl",
+     "dispatch-e2e-record/weed.log",
+     "dispatch-e2e-record/file-store-prepared.txt", "dispatch-e2e-record/file-store-check.txt",
+     "dispatch-e2e-record/workers/worker-0/postgres.log",
+     "dispatch-e2e-record/memory-samples.txt", "dispatch-e2e-record/cpu-samples.txt",
+     "test-results/trace.zip", "test.log"] as $names |
+    {id: {testResult: {label: ("//packages/dispatch:e2e_" + $lane + "_shard_" + $shard),
+                       run: 1, shard: 1, attempt: 1}},
+     testResult: {status: "PASSED", cachedLocally: ($kind == "local"),
+       executionInfo: {cachedRemotely: ($kind == "remote")},
+       testActionOutput: ($names | map({name: (if . == "test.log" then . else "test.outputs/" + . end), uri: ("file://" + $source + "/" + .)}))}}' \
+    > "$dir/bep.json"
+  echo "$dir"
+}
+
+run_outputs() {
+  set +e
+  out=$(RUNNER_TEMP="$1/restored" "$outputs_script" "$2" "$3" "$1/bep.json" 2>&1)
+  status=$?
+  set -e
+}
+
+for lane in full pull-request references; do
+  for shard in 1 2 3 4 5 6; do
+    for kind in executed local remote; do
+      echo "case: $lane shard-$shard restores the $kind BEP fixture's complete output"
+      dir=$(output_fixture "$lane-$shard-$kind" "$shard" "$lane" "$kind")
+      mkdir -p "$dir/restored/leg-report" "$dir/restored/dispatch-e2e-record" "$dir/restored/test-results"
+      echo "another lane" > "$dir/restored/leg-report/stale"
+      echo "another lane" > "$dir/restored/dispatch-e2e-record/stale"
+      echo "another lane" > "$dir/restored/test-results/stale"
+      echo "unrelated" > "$dir/restored/keep"
+      run_outputs "$dir" "$shard" "$lane"
+      check "restores successfully" "$(is "$status" 0)"
+      for file in \
+        "leg-report/blob-report/report-shard-$shard.zip" \
+        "leg-report/rows/shard-$shard.txt" \
+        "leg-report/rows/shard-$shard.selection.jsonl" \
+        "leg-report/rows/shard-$shard.ran.jsonl" \
+        dispatch-e2e-record/weed.log dispatch-e2e-record/workers/worker-0/postgres.log \
+        dispatch-e2e-record/file-store-prepared.txt dispatch-e2e-record/file-store-check.txt \
+        dispatch-e2e-record/memory-samples.txt dispatch-e2e-record/cpu-samples.txt test-results/trace.zip; do
+        check "restores $file byte for byte" \
+          "$(cmp -s "$dir/source/$file" "$dir/restored/$file" && echo true || echo false)"
+      done
+      check "does not retain the preceding lane's files" \
+        "$([ ! -e "$dir/restored/leg-report/stale" ] && [ ! -e "$dir/restored/dispatch-e2e-record/stale" ] &&
+          [ ! -e "$dir/restored/test-results/stale" ] && echo true || echo false)"
+      check "leaves unrelated runner files alone" "$(is "$(cat "$dir/restored/keep")" unrelated)"
+    done
+  done
+done
+
+required_outputs=(
+  leg-report/blob-report/report-shard-1.zip leg-report/rows/shard-1.txt
+  leg-report/rows/shard-1.selection.jsonl leg-report/rows/shard-1.ran.jsonl
+  dispatch-e2e-record/weed.log dispatch-e2e-record/file-store-prepared.txt
+  dispatch-e2e-record/file-store-check.txt
+)
+for file in "${required_outputs[@]}"; do
+  echo "case: a cached result missing required $file is refused"
+  dir=$(output_fixture "missing-${file//\//-}" 1 references remote)
+  jq --arg name "test.outputs/$file" \
+    '.testResult.testActionOutput |= map(select(.name != $name))' "$dir/bep.json" > "$dir/missing.json"
+  mv "$dir/missing.json" "$dir/bep.json"
+  run_outputs "$dir" 1 references
+  check "fails" "$(is "$status" 1)"
+  check "names the target, leg and missing output" \
+    "$(contains "$out" "//packages/dispatch:e2e_references_shard_1 (shard-1): missing required cached output $file")"
+done
+
+for file in "${required_outputs[@]}"; do
+  echo "case: an empty required $file is refused"
+  dir=$(output_fixture "empty-${file//\//-}" 1 full executed)
+  : > "$dir/source/$file"
+  run_outputs "$dir" 1 full
+  check "fails" "$(is "$status" 1)"
+  check "names the target, leg and empty output" \
+    "$(contains "$out" "//packages/dispatch:e2e_full_shard_1 (shard-1): missing required cached output $file")"
+done
+
+echo "case: an output named in the BEP is not materialized"
+dir=$(output_fixture unmaterialized 1 full remote)
+rm "$dir/source/leg-report/blob-report/report-shard-1.zip"
+run_outputs "$dir" 1 full
+check "fails" "$(is "$status" 1)"
+check "names the unmaterialized output and its target" \
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_1 (shard-1): Bazel did not materialize test.outputs/leg-report/blob-report/report-shard-1.zip')"
+check "keeps available diagnostic logs" \
+  "$(is "$(cat "$dir/restored/dispatch-e2e-record/weed.log")" "full store log")"
+
+echo "case: a missing BEP cannot reuse a preceding lane's report"
+dir=$(output_fixture missing-bep 1 references remote)
+mkdir -p "$dir/restored/leg-report"
+echo "old lane" > "$dir/restored/leg-report/old"
+rm "$dir/bep.json"
+run_outputs "$dir" 1 references
+check "fails" "$(is "$status" 1)"
+check "names the target and missing result file" \
+  "$(contains "$out" '//packages/dispatch:e2e_references_shard_1 (shard-1): no Bazel result file')"
+check "removes the old lane's report" "$([ ! -e "$dir/restored/leg-report" ] && echo true || echo false)"
+
+echo "case: another target's BEP result cannot supply this lane"
+dir=$(output_fixture wrong-target 1 full remote)
+run_outputs "$dir" 1 references
+check "fails" "$(is "$status" 1)"
+check "names the target whose result is absent" \
+  "$(contains "$out" '//packages/dispatch:e2e_references_shard_1')"
+
+# The shared action keeps the first invocation here before a daily fresh run overwrites
+# live Bazel testlogs. Its retained output, not that newer live file, belongs to this BEP.
+snapshot_fixture() {
+  local dir live snapshot
+  dir=$(output_fixture "$1" 1 full remote)
+  live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_1"
+  snapshot="$dir/testlogs/packages/dispatch/e2e_full_shard_1"
+  mkdir -p "$live/test.outputs" "$snapshot" "$dir/daily"
+  cp -R "$dir/source/." "$live/test.outputs/"
+  cp "$dir/source/test.log" "$live/test.log"
+  cp -R "$live/." "$snapshot/"
+  jq --arg live "$live" \
+    '.testResult.testActionOutput |= map(.uri = ("file://" + $live + "/" + .name))' \
+    "$dir/bep.json" > "$dir/mapped.json"
+  mv "$dir/mapped.json" "$dir/bep.json"
+  echo "fresh execution" > "$live/test.outputs/leg-report/blob-report/report-shard-1.zip"
+  echo "$dir"
+}
+
+echo "case: a daily comparison restores the first invocation's retained output"
+dir=$(snapshot_fixture retained-first)
+run_outputs "$dir" 1 full
+check "restores successfully" "$(is "$status" 0)"
+check "does not borrow the fresh invocation's live output" \
+  "$(is "$(cat "$dir/restored/leg-report/blob-report/report-shard-1.zip")" "full shard-1 blob")"
+
+echo "case: missing retained output cannot borrow an existing fresh output"
+dir=$(snapshot_fixture retained-missing)
+rm "$dir/testlogs/packages/dispatch/e2e_full_shard_1/test.outputs/leg-report/blob-report/report-shard-1.zip"
+run_outputs "$dir" 1 full
+check "fails" "$(is "$status" 1)"
+check "names the missing first-invocation output" \
+  "$(contains "$out" 'Bazel did not materialize test.outputs/leg-report/blob-report/report-shard-1.zip')"
+check "keeps the first invocation's available diagnostics" \
+  "$(is "$(cat "$dir/restored/dispatch-e2e-record/weed.log")" "full store log")"
+
+echo "case: a daily run with no first-invocation snapshot is refused"
+dir=$(output_fixture no-retained-first 1 full remote)
+mkdir "$dir/daily"
+run_outputs "$dir" 1 full
+check "fails" "$(is "$status" 1)"
+check "names the missing first-invocation snapshot" \
+  "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
+
+# The existing native CI invocation of this harness also covers the target lifecycle.
+bash "$script_dir/dispatch-browser-shard-suite.test.sh"
+
+summary "dispatch-browser-shard-record.sh and cached output restoration"
