@@ -62,7 +62,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
   type CommandRefusalReply,
   createUserTurnRouter,
@@ -1250,7 +1250,7 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
       }),
     )
     const state = userTurnState(file, await readUserTurnState(file))
-    const takes: { readonly sessionId: string; readonly messageId: string }[] = []
+    const takes: TakenMessage[] = []
     let posts = 0
     let failure: Error = new Error("Dispatch refused the reply")
     const channel = createChannelDelivery({

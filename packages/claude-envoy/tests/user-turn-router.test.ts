@@ -67,7 +67,7 @@ import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
   commandPrintedNothing,
@@ -6020,7 +6020,7 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
       )
     }
     const posts: string[] = []
-    const takes: { readonly sessionId: string; readonly messageId: string }[] = []
+    const takes: TakenMessage[] = []
     const warnings: string[] = []
     let failure: Error = new Error("Dispatch refused the reply")
     const options = {
@@ -6032,7 +6032,7 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
             throw failure
           },
         }) as unknown as DispatchClient,
-      taken: (take: { readonly sessionId: string; readonly messageId: string }) => {
+      taken: (take: TakenMessage) => {
         takes.push(take)
       },
       warn: (text: string) => {

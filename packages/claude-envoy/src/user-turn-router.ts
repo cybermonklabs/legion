@@ -670,13 +670,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
-  /** Records the take of each Send the state counted written since it last did on evidence that
-   *  no answer of the bridge took (`UserTurnState.newWrittenEvidence`): a restored Send, and one
-   *  whose line a guarded bridge held back. It goes under the session whose record holds the
-   *  attempt, which accepted it, as `record` records one after a saved row: Claude Code has the
-   *  Send. No row is saved for it: the answers hook lists a message by its take, and a restore
-   *  reads saved rows only to record their takes (`../hooks/session-hook.ts`,
-   *  `./envoy-channel-server`). */
+  /** Records the take of each Send the state counted written since it last did on evidence whose
+   *  take no answer of the bridge is sure to have recorded (`UserTurnState.newWrittenEvidence`): a
+   *  restored Send, and one whose line a guarded bridge held back. It goes under the session whose
+   *  record holds the attempt, which accepted it, as `record` records one after a saved row:
+   *  Claude Code has the Send. Where a bridge's answer recorded the take too, this second record
+   *  costs nothing, since a take marker is written once (`recordTakenMessage` ignores one already
+   *  there). No row is saved for it: the answers hook lists a message by its take marker
+   *  (`../hooks/session-hook.ts`), and a saved row would only add the same take (a restore copies
+   *  saved rows into markers, `./envoy-channel-server`). */
   const takeWrittenEvidence = (): void => {
     for (const key of state.newWrittenEvidence()) {
       const parsed = parseAttemptKey(key)
@@ -1202,11 +1204,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Takes Dispatch's thread, which the session `actorId` read holding the attempt `key` names
    *  alone, as proof that the attempt's message-scoped evidence is its write (`acceptLegacyRow`),
-   *  as one action on the attempt (`actOnAttempt`), and records the take of a Send it proves that
-   *  no answer of the bridge took (`takeWrittenEvidence`). The read waited outside it, so the
-   *  evidence, the session and every outcome saved meanwhile are read again first. Answers
-   *  whether it took the proof: a Stop's mark with no row or answer under the message's tag beside
-   *  it is no evidence the thread can prove. */
+   *  as one action on the attempt (`actOnAttempt`), and records the take of a Send it proves whose
+   *  take no answer of the bridge is sure to have recorded (`takeWrittenEvidence`). The read waited
+   *  outside it, so the evidence, the session and every outcome saved meanwhile are read again
+   *  first. Answers whether it took the proof: a Stop's mark with no row or answer under the
+   *  message's tag beside it is no evidence the thread can prove. */
   const acceptThreadProof = (key: string, actorId: string): Promise<boolean> =>
     actOnAttempt(key, () => {
       if (

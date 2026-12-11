@@ -79,7 +79,8 @@ message from Dispatch's Agents page as that person's own turn.
   On restoration the server also copies retained legacy row ids into markers.
   The pane writes a take after the bridge reports that Claude Code took the step.
   After a restart, the pane writes a restored Send's take once Claude Code's transcript holds that
-  attempt's own row, or a row under its message's id while Dispatch's thread holds that one attempt.
+  attempt's own row, or a row under its message's tag alone while Dispatch's thread holds that one
+  attempt.
   A Send whose line a guarded bridge held back gets its take once such a row and thread prove it written.
   Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.

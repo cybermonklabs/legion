@@ -31,7 +31,9 @@
 //     whatever the thread holds. This evidence stays in memory and is never saved as an
 //     attempt's own write. Claude Code has each restored Send it counts written, and each Send a
 //     guarded bridge held back that a row and the thread then prove written; no answer of the
-//     bridge took either, so the router records that Send's take once (`newWrittenEvidence`).
+//     bridge is sure to have recorded the take of either, so the router records that Send's take
+//     once (`newWrittenEvidence`). A take marker is written once (`recordTakenMessage` ignores one
+//     already there), so where a bridge's answer recorded the take too, that costs nothing.
 //   - the reserved attempts a Stop left unknown beside another attempt of the same message
 //     (`stopLeftUnknown`): the bridge withdrew a line, but the Stop cannot tell whose it was.
 //     The saved mark keeps them unknown across a restart, even if a later transcript read finds
@@ -315,13 +317,16 @@ export interface UserTurnState {
    *  nothing. Undefined where no restored reservation waits on a read. */
   readNativeWrites(): Promise<void> | undefined
   /** The reservations counted written since the last call, each named once, that were still
-   *  reserved when counted and that no Stop withdrew, whose take no answer of the bridge
-   *  recorded: a restored plain reservation, by its own row, which the restore's read of Claude
-   *  Code's transcript, a later read (`readNativeWrites`) or a live row (`nativeRow`) found, or by
-   *  a row or answer under its message's tag that Dispatch's thread proved its own
+   *  reserved when counted and that no Stop withdrew, and whose take no answer of the bridge is
+   *  sure to have recorded: a restored plain reservation, by its own row, which the restore's read
+   *  of Claude Code's transcript, a later read (`readNativeWrites`) or a live row (`nativeRow`)
+   *  found, or by a row or answer under its message's tag that Dispatch's thread proved its own
    *  (`acceptLegacyRow`); and a reservation whose line a guarded bridge held back
    *  (`legacyConflict`), by such a proved row. Claude Code has each such Send, so the router
-   *  records its take. */
+   *  records its take. A bridge's answer can record it as well: a restored Send the restore's read
+   *  did not find is handed to the bridge again, and its row can come before the answer `taken`.
+   *  That second record costs nothing, since a take marker is written once
+   *  (`recordTakenMessage`). */
   newWrittenEvidence(): readonly string[]
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
@@ -476,8 +481,8 @@ export function userTurnState(
   const newlyWritten = new Set<string>()
   /** Counts the reservation `key` written by evidence of its own (`recoverNative`). The first
    *  count of one that is still reserved, and that is restored or whose line a guarded bridge
-   *  held back (`legacyConflicts`), so that no answer of the bridge recorded its take, is kept for
-   *  the router (`newWrittenEvidence`), so its take is recorded once. */
+   *  held back (`legacyConflicts`), so that no answer of the bridge is sure to have recorded its
+   *  take, is kept for the router (`newWrittenEvidence`), so this evidence records its take once. */
   const countWritten = (key: string): void => {
     if (recoverNative.has(key)) return
     recoverNative.add(key)
