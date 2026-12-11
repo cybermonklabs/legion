@@ -3372,15 +3372,16 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
   });
 });
 
-// Approve by Enter keeps the focus on Approve while its review is written, and once the approval
-// is read the header draws no Approve, and the chip takes a focus that fell to the body with it
-// (the row above). A focus on the body then says only that a control went, not who took it. Here
-// the reader moves to the parent's link in Details while the review is written, and the parent is
-// then cleared in Dispatch: the page reads the issue again through its live feed, the link goes,
-// and the focus falls to the body, where the approval landing leaves it, scrolling nothing. A
-// chip that took any focus on the body as Approve went for the approval's own (`ApprovalChip`)
-// would move it to the chip. Details is opened before the press, by its key from the page's body,
-// so the header's keeper watches no Details for the press.
+// Approve by Enter in the Review group keeps the focus on Approve while its review is written, and
+// once the approval is read the group draws no Approve, keeps Request changes, and the chip takes a
+// focus that fell to the body with Approve (the row above). A focus on the body then says only that
+// a control went, not who took it. Here the reader moves to the parent's link in Details while the
+// review is written, and the parent is then cleared in Dispatch: the page reads the issue again
+// through its live feed, the link goes, and the focus falls to the body, where the approval landing
+// leaves it, scrolling nothing. A chip that took any focus on the body as Approve went for the
+// approval's own (`ApprovalChip`) would move it to the chip. Once the approval has landed the
+// header draws no review action either. Details is opened before the press, by its key from the
+// page's body, so the header's keeper watches no Details for the press.
 // SLOW(>=2s): one load after an approval request, Details opened, the review's post held by a
 // route across a write made in Dispatch, which the page reads through its live feed, then the post
 // let go and polled until Dispatch records the approval, and two frames before the focus is read
@@ -3396,7 +3397,8 @@ test("an approval that lands after a live update took away the control the reade
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const reviewGroup = marginSection(page, "Review");
+    const approve = reviewGroup.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
@@ -3416,6 +3418,11 @@ test("an approval that lands after a live update took away the control the reade
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
+    await expectActionsOf(
+      reviewGroup,
+      "approved",
+      "once the approval landed after the live update"
+    );
     await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
     await expectStillOnBody(page, offsets, before, "the approval landed");
   });

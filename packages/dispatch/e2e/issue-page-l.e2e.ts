@@ -988,7 +988,9 @@ test("a reply to a turn of the history that lands after a live update took away 
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
-      await openDetails(page);
+      // The sidebar's History group draws its three newest events until "Show the history"
+      // draws the whole list, which holds the daemon's thread (`showWholeHistory`).
+      await showWholeHistory(page);
       const turn = historyItem(page, seeded.daemon);
       await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
       await turn.locator(`[data-history-reply="${seeded.daemon}"]`).click();

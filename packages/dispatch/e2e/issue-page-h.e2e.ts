@@ -1741,9 +1741,15 @@ test("a blocked-by save that lands after a live update took away the control the
 
     issue.releaseWrite();
     await issue.landed;
-    // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
+    // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too. The
+    // row's link to TWO is found by the key and the destination it carries, as the Parent row's
+    // is (`parentIssueLink`): its name holds TWO's status word and title once its read answers.
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
-    await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
+    const savedBlocker = row
+      .getByRole("link")
+      .and(page.locator(`[data-sidebar-issue="${two}"][href="/issues/${two}"]`));
+    await expect(savedBlocker, "Blocked by draws no one link to the saved blocker").toHaveCount(1);
+    await expect(savedBlocker).toBeVisible();
     await expectStillOnBody(page, offsets, before, "the save landed");
   });
 });

@@ -914,7 +914,7 @@ not. One of those nine, the ask answer whose answer is lost, carries `@webkit` a
 its measured failures were in WebKit.
 `spec-form`'s four rows of a review or an answer a reload left unconfirmed, whose Retry the
 reader presses from the keyboard after the reload, read the tab's storage too: the kept Approve
-refused after the reader moved, in the issue header and in the Dashboard's answer form, and the
+refused after the reader moved, in the Review group and in the Dashboard's answer form, and the
 kept answer accepted after the reader left its form and came back and as the reader stays in it.
 The reload line a read-only admission names: `doc-reload-line`'s one row, which reads the
 socket the engine reconnects and the paint after it.
@@ -1063,7 +1063,7 @@ of Send pressed while the composer's send is out, which the held fieldset refuse
 to the row the send's watch keeps for the press's own; `issue-page-m`'s row of Show more pressed
 while the page an earlier press of it reads is out, whose walk to the history's box that press's
 hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
-the reader stays, in the issue header, whose walk focuses an element outside the chip and whose
+the reader stays, in the Review group, whose walk focuses an element outside the chip and whose
 refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
 element that holds the form and whose refusal gives the focus to Answer;
 and `answers`' row of Change answer, whose walk focuses the page's main element,
@@ -1074,7 +1074,7 @@ took away the control the reader moved to runs here too: `document-way-back`'s c
 `issue-page-h`'s blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy
 whose clipboard refuses, `keyboard-agents`' send, with the reader's move made after the page drew
 the send out and before it, `issue-page-m`'s Show more, whose page lands after the update,
-`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the issue header and in
+`spec-form`'s refused Retry of an Approve a reload left unconfirmed, in the Review group and in
 the Dashboard's answer form, whose refusal lands after the update, and
 `answers`' change form, whose thread lands after the update.
 The events the engine fires for a socket the server closes right after the handshake, where

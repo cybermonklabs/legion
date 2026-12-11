@@ -2466,7 +2466,12 @@ test("Show more whose page lands after a live update took away the control the r
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await readHistoryDown(
       page,
@@ -2555,7 +2560,12 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await readHistoryDown(
       page,
@@ -2679,7 +2689,12 @@ test("a link Show more focused that leaves the page as a live update draws its w
       (response) => new URL(response.url()).pathname === `/api/v1/issues/${FILED_LATER}/summary`
     );
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    // The address draws the whole history in the sidebar's History group at once, with no press
+    // of "Show the history" (`details-more.tsx`).
+    await expect(
+      issueSidebar(page).locator(historyPanel(page)),
+      "/activity did not draw the whole history in the sidebar"
+    ).toBeVisible();
     await newestHistoryEntry(page);
     await historyShowMore(page).press("Enter");
 
@@ -3750,22 +3765,22 @@ test("the header's menu counts the agents following the issue and unsubscribes o
   );
 });
 
-/** The two sessions the row below lists under Subscribers: the one the reader unsubscribes, and
- *  the one whose Unsubscribe is drawn next to it. */
+/** The two sessions the row below lists under Agents following: the one the reader unsubscribes,
+ *  and the one whose Unsubscribe is drawn next to it. */
 const UNSUBSCRIBED = { session_id: "e2e-details-unsubscribed", title: "Leaving (e2e)" };
 const STAYING = { session_id: "e2e-details-staying", title: "Staying (e2e)" };
 
 // An Unsubscribe the reader pressed and confirmed goes with its agent's row once its write lands
-// and the agents are read again, and the Subscribers row hands the focus it held on to the
-// Unsubscribe drawn next to it; the Confirm dialog gives the focus back to that Unsubscribe
-// first. A focus on the page's body as the Unsubscribe goes says only that a control went, not
-// which. Here the reader moves to the issue's parent's link in Details while the write is out, and
-// the parent is then cleared in Dispatch: the page reads the issue again through its live feed,
-// the link goes, and the focus falls to the body, where the write landing leaves it, scrolling
-// nothing. A row that kept naming the Unsubscribe as the control the focus was last on in it,
-// never forgetting it as the focus left the row, would move the focus to the staying agent's
-// Unsubscribe once the agents were read again. The body is read again two frames later, so a
-// late move fails the row too.
+// and the agents are read again, and the header's list of the agents following the issue hands
+// the focus it held on to the Unsubscribe drawn next to it (`HeaderFollowing`); the Confirm dialog
+// gives the focus back to that Unsubscribe first. A focus on the page's body as the Unsubscribe
+// goes says only that a control went, not which. Here the reader moves to the issue's parent's
+// link in Details while the write is out, and the parent is then cleared in Dispatch: the page
+// reads the issue again through its live feed, the link goes, and the focus falls to the body,
+// where the write landing leaves it, scrolling nothing. A list that kept naming the Unsubscribe
+// as the control the focus was last on in it, never forgetting it as the focus left the list,
+// would move the focus to the staying agent's Unsubscribe once the agents were read again. The
+// body is read again two frames later, so a late move fails the row too.
 // SLOW(>=2s): two issues and two subscribed sessions written, one load of the issue, and an
 // Unsubscribe's write held open across a write made in Dispatch, which the page reads through its
 // live feed.
@@ -3801,14 +3816,19 @@ test("an Unsubscribe whose write lands after a live update took away the control
     async (page, { key, parent }) => {
       await gotoIssue(page, `/issues/${key}`);
       await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = details.getByRole("button", {
+      // The agents following the issue are listed under the header's "⋯", as in the row above.
+      const header = page.locator("[data-issue-page] header[data-issue-header]");
+      await header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }).click();
+      const following = header.getByRole("button", {
         exact: true,
-        name: `${PROPERTY_LABELS.subscribers}: 2`,
+        name: `${CONTROL_LABELS.agents_following} (2)`,
       });
-      await expect(subscribers, "Details does not count the two subscribed agents").toBeVisible();
-      await subscribers.click();
-      const listed = details.getByRole("region", { name: "Subscribed agents" });
+      await expect(
+        following,
+        "the header's menu does not count the two agents following the issue"
+      ).toBeVisible();
+      await following.click();
+      const listed = header.getByRole("region", { name: "Subscribed agents" });
       const unsubscribeOf = (title: string) =>
         listed
           .getByRole("listitem")

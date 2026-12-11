@@ -78,15 +78,7 @@ import {
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
 } from "./issue-layout-seed-text";
-import {
-  detailsClose,
-  filterRow,
-  gotoIssue,
-  issuePage,
-  openDetails,
-  phase,
-  presetToggle,
-} from "./issue-page";
+import { filterRow, gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   type DrawnRow,
@@ -5331,8 +5323,13 @@ test("a held Conversation chord yields after the reader moves to a parent link t
         "the opening issue view is Dashboard"
       ).toBeVisible();
       await openDetails(page);
-      await detailsClose(page).focus();
-      await expect(detailsClose(page)).toBeFocused();
+      // The chord is pressed from the header's "Issue actions", a control outside the outline
+      // that the header draws in every state.
+      const actions = issuePage(page)
+        .locator("[data-issue-header]")
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions });
+      await actions.focus();
+      await expect(actions).toBeFocused();
       await nextFrames(page);
       await holdFrames(page);
       try {
