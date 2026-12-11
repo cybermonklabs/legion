@@ -16,6 +16,12 @@ body: |-
   Unexplained, missing, action_required, stale, startup_failure and unrecognized job
   results keep a cause unknown. Success, neutral and skipped are passed work; ci-ok
   aggregate-failure and fail-fast cancellation retain their own rules.
+  An issue-linked candidate also needs each acceptance:owner step of its newest plan
+  to have passed with a full accepted head. That acceptance must stand at the current
+  head or carry under the window's shared base-merge rule; an own commit needs another
+  pass. Default plans can require acceptance, while no plan or no such step adds no hold.
+  Before-merge checks remain a separate readiness fact. Missing or unreadable acceptance
+  evidence fails closed, with a fixed acceptance refusal or unread-results reason.
   Print evaluators require fresh current-head/base mergeability evidence. Reconcile
   holders repair against the newest live print cutoff even when their own repositories
   are off. With no process cutoff or live print barrier, no targeted GitHub read runs.
