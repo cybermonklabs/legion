@@ -577,6 +577,7 @@ go_test(
         "outbox_pod_wait_test.go",
         "outbox_provisions_test.go",
         "outbox_readers_test.go",
+        "outbox_record_readers_test.go",
         "outbox_rename_test.go",
         "outbox_replaced_start_test.go",
         "outbox_retro_test.go",

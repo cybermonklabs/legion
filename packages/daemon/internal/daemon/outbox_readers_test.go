@@ -38,6 +38,7 @@ func (s unreadableWaitingStore) WaitingNotices(context.Context, pgx.Tx, string, 
 
 func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	t.Parallel()
+	testRecordOutboxReaders(t)
 	t.Run("pacedCatchUps", func(t *testing.T) {
 		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		due := now.Add(time.Hour)
