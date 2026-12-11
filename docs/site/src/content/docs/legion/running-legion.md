@@ -160,8 +160,8 @@ decide what they may do there:
 
 | App | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
-| **implement** (implementer, merger) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+| **review** (every other role: the planner, tester, reviewer and architect, a role of an issue's plan of a type other than implementation, and a role of the deployment that the issue's plan does not define whose `github_app` is `review` or unset) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
+| **implement** (the implementer, the merger, a role of an issue's plan of the type implementation, and a role of the deployment that the issue's plan does not define whose `github_app` is `implement`) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
 change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and

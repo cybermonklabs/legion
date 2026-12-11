@@ -10283,7 +10283,7 @@ The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj thr
 
 The rules above concern the provisioning token alone.
 Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
-an implement role (the implementer, the merger) holds the implement App's tokens, and a review role (the architect, planner, tester, reviewer) the review App's.
+an implement role (the implementer, the merger, a role of the issue's plan of the type implementation, and a role of the deployment that the issue's plan does not define whose `github_app` is `implement`) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester and reviewer) the review App's.
 Every directory of the bundle holds that owner's installation lease at the role's own permissions: the implement App's write set, or the review App's review set.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
