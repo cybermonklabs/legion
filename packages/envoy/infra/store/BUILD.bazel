@@ -36,6 +36,7 @@ go_test(
     name = "store_test",
     srcs = [
         "manifest_test.go",
+        "restore_run_test.go",
         "store_test.go",
     ],
     data = glob(["testdata/**"]),

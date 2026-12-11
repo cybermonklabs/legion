@@ -59,7 +59,9 @@ type storageRequest struct {
 // the body as a new generation and answers testdata/insert.json with the bucket, name, generation
 // and size of the object it made, or answers testdata/precondition-failed.json with 412 for a
 // bucket it refuses and for an object that exists, as ifGenerationMatch=0 does; a media read (GET
-// /storage/v1/b/<bucket>/o/<object>?alt=media&generation=<n>) answers exactly that generation.
+// /storage/v1/b/<bucket>/o/<object>?alt=media&generation=<n>) answers exactly that generation. An
+// objects.list (GET /storage/v1/b/<bucket>/o?prefix=<prefix>) requires a nonempty prefix and returns
+// the latest generation of each matching object, one per page, with generations as decimal strings.
 // Every other request is answered 400. It records every request it is sent.
 type fakeStorage struct {
 	server  *httptest.Server
@@ -192,6 +194,60 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 		_, _ = w.Write(raw)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/storage/v1/b/") && strings.HasSuffix(path, "/o"):
+		bucket, err := url.PathUnescape(strings.TrimSuffix(strings.TrimPrefix(path, "/storage/v1/b/"), "/o"))
+		if err != nil || bucket == "" {
+			http.Error(w, "not an objects.list this fake takes", http.StatusBadRequest)
+			return
+		}
+		prefix := query.Get("prefix")
+		if prefix == "" {
+			http.Error(w, "objects.list requires a nonempty prefix", http.StatusForbidden)
+			return
+		}
+		type listedObject struct {
+			Bucket     string `json:"bucket"`
+			Name       string `json:"name"`
+			Generation string `json:"generation"`
+		}
+		latest := map[string]listedObject{}
+		for key := range f.objects {
+			parts := strings.Split(key, "\x00")
+			if parts[0] != bucket || !strings.HasPrefix(parts[1], prefix) {
+				continue
+			}
+			generation, err := strconv.ParseUint(parts[2], 10, 64)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			previous, _ := strconv.ParseUint(latest[parts[1]].Generation, 10, 64)
+			if generation > previous {
+				latest[parts[1]] = listedObject{Bucket: bucket, Name: parts[1], Generation: parts[2]}
+			}
+		}
+		names := slices.Sorted(maps.Keys(latest))
+		start := 0
+		if token := query.Get("pageToken"); token != "" {
+			start, err = strconv.Atoi(token)
+			if err != nil || start < 0 || start >= len(names) {
+				http.Error(w, "no such objects.list page", http.StatusBadRequest)
+				return
+			}
+		}
+		answer := struct {
+			Kind          string         `json:"kind"`
+			Items         []listedObject `json:"items"`
+			NextPageToken string         `json:"nextPageToken,omitempty"`
+		}{Kind: "storage#objects", Items: []listedObject{}}
+		if start < len(names) {
+			answer.Items = append(answer.Items, latest[names[start]])
+			if start+1 < len(names) {
+				answer.NextPageToken = strconv.Itoa(start + 1)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+		_ = json.NewEncoder(w).Encode(answer)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/storage/v1/b/"):
 		bucketPart, objectPart, named := strings.Cut(strings.TrimPrefix(path, "/storage/v1/b/"), "/o/")
 		bucket, bucketErr := url.PathUnescape(bucketPart)
