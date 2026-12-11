@@ -444,8 +444,32 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 			}
 		}
 	}
-	txs := r.relays[0].Transactions()
-	attribution := resourceFillObservations(r.brokers[0].Log(), txs)
+	// Close backend source admission before taking the common source/log snapshot. Measured
+	// sources, their completion callbacks and the sampler drain first; Report keeps its connection.
+	deadline := time.Now().Add(testwait.Bounded(t, 3*time.Minute, time.Second))
+	if backend != nil {
+		backend.Cut(deadline)
+	}
+	var txs []pgrelay.Transaction
+	var sourceLog string
+	quiet := testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
+		txs = r.relays[0].Transactions()
+		if !resourceSnapshotReady(txs) {
+			return false
+		}
+		sourceLog = r.brokers[0].Log()
+		after := r.relays[0].Transactions()
+		// A round that starts during the reads must not put a later source's log in an earlier
+		// transaction snapshot. The next poll reads the completed source set together.
+		return resourceSnapshotReady(after) && resourceSameSources(txs, after)
+	})
+	if !quiet {
+		sourceLog = r.brokers[0].Log()
+	}
+	if backend != nil {
+		backend.boundary.finish(txs, backend.cutAt)
+	}
+	attribution := resourceSnapshotAttribution(sourceLog, txs, quiet)
 	status, why := attribution.selectionStatus()
 	resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary", status, why, "each row/read/fill joins its actual native transaction, one selection and portal across every pure Window", attribution)
 	if selected["one-selection-per-row"] {
@@ -462,7 +486,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		reads := resourceRunReads(txs)
 		served, open := resourceRunServedOpen(txs, published[candidate].Identity)
 		replays, replay := resourceRowReplays(t, r, published[candidate])
-		perRow, left := resourceRowPerRowServed(r.brokers[0].Log(), published[candidate].Identity)
+		perRow, left := resourceRowPerRowServed(sourceLog, published[candidate].Identity)
 		observed := map[string]any{"runs": reads, "candidate_served_by_a_run": served, "run_open_through_its_projection": open, "candidate_replays": replay, "candidate_per_row_fills": perRow, "candidate_left_a_run": left}
 		status, why := resourceGate(served && open && replays && perRow == 0 && !left, "no run was seen serving the replaying candidate row with its transaction open while the row's projection ran", reads.ok())
 		resourceRecord(e, selected, "one-selection-per-row", "run-rows", status, why, "each run transaction declares its NO SCROLL portal once, sends FETCH FORWARD alone and no other selection, and its FETCHes answer each row's header and spans once, through the replays of a run-served row", observed)

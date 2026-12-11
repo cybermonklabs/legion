@@ -504,6 +504,58 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 	return out
 }
 
+// resourceSameSources compares the completed source set around a broker-log read. Sampler
+// transactions can advance independently; they contribute neither source membership nor fills.
+func resourceSameSources(before, after []pgrelay.Transaction) bool {
+	isSource := func(tx pgrelay.Transaction) bool {
+		kind := sourceKindOf(tx)
+		return kind == "fill" || kind == "run" || kind == "discovery"
+	}
+	for i, j := 0, 0; ; i, j = i+1, j+1 {
+		for i < len(before) && !isSource(before[i]) {
+			i++
+		}
+		for j < len(after) && !isSource(after[j]) {
+			j++
+		}
+		if i == len(before) || j == len(after) {
+			return i == len(before) && j == len(after)
+		}
+		a, b := before[i], after[j]
+		if a.Conn != b.Conn || a.PID != b.PID || a.Begin != b.Begin || a.End != b.End || len(a.Statements) != len(b.Statements) {
+			return false
+		}
+		for k, s := range a.Statements {
+			other := b.Statements[k]
+			if s.Ordinal != other.Ordinal || s.End != other.End || s.Ready != other.Ready {
+				return false
+			}
+		}
+	}
+}
+
+// resourceSnapshotReady also waits for a source BEGIN whose DECLARE is still inside a copied
+// hook. pgrelay appends that DECLARE after the hook returns, so sourceKindOf cannot name it yet.
+func resourceSnapshotReady(txs []pgrelay.Transaction) bool {
+	if resourceOpenSources(txs) != 0 {
+		return false
+	}
+	for _, tx := range txs {
+		if tx.End.IsZero() && len(tx.Statements) > 0 && sourceSQL(tx.Statements[0].SQL) == runSQLBegin {
+			return false
+		}
+	}
+	return true
+}
+
+func resourceSnapshotAttribution(log string, txs []pgrelay.Transaction, quiet bool) resourceAttribution {
+	a := resourceFillObservations(log, txs)
+	if !quiet {
+		a.Problems = append(a.Problems, "source snapshot did not reach quiescence before the measurement deadline")
+	}
+	return a
+}
+
 func (a resourceAttribution) selectionStatus() (auditStatus, string) {
 	if a.SelectionViolation {
 		return auditFail, "observed multiple native selections for a caller fill"
@@ -529,19 +581,41 @@ type resourceBackendRow struct {
 	Statements     int                 `json:"source_statements_including_full_shared_runs"`
 }
 
-// resourceMeasurementBoundary is the last recorded statement ordinal on each connection
-// immediately before the backend hook registers. New connections have no excluded prefix.
-// A registration-gap statement remains in scope and makes missing coverage UNKNOWN.
-type resourceMeasurementBoundary map[int]int
+// resourceMeasurementBoundary bounds the backend hook's window by connection ordinals.
+// Before excludes the recorded prefix at registration. Through includes statements that started
+// by the cut, including statements recorded after the hook stopped. A gap at either end therefore
+// requires backend coverage; a source declared after the cut does not.
+type resourceMeasurementBoundary struct {
+	Before  map[int]int
+	Through map[int]int
+	CutAt   time.Time
+}
 
 func resourceBackendBoundary(statements []pgrelay.Statement) resourceMeasurementBoundary {
-	boundary := resourceMeasurementBoundary{}
+	boundary := resourceMeasurementBoundary{Before: map[int]int{}}
 	for _, s := range statements {
-		if last, exists := boundary[s.Conn]; !exists || s.Ordinal > last {
-			boundary[s.Conn] = s.Ordinal
+		if last, exists := boundary.Before[s.Conn]; !exists || s.Ordinal > last {
+			boundary.Before[s.Conn] = s.Ordinal
 		}
 	}
 	return boundary
+}
+
+// finish reads the completed relay snapshot, not the momentary statement list at the cut:
+// pgrelay records a statement after calling its copied hooks outside the relay lock.
+func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction, cut time.Time) {
+	b.CutAt = cut
+	b.Through = map[int]int{}
+	for _, tx := range txs {
+		for _, s := range tx.Statements {
+			if s.Start.After(cut) {
+				continue
+			}
+			if last, exists := b.Through[s.Conn]; !exists || s.Ordinal > last {
+				b.Through[s.Conn] = s.Ordinal
+			}
+		}
+	}
 }
 
 func (b resourceMeasurementBoundary) includes(source resourceSourceObservation) bool {
@@ -549,8 +623,15 @@ func (b resourceMeasurementBoundary) includes(source resourceSourceObservation) 
 	if ordinal < 0 {
 		ordinal = source.Native.BeginOrdinal
 	}
-	last, exists := b[source.Native.Conn]
-	return !exists || ordinal > last
+	last, exists := b.Before[source.Native.Conn]
+	if exists && ordinal <= last {
+		return false
+	}
+	if b.Through == nil {
+		return true
+	}
+	last, exists = b.Through[source.Native.Conn]
+	return exists && ordinal <= last
 }
 
 func resourceBackendSource(op backendOperation, sources []resourceSourceObservation) (resourceSourceObservation, int) {
@@ -570,10 +651,10 @@ func resourceBackendSource(op backendOperation, sources []resourceSourceObservat
 // The row totals overlap and must never be summed to obtain the database total.
 func resourceBackendAttribution(operations []backendOperation, a resourceAttribution, boundary resourceMeasurementBoundary) ([]backendOperation, []resourceBackendRow, error) {
 	if len(a.Problems) > 0 {
-		return operations, nil, fmt.Errorf("row/read/fill attribution is incomplete: %s", a.Problems[0])
+		return nil, nil, fmt.Errorf("row/read/fill attribution is incomplete: %s", a.Problems[0])
 	}
-	if boundary == nil {
-		return operations, nil, fmt.Errorf("backend measurement boundary is missing")
+	if boundary.Before == nil {
+		return nil, nil, fmt.Errorf("backend measurement boundary is missing")
 	}
 	rowScope := map[resourceRowIdentity]uint8{}
 	for _, source := range a.Sources {
@@ -584,7 +665,7 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 		for _, row := range source.Selected {
 			rowScope[row] |= scope
 			if rowScope[row] == 3 {
-				return operations, nil, fmt.Errorf("row %d has sources on both sides of the measurement boundary", row.AuditID)
+				return nil, nil, fmt.Errorf("row %d has sources on both sides of the measurement boundary", row.AuditID)
 			}
 		}
 	}
@@ -595,10 +676,10 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 		op := &operations[i]
 		source, matches := resourceBackendSource(*op, a.Sources)
 		if matches != 1 || !boundary.includes(source) || source.Native.DeclareOrdinal < 0 || !source.Joined || len(source.Selected) == 0 || op.CloseOrdinal != source.Native.CloseOrdinal {
-			return operations, nil, fmt.Errorf("backend operation %d has no unique native row membership", op.Serial)
+			return nil, nil, fmt.Errorf("backend operation %d has no unique native row membership", op.Serial)
 		}
 		if seen[source.Native] {
-			return operations, nil, fmt.Errorf("backend operation %d repeats a native operation", op.Serial)
+			return nil, nil, fmt.Errorf("backend operation %d repeats a native operation", op.Serial)
 		}
 		seen[source.Native] = true
 		op.Read, op.Fill, op.Kind, op.Rows, op.Fetched = source.Read, source.Fill, source.Kind, source.Selected, source.Fetched
@@ -624,7 +705,7 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 	}
 	for _, source := range a.Sources {
 		if boundary.includes(source) && !seen[source.Native] {
-			return operations, nil, fmt.Errorf("measured native source on connection %d DECLARE ordinal %d has no backend operation", source.Native.Conn, source.Native.DeclareOrdinal)
+			return nil, nil, fmt.Errorf("measured native source on connection %d DECLARE ordinal %d has no backend operation", source.Native.Conn, source.Native.DeclareOrdinal)
 		}
 	}
 	return operations, rows, nil
@@ -632,8 +713,11 @@ func resourceBackendAttribution(operations []backendOperation, a resourceAttribu
 
 // PostgreSQL resource timestamps have millisecond precision. Match their whole precision
 // interval against the measured DECLARE start and the joined native transaction's end.
-// Adjacent/overlapping candidates are unknown, never the latest PID timestamp by guess.
-func resourceBackendLogCosts(operations []backendOperation, sources []resourceSourceObservation, logs []auditPGLog) error {
+// Adjacent/overlapping candidates are unknown, never the latest PID timestamp by guess. An
+// unmeasured source can exclude a log only when it uniquely contains the whole precision interval
+// and the native boundary proves that source is outside the measurement window.
+func resourceBackendLogCosts(operations []backendOperation, sources []resourceSourceObservation, boundary resourceMeasurementBoundary, logs []auditPGLog) error {
+	costed := slices.Clone(operations)
 	for _, l := range logs {
 		chosen, candidates, owned := -1, 0, false
 		for i, op := range operations {
@@ -654,14 +738,67 @@ func resourceBackendLogCosts(operations []backendOperation, sources []resourceSo
 		if !owned {
 			continue
 		}
-		if candidates != 1 {
+		outside, excluded := 0, false
+		for _, source := range sources {
+			// In-window sources without an operation are rejected by the coverage join below.
+			if source.Native.PID != l.PID || boundary.includes(source) || slices.ContainsFunc(operations, func(op backendOperation) bool {
+				return op.PID == source.Native.PID && op.Conn == source.Native.Conn && op.DeclareOrdinal == source.Native.DeclareOrdinal
+			}) {
+				continue
+			}
+			if source.Begin.IsZero() || source.End.IsZero() || l.At.IsZero() {
+				return fmt.Errorf("backend resource log lacks a unique bounded native operation")
+			}
+			logEnd := l.At.Add(time.Millisecond)
+			if logEnd.After(source.Begin) && !l.At.After(source.End) {
+				outside++
+				excluded = boundary.Before != nil && source.Closed && source.Joined &&
+					source.Native.DeclareOrdinal >= 0 && !l.At.Before(source.Begin) && !logEnd.After(source.End)
+			}
+		}
+		if candidates == 0 && outside == 1 && excluded {
+			continue
+		}
+		if candidates != 1 || outside != 0 {
 			return fmt.Errorf("backend resource log has %d operation candidates at its timestamp precision", candidates)
 		}
 		if l.Kind == "temp" {
-			operations[chosen].TemporaryBytes += l.Bytes
+			costed[chosen].TemporaryBytes += l.Bytes
 		} else {
-			operations[chosen].MemoryContexts = max(operations[chosen].MemoryContexts, l.Bytes)
+			costed[chosen].MemoryContexts = max(costed[chosen].MemoryContexts, l.Bytes)
 		}
 	}
+	copy(operations, costed)
 	return nil
+}
+
+func resourceBackendUnknown(measured []backendOperation, boundary resourceMeasurementBoundary) map[string]any {
+	return map[string]any{"operations": measured, "measurement_boundary": boundary.Before, "measurement_boundary_through": boundary.Through, "measurement_cut_at": boundary.CutAt, "row_attribution": "UNKNOWN"}
+}
+
+// resourceBackendReport keeps costs and joins private until every operation and source is
+// accounted for. An error publishes the measured operations without either enrichment.
+func resourceBackendReport(measured []backendOperation, attribution resourceAttribution, boundary resourceMeasurementBoundary, logs []auditPGLog) (map[string]any, error) {
+	unknown := func(err error) (map[string]any, error) {
+		return resourceBackendUnknown(measured, boundary), err
+	}
+	operations := slices.Clone(measured)
+	if err := resourceBackendLogCosts(operations, attribution.Sources, boundary, logs); err != nil {
+		return unknown(err)
+	}
+	if len(operations) == 0 {
+		return unknown(fmt.Errorf("no source backend operation was measured"))
+	}
+	var cumulativeTemp int64
+	for _, op := range operations {
+		if !op.ResetOK || op.End.IsZero() || op.MemoryContexts == 0 {
+			return unknown(fmt.Errorf("backend %d operation %d lacks reset, end or memory-context observation", op.PID, op.Serial))
+		}
+		cumulativeTemp += op.TemporaryBytes
+	}
+	joined, rows, err := resourceBackendAttribution(operations, attribution, boundary)
+	if err != nil {
+		return unknown(err)
+	}
+	return map[string]any{"operations": joined, "measurement_boundary": boundary.Before, "measurement_boundary_through": boundary.Through, "measurement_cut_at": boundary.CutAt, "rows": rows, "cumulative_backend_temp_bytes": cumulativeTemp}, nil
 }

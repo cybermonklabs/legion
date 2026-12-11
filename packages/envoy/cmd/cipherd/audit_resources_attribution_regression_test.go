@@ -288,7 +288,7 @@ func TestResourceAttributionSharedRunAndFallbackCosts(t *testing.T) {
 		{PID: run.PID, Conn: run.Conn, DeclareOrdinal: 12, CloseOrdinal: 14, Serial: 1, TemporaryBytes: 100, MemoryContexts: 300, BaselineRSS: 10, VmHWM: 40, AnonPeak: 20, SharedPeak: 5},
 		{PID: fallback.PID, Conn: fallback.Conn, DeclareOrdinal: 52, CloseOrdinal: 55, Serial: 2, TemporaryBytes: 17, MemoryContexts: 50, BaselineRSS: 10, VmHWM: 35, AnonPeak: 15, SharedPeak: 3},
 	}
-	joined, rows, err := resourceBackendAttribution(ops, got, resourceMeasurementBoundary{})
+	joined, rows, err := resourceBackendAttribution(ops, got, resourceBackendBoundary(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,12 +311,12 @@ func TestResourceAttributionSharedRunAndFallbackCosts(t *testing.T) {
 	}
 	bad := slices.Clone(ops)
 	bad[0].Conn++
-	if _, rows, err := resourceBackendAttribution(bad, got, resourceMeasurementBoundary{}); err == nil || len(rows) != 0 {
+	if _, rows, err := resourceBackendAttribution(bad, got, resourceBackendBoundary(nil)); err == nil || len(rows) != 0 {
 		t.Fatalf("missing backend/native association yielded costs: %+v, %v", rows, err)
 	}
 	ambiguous := got
 	ambiguous.Sources = append(slices.Clone(got.Sources), got.Sources[0])
-	if _, rows, err := resourceBackendAttribution(ops, ambiguous, resourceMeasurementBoundary{}); err == nil || len(rows) != 0 {
+	if _, rows, err := resourceBackendAttribution(ops, ambiguous, resourceBackendBoundary(nil)); err == nil || len(rows) != 0 {
 		t.Fatalf("ambiguous backend/native association yielded costs: %+v, %v", rows, err)
 	}
 }
@@ -511,7 +511,7 @@ func TestResourceAttributionBackendLogWindows(t *testing.T) {
 		{PID: 999, At: at, Kind: "temp", Bytes: 10000},
 	}
 	observed := slices.Clone(ops)
-	if err := resourceBackendLogCosts(observed, a.Sources, logs); err != nil {
+	if err := resourceBackendLogCosts(observed, a.Sources, resourceBackendBoundary(nil), logs); err != nil {
 		t.Fatal(err)
 	}
 	if observed[0].TemporaryBytes != 11 || observed[0].MemoryContexts != 100 || observed[1].TemporaryBytes != 17 || observed[1].MemoryContexts != 200 {
@@ -521,11 +521,11 @@ func TestResourceAttributionBackendLogWindows(t *testing.T) {
 	ambiguous := slices.Clone(a.Sources)
 	ambiguous[0].End = at.Add(6 * time.Millisecond)
 	observed = slices.Clone(ops)
-	err := resourceBackendLogCosts(observed, ambiguous, []auditPGLog{{PID: first.PID, At: at.Add(5 * time.Millisecond), Kind: "temp", Bytes: 31}})
+	err := resourceBackendLogCosts(observed, ambiguous, resourceBackendBoundary(nil), []auditPGLog{{PID: first.PID, At: at.Add(5 * time.Millisecond), Kind: "temp", Bytes: 31}})
 	if err == nil || !strings.Contains(err.Error(), "2 operation candidates") || observed[0].TemporaryBytes != 0 || observed[1].TemporaryBytes != 0 {
 		t.Fatalf("ambiguous resource log was attributed: %+v / %v", observed, err)
 	}
-	err = resourceBackendLogCosts(slices.Clone(ops), a.Sources, []auditPGLog{{PID: first.PID, At: at.Add(4 * time.Millisecond), Kind: "temp", Bytes: 31}})
+	err = resourceBackendLogCosts(slices.Clone(ops), a.Sources, resourceBackendBoundary(nil), []auditPGLog{{PID: first.PID, At: at.Add(4 * time.Millisecond), Kind: "temp", Bytes: 31}})
 	if err == nil || !strings.Contains(err.Error(), "0 operation candidates") {
 		t.Fatalf("out-of-operation resource cost was silently zeroed: %v", err)
 	}
@@ -567,7 +567,7 @@ func TestResourceAttributionRunMembershipMissingOrAmbiguous(t *testing.T) {
 				t.Fatalf("%s borrowed a native association: status %s with problems %q, want %q: %+v", c.name, status, got.Problems, c.problem, got)
 			}
 			op := backendOperation{Serial: 1, PID: run.PID, Conn: run.Conn, DeclareOrdinal: run.declare.Ordinal, CloseOrdinal: run.closing.Ordinal, TemporaryBytes: 100}
-			if _, costs, err := resourceBackendAttribution([]backendOperation{op}, got, resourceMeasurementBoundary{}); err == nil || len(costs) != 0 {
+			if _, costs, err := resourceBackendAttribution([]backendOperation{op}, got, resourceBackendBoundary(nil)); err == nil || len(costs) != 0 {
 				t.Fatalf("%s fabricated row costs: %+v / %v", c.name, costs, err)
 			}
 		})
@@ -594,7 +594,7 @@ func TestResourceAttributionCompleteRowCostsAcrossRetries(t *testing.T) {
 	for i, s := range sources {
 		operations = append(operations, backendOperation{Serial: i + 1, PID: s.PID, Conn: s.Conn, DeclareOrdinal: s.declare.Ordinal, CloseOrdinal: s.closing.Ordinal, TemporaryBytes: int64(3 + 2*i), MemoryContexts: int64(100 + 10*i)})
 	}
-	joined, rows, err := resourceBackendAttribution(operations, a, resourceMeasurementBoundary{})
+	joined, rows, err := resourceBackendAttribution(operations, a, resourceBackendBoundary(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +627,7 @@ func TestResourceAttributionBackendCoverageRequiresEveryMeasuredSource(t *testin
 	}
 	// Include a connection with no earlier recorded statement only through its absence.
 	boundary := resourceBackendBoundary(warm.Statements)
-	if boundary[warm.Conn] != warm.commit.Ordinal {
+	if boundary.Before[warm.Conn] != warm.commit.Ordinal {
 		t.Fatalf("boundary did not retain the observed native prefix: %+v", boundary)
 	}
 	var operations []backendOperation
@@ -649,7 +649,7 @@ func TestResourceAttributionBackendCoverageRequiresEveryMeasuredSource(t *testin
 	for _, missing := range []int{0, 1, 2} {
 		partial := slices.Delete(slices.Clone(operations), missing, missing+1)
 		kept, costs, err := resourceBackendAttribution(partial, a, boundary)
-		if err == nil || !strings.Contains(err.Error(), "has no backend operation") || len(costs) != 0 || len(kept) != 2 {
+		if err == nil || !strings.Contains(err.Error(), "has no backend operation") || len(costs) != 0 || kept != nil {
 			t.Errorf("missing measured operation %d yielded a complete row cost: %+v / %v", missing, costs, err)
 		}
 	}
@@ -681,7 +681,7 @@ func TestResourceAttributionBackendBoundaryRejectsStraddlingRows(t *testing.T) {
 	}
 	op := backendOperation{Serial: 1, Conn: last.Conn, PID: last.PID, DeclareOrdinal: 22, CloseOrdinal: 25, TemporaryBytes: 17}
 	kept, costs, err := resourceBackendAttribution([]backendOperation{op}, a, resourceBackendBoundary(first.Statements))
-	if err == nil || !strings.Contains(err.Error(), "both sides of the measurement boundary") || len(costs) != 0 || len(kept) != 1 || kept[0].TemporaryBytes != 17 {
+	if err == nil || !strings.Contains(err.Error(), "both sides of the measurement boundary") || len(costs) != 0 || kept != nil || op.TemporaryBytes != 17 {
 		t.Fatalf("straddling read was published as a complete-row cost: %+v / %v", costs, err)
 	}
 	// Separate complete reads of the same row cannot turn a warm-up/measured mix into a full cost.
