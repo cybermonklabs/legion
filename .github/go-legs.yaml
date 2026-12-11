@@ -172,6 +172,7 @@ packages/envoy:
       - internal/dispatch/graphstore            # 37 s
       - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
+      - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
@@ -301,6 +302,7 @@ packages/envoy:
       - internal/buildversion
       - internal/bus/bustest
       - internal/docnumbers
+      - oplimit
       - internal/dpopproof
       - internal/fixtureenv
       - internal/githubappjwt
@@ -439,6 +441,7 @@ packages/envoy:
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
     cmd/ci-report: envoy-go-build
+    cmd/dispatch-readme-guard: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

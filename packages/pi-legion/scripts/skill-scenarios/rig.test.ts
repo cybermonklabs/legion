@@ -32,6 +32,7 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { OWNER_WALK_STAGES } from "./owner-walk";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { RunRow } from "./scored-runs-contracts";
 import {
@@ -434,11 +435,10 @@ describe("safe_url", () => {
 const withoutPython = skipWithout("python3");
 const withoutLibpq =
   !withoutPython &&
-  Bun.spawnSync([
-    "python3",
-    "-c",
-    "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)",
-  ]).exitCode !== 0;
+  Bun.spawnSync(
+    ["python3", "-c", "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)"],
+    { timeout: REQUEST_TIMEOUT_MS }
+  ).exitCode !== 0;
 if (withoutLibpq) {
   console.warn(
     `Skipped the services_up rows in ${import.meta.path}. services_up reads a given Postgres ` +
@@ -1417,6 +1417,7 @@ describe("owner_launch", () => {
           "base_env",
           "service_value",
           "launch_request",
+          "label_failure_reason",
           "label_texts",
           "launch_env",
           "owner_launch"
@@ -2604,7 +2605,11 @@ describe("a kept notice", () => {
   const docker =
     !podServices &&
     Bun.which("docker") !== null &&
-    Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    Bun.spawnSync(["docker", "info"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: REQUEST_TIMEOUT_MS,
+    }).exitCode === 0;
   const missing = [
     omp === undefined ? "the pinned Oh My Pi (LEGION_TEST_OMP)" : undefined,
     podServices || docker
@@ -2731,6 +2736,7 @@ describe("a kept notice", () => {
         env: { ...process.env, PGPASSWORD: password },
         stdout: "ignore",
         stderr: "ignore",
+        timeout: REQUEST_TIMEOUT_MS,
       });
     }
   }
@@ -2793,13 +2799,14 @@ describe("a kept notice", () => {
         : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
     };
     const rigSh = path.join(scenarios, "rig.sh");
+    const spawnBound = 900_000;
     // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
     const profile = (label: string, ...options: string[]) => {
       const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
         env,
         cwd: root,
-        timeout: 900_000,
+        timeout: spawnBound,
       });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
@@ -2821,7 +2828,13 @@ describe("a kept notice", () => {
     const batchLog = path.join(rigWork, "batch");
     const batch = Bun.spawn(
       ["bash", rigSh, "batch-scored", "owner-walk", "1", positiveLabel, controlLabel],
-      { env, cwd: root, stdout: Bun.file(`${batchLog}.out`), stderr: Bun.file(`${batchLog}.err`) }
+      {
+        env,
+        cwd: root,
+        stdout: Bun.file(`${batchLog}.out`),
+        stderr: Bun.file(`${batchLog}.err`),
+        timeout: spawnBound,
+      }
     );
     started(batch);
     const batchOut = () =>
@@ -2882,6 +2895,7 @@ describe("a kept notice", () => {
         source_session: "rig-notice-control",
         keep: true,
       }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
     const publishedAt = Date.now();

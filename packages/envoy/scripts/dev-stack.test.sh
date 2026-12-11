@@ -13,6 +13,8 @@ set -m
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-stack.sh"
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack-test.XXXXXX")"
 readonly temporary_dir
@@ -33,7 +35,13 @@ cleanup() {
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  pkill -f "${temporary_dir}/dev-stack\." 2>/dev/null || true
+  # pkill reads an extended regex. Escape the directory so its characters match literally.
+  local pattern=${temporary_dir}/dev-stack. c
+  pattern=${pattern//\\/\\\\}
+  for c in . '[' ']' '*' '^' '$' '?' '+' '(' ')' '{' '}' '|'; do
+    pattern=${pattern//"$c"/\\$c}
+  done
+  pkill -f "$pattern" 2>/dev/null || true
   rm -rf "$temporary_dir"
 }
 trap cleanup EXIT
@@ -354,7 +362,7 @@ run_instance() {
 wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 150); do
-    grep -q 'dev-stack: ready\.' "$log_file" 2>/dev/null && return 0
+    rig_banner_complete "$log_file" "${DEV_STACK_BANNER[@]}" && return 0
     sleep 0.1
   done
   return 1
@@ -392,9 +400,12 @@ fail() {
 # nothing — the exact regression each caller checks for — exits 1, and head, awk and sed on empty
 # input exit 0, so that 1 would become the pipeline's status and trip errexit before the caller's
 # own emptiness check could print its diagnostic.
-work_dir_of() { grep -o 'dev-stack: workdir .*' "$1" | head -n1 | awk '{print $3}' || true; }
-# The value of one "export NAME=..." line of the banner.
-exported() { grep -o "export $2=.*" "$1" | head -n1 | cut -d= -f2- || true; }
+# Read every field after the prefix so a work directory with spaces stays whole.
+work_dir_of() { grep -o 'dev-stack: workdir .*' "$1" | head -n1 | cut -d' ' -f3- || true; }
+# Decode an export from the complete banner without eval.
+exported() {
+  rig_banner_value "$1" "${DEV_STACK_BANNER[@]}" "$2"
+}
 assert_instance_ready() {
   local label="$1" log_file="$2" psql_call_file="$3" exported_value
   if ! wait_for_ready "$log_file"; then
