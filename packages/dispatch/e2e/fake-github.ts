@@ -50,9 +50,8 @@ interface FakeCheckRun {
   readonly status: string;
 }
 
-/** What the check-runs read of one commit does in place of answering at once: answers `status`
- *  with GitHub's error body, or waits `hold_ms` milliseconds and then answers as it would have. */
-type FakeCheckRunFault = { readonly status: number } | { readonly hold_ms: number };
+/** Makes one commit's check-runs read answer `status` with GitHub's error body. */
+type FakeCheckRunFault = { readonly status: number };
 
 /** One workflow run of a commit: its workflow's name, its triggering event and its check suite. */
 interface FakeWorkflowRun {
@@ -88,8 +87,7 @@ interface FakeRepo {
   /** Check runs keyed by commit sha, in any order. The read pages them as GitHub does
    *  (`pageOf`), so a commit of 101 runs answers 100 on page 1 and one on page 2. */
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
-  /** What the check-runs read of a commit does instead of answering at once, keyed by commit
-   *  sha; a commit not here answers at once. */
+  /** Check-runs status faults keyed by commit sha; a commit not here answers its check runs. */
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
   /** Workflow runs keyed by head sha. */
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
@@ -158,7 +156,7 @@ function countCheckRunRead(repo: string, sha: string): void {
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: harnessPorts().fakeGithub.port,
-  async fetch(request, server) {
+  async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
       const seeded = (await request.json()) as Record<string, FakeRepo>;
@@ -326,14 +324,8 @@ const server = Bun.serve({
       }
       countCheckRunRead(fullName, sha);
       const fault = repo.check_run_faults?.[sha];
-      if (fault !== undefined && "status" in fault) {
-        return Response.json({ message: "Server Error" }, { status: fault.status });
-      }
       if (fault !== undefined) {
-        // Bun.serve closes a connection idle for 10 s, as long as Dispatch's own read deadline:
-        // a held request lifts that bound, so Dispatch's deadline is what ends the wait.
-        server.timeout(request, 0);
-        await Bun.sleep(fault.hold_ms);
+        return Response.json({ message: "Server Error" }, { status: fault.status });
       }
       const runs = repo.check_runs?.[sha] ?? [];
       return Response.json({

@@ -559,9 +559,9 @@ Every check of the document is listed.
   return issue;
 }
 
-// SLOW(>=2s): a project, its default repository, a Verification document, a staged pull request
-// head and copied CI run, and a fake GitHub that refuses check-runs reads, before one load of
-// the tab. The browser draws the result derived from the copy.
+// SLOW(>=2s): 2.0 s - a project, its default repository, a Verification document, a staged pull
+// request head and copied CI run, and a fake GitHub that refuses check-runs reads, before one
+// load of the tab. The browser draws the result derived from the copy.
 test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
   browser,
 }) => {
@@ -603,8 +603,8 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   }
 });
 
-// SLOW(>=2s): the same seeding and the same one load of the tab as the row above, with the
-// copied run skipped rather than passed.
+// SLOW(>=2s): 2.1 s - the same seeding and the same one load of the tab as the row above, with
+// the copied run skipped rather than passed.
 test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
   browser,
 }) => {

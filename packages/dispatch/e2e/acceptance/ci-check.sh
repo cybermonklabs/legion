@@ -262,7 +262,7 @@ sha_of() { printf '%s %s' "$run_tag" "$1" | sha1sum | cut -c1-40; }
 # by number, check-run refusals by commit, and the bare commits a recorded result names.
 # fake rewrites it with a jq filter and gives it to the fake whole, which also starts the fake's
 # count of check-runs reads again from none (GET /__fixture/requests).
-printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "check_runs": {}, "check_run_faults": {}, "commits": []}' \
+printf '%s\n' '{"contents": "read", "pull_requests": "read", "installation_id": 256, "pulls": {}, "check_run_faults": {}, "commits": []}' \
   >"$work/fixture.json"
 
 # fake SECTION WHAT FILTER JQ-ARGS...: applies FILTER to the repository and seeds the fake with it.
