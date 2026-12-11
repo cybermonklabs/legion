@@ -7,13 +7,17 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/intake/bodies",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
 go_test(
     name = "delivery_test",
-    srcs = ["caps_test.go", "delivery_test.go"],
+    srcs = [
+        "caps_test.go",
+        "delivery_test.go",
+    ],
     deps = select({
         "@rules_go//go/platform:aix": [
             ":delivery",

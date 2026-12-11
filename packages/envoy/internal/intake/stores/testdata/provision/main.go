@@ -18,11 +18,10 @@
 // production, no intake program makes or checks it, and this command holds no declaration of its
 // own. Without the flag it makes the declared stores alone.
 //
-// A store the server already holds with the declared settings is kept as it is, since JetStream
-// answers a create of an identical stream or consumer with the one it holds; one it holds with
-// other settings is refused, naming it, and left as it is, so a rerun changes no store. It prints
-// one line for each store and each durable it made or kept, and exits 1 at the first store it
-// could not make.
+// Before creating a resource, the command reads its declared settings. An existing resource
+// with matching settings is kept without another create request; a difference is refused,
+// naming the setting, without updating it. It prints one line for each store and durable it
+// made or kept, and exits 1 at the first resource it could not make or keep.
 //
 // It lives under testdata so that no program imports it and `go list ./...` lists it nowhere.
 package main
@@ -34,6 +33,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -123,21 +124,30 @@ func credentialOf(path string) (nats.Option, error) {
 // makeStore makes store on js as the declaration gives it: a stream and then each of its durables,
 // a key-value bucket or an object store.
 func makeStore(js nats.JetStreamContext, store stores.Store) error {
-	var err error
+	kept, err := keepStore(js, store)
+	if err != nil {
+		return err
+	}
 	switch {
 	case store.Stream != nil:
-		if _, err = js.AddStream(store.Stream); err != nil {
-			break
+		if !kept {
+			if _, err = js.AddStream(store.Stream); err != nil {
+				break
+			}
 		}
 		for _, consumer := range store.Consumers {
-			if _, err := js.AddConsumer(store.Stream.Name, &consumer); err != nil {
+			if err := makeConsumer(js, store.Stream.Name, store.Stream.Replicas, consumer); err != nil {
 				return fmt.Errorf("make the durable %s of %s: %w", consumer.Durable, store.Name, err)
 			}
 		}
 	case store.KeyValue != nil:
-		_, err = js.CreateKeyValue(store.KeyValue)
+		if !kept {
+			_, err = js.CreateKeyValue(store.KeyValue)
+		}
 	case store.Object != nil:
-		_, err = js.CreateObjectStore(store.Object)
+		if !kept {
+			_, err = js.CreateObjectStore(store.Object)
+		}
 	default:
 		return fmt.Errorf("the declaration's store %s is neither a stream, a bucket nor an object store", store.Name)
 	}
@@ -145,4 +155,127 @@ func makeStore(js nats.JetStreamContext, store stores.Store) error {
 		return fmt.Errorf("make %s: %w", store.Name, err)
 	}
 	return nil
+}
+
+// setting is one declared value and the value the server holds for it.
+type setting struct {
+	name       string
+	want, held any
+}
+
+func sameSettings(resource string, settings []setting) error {
+	for _, s := range settings {
+		if !reflect.DeepEqual(s.want, s.held) {
+			return fmt.Errorf("keep %s: %s differs: declared %v, actual %v", resource, s.name, s.want, s.held)
+		}
+	}
+	return nil
+}
+
+// keepStore avoids creating an existing stream again: the server can check a new
+// storage reservation before it checks the existing name, even for identical settings.
+func keepStore(js nats.JetStreamContext, store stores.Store) (bool, error) {
+	var name string
+	switch {
+	case store.Stream != nil:
+		name = store.Stream.Name
+	case store.KeyValue != nil:
+		name = "KV_" + store.KeyValue.Bucket
+	case store.Object != nil:
+		name = "OBJ_" + store.Object.Bucket
+	default:
+		return false, fmt.Errorf("the declaration's store %s is neither a stream, a bucket nor an object store", store.Name)
+	}
+	info, err := js.StreamInfo(name)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", store.Name, err)
+	}
+	held := info.Config
+	var settings []setting
+	switch {
+	case store.Stream != nil:
+		want := store.Stream
+		settings = []setting{
+			{"subjects", slices.Sorted(slices.Values(want.Subjects)), slices.Sorted(slices.Values(held.Subjects))},
+			{"retention", want.Retention, held.Retention},
+			{"storage", want.Storage, held.Storage},
+			{"num_replicas", want.Replicas, held.Replicas},
+			{"discard", want.Discard, held.Discard},
+			{"max_bytes", want.MaxBytes, held.MaxBytes},
+			{"max_msgs", want.MaxMsgs, held.MaxMsgs},
+			{"max_msg_size", want.MaxMsgSize, held.MaxMsgSize},
+			{"duplicate_window", want.Duplicates, held.Duplicates},
+			{"max_age", want.MaxAge, held.MaxAge},
+		}
+	case store.KeyValue != nil:
+		want := store.KeyValue
+		settings = []setting{
+			{"storage", want.Storage, held.Storage},
+			{"num_replicas", want.Replicas, held.Replicas},
+			{"max_age", want.TTL, held.MaxAge},
+			{"max_msgs_per_subject", int64(max(1, want.History)), held.MaxMsgsPerSubject},
+		}
+		if want.MaxBytes > 0 {
+			settings = append(settings, setting{"max_bytes", want.MaxBytes, held.MaxBytes})
+		}
+		if want.MaxValueSize > 0 {
+			settings = append(settings, setting{"max_msg_size", want.MaxValueSize, held.MaxMsgSize})
+		}
+	case store.Object != nil:
+		want := store.Object
+		settings = []setting{
+			{"subjects", []string{"$O." + want.Bucket + ".C.>", "$O." + want.Bucket + ".M.>"}, slices.Sorted(slices.Values(held.Subjects))},
+			{"retention", nats.LimitsPolicy, held.Retention},
+			{"storage", want.Storage, held.Storage},
+			{"num_replicas", want.Replicas, held.Replicas},
+			{"discard", nats.DiscardNew, held.Discard},
+			{"max_bytes", want.MaxBytes, held.MaxBytes},
+			{"max_age", want.TTL, held.MaxAge},
+			{"allow_rollup_hdrs", true, held.AllowRollup},
+			{"allow_direct", true, held.AllowDirect},
+		}
+	}
+	return true, sameSettings(store.Name, settings)
+}
+
+// AddConsumer's existing-consumer comparison omits filters and an unset
+// inactivity threshold. Read those too, and create only an absent durable.
+func makeConsumer(js nats.JetStreamContext, stream string, streamReplicas int, want nats.ConsumerConfig) error {
+	info, err := js.ConsumerInfo(stream, want.Durable)
+	if errors.Is(err, nats.ErrConsumerNotFound) {
+		_, err = js.AddConsumer(stream, &want)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	held := info.Config
+	copies := held.Replicas
+	if copies == 0 {
+		copies = streamReplicas
+	}
+	return sameSettings(want.Durable, []setting{
+		{"filter_subject", consumerFilters(want), consumerFilters(held)},
+		{"deliver_subject", want.DeliverSubject, held.DeliverSubject},
+		{"ack_policy", want.AckPolicy, held.AckPolicy},
+		{"deliver_policy", want.DeliverPolicy, held.DeliverPolicy},
+		{"max_deliver", want.MaxDeliver, held.MaxDeliver},
+		{"ack_wait", want.AckWait, held.AckWait},
+		{"max_ack_pending", want.MaxAckPending, held.MaxAckPending},
+		{"num_replicas", want.Replicas, copies},
+		{"inactive_threshold", want.InactiveThreshold, held.InactiveThreshold},
+	})
+}
+
+func consumerFilters(c nats.ConsumerConfig) []string {
+	if len(c.FilterSubjects) > 0 {
+		return slices.Sorted(slices.Values(c.FilterSubjects))
+	}
+	if c.FilterSubject == "" {
+		return nil
+	}
+	return []string{c.FilterSubject}
 }

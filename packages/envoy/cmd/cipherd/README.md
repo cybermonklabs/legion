@@ -51,7 +51,6 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
-
 Intake's two programs connect through the NATS auth callout with separate platform identities.
 Their `BROKER_NATS_SERVICES` entries are
 `intake-receiver/-/*=system:serviceaccount:<namespace>:<receiver-account>` and

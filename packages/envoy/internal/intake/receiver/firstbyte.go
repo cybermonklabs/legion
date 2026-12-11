@@ -35,6 +35,14 @@ type requestConnection struct {
 	buffered time.Time
 }
 
+// CloseWrite preserves net/http's half-close when a refusal leaves an upload unread.
+func (c *requestConnection) CloseWrite() error {
+	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return conn.CloseWrite()
+	}
+	return nil
+}
+
 func (c *requestConnection) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {

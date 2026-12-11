@@ -141,7 +141,6 @@ For the standalone intake path, set its request URL to the receiver's public `/w
 The receiver checks the raw signature and stores the request before answering; it needs no `ENVOY_WEBHOOKS` setting.
 The listener path above remains available until ingress moves.
 
-
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
 Legion controller calls to read the thread of a mention posted inside one, needs
 `channels:history` in a public channel and `groups:history` in a private one, and answers

@@ -48,6 +48,13 @@ The session listener still uses the shared body-budget package with its existing
 The receiver's partitions instead enforce their hard shares, including buffer growth.
 
 The provisioning process must create `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the two processor durables before startup.
+Production topology provisioning creates them with the settings declared in `internal/intake/stores.Declared(3)`.
+For proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
+
+```sh
+go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3
+```
+
 The receiver checks their settings, logs and counts differences, and refuses an absent store or durable.
 It creates no stream, bucket or consumer.
 Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in full before the delivery is published.

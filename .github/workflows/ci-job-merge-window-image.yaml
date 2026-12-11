@@ -1,4 +1,4 @@
-name: CI job merge-window-image
+name: CI jobs merge-window-image and intake-images
 
 # The steps of `.github/workflows/ci.yaml#merge-window-image` and `.github/workflows/ci.yaml#intake-images` jobs, in a file of their own.
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the jobs of this
@@ -9,9 +9,9 @@ name: CI job merge-window-image
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these jobs whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# request a change to this file selects all image jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
@@ -21,9 +21,9 @@ name: CI job merge-window-image
 # receiver and processor for amd64 and arm64 on native runners. Each image is held to its one
 # binary and entrypoint and started with --help.
 #
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# Each job's last step reports ci-ok for its caller: on a merge-group run its own result
+# decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report), as every job of
+# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for them.
 on:
   workflow_call:
     inputs:
@@ -194,10 +194,6 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      checks: write
     env:
       JOB_TIMEOUT_MINUTES: 15
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}

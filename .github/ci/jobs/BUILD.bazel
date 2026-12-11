@@ -1063,7 +1063,7 @@ job_steps_test(
     ],
 )
 
-# intake-images: .github/workflows/ci-job-merge-window-image.yaml, its intake-processor jobs.
+# intake-images: .github/workflows/ci-job-merge-window-image.yaml, its intake receiver and processor jobs.
 job_steps_test(
     name = "intake-images_steps",
     data = [
@@ -1071,6 +1071,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
+        "//.github/scripts:check-intake-receiver-image.sh",
     ],
 )
 
@@ -1095,18 +1096,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
-    ],
-)
-
-# Native receiver image build and file/entrypoint smoke check.
-job_steps_test(
-    name = "intake-images_steps",
-    data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
-        ":action_setup_bazel",
-        "//:.github/workflows/ci-job-merge-window-image.yaml",
-        "//.github/scripts:check-intake-receiver-image.sh",
     ],
 )
 

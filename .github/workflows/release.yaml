@@ -24,8 +24,7 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      # tools module go.mod/go.sum participate in go.work builds.
       - "tools/go.mod"
       - "tools/go.sum"
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
@@ -43,10 +42,7 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
-      - "scripts/pi-plugin-prepack.sh"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
+      # Shared plugin prepack, third-party notices and Go target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"

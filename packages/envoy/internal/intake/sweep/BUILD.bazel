@@ -33,7 +33,6 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

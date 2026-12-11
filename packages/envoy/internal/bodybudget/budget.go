@@ -18,6 +18,10 @@ import (
 // listener's rule: one read may exceed it, by at most twice the largest route's cap
 // while growing its buffer. NewPartitioned instead enforces a hard total bound and
 // reserves room for an independent route.
+// With the listener's 25 MiB largest route, the budget plus that growth can hold
+// 114 MiB before verification. Decoding verified bodies can take about two and a
+// half times their size again, about 400 MiB in all. A deployment sizes the
+// listener's memory for that beside its other resident memory, or lowers the budget.
 const DefaultBodyBudget = 64 << 20
 
 // bodyRetryAfter is the Retry-After, in seconds, of the 503 a delivery that found no room in the
@@ -56,14 +60,14 @@ const bodyFirstRead = 512
 // or the server's read timeout; a request that waits longer than its room wait meanwhile is
 // answered 503 rather than kept.
 type BodyBudget struct {
-	mu    sync.Mutex
-	limit int64
-	held  int64
-	most  int64         // the most held at once, which the bound above caps
-	over  *bodyRead     // the one request that may take held past limit, or nil
-	room  chan struct{} // closed and replaced whenever held falls or over is given back
+	mu     sync.Mutex
+	limit  int64
+	held   int64
+	most   int64         // the most held at once, which the bound above caps
+	over   *bodyRead     // the one request that may take held past limit, or nil
+	room   chan struct{} // closed and replaced whenever held falls or over is given back
+	strict bool          // a partition cannot borrow room from the other route
 	// refused counts the deliveries answered 503 for finding no room (refuseBody), by route path.
-	strict  bool // a partition cannot borrow room from the other route
 	refused *metrics.Counter
 }
 

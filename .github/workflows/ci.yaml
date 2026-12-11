@@ -1021,7 +1021,6 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-intake-receivers-image
-  # The same caller also builds the processor's image on each native platform.
   intake-images:
     needs: changes
     if: needs.changes.outputs.intake_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

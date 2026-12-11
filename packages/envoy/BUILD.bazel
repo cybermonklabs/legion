@@ -1026,9 +1026,16 @@ step_test(
     name = "intake_receiver_image",
     timeout = "long",
     command = [
-        "docker", "buildx", "build", "--load", "--provenance=false",
-        "--tag", "$${INTAKE_RECEIVER_IMAGE}",
-        "--file", "packages/envoy/docker/intake-receiver.Dockerfile", ".",
+        "docker",
+        "buildx",
+        "build",
+        "--load",
+        "--provenance=false",
+        "--tag",
+        "$${INTAKE_RECEIVER_IMAGE}",
+        "--file",
+        "packages/envoy/docker/intake-receiver.Dockerfile",
+        ".",
     ],
     data = [
         "docker/intake-receiver.Dockerfile",
@@ -1039,7 +1046,10 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
-    tags = ["no-sandbox", "requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # keep
