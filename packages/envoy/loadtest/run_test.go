@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -9,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestAForeignRunsMetaHoldsNoTokenOrPassword: under -allow-foreign the URLs are flags and the
@@ -143,7 +144,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 		if ef.tokenFile != agentFile || ef.listenerTokenFile != listenerFile || !ef.allowForeign {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		// The endpoints hold the tokens as readCredentials reads them out of the two files.
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),

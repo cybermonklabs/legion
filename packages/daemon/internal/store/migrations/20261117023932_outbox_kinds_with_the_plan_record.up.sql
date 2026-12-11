@@ -23,10 +23,9 @@
 -- its own project's rows (split_part(issue, '-', 1)), so one project can roll back while another
 -- stays on this release: each delete names the project, <PROJECT>, which the operator replaces
 -- with its key, and leaves the rows another project's daemon still sends. The way back is the last
--- paragraph of this header (migrations.WayBack). docs/kubernetes.md carries the same block under
--- that heading, as the step an operator runs.
--- internal/store's TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads and
--- TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run this one.
+-- paragraph of this header (migrations.WayBack). internal/store's
+-- TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads and
+-- TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run it.
 --
 -- -- The writes of the runs' plans and of the retros' ratings onto Dispatch, of one project.
 -- delete from outbox where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>';

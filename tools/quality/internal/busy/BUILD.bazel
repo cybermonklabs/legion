@@ -5,4 +5,5 @@ go_library(
     srcs = ["busy.go"],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/busy",
     visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//tools/quality/internal/process"],
 )

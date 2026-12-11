@@ -24,12 +24,11 @@
 -- (the claim store's putDelivery and claimSelect), so it neither reads nor writes these.
 --
 -- There is no down file. This directory keeps none: migrations here are forward-only and no
--- .down.sql file exists. The release's whole way back is the section of docs/kubernetes.md
--- "Rolling back the release whose look report gives its look id", which says what its block does
--- and why, and when and how an operator runs it. That block is the last paragraph of this header
--- (migrations.WayBack). internal/store's
+-- .down.sql file exists. The release's way back is the last paragraph of this header
+-- (migrations.WayBack); docs/kubernetes.md, "Rolling back the release whose look report gives its
+-- look id", says when and how an operator runs it. internal/store's
 -- TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain and
--- TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses run this one.
+-- TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses run it.
 --
 -- begin;
 -- -- The look id and the reissue mark on each supervise row one project still has queued.

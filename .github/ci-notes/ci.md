@@ -307,7 +307,8 @@ it while it ran the daemon's Go suite and does not now), go-docs (docs, and the 
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel tests start host go
+setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
+twice), go-envoy-test (envoy-go, whose Bazel tests start host go
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
@@ -793,7 +794,7 @@ Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
 bazel/affected.sh's diff and the answer,
 envoy-go-build's edited-migrations check, and the pmdoc differential and the migration lint
-that take its base,
+that take its base, the README guard of its readme-guard job,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
@@ -1357,7 +1358,8 @@ claims this much and no more:
   rewritten as a token, and a text that is no citation is reworded so that it does not stand
   beside the path. Any other backticked text is read as prose and is not checked, so a citation
   written further from its path, as in "ci.yaml holds, among others, the `x` output", is
-  neither held nor refused. That is the stated limit of this rule, and the test shows it.
+  neither held nor refused.
+  That is the stated limit of this rule.
 
 A path word is the path of a tracked file, the end of one that holds a slash or a dot, or a
 capitalised file name such as CODEOWNERS. A backticked text with a hash in it that is no citation
@@ -1370,14 +1372,10 @@ release-push.sh is cited by its case arm, `.github/scripts/release-push.sh#relea
 holds the arm's text once, so the rename of the arm alone fails the citation, which a citation
 of its usage line would not.
 
-No file outside .github is read for its citations. The check runs in the lint job, which every
-pull request and merge group runs, since a rename can be in any file of the repository, after the
-job's setup-go and its bun install, which its scanners need, and its test,
-.github/scripts/ci-citations.test.sh, runs just before it. The TypeScript scanner's bun run
-resolves typescript from this repository, where the scanner stands: in CI from the node_modules
-that the lint job's bun install --frozen-lockfile fills from bun.lock. A local run with no
-node_modules does not fail on that: Bun installs typescript itself into its own cache, at the
-version the root package.json and bun.lock give.
+No file outside .github is read for its citations.
+The check runs in the lint job, which every pull request and merge group runs, since a rename can be in any file of the repository, after the job's setup-go and its bun install, which its scanners need.
+The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
+A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
 ## A lane label turns on one slow suite on a pull request
 
@@ -1897,8 +1895,37 @@ queue read as well as the tools.
 The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
-tool's row is FAILED, naming the job's limit. The job's start is the `started_at` of the record
-the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
+tool's row is FAILED, naming the job's limit.
+The narrowed deadline also cancels later uncached Git reads for classes and configuration files; already memoized answers need no Git process.
+If a class read during selection or finding filtering, or a configuration read, fails after that context ends, its FAILED row names the report context's cause rather than Git's wrapper error.
+Other failures of those reads keep their original error text.
+
+On Linux, each context-bounded adapter, Git and artifact-reader command starts in its own session.
+SIGINT and SIGTERM cancel the CLI's root context, run the same command cleanup and make the CLI exit non-zero; Unix also handles SIGHUP unless it was already ignored, preserving nohup behavior.
+Plan 9 uses its native interrupt note instead of numbered signals.
+SIGKILL cannot invoke graceful cleanup.
+On Linux, cancellation reads `/proc` and sends SIGKILL to every live member of that command's session, including descendants in other process groups, without signalling sibling tool sessions.
+It rescans at 10 ms intervals for up to 3 seconds, ending only after a scan finds no live member or the bound expires.
+Zombies and dead tasks have already exited; their parents, not the quality command, own reaping them.
+An unreadable session or a session not observed empty within the bound is a cleanup error, never successful complete output.
+The command helper logs incomplete cleanup before returning, so a row that names the report context's cause does not discard that diagnostic.
+Other Unix platforms start commands in isolated process groups and kill and check those groups instead; this fallback cannot reach a descendant in another group or distinguish unreaped zombies from live members.
+Non-Unix platforms retain direct-child cancellation without session or process-group isolation; descendants are not cleaned up there.
+Adapters keep regular-file stdout and stderr capture.
+Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
+The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
+Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
+The removal request has a one-second deadline, followed by the same command cleanup bounds.
+Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
+Removal failures are logged separately from the row's cancellation cause.
+
+Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
+The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT, SIGTERM and non-ignored Unix SIGHUP) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
+At its end, an unfinished removal uses the existing 3-second session cleanup and one-second pipe-copy wait, for a 7-second external-cleanup budget counted from cancellation (or teardown's start if already cancelled).
+Later removals reuse the same context rather than starting another grace.
+Removal failures are logged and the remaining local cleanup continues.
+
+The job's start is the `started_at` of the record the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
 parents in /proc, as `.github/scripts/gh-read.sh#_gh_read_deadline` does
 (`tools/quality/internal/busy/busy.go#WorkerStart`), which finds none once the queuing step has
 ended and the pooled process is no longer a child of that step's shell. With neither, nothing
@@ -1994,10 +2021,14 @@ Another `forbidigo` rule, with a message of its own, keeps its own files.
 The configuration sets `run.tests` to false, which keeps the step from loading and type-checking the test files while no rule reads them; a rule set that reads test files turns it on, and these rules leave the test files out by their own file lists either way.
 While `run.tests` is false, the `path` scope rule matches no finding (and `path-except` matches none where no package outside Dispatch's server uses a forbidden handle), so golangci-lint's warning that such a scope rule is unused names no stale exclusion.
 
-The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the pin the quality report installs, so the repository keeps one pin, and fails with an `::error` on that file when it finds no such line.
+The step reads golangci-lint's release from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the same pin the quality report installs, so the repository keeps one pin, and fails with an `::error` on that file when the pin is absent.
+It reads `go env GOVERSION` in a private staging directory outside the repository, with `GOBIN` set there, `GOWORK=off` and `GOFLAGS=`.
+An empty result reaches the explicit `::error` guard even when `go env` fails, before the step constructs a cache key or installs anything.
+It uses `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, the report's release and Go toolchain key (`tools/quality/internal/tools/golangci.go#golangciInstall`).
+It runs `go install` with the same staging directory and Go settings on every run of the step.
 `go install` of a package at a version builds it with the Go `setup-go` installed, in module mode outside the workspace, so it reads no file of this repository.
-It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, where `<goversion>` is `go env GOVERSION` read outside the repository with `GOWORK=off` and an empty `GOFLAGS`, the same context used for the install and the quality report (`tools/quality/internal/tools/golangci.go#golangciInstall`).
-The quality report later runs that binary from the directory under its cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, so a pull-request run builds golangci-lint once.
+The step removes the old directory at that key and renames the completed staging directory into place, so no partial binary appears there.
+The report reuses this compatible binary through its default cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, without a release-only fallback, so a pull-request run builds golangci-lint once.
 
 Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
@@ -2716,9 +2747,9 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
 compiles it, the check that no migration a database may have run is edited, and the build and pack
 of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
-internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
-cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
-check over this repository's own .dispatch/architecture through the composite action
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check,
+cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's native unit legs leave them out).
+It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -2763,6 +2794,46 @@ The test fails when Go's rendering of a document in `testdata/corpus/*.md` chang
 message asks for a `RendererVersion` increase.
 It hashes no other rendering: not Go's rendering of the engine's tree, and not
 `testdata/corpus-display`.
+
+### Why envoy-go-build checks operating limit declarations
+
+An operating limit enters the reference only if `envoy-dispatch` imports the package that declares it, directly or through another package.
+The build job compares Git's list of tracked `operating_limits.go` files with `go -C packages/envoy list -deps ./cmd/dispatch`.
+It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
+
+`//.github/ci/jobs:envoy-go-build_steps` declares `//packages/envoy:tree`, not just Dispatch's import closure, so a new unlinked declaration selects the job too.
+`//:go_work` holds the workspace and module files the host Go commands read.
+The link script is an input through `//.github/scripts:all_files`.
+The worker image reads `//packages/envoy:context_tree`, which holds each package's non-test context files, including `oplimit/oplimit.go`.
+The docs build reads Dispatch through `//docs/site:commands_go_srcs` and every Envoy package through `//packages/envoy:go_tree`.
+Gazelle and `bazel/tree-aggregates.sh` add new packages to these aggregates.
+No selector or limit-owner list needs an edit.
+
+### Why a job of its own guards the Dispatch server README
+
+The Dispatch server README links to the generated settings and API references instead of copying their lists.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+Otherwise, README edits are allowed.
+
+The guard runs in `readme-guard`, the second job of `.github/workflows/ci-job-envoy-go-build.yaml`, on a runner of its own.
+When the README changed it builds the base and the head servers with the host Go, on a runner of its own, so that the two builds take no cores from envoy-go-build's Bazel tests and darwin vet.
+It is not a job of ci.yaml: ci.yaml calls 45 reusable workflows, the most it may (#two-jobs-that-call-one-file), and its size is near check-workflow-files.sh's limit, so the guard's job is a second job of the file its caller already calls.
+It runs whenever envoy-go-build runs, and envoy-go-build's step target holds the whole envoy tree, so most envoy changes start it.
+Its first steps check out the tree, write the base and read whether the change edits the README, the guard's own first test; where it does not, the job ends there, before setup-go and the cache restore.
+A failure of the job fails the envoy-go-build job of ci.yaml, so ci-ok fails with it, and its last step reports ci-ok for envoy-go-build as the first job's does.
+
+The guard uses the same base commit as the migration check (`.github/scripts/edited-migrations-base.sh`).
+If the README is unchanged, the guard exits without building either server.
+If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+The base is built in a separate Git worktree, not from the head's Bazel graph.
+A build without `-trimpath` keys each package's cache entry on its directory, so the base's build compiles again each envoy package the server imports: 135 of its 137, after a head build the cache held whole (measured in an issue pod).
+Building both sides with `-trimpath` would let the base reuse the head's packages, but the go-envoy entry the job restores holds builds without it, so the head's build would then compile the whole closure of the server, 982 packages; the builds stay without it.
+If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+
+The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`, which a change to the README reaches through its data.
+`.github/go-legs.yaml` lists that package under `elsewhere: envoy-go-build`, so the native Envoy unit legs do not run it again.
+Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
+The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 

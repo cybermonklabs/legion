@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -118,7 +117,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()
 	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry})

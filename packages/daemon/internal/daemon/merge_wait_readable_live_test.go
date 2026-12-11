@@ -670,7 +670,7 @@ func (r *mergeWaitReadableLive) publishBasePush() {
 	if err != nil {
 		r.t.Fatalf("encode the base push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", r.subjectRepo(), mergeWaitBase)
+	subject := fmt.Sprintf("%s.push.branch.%s", r.githubSubjectPrefix(), mergeWaitBase)
 	r.waitProcessed(r.publish(subject, "github", fmt.Sprintf("base-push-%d", r.seq), string(payload)))
 }
 

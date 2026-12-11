@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"log/slog"
 	"strings"
 	"testing"
@@ -18,7 +17,7 @@ import (
 func TestTheEdgeStartLineNamesNoCredentialOfItsURLs(t *testing.T) {
 	const user, secret = "madeUpEdgeUser0123", "madeUpEdgeSecret0123"
 	userinfo := user + ":" + secret + "@"
-	var logged bytes.Buffer
+	var logged markedLog
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logEdgeListening("127.0.0.1:13390", &config.Config{
 		EdgeURL:             "https://" + userinfo + "edge.example",

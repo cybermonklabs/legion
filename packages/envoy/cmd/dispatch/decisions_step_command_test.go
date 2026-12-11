@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -258,7 +259,8 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	return func(args ...string) (int, string, string) {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		code := runSubcommand(context.Background(), args, env, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}

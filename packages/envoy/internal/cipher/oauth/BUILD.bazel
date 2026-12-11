@@ -60,6 +60,7 @@ go_test(
         "launcher_credential_test.go",
         "launcher_key_test.go",
         "legion_status_test.go",
+        "locked_buffer_helpers_test.go",
         "minted_test.go",
         "narrowing_test.go",
         "person_signin_test.go",

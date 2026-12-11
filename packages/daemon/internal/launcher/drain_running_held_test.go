@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -56,6 +57,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			guard := &pidGuard{}
 			m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
 			released := filepath.Join(t.TempDir(), "released")
+			end := endPIDOne(t)
 			// The context is a hang guard alone.
 			ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
 			defer cancel()
@@ -64,6 +66,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			waitHeld := end.own(held)
 			// Wait for the held child's own child before testing the drain; setup is not timed.
 			children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
 			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child's own child to start", func() bool {
@@ -76,7 +79,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			if err := os.WriteFile(released, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err = held.Wait()
+			err = waitHeld()
 			guard.done(pid)
 			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Errorf("the held child, still running when the drain began, reads %v (%v), want its own exit 5: the drain ended it or its child", held.ProcessState, err)
@@ -90,6 +93,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 		guard := &pidGuard{}
 		m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
 		marks := t.TempDir()
+		end := endPIDOne(t)
 		started, released, finished := filepath.Join(marks, "started"), filepath.Join(marks, "released"), filepath.Join(marks, "finished")
 		// Wait for PID 1 to adopt the member so only the group clause can spare it. The member
 		// finishes on release after the drain; the held child exits 5 when it finishes, or 9 if
@@ -106,6 +110,7 @@ exit 5`, "sh", started, finished, released)
 		if err != nil {
 			t.Fatal(err)
 		}
+		waitHeld := end.own(held)
 		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
 			body, err := os.ReadFile(started)
 			if err != nil {
@@ -119,7 +124,7 @@ exit 5`, "sh", started, finished, released)
 		if err := os.WriteFile(released, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err = held.Wait()
+		err = waitHeld()
 		guard.done(pid)
 		if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 			t.Errorf("the held child reads %v (%v), want its own exit 5: the drain ended its group's orphan", held.ProcessState, err)
@@ -179,6 +184,8 @@ exit 5`, "sh", started, finished, released)
 		guard := &pidGuard{}
 		m := &manager{cfg: Config{StopGrace: grace}, guard: guard}
 		released := filepath.Join(t.TempDir(), "released")
+		ignoring := filepath.Join(t.TempDir(), "ignoring")
+		end := endPIDOne(t)
 		ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
 		defer cancel()
 		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exit 5`, "sh", released)
@@ -186,21 +193,27 @@ exit 5`, "sh", started, finished, released)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ignoring := filepath.Join(t.TempDir(), "ignoring")
+		waitHeld := end.own(held)
 		left := exec.Command("/usr/bin/setsid", "/bin/sh", "-c", `trap '' TERM; : >"$1"; exec sleep 3600`, "sh", ignoring)
 		if err := left.Start(); err != nil {
 			t.Fatal(err)
 		}
+		waitLeft := end.own(left)
 		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the left process to ignore SIGTERM", func() bool {
 			_, err := os.Stat(ignoring)
 			return err == nil
 		})
 		drained := make(chan time.Duration, 1)
+		// ended is closed once the drain has returned, so the case's end waits for the drain
+		// without taking its answer from drained, which the case reads once.
+		ended := make(chan struct{})
 		began := time.Now()
 		go func() {
+			defer close(ended)
 			m.cleanExitedGeneration()
 			drained <- time.Since(began)
 		}()
+		end.join(ended)
 		var took time.Duration
 		select {
 		case took = <-drained:
@@ -216,18 +229,19 @@ exit 5`, "sh", started, finished, released)
 		}
 		// The drain kills the process it left and reaps it before it returns, so the process is
 		// gone now, and one read of it says so; a process still there is killed, so it outlives
-		// nothing, and named.
+		// nothing, and named. The guard's signal spares held and its children, even if one has
+		// taken left's number after the drain reaped it.
 		if err := syscall.Kill(left.Process.Pid, 0); !errors.Is(err, syscall.ESRCH) {
-			_ = left.Process.Kill()
+			_ = guard.signalNamespace(syscall.SIGKILL)
 			t.Errorf("the process the generation left, %d, was still there after the drain returned (%v): the drain did not end and reap it", left.Process.Pid, err)
 		}
-		if err := left.Wait(); !reapedByAnother(err) {
+		if err := waitLeft(); !reapedByAnother(err) {
 			t.Errorf("the process the generation left answered its own wait with %v, want ECHILD or ESRCH: the drain did not end and reap it", err)
 		}
 		if err := os.WriteFile(released, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err = held.Wait()
+		err = waitHeld()
 		guard.done(pid)
 		if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 			t.Errorf("the held child reads %v (%v), want its own exit 5: the drain ended it", held.ProcessState, err)
@@ -269,6 +283,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
 			marks := t.TempDir()
+			end := endPIDOne(t)
 			orphanFile, released := filepath.Join(marks, "orphan"), filepath.Join(marks, "released")
 			// The subshell starts the orphan in the background, writes its pid and exits, so the
 			// orphan is adopted by PID 1 in the held child's process group; the held child then
@@ -284,6 +299,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			waitHeld := end.own(held)
 			var orphan int
 			// Both exits must be in place before the pass; setup is not timed.
 			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
@@ -305,7 +321,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			if _, err := os.Stat(fmt.Sprintf("/proc/%d", orphan)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the held child's orphan %d is still there after the pass (%v): it stays a zombie until some unrelated child exits", orphan, err)
 			}
-			err = held.Wait()
+			err = waitHeld()
 			guard.done(pid)
 			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Errorf("the held child reads %v (%v), want its own exit 5: the pass took it", held.ProcessState, err)
@@ -313,6 +329,62 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 		})
 	}
 }
+
+// pidOneEnd is the end of one case of a PID-1 helper (runAsPIDOne): the namespace holds only the
+// running case's processes, so the end kills them all (kill(-1)), joins the case's workers, takes
+// each child's one wait, and reaps until PID 1 is alone. The helpers' cases must stay serial: no
+// other case may own a process in this namespace. A killed process forks nothing, so after the
+// kill no number here is handed out again and each wait names its own child.
+type pidOneEnd struct {
+	joins []<-chan struct{}
+	waits []func()
+}
+
+// endPIDOne is called at most once by a case, after its temporary directories, before it starts a process.
+func endPIDOne(t *testing.T) *pidOneEnd {
+	e := &pidOneEnd{}
+	t.Cleanup(func() {
+		if os.Getpid() != 1 {
+			t.Error("the case's end may kill(-1) only as PID 1 of its own namespace")
+			return
+		}
+		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
+			t.Error(err)
+		}
+		bound, stop := context.WithTimeout(context.Background(), cleanupBeforeDeadline(t))
+		defer stop()
+		for _, done := range e.joins {
+			select {
+			case <-done:
+			case <-bound.Done():
+				t.Error("a worker the case started had not returned at the teardown's bound")
+			}
+		}
+		for _, wait := range e.waits {
+			wait()
+		}
+		deadline, _ := bound.Deadline()
+		var err error
+		if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+			var left bool
+			left, err = reapNamespace()
+			return err == nil && !left
+		}) {
+			pids, _ := procPIDs("/proc")
+			t.Errorf("the case's PID namespace holds %v at the teardown's bound (%v), want PID 1 alone", pids, err)
+		}
+	})
+	return e
+}
+
+// own is the one wait of cmd, just started.
+func (e *pidOneEnd) own(cmd *exec.Cmd) func() error {
+	wait := sync.OnceValue(cmd.Wait)
+	e.waits = append(e.waits, func() { _ = wait() })
+	return wait
+}
+
+func (e *pidOneEnd) join(done <-chan struct{}) { e.joins = append(e.joins, done) }
 
 // The drain's per-process signal (signalEach, while the guard holds a child) passes over a process
 // it may not signal, as kill(-1) does, rather than fail and panic PID 1, and over one already gone;

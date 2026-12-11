@@ -11,8 +11,8 @@
 // Step ask); the implementer's topic takes no such message, and the architect is told once, in a
 // checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
-// told the merge landed and to merge the new head once the checks the repository requires pass,
-// and the reviewer is asked for no new review. A required check that settles red on the new head
+// told the merge landed, with the landed message the daemon composes for it, and the reviewer is
+// asked nothing. A required check that settles red on the new head
 // is told to the merger and the architect, and not to the implementer. GitHub's merge of the pull
 // request moves the issue to verifying, and the first read of its checks after it closes the
 // issue: the project runs no production check and the issue has no check to wait for. Throughout,
@@ -146,7 +146,7 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // whose review approved the head, stands as the release of its idle pod leaves it
 // (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
 // it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
-// landed merge forward asks it for no new review, so nothing wakes it (step 5 reads that no
+// landed merge forward asks it for nothing, so nothing wakes it (step 5 reads that no
 // merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
 // merger by merging. The architect's, the implementer's and the reviewer's prompts are written to
@@ -385,9 +385,9 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 
 // Step 3. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,
 // sent by the implement App the merger pushes as: the merge forward landed (workflow's
-// mergeForwardLanded). The merger, the worker of merging, is told so on its role topic, with both
-// heads, how to read what the merge changed and to merge the new head once the checks the
-// repository requires pass, with no new review. The record holds the
+// mergeForwardLanded). The merger, the worker of merging, is told so on its role topic with the
+// landed message the daemon composes for it (record.MergeForwardMessage), which names both heads.
+// The record holds the
 // merge forward asked of the merger, landed at the new head. The merger's connection is sent
 // nothing, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
@@ -400,8 +400,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, liveRepo) ||
-		!strings.Contains(told[1].Message, "at head "+mergerMergeHead+" once the checks that the repository requires pass. It needs no new review.") {
+	if told[1].Message != landed.Message(r.key, liveRepo) {
 		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)

@@ -168,6 +168,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

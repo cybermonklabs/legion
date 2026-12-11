@@ -155,32 +155,6 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	return g
 }
 
-// A test may join its rig itself, taking the launcher's one return, and the rig's own cleanup
-// must then find nothing left to wait for, rather than wait out its bound for a second value.
-//
-//nolint:paralleltest // it holds the rig's cleanups to under a second, a wall-clock bound that tests running beside it would spend; the cleanup's own bound, which the second tells apart, is minutes long (cleanupBeforeDeadline).
-func TestARigJoinedByItsTestLeavesItsCleanupNothingToWaitFor(t *testing.T) {
-	var joinedAt, cleanedAt time.Time
-	passed := t.Run("joined", func(t *testing.T) {
-		// Registered before the rig's own cleanups, so it runs after them (cleanups run last first).
-		t.Cleanup(func() { cleanedAt = time.Now() })
-		g := newRig(t)
-		g.cancel()
-		select { // the explicit join, as a test that stops its launcher before another starts joins it
-		case <-g.result:
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the launcher did not stop after its context ended, to 30 s before the test binary's deadline: %s", g.stderr.String())
-		}
-		joinedAt = time.Now()
-	})
-	if !passed {
-		t.Fatal("the subtest that joined its rig failed: its registered cleanup waited for a second value")
-	}
-	if waited := cleanedAt.Sub(joinedAt); waited >= time.Second {
-		t.Fatalf("the rig's cleanups took %s after the join, want well under a second: a cleanup with nothing left to wait for finds the channel closed and returns", waited)
-	}
-}
-
 // killGroupLedBy sends SIGKILL to the process group pid leads, for a case whose launcher left a
 // generation running: the launcher starts each of a single-role launcher's generations as a group
 // of its own (launcher.go's Setpgid) from this test process. The group is signalled only while pid
@@ -1293,11 +1267,14 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 //
 //nolint:paralleltest // the reaper waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
+	reaping := false
+	waits := map[*exec.Cmd]func() error{}
 	start := func(script string) *exec.Cmd {
 		cmd := exec.Command("/bin/sh", "-c", script)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		waits[cmd] = ownWait(t, cmd, &reaping)
 		return cmd
 	}
 	tester, reviewer := start("exit 7"), start("exit 9")
@@ -1316,7 +1293,18 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	reaping = true
 	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
+	// Registered after each child's end, so it runs first: the reaper is stopped, and its return
+	// waited for, before any child's own wait, which it would otherwise race.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(cleanupBeforeDeadline(t)):
+			t.Error("the reaper did not return after its context ended, by the teardown's bound")
+		}
+	})
 	signals <- syscall.SIGCHLD
 	// A reaped process is gone from the process table; a zombie still takes signal 0. The wait is
 	// for that fact under the test's hang guard: when the reaper's pass runs is not the claim.
@@ -1328,7 +1316,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	cancel()
 	<-done
 	for cmd, want := range map[*exec.Cmd]int{tester: 7, reviewer: 9, guarded: 5} {
-		if err := cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+		if err := waits[cmd](); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Errorf("a manager's generation reads %v (%v), want its own exit %d: the reaper took it", cmd.ProcessState, err, want)
 		}
 	}
@@ -1351,6 +1339,27 @@ func reapedByAnother(err error) bool {
 	return errors.Is(err, syscall.ECHILD) || errors.Is(err, syscall.ESRCH)
 }
 
+// ownWait is the one wait of cmd, a child of a reap case that exits at once, and registers cmd's
+// end on every way out of the case: SIGKILL through cmd's own handle while reaping reads false,
+// then that wait. The case sets reaping before it starts a reap of its own (PID 1's reaper, a
+// guard's pass, the drain), which may take cmd: once one has, a handle Go holds by cmd's number,
+// as it does where the kernel gives it no pidfd, would send the kill to whatever process has had
+// that number since. Until then no wait but cmd's own can have reaped it, so the kill reaches cmd
+// or nothing. Each case sets reaping only once awaitZombie has seen every such child exit, so an
+// end that does not kill waits on no running child. The case reads cmd's exit through the wait
+// this answers, so the end's wait is that one, never a second exec.Cmd.Wait after the case's own.
+// A child that may still run once a reap has begun belongs to a private PID-1 case (endPIDOne).
+func ownWait(t *testing.T, cmd *exec.Cmd, reaping *bool) func() error {
+	wait := sync.OnceValue(cmd.Wait)
+	t.Cleanup(func() {
+		if !*reaping {
+			_ = cmd.Process.Kill()
+		}
+		_ = wait()
+	})
+	return wait
+}
+
 // Each of the guard's passes (pidGuard.reapOrphans, the orphan reaper's, and pidGuard.reap, the
 // controller pod's drain's) leaves an exited child the launcher holds for a wait of its own (the
 // leak-check install's run, say) to that wait, which reads its own exit, and reaps any other exited
@@ -1367,23 +1376,27 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
+			reaping := false
 			held := exec.Command("/bin/sh", "-c", "exit 5")
 			if _, err := guard.start(held); err != nil {
 				t.Fatal(err)
 			}
+			waitHeld := ownWait(t, held, &reaping)
 			other := exec.Command("/bin/sh", "-c", "exit 0")
 			if err := other.Start(); err != nil {
 				t.Fatal(err)
 			}
+			waitOther := ownWait(t, other, &reaping)
 			awaitZombie(t, held.Process.Pid)
 			awaitZombie(t, other.Process.Pid)
+			reaping = true
 			if err := tc.pass(guard); err != nil {
 				t.Fatal(err)
 			}
-			if err := other.Wait(); !reapedByAnother(err) {
+			if err := waitOther(); !reapedByAnother(err) {
 				t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the reap left it unreaped", err)
 			}
-			if err := held.Wait(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
+			if err := waitHeld(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Errorf("the held child reads %v (%v), want its own exit 5: the reap took it", held.ProcessState, err)
 			}
 		})
@@ -1414,21 +1427,25 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 	}
 	guard := &pidGuard{}
 	m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+	reaping := false
 	held := exec.Command("/bin/sh", "-c", "exit 5")
 	if _, err := guard.start(held); err != nil {
 		t.Fatal(err)
 	}
+	waitHeld := ownWait(t, held, &reaping)
 	other := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitOther := ownWait(t, other, &reaping)
 	awaitZombie(t, held.Process.Pid)
 	awaitZombie(t, other.Process.Pid)
+	reaping = true
 	m.cleanExitedGeneration()
-	if err := other.Wait(); !reapedByAnother(err) {
+	if err := waitOther(); !reapedByAnother(err) {
 		t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the drain left it unreaped", err)
 	}
-	if err := held.Wait(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
+	if err := waitHeld(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 		t.Errorf("the held child reads %v (%v), want its own exit 5: the drain took it", held.ProcessState, err)
 	}
 }

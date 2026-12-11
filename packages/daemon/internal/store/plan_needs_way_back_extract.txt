@@ -1,9 +1,0 @@
-# The SQL block in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md
-# that removes needs from the outbox payload's tasks.
-#
-# The release runs no migration, so no header carries the block. This package's
-# plan_needs_way_back_test.go runs this copy over a store.
-# Keep it in step with the procedure's block; no guide-copy checker reads it.
-update outbox set payload = jsonb_set(payload, '{tasks}',
-    (select jsonb_agg(task - 'needs' order by place) from jsonb_array_elements(payload->'tasks') with ordinality as t(task, place)))
-  where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>' and jsonb_path_exists(payload, '$.tasks[*].needs');

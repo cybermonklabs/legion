@@ -15,9 +15,7 @@ import (
 
 // statusWriteIDsVersion is the version of 20261207052802_status_write_ids, the migration this file
 // tests, so the test can migrate through everything before it whatever lands beside it. Its header
-// carries the way back of the release that keeps the identities of a next change's writes,
-// documented in docs/rollbacks/20261207052802_status_write_ids.md. This file runs the header's SQL.
-// A rollback runs 20261208143936_step_commits before this release's way back where it needs both.
+// carries the way back of the release that keeps the identities of a next change's writes.
 const statusWriteIDsVersion = 20261207052802
 
 // statusWriteIDsRelease names the release whose way back the migration's header carries, as a

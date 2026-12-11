@@ -211,10 +211,8 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
-export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
+ *  (`e2e/stub/`). The config and harness selection read this shared list. */
+export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
  *  check e9277b51), and the variable the config writes for every worker where the command

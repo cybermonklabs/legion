@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The claim route's refusal of a takeover claim whose record did not store logs one WARN naming
@@ -17,7 +17,7 @@ import (
 //
 //nolint:paralleltest // it writes entries of the package variable takeoverUnrecordedWarnings (warnTakeoverUnrecorded, roles role-warned and role-other) and asserts on the warnings they let through.
 func TestARefusedTakeoverClaimIsLoggedOnceAMinuteForEachRole(t *testing.T) {
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test", &logs)
 	refused := takeoverUnrecordedError{previous: "ses_previous", err: errors.New("nats: maximum bytes exceeded")}
 	// The entries this row writes go at its end, so a second run (-count) starts as the first did.

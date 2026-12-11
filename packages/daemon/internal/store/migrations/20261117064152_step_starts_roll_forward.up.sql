@@ -49,8 +49,9 @@
 -- row, so the roll forward's Migrate applies this file again (store.apply decides each migration
 -- on its own row). Run it with the daemon stopped, before the earlier image is pinned. A second
 -- rollback before any roll forward keeps the witnesses of the first, which the earlier release has
--- moved since. docs/kubernetes.md, "Rolling back the release that records each step", carries the
--- same block; keep the two in step.
+-- moved since. It is the way back of the release that records each step:
+-- 20261117000528_outbox_kinds_with_the_step_record and 20261117004117_step_starts, of that release,
+-- carry no way back of their own.
 --
 -- insert into step_starts_rollback (issue, tree, witness, taken_at)
 -- select key, tree, step_run_witness(key, tree), now() from issues

@@ -74,10 +74,9 @@
 -- and a roll forward finds them in place under this migration's schema_version row, which Migrate
 -- does not apply again. Each delete names the project, <PROJECT>, which the operator replaces with
 -- its key, and leaves the rows of another project's daemon. The way back is the last paragraph of
--- this header (migrations.WayBack). docs/kubernetes.md carries the same block under "Rolling back
--- the release that gives up on intake messages", as the step an operator runs.
--- internal/store's TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads and
--- TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run this one.
+-- this header (migrations.WayBack). internal/store's
+-- TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads and
+-- TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run it.
 --
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'intake-gave-up'
 --   and split_part(issue, '-', 1) = '<PROJECT>';

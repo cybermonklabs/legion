@@ -408,7 +408,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
 			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
+				Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -1825,7 +1825,7 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(ctx, handlers...) }()
 	var once sync.Once
-	return func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -1833,6 +1833,8 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 			}
 		})
 	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
