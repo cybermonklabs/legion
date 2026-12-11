@@ -11379,5 +11379,470 @@
       "text": "__ a_b*",
       "marks": [["strong", 0, 2], ["strong", 3, 7], ["emphasis", 6, 7]]
     }
+  },
+  {
+    "name": "R4 boundary 108 in a paragraph",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "d", "marks": [] }
+    ],
+    "reading": { "text": "xMore\td", "marks": [["emphasis", 0, 6], ["strong", 0, 5]] }
+  },
+  {
+    "name": "R4 boundary 108 in a quote",
+    "block": "blockquote",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "d", "marks": [] }
+    ],
+    "reading": { "text": "xMore\td", "marks": [["emphasis", 0, 6], ["strong", 0, 5]] }
+  },
+  {
+    "name": "R4 boundary 108 in a list item",
+    "block": "list_item",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "d", "marks": [] }
+    ],
+    "reading": { "text": "xMore\td", "marks": [["emphasis", 0, 6], ["strong", 0, 5]] }
+  },
+  {
+    "name": "R4 boundary 218 in a paragraph",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+  },
+  {
+    "name": "R4 boundary 218 in a quote",
+    "block": "blockquote",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+  },
+  {
+    "name": "R4 boundary 218 in a list item",
+    "block": "list_item",
+    "runs": [
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+  },
+  {
+    "name": "R4 boundary 228 in a paragraph",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dMored\t", "marks": [["emphasis", 0, 7], ["strong", 1, 6]] }
+  },
+  {
+    "name": "R4 boundary 228 in a quote",
+    "block": "blockquote",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dMored\t", "marks": [["emphasis", 0, 7], ["strong", 1, 6]] }
+  },
+  {
+    "name": "R4 boundary 228 in a list item",
+    "block": "list_item",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dMored\t", "marks": [["emphasis", 0, 7], ["strong", 1, 6]] }
+  },
+  {
+    "name": "R4 boundary 621 in a paragraph",
+    "runs": [
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+  },
+  {
+    "name": "R4 boundary 621 in a quote",
+    "block": "blockquote",
+    "runs": [
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+  },
+  {
+    "name": "R4 boundary 621 in a list item",
+    "block": "list_item",
+    "runs": [
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+  },
+  {
+    "name": "R4 boundary 1626 in a paragraph",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "!",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "More!d\t", "marks": [["emphasis", 0, 7], ["strong", 0, 6]] }
+  },
+  {
+    "name": "R4 boundary 1626 in a quote",
+    "block": "blockquote",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "!",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "More!d\t", "marks": [["emphasis", 0, 7], ["strong", 0, 6]] }
+  },
+  {
+    "name": "R4 boundary 1626 in a list item",
+    "block": "list_item",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "!",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "More!d\t", "marks": [["emphasis", 0, 7], ["strong", 0, 6]] }
+  },
+  {
+    "name": "R4 boundary 1752 in a paragraph",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      }
+    ],
+    "reading": {
+      "text": "Mored\tx",
+      "marks": [["emphasis", 0, 7], ["strong", 0, 5], ["strong", 6, 7]]
+    }
+  },
+  {
+    "name": "R4 boundary 1752 in a quote",
+    "block": "blockquote",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      }
+    ],
+    "reading": {
+      "text": "Mored\tx",
+      "marks": [["emphasis", 0, 7], ["strong", 0, 5], ["strong", 6, 7]]
+    }
+  },
+  {
+    "name": "R4 boundary 1752 in a list item",
+    "block": "list_item",
+    "runs": [
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "d",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      {
+        "text": "x",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      }
+    ],
+    "reading": {
+      "text": "Mored\tx",
+      "marks": [["emphasis", 0, 7], ["strong", 0, 5], ["strong", 6, 7]]
+    }
+  },
+  {
+    "name": "R4 boundary 1788 in a paragraph",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dZedMore\t", "marks": [["strong", 0, 8], ["emphasis", 1, 9]] }
+  },
+  {
+    "name": "R4 boundary 1788 in a quote",
+    "block": "blockquote",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dZedMore\t", "marks": [["strong", 0, 8], ["emphasis", 1, 9]] }
+  },
+  {
+    "name": "R4 boundary 1788 in a list item",
+    "block": "list_item",
+    "runs": [
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "*" }] }
+    ],
+    "reading": { "text": "dZedMore\t", "marks": [["strong", 0, 8], ["emphasis", 1, 9]] }
+  },
+  {
+    "name": "R4 boundary 1809 in a paragraph",
+    "runs": [
+      { "text": "!", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "\t",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "!d\tMore", "marks": [["strong", 0, 3], ["emphasis", 2, 7]] }
+  },
+  {
+    "name": "R4 boundary 1809 in a quote",
+    "block": "blockquote",
+    "runs": [
+      { "text": "!", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "\t",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "!d\tMore", "marks": [["strong", 0, 3], ["emphasis", 2, 7]] }
+  },
+  {
+    "name": "R4 boundary 1809 in a list item",
+    "block": "list_item",
+    "runs": [
+      { "text": "!", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      {
+        "text": "\t",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "!d\tMore", "marks": [["strong", 0, 3], ["emphasis", 2, 7]] }
+  },
+  {
+    "name": "R4 boundary 1941 in a paragraph",
+    "runs": [
+      { "text": "x", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZedMore\t", "marks": [["emphasis", 0, 9], ["strong", 1, 8]] }
+  },
+  {
+    "name": "R4 boundary 1941 in a quote",
+    "block": "blockquote",
+    "runs": [
+      { "text": "x", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZedMore\t", "marks": [["emphasis", 0, 9], ["strong", 1, 8]] }
+  },
+  {
+    "name": "R4 boundary 1941 in a list item",
+    "block": "list_item",
+    "runs": [
+      { "text": "x", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      {
+        "text": "Zed",
+        "marks": [{ "type": "strong", "marker": "_" }, { "type": "emphasis", "marker": "*" }]
+      },
+      {
+        "text": "More",
+        "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "_" }]
+      },
+      { "text": "\t", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "xZedMore\t", "marks": [["emphasis", 0, 9], ["strong", 1, 8]] }
   }
 ]

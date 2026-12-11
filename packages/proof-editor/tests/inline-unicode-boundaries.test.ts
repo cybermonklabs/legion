@@ -34,16 +34,20 @@
  * `TestRenderWritesNoReplacementReference` and the browser rows of
  * `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` read too; the inventory's row reads its
  * `unicode` set, a tab under strong before an emphasis nested in the strong. A paragraph a row
- * marks `"block": "list_item"` stands in a bullet list's one list item.
+ * marks `"block": "list_item"` stands in a bullet list's one list item, and one it marks
+ * `"block": "blockquote"` in a quote.
  *
  * `touching and nested marks keep their marks at any junction` reads
  * `tests/fixtures/inline-touching-edges.json`: two marks of strong, emphasis held with `*` or `_`,
  * and strikethrough, of two kinds, touching or one nested in the other, with an edge character
  * (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at the start or end of the second mark's words; and
  * a mark whose only text is `*`, `_`, `~`, `**`, a backslash or a backtick, touching another mark,
- * alone between letters, or in a list item. Where two runs of `*` touch, the readers join them, and
- * the writer must write the characters beside the joined run so that it closes the first mark and
- * opens the second for both readers.
+ * alone between letters, or in a list item; and marks that differ only in their stored marker,
+ * with a space or a tab in a mark that also holds words, each in a paragraph, a quote and a list
+ * item. Where two runs of `*` touch, the readers join them, and the writer must write the
+ * characters beside the joined run so that it closes the first mark and opens the second for both
+ * readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose mark
+ * holds one there reads back with the space outside it.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -94,13 +98,23 @@ interface TreeRun {
   readonly marks: readonly { readonly type: string; readonly marker?: string }[];
 }
 
+/** The block a fixture's paragraph stands in where it is not the document's own: a bullet list's
+ *  one list item, or a quote. */
+type Block = "list_item" | "blockquote";
+
+/** The nodes around a `Block`'s paragraph, outermost first. */
+const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
+  list_item: ["bullet_list", "list_item"],
+  blockquote: ["blockquote"],
+};
+
 /** A paragraph of `tests/fixtures/inline-writer-trees.json` or
- *  `tests/fixtures/inline-touching-edges.json`: its name, the block it stands in where that is a
- *  bullet list's one list item, its runs as the editor holds them, in order, and the reading both
- *  readers must give back. */
+ *  `tests/fixtures/inline-touching-edges.json`: its name, the block it stands in where that is not
+ *  the document, its runs as the editor holds them, in order, and the reading both readers must
+ *  give back. */
 interface WriterTree {
   readonly name: string;
-  readonly block?: "list_item";
+  readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
 }
@@ -160,10 +174,9 @@ function plainNodes(text: string): DocumentJSON[] {
     ]);
 }
 
-/** `runs` as a document of one paragraph, standing in a bullet list's one list item where `block`
- *  is `list_item`: each run a text node under its marks, a strong or emphasis mark held with its
- *  marker. */
-function paragraphDocument(runs: readonly TreeRun[], block?: "list_item"): DocumentJSON {
+/** `runs` as a document of one paragraph, standing in `block` where one is given: each run a text
+ *  node under its marks, a strong or emphasis mark held with its marker. */
+function paragraphDocument(runs: readonly TreeRun[], block?: Block): DocumentJSON {
   const content = runs.map(
     ({ text, marks }): DocumentJSON =>
       marks.length === 0
@@ -176,15 +189,11 @@ function paragraphDocument(runs: readonly TreeRun[], block?: "list_item"): Docum
             ),
           }
   );
-  const paragraph: DocumentJSON = { type: "paragraph", content };
-  return {
-    type: "doc",
-    content: [
-      block === "list_item"
-        ? { type: "bullet_list", content: [{ type: "list_item", content: [paragraph] }] }
-        : paragraph,
-    ],
-  };
+  const wrapped = (block === undefined ? [] : BLOCK_PATH[block]).reduceRight(
+    (inner: DocumentJSON, type): DocumentJSON => ({ type, content: [inner] }),
+    { type: "paragraph", content }
+  );
+  return { type: "doc", content: [wrapped] };
 }
 
 /** Each code point of `text` as its hexadecimal numeric character reference, and each line feed,
@@ -242,10 +251,10 @@ function declared(fixture: Fixture): Reading {
   };
 }
 
-/** The paragraph `doc` holds as its one block, or as the one paragraph of a bullet list's one list
- *  item where `block` is `list_item`; undefined where it holds anything else. */
-function paragraphIn(doc: ProseMirrorNode, block?: "list_item"): ProseMirrorNode | undefined {
-  const path = block === "list_item" ? ["bullet_list", "list_item", "paragraph"] : ["paragraph"];
+/** The paragraph `doc` holds as its one block, or as the one paragraph of `block` where one is
+ *  given; undefined where it holds anything else. */
+function paragraphIn(doc: ProseMirrorNode, block?: Block): ProseMirrorNode | undefined {
+  const path = [...(block === undefined ? [] : BLOCK_PATH[block]), "paragraph"];
   let node: ProseMirrorNode | null = doc;
   for (const type of path) {
     node = node?.childCount === 1 ? node.firstChild : null;
@@ -254,10 +263,10 @@ function paragraphIn(doc: ProseMirrorNode, block?: "list_item"): ProseMirrorNode
   return node ?? undefined;
 }
 
-/** `doc`'s reading where it is one paragraph, or one list item's where `block` is `list_item`,
- *  else what it holds instead. A hard break reads as one line feed, and the marks are ordered by
- *  start and then by name. */
-function readingOf(doc: ProseMirrorNode, block?: "list_item"): Reading | string {
+/** `doc`'s reading where it is one paragraph, or `block`'s paragraph where one is given, else what
+ *  it holds instead. A hard break reads as one line feed, and the marks are ordered by start and
+ *  then by name. */
+function readingOf(doc: ProseMirrorNode, block?: Block): Reading | string {
   const paragraph = paragraphIn(doc, block);
   if (paragraph === undefined) {
     return `${doc.childCount} blocks: ${doc.content.content.map((child) => child.type.name)}`;
