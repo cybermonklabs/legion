@@ -633,22 +633,6 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// KVRead are the calls a reader of one bucket makes and nothing that writes it: the bucket's
-// stream info, direct and stream message gets, its watchers' consumer create and delete, and their
-// flow-control replies. It holds no write to a key ($KV.<bucket>.>) and no create or update of
-// the bucket's stream, so a holder can neither change an entry nor make the bucket.
-func KVRead(bucket string) []string {
-	stream := kvStream + bucket
-	return []string{
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "DIRECT.GET." + stream + ".>",
-		jsAPI + "STREAM.MSG.GET." + stream,
-		jsAPI + "CONSUMER.CREATE." + stream + ".>",
-		jsAPI + "CONSUMER.DELETE." + stream + ".>",
-		jsFlow + stream + ".>",
-	}
-}
-
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
 // bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
 // state intake's. Two users holding Dispatch would bind the same ones.

@@ -1138,27 +1138,6 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 }
 
-// The read-only bucket grant reads a bucket and watches it, and writes nothing: no key, no stream
-// create or update.
-func TestKVReadIsReadOnly(t *testing.T) {
-	read := natsgrant.KVRead("b")
-	require.Equal(t, []string{
-		"$JS.API.STREAM.INFO.KV_b",
-		"$JS.API.DIRECT.GET.KV_b.>",
-		"$JS.API.STREAM.MSG.GET.KV_b",
-		"$JS.API.CONSUMER.CREATE.KV_b.>",
-		"$JS.API.CONSUMER.DELETE.KV_b.>",
-		"$JS.FC.KV_b.>",
-	}, read)
-	for _, entry := range read {
-		require.NotEqual(t, "$KV.b.>", entry)
-		require.NotContains(t, entry, "STREAM.CREATE")
-		require.NotContains(t, entry, "STREAM.UPDATE")
-	}
-	require.Subset(t, natsgrant.KVWrite("b"), read, "the write grant holds every read call")
-	require.Contains(t, natsgrant.KVWrite("b"), "$KV.b.>")
-}
-
 // NamesSystemSubject finds an entry that reaches a system subject, the auth service's own
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
@@ -1186,7 +1165,6 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 	}
 	grants := grantTable(t)
-	grants["KVRead"] = natsgrant.Permissions{Publish: natsgrant.KVRead(bus.InterestBucket)}
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
