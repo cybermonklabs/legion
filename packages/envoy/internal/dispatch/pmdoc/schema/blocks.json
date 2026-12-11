@@ -153,6 +153,21 @@
           "since": 11,
           "creatable_since": 12
         },
+        "size": {
+          "kind": "minutes",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "skills": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "docs": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
+        },
         "issue": {
           "kind": "issue",
           "since": 17,

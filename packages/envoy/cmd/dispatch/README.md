@@ -53,15 +53,9 @@ A read-only token names no project, unless it narrows a token scoped to one proj
 A job's `public` token names no one project either (below).
 Every actor such a write records carries `proven: true`, as a browser's person does, while a session a body names under any other credential carries no `proven`:
 a reader that trusts only a session the server saw proved reads that mark, and a document version's author keeps it only when every write merged into that author carried it.
-Each refusal is its own code and none repeats the token:
-`401 BROKER_TOKEN_NOT_ACTIVE` (the broker does not hold the token live), `401 BROKER_TOKEN_PROOF_INVALID` (the proof did not meet RFC 9449 Section 4.3, a proof presented twice included
-— a proof is single use by its `jti` and target URI), `401 BROKER_TOKEN_KEY_MISMATCH` (a sound proof signed by a key that is not the token's), `401 BROKER_TOKEN_NOT_A_SESSION` (the token is live but is no session's credential:
-it names no session, it names neither a person nor a service, it was issued to a client other than the exchange a session's token comes from, which a machine login's own access token is, or its project scope and its OAuth scope are a shape no broker mints (the scope `read` or a cut beside the project scope `named` or `person`, the project scope `public` beside a person, without a service or beside any OAuth scope or a cut, the project scope `named` beside no person and any OAuth scope, the project scope `none` or a narrowed one in any shape but a read-only token's, or the scope `approve` outside the approve-only shape (`approve` alone) or confirmed box sign-in shape (`person approve`); `ciphertoken.ErrNotASession` holds the whole list)
-— Dispatch records a write under the session its credential proved, so it acts on none of these rather than letting a body name a session for a credential that names none), `429 BROKER_TOKEN_RATE_LIMITED` (the introspection bucket of this caller address, `auth.ForwardedAddress` under `DISPATCH_TRUSTED_PROXY_RANGES` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), is empty;
-nothing was asked of the broker) and `503 BROKER_UNAVAILABLE` (the broker gave no answer on the token, so the token was never judged
-— a 503 for the reason `OIDC_ISSUER_UNAVAILABLE` is one;
-where the broker answered `503` with `Retry-After`, as it does while it cannot read the key set of the issuer of Dispatch's own account token, the answer carries that wait, rounded up to whole seconds, and otherwise none).
-The live socket (`GET /ws/live`) re-resolves its caller every heartbeat from the request that opened it, and for this credential that re-resolution is the broker's introspection answer alone:
+Each refusal is its own code and none repeats the token.
+`brokerTokenActor`'s comment (`internal/dispatch/api/broker_token.go`) lists each code, its status and when Dispatch answers it, and `ciphertoken.ErrNotASession` lists every case of a live token that is no session's credential.
+The live socket (`GET /ws/live`) re-resolves its caller while it is open, from the request that opened it (`api.whileCallerResolves`), and for this credential that re-resolution is the broker's introspection answer alone (`callerStillResolves`, `internal/dispatch/api/broker_token.go`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
@@ -168,7 +162,7 @@ While it holds, a writer's read-through finds the repository unreadable, an answ
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 
-- A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, which answers `401 TOKEN_REVOKED` from the next request.
+- A personal token: `DELETE /api/v1/me/agent-tokens/{id}`, after which the server answers `401 TOKEN_REVOKED` (`revokeAgentToken` and `personalTokenActor`, `internal/dispatch/api/agent_tokens.go`).
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`POST /api/v1/signins/{id}/revoke`).
 
@@ -187,11 +181,11 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
-Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it: Dispatch reuses a live answer for `ciphertoken.AffirmativeCacheTTL`, five seconds, from the introspection that gave it, and an introspection already in flight when the token ends may take `introspectTimeout`, five seconds, to finish.
+The revocation bound for resolving a read-only broker token is documented at `ciphertoken.AffirmativeCacheTTL` (`internal/ciphertoken/brokertoken.go`).
 
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+The document socket re-checks only the browser credential it was admitted with (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -212,7 +206,9 @@ The broker's proxy replaces the placeholder with the token, which is bound to th
 The proxy never releases the token to the box.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
+Dispatch serves it on routes whose declarations state `ApproveOnly` (`routeDecl.ApproveOnly` in each route's file under `internal/dispatch/api`).
+`approveList` in `approve_policy.go` reads those declarations, not the `approve` scope alone, and includes approval-request answers.
+Personal-token mint and update (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`) are excluded because they could write an approve credential to the box.
 Each route on the list is an `/api/v1` route.
 On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
@@ -1671,11 +1667,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
-- Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried on every heartbeat (15 seconds, `api.whileCallerResolves`), and Google gives an assertion at most ten minutes and the skew.
-  Once that assertion has expired, and IAP's keys still verify it and its person is still admitted, the heartbeat rotates the socket rather than cutting it (`identity.ErrCredentialExpired`):
-  the live socket closes with `4001` (reason `credential expired`), on which the page reopens it at once and shows nothing, and the document socket with `4412` (`DOC_ADMISSION_REVOKED`), on which the provider reconnects.
-  The reopened socket's upgrade carries a fresh assertion, judged again as any upgrade is, so no socket is served past its assertion, and an IAP user's sockets each reopen about every ten minutes.
-  Any other refusal on a heartbeat closes the socket as before, an expired assertion that IAP's keys no longer verify (a key IAP withdrew) or whose person the rule no longer admits included: `1008` on the live socket, and no close frame (`1006`) on the document socket.
+- Under `iap`, a websocket is the one request whose assertion ages: the live socket and the document socket re-check the assertion their upgrade carried while they are open, and `api.whileCallerResolves` (`internal/dispatch/api/server.go`) says when that rotates the socket (`4001` on the live socket, `4412` on the document socket) and when it cuts it.
 
 - `header:X-Dispatch-User` is for tests and local harnesses only, never for a production Dispatch deployment.
   It accepts the `X-Dispatch-User` header's value, lowercases it and records the person.
@@ -2088,7 +2080,10 @@ At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernet
 A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
-A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`isSessionSwitch`, `api/messages.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
+A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
+It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
+A new server sends that shape with `connected_only`, whatever the request says (`internal/dispatch/api/message_delivery.go`).
+A stopped session refuses it and its attempt records `the session is stopped`:
 stored for a stopped session, the line would change that session's model at an unknown later time.
 Every other message whose body is such a line - an issue message, a mention, a broadcast copy, a BTW, a session's message, one an agent wrote for its person - reaches the session as a card and changes no model, so a new server queues it for a stopped session like any other message.
 A tab opened before the deploy sends the switch without `connected_only`, and a new server holds it to a running session by that rule all the same, so that tab needs no reload for it.
@@ -2213,7 +2208,12 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Leased work includes the sixteen loops above, CI reconcile among them, and CI verify (`ci-verify`), taken only by a pass with a request to answer.
+  Each delivery or Legion state durable has its own take-over lease.
+  The two fills, the boot's one-time parent status fix (`parent-status-fix`, `api.RunParentStatusFixAtBoot`), merge window reconcile (`merge-window-reconcile`) and evaluator (`merge-window`) also take leases.
+  The [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves one connection per leased caller, two more per held durable, and two for the keyword fill's hold.
+  Each caller reserves its connection by name at boot, and `store.LeaseCallers.Complete` refuses startup unless the reservations equal `store.LeasePoolSize`.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size and lists its callers.
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -2501,17 +2501,26 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
-  This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
-  A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
-  It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 but defers creation to version 18.
-  It refuses a write that adds `plan_role` to a document not already holding it, as versions 13 through 15 do.
-  It reads `check`'s `ci_repo` from version 14 but defers creation to version 18.
-  It refuses a write that adds `ci_repo` to a document not already holding it, as versions 14 and 15 do.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-  Manifest version 17, this reader release, defers both from 16 to 18 rather than activating them.
+
+  - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
+    This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+    Block schema version 16 reads and creates three optional `plan_task` values: `size`, written as `45m`, `2h` or `1h30m` and stored as whole minutes, and `skills` and `docs`, each a list of strings.
+    An omitted `size` stays absent; an empty list records no extra skills or documents.
+    During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
+    A later roll between builds of 16 adds no such freeze.
+    After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
+    Block schema version 17, this build's, reads `plan_task`'s `issue`, one issue written as `dispatch://<KEY>`, and creates it from version 18, so this build refuses a write that adds `issue` to a document not already holding it.
+    This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
+    A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
+    It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
+    This build reads the typed block `plan_role` from version 13 but defers creation to version 18.
+    It refuses a write that adds `plan_role` to a document not already holding it, as versions 13 through 16 do.
+    It reads `check`'s `ci_repo` from version 14 but defers creation to version 18.
+    It refuses a write that adds `ci_repo` to a document not already holding it, as versions 14 through 16 do.
+    Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
+    Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because that release writes neither.
+    Manifest version 17, this reader release, defers both from 17 to 18 rather than activating them.
+
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4104,13 +4113,17 @@ Every statement of the two trigger migrations is catalog-only, and `202612031017
 The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
 Before its first batch it waits until every write transaction older than `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), so a write that began before a trigger existed is visible to it and none is missed.
 That wait counts the write transactions of every database on the Postgres server, not this database's alone, so a long write in another database on the same server holds the fill back until it ends.
-Each batch is one short transaction on the shared pool that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), moves the cursor and commits; the batch that finds no issue left sets `done`, so two processes share the batches and each stops once `done` reads true.
+Each batch is one short transaction that takes `priority_members_lock`, then the progress row `for update`.
+It recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), advances the cursor and commits.
+The batch that finds no issue left sets `done`, so concurrent processes share the batches and stop once `done` reads true.
 It logs `dispatch: the priority_members fill began` with its cursor and batch size, `dispatch: the priority_members fill is filling` every 30 s while it runs, and `dispatch: the priority_members fill finished` with its issues, batches and duration.
 A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
 Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Until then, and at a cut (`as_of`), they send the walking statements, and the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Stored membership requires a reader that may read every row of `priority_members`.
+The reads use the walking statements over visible issues and relations before the fill finishes, at a cut (`as_of`), or for any other reader.
+For a reader of every stored membership, the paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
@@ -4261,7 +4274,12 @@ It drops `comment_deliveries_state_check` (`0039`) and `message_deliveries_state
 no row can fail a check wider than the one it was written under.
 It adds `message_deliveries.connected_only`, a nullable `text` column with no default whose one other value is `connected_only` (its own check, also `not valid`), set on every attempt of a message whose request asked the listener for a session that is running now:
 attempt 1 records the request's `connected_only`, and every later attempt of the message inherits attempt 1's value.
-No row records the switch rule: every send of a person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy, whose body is one `/model <value>` or `/effort <value>` line asks it whatever its row holds (`isSessionSwitch`, `deliverMessageResuming`), so a switch an earlier release stored with no flag is held to a running session on its Retry, Use Aside instead or resume too, and every other message, a BTW and an agent's message for its person among them, is queued.
+The switch rule is checked at every send, not stored on a row (`internal/dispatch/api/message_delivery.go`).
+It requires a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
+The entire body must be one `/model <value>` or `/effort <value>` line.
+That shape requests `connected_only` whatever the row holds.
+This includes Retry, Use Aside instead, resume and switches an earlier release stored without the flag.
+Other messages, including BTW and messages an agent wrote for a person, use the stored flag to decide whether a stopped session may queue them.
 The release before this one writes only `pending`, `sent` and `failed` and never names the column, so the two builds run against the widened schema at once.
 Each statement drops or adds a constraint without reading a stored row, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
 It refuses and rewrites no row.
@@ -4988,9 +5006,16 @@ A new table and a trigger: nothing existing is refused or rewritten.
 The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
 There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
 The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
-The contracting half is a later migration:
-once every running Dispatch server and every daemon that publishes role holders runs this release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from `issue_role_session_holders`.
-It ships no earlier than then.
+From the reader release on, `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and each publication's previous event fold read `issue_role_session_holders` rather than `issue_role_holders`.
+Both v2 routes compare the whole by-session set for a no-op and derive their answer from it.
+A publication of only a fold that hides a second session removes that session.
+A republication of the complete set that passes the existing proof, project-mark and pair-provenance checks writes nothing only while `issue_role_holders` holds the fold of that set.
+If a previous-release write left the legacy copy out of step with the by-session set, republication writes both tables to repair the copy.
+The current architect status-write exception (`owningArchitectSQL`) and the `daemon_proven` probe still read that copy.
+The reader release adds no migration, and keeps application dual writes, the transaction marker, the mirror trigger and its function, both table schemas and the old primary key unchanged.
+The contracting release carries a later migration:
+once every running Dispatch server runs the reader release and the authorization-reader cleanup release, and every daemon that publishes role holders runs the expansion release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, and drops `issue_role_holders`' own primary key.
+The contracting release ships no earlier than then.
 `20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
 it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
 
@@ -5492,7 +5517,8 @@ while a deployment rolls, the old build's connections are still open and still h
 
 ### Giving a project to another owner
 
-Every project has one owner, the full member who changes its access list and whether it is public or private (`projects.owner`).
+Every project has one owner, a full member recorded in `projects.owner`.
+Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh
@@ -5863,7 +5889,8 @@ Such a row, and a row between a party the store refuses, spends none of the 4 ba
 The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at production's row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
 So each process that holds the lease spends one such pass every 10 minutes while this build serves alone, and one on every tick while a process of another build serves.
 The marking rule versions what a block-index pass and the tick owe: which documents a build marks and which comments its tick writes.
-The code declares it once, `refs.BlockIndexMarkingRule`, which is 1, the first rule this code ships, and raises it whenever what a pass owes changes; `TestTheMarkingRuleNamesTheStatementsItMarksWith` pins a digest of the statements that decide it for each value of the rule, so a change to one of them that keeps the rule fails.
+The code declares it once as `refs.BlockIndexMarkingRule` and raises it whenever what a pass owes changes.
+`TestTheMarkingRuleNamesTheStatementsItMarksWith` compares the deciding statements with the digest recorded for that rule, so an unrecorded change fails.
 Every statement that marks a document writes its build's rule into `store_owed_rule` and keeps the higher of the stored rule and its own where a mark already stands; one that marks only a document holding no mark reads a mark of a lower rule as none and raises it (`TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States`).
 The column is `not null default 1`: the release before this one and the trigger `document_block_versions_owe` insert rows without naming it, so a mark no later rule wrote is rule 1's.
 A pass of rule r lists a document whose mark is of rule r or lower, and one marked by a higher rule only where its `store_version` is null or below its `version`, which is work of its own there; it wins the fence at the version the row stands at only where a mark stands and the same holds; and it clears the mark only where the mark's rule is r or lower, decided in the fence's own statement against the row as it then stands (`TestALowerRulesDrainLeavesAHigherRulesMark`, `TestAHigherRulesPassListsAndClearsALowerRulesMark`, `TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand`).
@@ -5938,6 +5965,10 @@ It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role
 Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
+Migration `20261210181500` requires `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201193844` and `20261203111020` left on it, `ask`'s `waits_on_person` among them, but the values it moves, in the same bounded shape.
+It adds `plan_task`'s optional `size` (`minutes`), `skills` and `docs` (both `string[]`) attribute nodes, each read and created from version 16: this release writes them.
+It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 16 creates none of them.
+`TestThePlanTaskBumpInstallsFromTheStore` runs it over a backfilled store of the release before, and the store it leaves must build the file's schema.
 
 Migration `20261208121500_graph_supertags_plan_task_issue` adds `plan_task.issue` as the scalar kind `issue`, read from schema 17 and created from 18.
 Its only value form is canonical `dispatch://<KEY>`: no document, block, ask, tab, suffix or version pin.
@@ -6199,15 +6230,20 @@ a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
 
-**Meaning search of the present reads no comment or document window.**
+**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows.**
 Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`), so a comment or document meaning arm reads every vector of its kind or walks `embeddings_cosine`, which holds every kind's vectors, and on a corpus of production's size that read alone outlasts the meaning statement's 15 s bound.
 Until those kinds have an index of their own, every meaning statement of the present, search's and the related-item check's, leaves the comment and document arms out (`searchMeaningUnindexedKinds`, `internal/dispatch/api/search.go`).
-It finds issues, asks and messages by meaning and by their words, and comments and documents by their words alone, so a comment or document hit carries no `block_id` and its link carries no `#b-` anchor.
-A comment or document hit scores on its words alone, so an issue, ask or message that the query matches by meaning can rank above a comment or document that holds the query's words.
-The answerer's searches for an answer run (Answering a question, below) run search's statements over every kind at the present (`goingSearch`), so they too find comments and documents by their words alone.
-On a server with an embedder, a search of the present whose `kind` names comments, documents or both and no other kind runs the keyword statement as `keywords_only=true` does: it makes no embedding call, takes no meaning slot, carries no `degraded` mark, and its request line and record name the `keyword` shape.
-On a server with no embedder it is answered `degraded: embedder_unavailable`, as every search there is.
-A search at a past time (`as_of`) still reads comment and document windows by meaning.
+It finds issues, asks and messages by meaning and by their words, and comments and documents by their words alone: one that shares no word with the query is not found until those kinds have an index of their own.
+Each comment and document its kind's keyword arm keeps (its best 100) takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
+It takes those candidates in keyword-rank order and reads their windows through the index of each window's owner: one statement reads at most 250 document vectors and 50 comment vectors (`searchOwnWindowDocumentWindows`, `searchOwnWindowCommentWindows`), and counts at most one window more than that of each kind to decide which candidates fit, so a cold statement reads a few hundred vectors; a search that matches nothing and runs again for its rarest words spends the budget again.
+A window counts, for the term and for the budget, only where the reader may see every block it covers, by the same check that decides which covered block a hit names: a window over a block its author keeps to themselves gives a reader who may not see it no meaning term and spends none of their budget, so a hidden block changes nothing that reader's search answers.
+The count tests each window it reads for that, so a candidate with many windows the reader may not see costs reads of those windows' rows beside the budget's, though never their vectors.
+A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue, ask or message the query matches by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
+Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
+A match within the budget scores and names the block its kind's meaning arm gave it, wherever that arm kept its nearest window and the reader may see every block of it.
+The answerer's searches for an answer run (Answering a question, below) run search's statements over every kind at the present (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
+A search whose `kind` names comments, documents or both and no other kind runs this meaning statement when one of the process's meaning slots is free, under that slot, and while every slot is held it answers by its keyword statement, unmarked and with no embedding call, where any other search is refused `503 SEARCH_BUSY`; on a server with no embedder it is answered `degraded: embedder_unavailable`, as every search there is.
+A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
 
 **Issue heap pages reserve room for updates.**
 [The heap migration](../../internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) sets `fillfactor = 80` on `public.issues` alone.
@@ -6270,7 +6306,7 @@ An issue's write enqueues its text through its table's trigger (0073, as 0140 re
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
-A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present does not read them (**Meaning search of the present reads no comment or document window**, above).
+A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within a window budget (**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows**, above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
@@ -6297,18 +6333,20 @@ The report counts the items of every project, so it answers only a caller that m
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
 The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
 A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
-`search_coverage_counts` holds the base, and each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` inserts, through its table's triggers and in its own transaction, one row into `search_coverage_deltas` for each class it moved, never a counter row that every write would update.
+The coverage report reads a folded base and a delta table.
+Count-changing inserts, updates and deletes on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` insert delta rows through their tables' triggers, in their own transactions.
+These writes record changed count classes rather than update a shared counter row.
 An issue's class is read from its state row in `search_coverage_issues`, which the triggers refresh when a write changes the issue's title or `created_at`, its primary document, its spec or what its embeddings row says of a vector;
 a queue claim, which moves `next_attempt_at` alone, refreshes nothing.
 The report sums the base and the delta rows not yet folded in one statement, so every number reads one snapshot, and reads each covered kind's oldest lacking age as the first entry of an index:
 for a window kind, of `embeddings_window_unembedded_since` (a row with no vector of its current text) and of `embeddings_window_embedded_since` (a row embedded at its current text, under each model other than the identity's that the kind's counts name, and under none);
 for the issue, of the state rows' two partial indexes.
-The session count is `route_roster`'s one row.
+The session count comes from `route_roster` rows visible to the caller, counting only session entries the caller may read.
 It reads at most 100,001 delta rows: with more than 100,000 not yet folded it answers `503 SEARCH_COVERAGE_FOLD_BEHIND` rather than read more.
 
 The counts loop (`embedqueue.RunCounts`) keeps the base.
 The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
-Where no fill has ended since the migration (`search_coverage_filled` holds no row), its first run is the fill:
+Where the coverage counts have no completed-fill record, the counts loop's first run is the fill (`embedqueue`'s `countsFilled`):
 the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
 Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
 A fill that fails, or that runs past its own timeout (`coverageFillTimeout`), is logged at ERROR (`dispatch embedqueue: coverage counts fill failed; it runs again later`) and runs again after a capped exponential backoff with full jitter:
@@ -6740,6 +6778,29 @@ The model group takes no effort setting.
 The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.
 A request that names a model the list does not hold is refused `400 TEST_MODEL_REFUSED`, and so is any request with the header on a server without the test hooks, so a deployment's own model never answers a request that asked for another.
 
+## Identifier warnings
+
+The identifier fields covered by the line-ending change keep their existing status, stored bytes,
+trims and comparisons when a write sends a lone carriage return (a CR that no line feed follows).
+They are the body's `actor.id`, an acting session in `?session=` or the body, follower path
+`session_id`, artifact names, labels and the label filter, external link URLs, `fix_check`,
+session-group names and members, broadcast `session_ids`, delivery-setting paths, job names,
+authors and excluded repositories, deploy `url` and `config_fingerprint`, dismissed and pinned
+items, interrupt `turn_id`, design-gate `artifact_id`, project-controller `session`, and result
+`screenshots`.
+Stored identities are not rewritten, and existing validation still applies.
+The server logs a warning naming the mounted route (method and pattern) and field, never the
+value or an escaped spelling, request path, address or User-Agent.
+Its message says a later release will refuse the lone CR and tells the caller to remove it.
+One server logs at most one such line per caller (forwarded address and User-Agent) every 10
+minutes across all routes and fields, on the server's clock; holding a warning back changes
+nothing else in the request.
+The caller map holds at most 10,000 callers and sweeps expired entries once a window; a caller
+it cannot remember gets no line until a sweep makes room.
+The same bounded limiter serves the previous-shared-token line, whose existing behavior stays
+unchanged, including logging an unremembered caller on each request while its map is full.
+A CR LF or a line feed causes no identifier warning.
+
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
@@ -6969,7 +7030,7 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
   A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
   Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
-  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
+  Work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 
 - `db_calls`
 
@@ -7004,7 +7065,7 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`, or a search of the present on a server with an embedder whose `kind` names comments or documents alone, which has no meaning arm to read: [Search](#search)), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
+  `keyword` (`keywords_only`, or a search whose `kind` names only comments, documents or both, answered by keywords because the process's four meaning slots were all held), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done), and is never broadened.
 
 - `search_fallback`
@@ -7096,7 +7157,7 @@ The line never carries a token, a cookie, a query string, a request body or a re
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
 The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
-A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
+A websocket resolves its caller again while it is open, and that resolution does not change the line: it names the caller the connection was admitted as (`accesslog.Detached`).
 
 Every route the server answers writes one:
 every `/api/v1` route, the document websocket and the live socket (`/ws/live`), `/auth/*`, the GitHub proxy `/api/github/rest/`, and the 404 an `unmatched` path gets (a known path called with a method its route does not serve is one too).

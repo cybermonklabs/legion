@@ -68,7 +68,10 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// This reader release defers the unactivated ci_repo writer to version 18.
+	// check's ci_repo is read from version 14 and created from version 18: this build, at version
+	// 17, which reads plan_task's issue, writes no ci_repo, nor did version 16, which creates
+	// plan_task's size, skills and docs, so it reads a check that names its repository and refuses a
+	// write that adds one to a document that holds none.
 	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 18 {
 		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 18", ciRepo, declared)
 	}
@@ -77,8 +80,7 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	}
 	// decision and reading, every attribute of decision and ask's shaped are read from version 12
 	// and created from version 15: a build of version 12, 13 or 14 reads a store this build wrote and
-	// refuses to create them (readers_first_test.go), and this build, at version 15, the slice that
-	// gives them nodes, creates them.
+	// refuses to create them (readers_first_test.go); this build also creates them.
 	for _, typ := range served.Types[5:7] {
 		if typ.Since != 12 || typ.CreatableSince != 15 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 15", typ.Name, typ.Since, typ.CreatableSince)
@@ -95,7 +97,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// The unrelated reader release also keeps plan_role staged, at version 18.
+	// plan_role is read from version 13 and created from version 18: this build, at version 17,
+	// which reads plan_task's issue, writes no plan_role, nor did version 16, which creates
+	// plan_task's size, skills and docs, so it reads the block and refuses to create it.
 	role := served.Types[7]
 	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 18 {
 		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 18", role.Content, role.Since, role.CreatableSince)
@@ -122,6 +126,14 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if merges, declared := served.Types[3].Attributes.Lookup("merges"); !declared || merges.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
+	}
+	for name, kind := range map[string]pmdoc.BlockAttributeKind{
+		"size": pmdoc.BlockAttributeMinutes, "skills": pmdoc.BlockAttributeStringList, "docs": pmdoc.BlockAttributeStringList,
+	} {
+		attribute, declared := served.Types[3].Attributes.Lookup(name)
+		if !declared || attribute.Kind != kind || attribute.Since != 16 || attribute.CreatableSince != 16 {
+			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
+		}
 	}
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 18 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 18", issue, declared)

@@ -183,9 +183,9 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 13 and created only from version 18, a version above this build's 17.
- *  Migrations 20261201075933, 20261201081635 and 20261201193844 set its earlier staging.
- *  Migration 20261208121500 defers creation to 18, so this build refuses a write that adds one. */
+ *  read from version 13 and created only from version 18, a version above this build's 17, and
+ *  migrations 20261201075933, 20261201081635, 20261201193844, 20261208121500 and 20261210181500
+ *  write those numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
