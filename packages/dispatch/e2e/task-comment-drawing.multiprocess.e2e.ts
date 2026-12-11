@@ -100,7 +100,9 @@ import {
   comparedAfter,
   keyedPair,
   runRemoteText,
+  runSelection,
   runTransition,
+  SELECTIONS,
   TRANSITIONS,
   takeBoth,
 } from "./task-drawing/pinned-transitions";
@@ -528,6 +530,27 @@ for (const fixture of formFixtures()) {
       const pair = await keyedPair(browser, fixture);
       try {
         await runTransition(pair, transition, evidence);
+      } finally {
+        await pair.close();
+      }
+      await evidence.attach();
+    });
+  }
+
+  for (const row of SELECTIONS) {
+    // SLOW(>=2s): two documents seeded with the fixture's tree, each opened live on its build, and
+    // both views and the head's comment box read after each key.
+    test(`task drawing/transition ${row.name} in ${fixture.name}: ${row.key} from ${row.offset === 0 ? "before" : "after"} the comment puts a ${row.kind} selection over it and its box draws a mark, which ${row.onward} past it takes away, as the head's tree, selection and drawing follow pinned main after every key`, async ({
+      browser,
+    }, testInfo) => {
+      test.setTimeout(120_000);
+      const evidence = new RowEvidence(
+        testInfo,
+        `task drawing/transition ${row.name} ${fixture.name}`
+      );
+      const pair = await keyedPair(browser, fixture);
+      try {
+        await runSelection(pair, row, evidence);
       } finally {
         await pair.close();
       }

@@ -9,13 +9,22 @@
  *  (`settledEditor`), and the head's tree and selection must equal pinned main's, its fixture
  *  block ids kept and only the ids of blocks a step made renamed by order (`comparable`), while
  *  each `html` node is drawn as the predicate reads that very tree on the head and as written on
- *  pinned main. */
+ *  pinned main, and each comment the head hides draws its mark exactly while the head's selection
+ *  covers it (`expectMarksFollowSelection`).
+ *
+ *  A view that takes no edit is selected in as a reader selects in it, with a drag of the mouse
+ *  (`dragAcrossTask`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { documentEditor } from "../editor";
-import { expect, type Page } from "../test";
-import { type EditorState, expectHtmlFollowsPredicate, settledEditor } from "./surfaces";
+import { expect, type Locator, type Page } from "../test";
+import {
+  type EditorState,
+  expectHtmlFollowsPredicate,
+  expectMarksFollowSelection,
+  settledEditor,
+} from "./surfaces";
 import { comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
 /** Puts ProseMirror's caret at `offset` into the first paragraph of the document's first task,
@@ -79,8 +88,9 @@ export interface StepReading {
 }
 
 /** Reads both pages after `step` and asserts the head's tree and selection are pinned main's, the
- *  head draws each `html` node as the predicate reads its own tree, and pinned main draws every
- *  one. Answers the reading for the row's record. */
+ *  head draws each `html` node as the predicate reads its own tree and marks each one it hides
+ *  exactly while its selection covers it, and pinned main draws every one. Answers the reading
+ *  for the row's record. */
 export async function compareStep(
   step: string,
   head: Page,
@@ -113,6 +123,7 @@ export async function compareStep(
   );
   expect(both.head.selection, `${step}: selection`).toEqual(both.pinned.selection);
   expectHtmlFollowsPredicate(both.head, htmlOccurrences(both.head.doc), `${step} on the head`);
+  expectMarksFollowSelection(both.head, htmlOccurrences(both.head.doc), `${step} on the head`);
   expect(
     both.pinned.html.map((node) => node.shown),
     `${step}: pinned main draws every html node`
@@ -123,4 +134,26 @@ export async function compareStep(
 /** Whether the head's tree holds a comment the predicate takes. */
 export function holdsForm(doc: DocumentJSON): boolean {
   return htmlOccurrences(doc).some((occurrence) => occurrence.qualifies);
+}
+
+/** Drags a selection with the mouse across the first paragraph of the first task `root` draws, as
+ *  a reader selects it, from the task's box into the block after the paragraph. The drag starts
+ *  just past the box, in its end margin, where the paragraph and its comment start: Chromium
+ *  starts no selection from a press on a checkbox. */
+export async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
+  const item = root.locator('li[data-item-type="task"]').first();
+  const box = item.locator('input[type="checkbox"]').first();
+  const block = item.locator("h1, h2, h3, h4, h5, h6, blockquote").first();
+  await expect(box, "the task's box is drawn").toBeVisible();
+  await expect(block, "the block after the task's first paragraph is drawn").toBeVisible();
+  await item.scrollIntoViewIfNeeded();
+  // The wait above drew the task's box, and a drawn element has a box, so it has one.
+  const from = await box.boundingBox();
+  // The block after the paragraph was waited for above too, so its box is there as well.
+  const to = await block.boundingBox();
+  if (from === null || to === null) throw new Error("the task form has no layout");
+  await page.mouse.move(from.x + from.width + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
 }

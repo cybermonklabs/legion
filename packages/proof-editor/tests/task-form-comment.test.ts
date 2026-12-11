@@ -24,9 +24,12 @@
  * The live rows run the editor `createProofEditor` builds, over a Yjs document seeded with the
  * same trees: it hides the comment of each paragraph the predicate takes and no other, follows
  * words typed before or after the comment, by this editor or another, and a change of the item's
- * task state, and leaves the document, its Yjs fragment and its Markdown as they are. The rows
- * that type through the browser's keyboard and an input method, Enter and Backspace among the
- * keys, compare the tree and selection after every step with pinned main's
+ * task state, and leaves the document, its Yjs fragment and its Markdown as they are. It marks a
+ * hidden comment as selected while a node or text selection covers it, and no element under an
+ * empty caret, a selection elsewhere or a selection of a comment it draws. The rows that type
+ * through the browser's keyboard and an input method, Enter and Backspace among the keys, compare
+ * the tree and selection after every step with pinned main's, and read the selected comment's
+ * mark after ArrowRight and Shift+ArrowRight
  * (`packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts`).
  */
 
@@ -40,13 +43,22 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { Fragment } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import {
+  AllSelection,
+  NodeSelection,
+  type Selection,
+  TextSelection,
+} from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { changesOnlyDerived } from "../src/sync-wire";
-import { TASK_FORM_COMMENT_CLASS, taskFormCommentKey } from "../src/task-form-comment-plugin";
+import {
+  TASK_FORM_COMMENT_CLASS,
+  TASK_FORM_COMMENT_SELECTED_CLASS,
+  taskFormCommentKey,
+} from "../src/task-form-comment-plugin";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
@@ -598,6 +610,18 @@ function hiddenElements(view: EditorView): Element[] {
   return Array.from(view.dom.querySelectorAll(`.${TASK_FORM_COMMENT_CLASS}`));
 }
 
+/** The elements the live editor marks as selected in `view`: each one the plugin's second class
+ *  is on. */
+function selectedElements(view: EditorView): Element[] {
+  return Array.from(view.dom.querySelectorAll(`.${TASK_FORM_COMMENT_SELECTED_CLASS}`));
+}
+
+/** Whether each element of `elements` is one the live editor hides in `view`. */
+function areHidden(view: EditorView, elements: readonly Element[]): boolean[] {
+  const hidden = hiddenElements(view);
+  return elements.map((element) => hidden.includes(element));
+}
+
 /** A Yjs document holding `doc`, as the server's copy of a document holds it. */
 function sharedDocument(doc: ProseMirrorNode): Y.Doc {
   const ydoc = new Y.Doc();
@@ -805,3 +829,82 @@ test("task form comment/live/a transaction that changes no document keeps the se
     expect(rebuilt?.find().map(({ from, to }) => [from, to])).toEqual(where);
   });
 });
+
+/** Where the first node of `doc` past `past` that `wanted` takes starts and ends. */
+function firstNode(
+  doc: ProseMirrorNode,
+  wanted: (node: ProseMirrorNode) => boolean,
+  past = -1
+): { from: number; to: number } {
+  let found: { from: number; to: number } | undefined;
+  doc.descendants((node, position) => {
+    if (found === undefined && position > past && wanted(node)) {
+      found = { from: position, to: position + node.nodeSize };
+    }
+    return found === undefined;
+  });
+  if (found === undefined) throw new Error("the document holds no node the row looks for");
+  return found;
+}
+
+for (const name of SINGLE_FORMS) {
+  test(`task form comment/live/${name}: a node or text selection that covers the hidden comment marks its element as selected, and an empty caret or a selection elsewhere marks none`, async () => {
+    await withMarksEditor(sharedDocument(tree(name)), ({ handle, view }) => {
+      const doc = view.state.doc.toJSON();
+      const markdown = handle.getMarkdown();
+      const drawn = taskFormCommentKey.getState(view.state);
+      const { paragraph } = formParagraph(view.state.doc);
+      // The comment is the paragraph's one child: it starts right inside the paragraph.
+      const before = paragraph + 1;
+      const after = paragraph + 2;
+      // The words of the block after the paragraph, the heading's or the quote's.
+      const words = firstNode(view.state.doc, (node) => node.isText, after);
+      const at = view.state.doc;
+      const selections: [what: string, selection: Selection, marked: boolean][] = [
+        ["the caret before the comment", TextSelection.create(at, before), false],
+        ["the caret after the comment", TextSelection.create(at, after), false],
+        ["a node selection of the comment", NodeSelection.create(at, before), true],
+        ["a text selection over the comment", TextSelection.create(at, before, after), true],
+        [
+          "a text selection from before the comment into the block after it",
+          TextSelection.create(at, before, words.to),
+          true,
+        ],
+        [
+          "a text selection in the block after it",
+          TextSelection.create(at, words.from, words.to),
+          false,
+        ],
+      ];
+      for (const [what, selection, marked] of selections) {
+        view.dispatch(view.state.tr.setSelection(selection));
+        const selected = selectedElements(view);
+        expect(areHidden(view, selected), what).toEqual(marked ? [true] : []);
+        expect(hiddenElements(view), `${what}: the comment stays hidden`).toHaveLength(1);
+        expect(taskFormCommentKey.getState(view.state), `${what}: the hidden set`).toBe(drawn);
+      }
+      expect(view.state.doc.toJSON()).toEqual(doc);
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  });
+}
+
+for (const name of ["task-form-nested-task-checked", "task-form-nested-task-unchecked"]) {
+  test(`task form comment/live/${name}: a selection of the whole document marks both hidden comments as selected`, async () => {
+    await withMarksEditor(sharedDocument(tree(name)), ({ view }) => {
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      expect(areHidden(view, selectedElements(view))).toEqual([true, true]);
+    });
+  });
+}
+
+for (const name of ["inline-drawing-before-checked", "inline-drawing-after-checked"]) {
+  test(`task form comment/live/${name}: a node selection of a comment the editor draws marks no element as selected`, async () => {
+    await withMarksEditor(sharedDocument(tree(name)), ({ view }) => {
+      const comment = firstNode(view.state.doc, (node) => node.type.name === "html");
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, comment.from)));
+      expect(hiddenElements(view), "the comment is drawn").toHaveLength(0);
+      expect(selectedElements(view)).toHaveLength(0);
+    });
+  });
+}

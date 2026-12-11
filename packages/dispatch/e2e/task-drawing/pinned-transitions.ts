@@ -10,7 +10,14 @@
  *  text in its document, or composing no more, with the committed text there - and the
  *  comparison then reads the step on both pages, never the state before it. The composed words
  *  are full-width and kana characters, which no fixture holds, so a document holds a step's text
- *  only once the step is in it. */
+ *  only once the step is in it.
+ *
+ *  The selection rows (`SELECTIONS`) also read the head's comment drawing its mark (`DrawnMark`,
+ *  `./surfaces.ts`): ArrowRight from the caret before the comment and ArrowLeft from the caret
+ *  after it put a node selection over it, and Shift+ArrowRight from before it a text selection,
+ *  each as pinned main does. The page's selection then covers the comment, and its box draws its
+ *  mark and still paints no glyph of it; it draws none at the start, nor once a further arrow key
+ *  has moved the caret past the comment. */
 
 import { baseUrl, createProject } from "../api";
 import { documentEditor } from "../editor";
@@ -130,6 +137,31 @@ export const COMPOSITIONS: readonly Transition[] = [
   { continuation: REMOVE_COMPOSED, name: "compose-backspace-after", offset: 1, steps: COMPOSED },
 ];
 
+/** A selection row: from the caret at `offset`, `key` puts a selection of `kind` over the
+ *  comment, ProseMirror's node selection of it or a text selection across it, and `onward` then
+ *  moves the caret past it, on the side the selection reached. */
+export interface Selecting {
+  readonly name: string;
+  readonly offset: 0 | 1;
+  readonly key: string;
+  readonly kind: "node" | "text";
+  readonly onward: string;
+}
+
+/** The selection rows: ArrowRight from before the comment and ArrowLeft from after it, each of
+ *  which selects it as a node, and Shift+ArrowRight from before it, which selects it as text. */
+export const SELECTIONS: readonly Selecting[] = [
+  { key: "ArrowRight", kind: "node", name: "arrow-right-before", offset: 0, onward: "ArrowRight" },
+  {
+    key: "Shift+ArrowRight",
+    kind: "text",
+    name: "shift-arrow-right-before",
+    offset: 0,
+    onward: "ArrowRight",
+  },
+  { key: "ArrowLeft", kind: "node", name: "arrow-left-after", offset: 1, onward: "ArrowLeft" },
+];
+
 /** What a transition's row title says it compares after: every key, every input method step,
  *  or both. */
 export function comparedAfter(transition: Transition): string {
@@ -221,6 +253,23 @@ async function recordedStep(
   }
 }
 
+/** Places both carets at `offset` into the task's first paragraph, compares the start of the run
+ *  `name` and records it in `evidence` with the caret's position, and answers both. */
+async function startAt(
+  pair: KeyedPair,
+  offset: 0 | 1,
+  name: string,
+  evidence: RowEvidence
+): Promise<{ position: number; start: StepReading }> {
+  const position = await placeCaretInTask(pair.head, offset);
+  const pinned = await placeCaretInTask(pair.pinned, offset);
+  expect(position, "both carets start at one position").toBe(pinned);
+  const start = await recordedStep(pair, evidence, `${name}: start`);
+  expect(holdsForm(start.head.doc), "the row starts from the task form").toBe(true);
+  evidence.add({ caret: { offset, position } });
+  return { position, start };
+}
+
 /** Runs `transition` on `pair`: places both carets at its offset, compares the start and every
  *  step, and records each reading in `evidence`. A row with a continuation ends on the tree it
  *  started from, with the comment hidden again. */
@@ -229,12 +278,7 @@ export async function runTransition(
   transition: Transition,
   evidence: RowEvidence
 ): Promise<void> {
-  const head = await placeCaretInTask(pair.head, transition.offset);
-  const pinned = await placeCaretInTask(pair.pinned, transition.offset);
-  expect(head, "both carets start at one position").toBe(pinned);
-  const start = await recordedStep(pair, evidence, `${transition.name}: start`);
-  expect(holdsForm(start.head.doc), "the row starts from the task form").toBe(true);
-  evidence.add({ caret: { offset: transition.offset, position: head } });
+  const { start } = await startAt(pair, transition.offset, transition.name, evidence);
   for (const [index, step] of transition.steps.entries()) {
     await recordedStep(pair, evidence, stepName(transition.name, index, step), step);
   }
@@ -249,6 +293,56 @@ export async function runTransition(
     comparable(start.head.doc, pair.ids)
   );
   expect(holdsForm(last.head.doc), `${name}: the hiding returns`).toBe(true);
+}
+
+/** Asserts the head draws its one comment as `marked` says: the page's selection covering it and
+ *  its box drawing a mark of an extent above zero (`DrawnMark`), or neither. It paints no glyph of
+ *  the comment either way. */
+function expectMark(reading: StepReading, marked: boolean): void {
+  expect(
+    reading.head.html.map((node) => ({
+      marked: node.mark !== null,
+      selected: node.selected,
+      shown: node.shown,
+    })),
+    `${reading.step}: the selection ${marked ? "covers" : "leaves"} the comment, whose box ${
+      marked ? "draws its mark" : "draws no mark"
+    } and no glyph`
+  ).toEqual([{ marked, selected: marked, shown: false }]);
+}
+
+/** Runs `row` on `pair`: from the caret at the row's offset, compares and records the start, the
+ *  row's key and its onward key, and asserts the head's selection after each key and its
+ *  comment's mark at each reading: none at the start, the mark while the key's selection covers
+ *  the comment, and none once the caret stands past it. */
+export async function runSelection(
+  pair: KeyedPair,
+  row: Selecting,
+  evidence: RowEvidence
+): Promise<void> {
+  const { position, start } = await startAt(pair, row.offset, row.name, evidence);
+  // The comment is a leaf of size one: right after the caret at offset 0, right before it at 1.
+  const comment = row.offset === 0 ? position : position - 1;
+  const past = row.offset === 0 ? comment + 1 : comment;
+  expectMark(start, false);
+  const selecting = { key: row.key };
+  const selected = await recordedStep(pair, evidence, stepName(row.name, 0, selecting), selecting);
+  expect(
+    selected.head.selection,
+    `${row.name}: ${row.key} puts a ${row.kind} selection over the comment`
+  ).toEqual(
+    row.kind === "node"
+      ? { anchor: comment, type: "node" }
+      : { anchor: position, head: past, type: "text" }
+  );
+  expectMark(selected, true);
+  const onward = { key: row.onward };
+  const moved = await recordedStep(pair, evidence, stepName(row.name, 1, onward), onward);
+  expect(
+    moved.head.selection,
+    `${row.name}: ${row.onward} moves the caret past the comment`
+  ).toEqual({ anchor: past, head: past, type: "text" });
+  expectMark(moved, false);
 }
 
 /** Runs the `remote-text` row on `pair`: a peer page of this tree, on the server of each build's

@@ -893,7 +893,8 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    // A task's comment alone in its first paragraph draws as nothing
+    // A task's comment alone in its first paragraph draws as nothing, and as a caret-wide mark
+    // while a selection covers it in an editable view
     .use(taskFormCommentPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
     .use(codeHighlightingPlugin(opts.highlightCode))

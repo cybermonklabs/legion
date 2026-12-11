@@ -59,6 +59,7 @@ import {
   sourceBytesRow,
 } from "./task-drawing/drawing-source-rows";
 import { formFixtures, negativeFixtures, originCase, slicedFixture } from "./task-drawing/fixtures";
+import { dragAcrossTask } from "./task-drawing/keys";
 import {
   askCardQuestion,
   expectCompleted,
@@ -358,6 +359,62 @@ test("task drawing/version-browser-parse: a version drawn from its own Markdown 
         )),
       });
       await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+  await evidence.attach();
+});
+
+// SLOW(>=2s): four documents written, each opened as its stored version and, its issue closed,
+// read-only, and a selection dragged with the mouse across each form in both.
+test("task drawing/read-access selection: a selection dragged from the task's box into the block after it, in a stored version and in a closed document, covers the comment, whose box draws no mark and no glyph", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await createProject({ key: PROJECT, name: "Drawing" });
+  const evidence = new RowEvidence(testInfo, "task drawing/read-access selection");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const fixture of formFixtures()) {
+      const seeded = await seedDocument(fixture, PROJECT, "published");
+      const mounts = [
+        {
+          mount: "/issues/<key>/artifacts/spec?v=<n>",
+          of: "version",
+          open: () => openVersion(page, seeded.issueKey, seeded.version),
+        },
+        {
+          mount: "/issues/<key>/spec of a closed issue",
+          of: "document",
+          open: async () => {
+            await patchIssue(seeded.issueKey, { status: "done" }, { login: "bob" });
+            return openReadOnlyDocument(page, seeded.issueKey);
+          },
+        },
+      ] as const;
+      for (const { mount, of, open } of mounts) {
+        const what = `${fixture.name} in ${mount}`;
+        const { root } = await open();
+        await dragAcrossTask(page, root);
+        await expect
+          .poll(async () => (await settledEditor(page, of)).html.map((node) => node.selected), {
+            message: `${what}: the dragged selection covers the comment's element`,
+          })
+          .toEqual([true]);
+        const state = await settledEditor(page, of);
+        expect(
+          state.html.map(({ mark, shown }) => ({ mark, shown })),
+          `${what}: the comment's element draws no mark and no glyph`
+        ).toEqual([{ mark: null, shown: false }]);
+        evidence.add({
+          fixture: fixture.name,
+          html: state.html,
+          mount,
+          selection: state.selection,
+        });
+      }
     }
   } finally {
     await alice.close();

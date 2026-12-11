@@ -916,7 +916,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +875,63 @@ export async function createProofEditor(
+@@ -304,24 +875,64 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -944,7 +944,8 @@
      .use(findHighlightsPlugin)
      .use(taskCheckboxesPlugin)
 -    .use(mermaidDiagramsPlugin)
-+    // A task's comment alone in its first paragraph draws as nothing
++    // A task's comment alone in its first paragraph draws as nothing, and as a caret-wide mark
++    // while a selection covers it in an editable view
 +    .use(taskFormCommentPlugin)
 +    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
 +    .use(codeHighlightingPlugin(opts.highlightCode))
@@ -986,7 +987,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +939,50 @@ export async function createProofEditor(
+@@ -329,24 +940,50 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -1042,7 +1043,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +990,215 @@ export async function createProofEditor(
+@@ -354,91 +991,215 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1301,7 +1302,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1208,147 @@ export async function createProofEditor(
+@@ -448,16 +1209,147 @@ export async function createProofEditor(
        }
        return null;
      },
