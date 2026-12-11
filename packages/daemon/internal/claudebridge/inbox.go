@@ -72,10 +72,11 @@ const (
 	// that attempt's line writes the message, and the answer proves no write.
 	codeSuperseded = "superseded"
 	// codeTranscriptUnread answers a person's Send, a line that names its Dispatch message, that
-	// the bridge wrote to Claude Code and whose step ended without its echo, where every read of
-	// the native transcript failed for unreadBound (expireUnechoed), and each later delivery of
-	// its UUID until a read succeeds: whether Claude Code wrote it is unknown. It is not written
-	// again, and the answer proves no write.
+	// the bridge wrote to Claude Code and whose step ended without its echo, where no read of the
+	// native transcript decided it within unreadBound of that step's end, whether reads failed or
+	// the read under way never ended (expireUnechoed), and each later person's Send of its UUID
+	// until a read that started after that step's end succeeds: whether Claude Code wrote it is
+	// unknown. It is not written again, and the answer proves no write.
 	codeTranscriptUnread = "transcript_unread"
 )
 

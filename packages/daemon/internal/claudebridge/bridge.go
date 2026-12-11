@@ -84,12 +84,15 @@ type event struct {
 // those it captured (turnStop). legacy is the legacy UUID an exact line names beside its own uuid
 // (InboxDelivery.LegacyUUID), and empty for every other line; the bridge never writes it to Claude
 // Code. readBound receives once the delivery has waited unreadBound for a read of the native
-// transcript, counted from when it began to: its step's end (boundReads), or, before the first
-// snapshot loads, its arrival (deliver); the deliveries one step ended share it, and it is nil
-// while the delivery waits for no read (expireUnechoed, expireQueue). rewrite marks a delivery
-// refused at that bound whose answer was owed and that names no Dispatch message, which waits in
-// unechoed, owed no answer, for a read that succeeds to write it once where Claude Code did not
-// (expireUnechoed, answerUnechoed).
+// transcript, counted from when it began to: its step's end, where a step left it unechoed
+// (boundReads), and the deliveries one step ended share it; or, before the first snapshot loads,
+// its arrival (deliver), which a queued delivery keeps after that read has loaded the snapshot
+// until it is sent, though from then on no bound reads it (queueBound, sendQueued). It is nil for
+// a delivery that no step has left unechoed and that came after the first snapshot, and for one
+// kept to be written (expireUnechoed, expireQueue). rewrite marks a delivery refused at that bound
+// whose answer was owed and that names no Dispatch message, which waits in unechoed, owed no
+// answer, for a read that started after its step's end and succeeds to write it once where Claude
+// Code did not (expireUnechoed, answerUnechoed).
 type delivery struct {
 	id        string
 	uuid      string
@@ -154,12 +157,15 @@ type bridge struct {
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
 	// readFailure is why the newest read failed, nil once one succeeds, which a refusal at a
-	// delivery's bound names (refuseUnread). unread is the native UUIDs refused so since the last
-	// read that succeeded: a later delivery of one is refused the same way, never written
-	// (answeredNatively).
+	// delivery's bound names (refuseUnread). unread is the native UUIDs refused because no read
+	// decided them, each with the number of the first read that started after its step's end, the
+	// read under way where that covered it and otherwise the next (expireUnechoed): a later
+	// delivery of one is refused the same way, never written (answeredNatively), until a read of
+	// that number or later succeeds (reconciled). A read that started before the step's end may
+	// have passed the row Claude Code wrote, so its success frees nothing.
 	retryRead   <-chan time.Time
 	readFailure error
-	unread      map[string]struct{}
+	unread      map[string]uint64
 
 	// Startup holds prompts and queues deliveries until the fresh session's `/rename` result
 	// or the resumed session's initialize answer (or timeout). Neither is a turn.
@@ -614,17 +620,18 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // A delivery with a native UUID is reconciled first: one the session's transcript records, or one
 // of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
 // without its echo joins the read that answers that one (answeredNatively). So is one of a UUID
-// refused because the reads of the transcript failed, which is refused the same way until a read
-// succeeds (refuseUnread). An exact line, one that names a legacy UUID, is checked against the
-// lines of that UUID there too, and where it claims the UUID, an unsent queued line of it is
-// superseded (supersedeQueued). The transcript is read apart from the loop at the first such
-// delivery, again at the next one after a read that failed, and after each step that ended
-// without the echo of one (readNative). Until the first read succeeds, each delivery with a UUID
-// waits unread in its place in the queue, and each delivery behind one waits behind it
-// (sendable); reconciled answers them in order once it ends. Each such delivery waits for that
-// read no longer than unreadBound from its arrival on the bridge's clock, a read that never ends
-// included: at its bound it is refused unwritten, as a failed first read refuses it, and the
-// deliveries behind it go on (expireQueue).
+// refused because no read of the transcript decided it, which is refused the same way until a
+// read that started after the refused delivery's step ended succeeds (refuseUnread). An exact
+// line, one that names a legacy UUID, is checked against the lines of that UUID there too, and
+// where it claims the UUID, an unsent queued line of it is superseded (supersedeQueued). The
+// transcript is read apart from the loop at the first such delivery, again at the next one after
+// a read that failed, and after each step that ended without the echo of one (readNative). Until
+// the first read succeeds, each delivery with a UUID waits unread in its place in the queue, and
+// each delivery behind one waits behind it (sendable); reconciled answers them in order once it
+// ends. Each such delivery waits for that read no longer than unreadBound from its arrival on the
+// bridge's clock, a read that never ends included: at its bound it is refused unwritten, as a
+// failed first read refuses it, and a delivery with no UUID behind it goes on, while one with a
+// UUID waits on for the same read, within its own bound (expireQueue).
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as

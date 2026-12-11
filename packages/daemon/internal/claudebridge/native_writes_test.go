@@ -894,9 +894,10 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 // as a delivery a failed first read leaves is, and the bridge keeps it, reading on rereadDelay
 // apart. Each redelivery that comes while no read has decided it is refused so too, unwritten,
 // and starts a read, until claude-envoy gives the frame up at its third refusal and delivers it no
-// more. The first read that succeeds then decides the kept message, owed no answer: where Claude
-// Code wrote it, it is taken and never written again; where Claude Code did not, the bridge writes
-// it once, which Claude Code drops again here, and the read after that step answers nobody.
+// more. The first read that then starts and succeeds decides the kept message, owed no answer:
+// where Claude Code wrote it, it is taken and never written again; where Claude Code did not, the
+// bridge writes it once, which Claude Code drops again here, and the read after that step answers
+// nobody.
 //
 // The clock runs the bridge's timers as in the person's Send's row above: the bound passes at
 // rereadDelay + 2*unreadBound, and the third read's timer, which a failed read set before it,
@@ -1023,6 +1024,88 @@ func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	r.quiet()
 	if strings.Contains(r.recorded(), "say never reconciled") {
 		t.Fatalf("Claude Code read the delivery refused before the first read ended:\n%s", r.recorded())
+	}
+}
+
+// A read that started before a step ended may have passed the row Claude Code wrote in that step,
+// so its success frees no UUID refused at that step's bound. An agent's message ends its step
+// unechoed, and the read after it reads the session's transcript and then waits on a later project
+// directory. Meanwhile the next delivery is sent, Claude Code writes it or drops it after that read
+// passed the transcript, and its step ends without its echo, so the read under way does not cover
+// it. At the bounds both are refused; the read then succeeds, finding the agent's message, which is
+// taken, and nothing of the later delivery. A later line of the later delivery's UUID is still
+// refused and not written, until a read that started after its step's end succeeds:
+//   - a person's Send, whose row Claude Code wrote: a card of its attempt is refused, and starts a
+//     read, which finds the row, so the card after it is taken. Claude Code is written the Send once.
+//   - an agent's message Claude Code dropped, which the bridge keeps to write: the read that started
+//     after its step's end begins at once and is held, and a redelivery that comes meanwhile is
+//     refused. Once that read finds no row, the bridge writes the message once, and its own
+//     redelivery never.
+//
+// The clock runs the agent's message's bound for the first read first, then each step's bound in
+// turn, so the later delivery's bound passes at 3*unreadBound.
+func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
+	const coveredUUID = "55555555-5555-4555-8555-555555555555"
+	for _, row := range []struct {
+		name string
+		line InboxDelivery
+	}{
+		{name: "a person's Send", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}},
+		{name: "an agent's message", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Content: "dropped say an agent's message"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
+			spoiled := r.holdTranscriptIn("spoiled")
+			agent, later := r.dialInbox(), r.dialInbox()
+			agent.writeLine(InboxDelivery{ID: "covered", UUID: coveredUUID, Content: "<bash-stdout>an agent's message</bash-stdout>"})
+			r.readSucceeds(spoiled, "", 1)
+			r.stepEnds()
+			// The read after that step has read the session's transcript once it opens the later
+			// directory's.
+			reading := r.transcriptRead(spoiled)
+			later.writeLine(row.line)
+			r.stepEnds()
+			later.noAnswer()
+			clock.raise(3 * unreadBound)
+			agent.unreconciled("covered")
+			if row.line.Message != "" {
+				later.refusedAs("pasted", codeTranscriptUnread)
+			} else {
+				later.unreconciled("pasted")
+			}
+			finishTranscript(t, reading, "")
+			r.waitFor("the read under way at the bounds to succeed", func() bool {
+				return strings.Count(r.log.String(), "bytes of the native transcript in") >= 2
+			})
+			agent.noAnswer()
+			if row.line.Message != "" {
+				card := InboxDelivery{ID: "card", UUID: dispatchUUID, Content: "envoy: a card of the person's Send"}
+				later.writeLine(card)
+				later.unreconciled("card")
+				r.readSucceeds(spoiled, "", 3)
+				later.writeLine(card)
+				later.deliveryAnswer("card", "", "")
+			} else {
+				later.writeLine(row.line)
+				later.unreconciled("pasted")
+				r.readSucceeds(spoiled, "", 3)
+				r.stepEnds()
+				r.readSucceeds(spoiled, "", 4)
+			}
+			r.quiet()
+			want := 1
+			if row.line.Message == "" {
+				want = 2
+			}
+			if n := r.writes(dispatchUUID); n != want {
+				t.Fatalf("the bridge wrote the later delivery's UUID to Claude Code %d times, want %d:\n%s", n, want, r.recorded())
+			}
+			if n := r.writes(coveredUUID); n != 1 {
+				t.Fatalf("the bridge wrote the agent's message %d times, want once:\n%s", n, r.recorded())
+			}
+		})
 	}
 }
 
@@ -1399,5 +1482,41 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 				t.Fatalf("Claude Code read the withdrawn Send, or the step's delivery other than once:\n%s", recorded)
 			}
 		})
+	}
+}
+
+// A Stop whose bound passes while the read its step waits for never ends hands the deliveries its
+// step ended unechoed on to unechoed with the bound that step's end started, and a redelivery that
+// joined the Stop's wait takes that same bound: each is refused at it, which the clock passes
+// counted from the step's end, not from the Stop's bound. The clock runs the initialize bound and
+// the delivery's bound for the first read first, so that step's bound passes at turnStopTimeout +
+// 3*unreadBound. Claude Code is written the delivery once.
+func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"}
+	inbox.writeLine(delivery)
+	r.readSucceeds(held, "", 1)
+	_, c := r.stoppedStep(w)
+	r.transcriptRead(held)
+	inbox.writeLine(delivery)
+	r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
+	clock.raise(turnStopTimeout)
+	c.stopAnswer("stop", "not_taken")
+	inbox.noAnswer()
+	clock.raise(turnStopTimeout + 3*unreadBound)
+	for _, which := range []string{"the delivery", "its redelivery"} {
+		var got stopWireAnswer
+		inbox.readLine(&got)
+		if got.ID != "pasted" || got.OK || got.Code != codeTranscriptUnread || got.Error == "" {
+			t.Fatalf("%s was answered %+v, want it refused %s", which, got, codeTranscriptUnread)
+		}
+	}
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
 	}
 }

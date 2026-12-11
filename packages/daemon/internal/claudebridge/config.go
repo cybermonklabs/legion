@@ -41,12 +41,13 @@
 // succeeds and adds each UUID Claude Code echoes after. The read runs apart from the bridge's
 // loop, so the daemon, a stop and Claude Code's output are served while it lasts; until it ends,
 // each delivery with a UUID, and each delivery behind one, waits in its place in the queue, each
-// with a UUID for 30 s from its arrival at most (unreadBound): at that bound it is refused, never
-// written, and the deliveries behind it go on, a read that never ends included. An existing user
-// row is acknowledged without another turn; an unwritten UUID is still delivered. A failed native
-// read acknowledges nothing and refuses each delivery that waited for it, and the next delivery
-// with a UUID reads the transcript again. Claude Code preserves the input UUID in its native user
-// row and replayed user frame.
+// with a UUID for 30 s from its arrival at most (unreadBound), a read that never ends included:
+// at that bound it is refused, never written, and a delivery with no UUID behind it goes on, while
+// one with a UUID waits on for the same read within its own bound. An existing user row is
+// acknowledged without another turn; an unwritten UUID is still delivered. A failed native read
+// acknowledges nothing and refuses each delivery that waited for it, and the next delivery with a
+// UUID reads the transcript again. Claude Code preserves the input UUID in its native user row and
+// replayed user frame.
 //
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
@@ -61,18 +62,20 @@
 // whether reads failed or the read under way has not ended, the delivery is refused with the
 // reason (answerUnechoed, expireUnechoed). A person's Send, a line that names its Dispatch
 // message, gets ok:false and code:"transcript_unread", which says whether Claude Code wrote it is
-// unknown and proves no write. Any other line gets ok:false with the reason alone, as a delivery a
-// failed first read leaves is refused, and the bridge keeps it, owed no other answer, reading on
-// a second apart: the first read that succeeds finds its row, and it is never written again, or
-// finds none, and the bridge writes it once. Until a read succeeds, and while a kept line waits,
-// a later delivery of its UUID is refused the same way and never written; after that, the
-// snapshot decides it as it decides any delivery. A redelivery of its UUID that comes while it
-// waits gets the same answer and is not written to Claude Code a second time. A step a stop ended
-// is such a step too, its bound starting at that step's end: a delivery the snapshot records is
-// taken, never withdrawn, and the stop settles once a read that succeeds ends; where a read fails
-// first, the stop withdraws at once the person's deliveries it captured from the queue, which
-// were never written, and keeps the step's for a read that succeeds or its bound, after which
-// they wait in unechoed with the bound their step's end started.
+// unknown and proves no write. Any other line, one that names no Dispatch message such as an
+// agent's message or a card, gets ok:false with the reason alone, as a delivery a failed first
+// read leaves is refused, and the bridge keeps it, owed no other answer, reading on a second
+// apart: the first read that started after its step's end and succeeds finds its row, and it is
+// never written again, or finds none, and the bridge writes it once. Until a read that started
+// after the refused delivery's step ended succeeds, a later delivery of its UUID is refused the
+// same way and never written, since a read that started before may have passed the row Claude
+// Code wrote; after that, the snapshot decides it as it decides any delivery. A redelivery of its
+// UUID that comes while it waits gets the same answer and is not written to Claude Code a second
+// time. A step a stop ended is such a step too, its bound starting at that step's end: a delivery
+// the snapshot records is taken, never withdrawn, and the stop settles once a read that succeeds
+// ends; where a read fails first, the stop withdraws at once the person's deliveries it captured
+// from the queue, which were never written, and keeps the step's for a read that succeeds or its
+// bound, after which they wait in unechoed with the bound their step's end started.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
