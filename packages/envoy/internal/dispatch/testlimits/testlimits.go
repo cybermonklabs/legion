@@ -18,14 +18,6 @@ import (
 // first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
 // more at once is refused by name.
 //
-// Eight, so that cmd/dispatch's parallel tests do not queue for a slot. At 4, its tests waited
-// 201 s and 216 s for slots in two runs, all starts summed, and a test whose own work was 0.3 s
-// read 37 s; at 8 the waits summed 2 s and 0 s. The package's wall was the same at both: its
-// serial tests run first, one at a time, and the parallel phase ends with its longest test.
-// Two runs each at 4, 6 and 8, interleaved in one 4-CPU pod with Postgres in it, CI's service
-// flags and no test failing: package 243.6/291.3 s, 251.0/226.7 s and 236.9/237.8 s, using 8-19%
-// of the CPUs.
-//
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
 // reserved = 1023 (FullSizeServerConnections plus the reserve), under the 1030 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
