@@ -82,6 +82,7 @@ func blockParsers() []util.PrioritizedValue {
 }
 
 func Parse(markdown string) (*Node, error) {
+	observeParse()
 	return parseStamped(markdown, NewWriteBudget())
 }
 
@@ -98,6 +99,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
 // tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
 func ParseRendering(markdown string) (*Node, error) {
+	observeParse()
 	return parseRenderingWithBlockIDs(markdown, mintBlockID)
 }
 

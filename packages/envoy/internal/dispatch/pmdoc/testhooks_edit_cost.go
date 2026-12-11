@@ -491,30 +491,47 @@ func (editCostPrimitives) MisreadVerdict(before *Node, layout *Layout, after *No
 // WholeWork runs run and answers how many times it entered RefuseMisreadWrite's whole check and
 // how many whole documents it rendered (observeWholeReadBack, observeWholeRender).
 func (editCostPrimitives) WholeWork(run func()) (int, int) {
+	count := measureWholeWork(run)
+	return count.checks, count.renders
+}
+
+// RenderActivityForTest runs run and answers how many whole renders (renderDocument),
+// renderer.block calls, and whole parses (Parse/ParseRendering) ran on this goroutine.
+func RenderActivityForTest(run func()) (wholeRenders, blockRenders, parses int) {
+	count := measureWholeWork(run)
+	return count.renders, count.blocks, count.parses
+}
+
+func measureWholeWork(run func()) wholeWork {
 	count := &wholeWork{}
 	id := goroutineID()
+	prev, had := wholeWorkCounts.Load(id)
 	wholeWorkCounts.Store(id, count)
 	wholeWorkScopes.Add(1)
 	defer func() {
 		wholeWorkScopes.Add(-1)
-		wholeWorkCounts.Delete(id)
+		if had {
+			wholeWorkCounts.Store(id, prev)
+		} else {
+			wholeWorkCounts.Delete(id)
+		}
 	}()
 	run()
-	return count.checks, count.renders
+	return *count
 }
 
-// wholeWork is the whole-document work one WholeWork call counts on its own goroutine: the
-// times RefuseMisreadWrite's whole check was entered and the whole documents rendered.
-type wholeWork struct{ checks, renders int }
+// wholeWork is the work one measurement call counts on its own goroutine: RefuseMisreadWrite's
+// whole checks, whole documents rendered, renderer.block invocations, and whole parses.
+type wholeWork struct{ checks, renders, blocks, parses int }
 
-// wholeWorkScopes is how many WholeWork calls are running. While none is - every process but a
-// test that counts, and every goroutine of a test process while it is not counting - the two
-// observers below read one atomic counter and return.
+// wholeWorkScopes is how many WholeWork or RenderActivityForTest calls are running. While none
+// is - every process but a test that counts, and every goroutine of a test process while it is
+// not counting - the observers below read one atomic counter and return.
 var wholeWorkScopes atomic.Int64
 
-// wholeWorkCounts is the counts of each running WholeWork call, under the id of the goroutine
-// running it: a test counts the work of its own goroutine alone, so it counts none of what the
-// tests beside it do (every one of them runs in parallel).
+// wholeWorkCounts is the counts of each running WholeWork or RenderActivityForTest call, under
+// the id of the goroutine running it: a test counts the work of its own goroutine alone, so it
+// counts none of what the tests beside it do (every one of them runs in parallel).
 var wholeWorkCounts sync.Map
 
 // observeWholeRender records a render of a whole document (renderDocument), which a render of
@@ -522,6 +539,20 @@ var wholeWorkCounts sync.Map
 func observeWholeRender() {
 	if count := countingWholeWork(); count != nil {
 		count.renders++
+	}
+}
+
+// observeBlockRender records every entry to renderer.block.
+func observeBlockRender() {
+	if count := countingWholeWork(); count != nil {
+		count.blocks++
+	}
+}
+
+// observeParse records every entry to Parse or ParseRendering.
+func observeParse() {
+	if count := countingWholeWork(); count != nil {
+		count.parses++
 	}
 }
 
@@ -575,8 +606,8 @@ func (l *Layout) TransactionReaderFlagsForTest() []int {
 // does, it counts slice capacities and retained payloads, not allocator rounding or map slack.
 // Parts that use no resident field (the index streams its rows and pools its permutation)
 // deliberately report zero. Packed flags are charged once, under "reads back". A node subtree a
-// record retains - a carry unit's block, a narrowed block as written, an ask's wording facts - is
-// charged once, under the first part that holds it, however many records point at it.
+// record retains - a narrowed block as written, an ask's wording facts - is charged once, under
+// the first part that holds it, however many records point at it.
 func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts := map[string]int{
 		"span charges": 0, "spanless padding": 0, "padding": 0, "weights": 0,
@@ -641,8 +672,9 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	for _, block := range l.carryUnits {
 		unit := block.unit
 		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.Nodes) +
-			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) + sliceBytesForTest(unit.Flip) +
-			nodeBytesForTest(unit.Node, seen)
+			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) +
+			sliceBytesForTest(unit.Flip) + carryEscapesBytesForTest(unit.Escapes) +
+			carryRecordBytesForTest(unit.Record)
 		for _, node := range unit.Nodes {
 			parts["carry inputs"] += len(node.ID) + len(node.Type) +
 				stringSliceBytesForTest(node.DropIDs) + stringSliceBytesForTest(node.ReadingIDs) +
@@ -654,14 +686,12 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 				parts["carry inputs"] += blockValuesBytesForTest(node.Attrs.Block)
 			}
 		}
-		for _, variant := range unit.V {
+		for slot, variant := range unit.V {
 			parts["carry inputs"] += cap(variant)
+			if slot > 0 {
+				parts["carry inputs"] += carryEscapesBytesForTest(unit.VEscapes[slot])
+			}
 		}
-		unit.memo.mu.Lock()
-		for key, variant := range unit.memo.values {
-			parts["carry inputs"] += len(key) + int(unsafe.Sizeof(variant)) + cap(variant.text)
-		}
-		unit.memo.mu.Unlock()
 	}
 	return len(l.ends), parts
 }
@@ -709,4 +739,50 @@ func stringSliceBytesForTest(values []string) int {
 		bytes += len(value)
 	}
 	return bytes
+}
+
+func carryEscapesBytesForTest(escapes []carryEscape) int {
+	total := sliceBytesForTest(escapes)
+	for _, escape := range escapes {
+		total += len(escape.label)
+	}
+	return total
+}
+
+func carryRecordBytesForTest(r *carryRecord) int {
+	if r == nil {
+		return 0
+	}
+	total := int(unsafe.Sizeof(*r)) + len(r.typ) + len(r.checkbox) + len(r.definition) +
+		len(r.attrs[0]) + len(r.attrs[1]) +
+		sliceBytesForTest(r.children) + sliceBytesForTest(r.leaves)
+	if r.codeColons != nil {
+		total += int(unsafe.Sizeof(*r.codeColons))
+	}
+	for _, leaf := range r.leaves {
+		total += len(leaf.head.line) + len(leaf.head.footnote)
+		var seenPtr [4]*byte
+		seenCount := 0
+		for _, lit := range leaf.literals {
+			ptr := unsafe.StringData(lit.text)
+			dup := false
+			for i := range seenCount {
+				if seenPtr[i] == ptr {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				seenPtr[seenCount] = ptr
+				seenCount++
+				total += len(lit.text) + carryEscapesBytesForTest(lit.escapes)
+			}
+		}
+	}
+	for _, child := range r.children {
+		if child != &carryEmptyRecord {
+			total += carryRecordBytesForTest(child)
+		}
+	}
+	return total
 }

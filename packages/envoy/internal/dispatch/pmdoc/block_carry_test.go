@@ -17,19 +17,25 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 	const decision = "::::decision{#d1}\nShip on Friday.\n\n" + reading + "::::\n"
 	rows := editCostCorpus(t)
 	for name, text := range map[string]string{
-		"CE1 fence":            decision,
-		"CE2 marker flip":      "- One\n\n" + ask + "\n- Two\n",
-		"CE3 spread":           "- One.\n\n  :::ask{#q1 urgency=\"low\"}\n  Which?\n  :::\n\n- Two.\n",
-		"nested callout":       "::::callout{#c1 kind=\"note\"}\nContext.\n\n" + ask + "::::\n",
-		"nested quote":         "> :::ask{#q1 urgency=\"low\"}\n> Which?\n> :::\n\nAfter.\n",
-		"nested decision":      "::::decision{#d1}\nContext.\n\n" + ask + "::::\n",
-		"hr first after drop":  ask + "\n---\n\n- Keep.\n",
-		"hr front matter scan": ask + "\n---\n\nTitle\n\n---\n",
-		"all dropped":          ask,
-		"one survivor":         ask + "\nKeep.\n",
-		"check marks":          ":::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n",
-		"answered ask reading": "::::ask{#q1 urgency=\"low\" state=\"answered\"}\nWhich?\n\n" + reading + "::::\n",
-		"opaque list flip":     "- One.\n\n" + ask + "\n- ***\n",
+		"CE1 fence":                           decision,
+		"CE2 marker flip":                     "- One\n\n" + ask + "\n- Two\n",
+		"CE2 blockquote marker flip":          "> - One\n>\n> :::ask{#q1 urgency=\"low\"}\n> Which?\n> :::\n>\n> - Two\n",
+		"CE3 spread":                          "- One.\n\n  :::ask{#q1 urgency=\"low\"}\n  Which?\n  :::\n\n- Two.\n",
+		"nested callout":                      "::::callout{#c1 kind=\"note\"}\nContext.\n\n" + ask + "::::\n",
+		"nested quote":                        "> :::ask{#q1 urgency=\"low\"}\n> Which?\n> :::\n\nAfter.\n",
+		"nested decision":                     "::::decision{#d1}\nContext.\n\n" + ask + "::::\n",
+		"nested decision reading in callout":  ":::::callout{#c1 kind=\"note\"}\n" + decision + ":::::\n",
+		"nested decision reading in quote":    "> ::::decision{#d1}\n> Ship on Friday.\n>\n> :::reading{#r1}\n> Friday morning.\n> :::\n> ::::\n",
+		"nested decision reading in list":     "- Intro.\n\n  ::::decision{#d1}\n  Ship on Friday.\n\n  :::reading{#r1}\n  Friday morning.\n  :::\n  ::::\n\n- Tail.\n",
+		"nested check in callout":             "::::callout{#c1 kind=\"note\"}\n:::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n::::\n",
+		"hr first after drop":                 ask + "\n---\n\n- Keep.\n",
+		"hr front matter scan":                ask + "\n---\n\nTitle\n\n---\n",
+		"all dropped":                         ask,
+		"one survivor":                        ask + "\nKeep.\n",
+		"check marks":                         ":::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n",
+		"answered ask reading":                "::::ask{#q1 urgency=\"low\" state=\"answered\"}\nWhich?\n\n" + reading + "::::\n",
+		"opaque list flip":                    "- One.\n\n" + ask + "\n- ***\n",
+		"opaque list marker-sensitive dashes": "- One.\n\n" + ask + "\n- \\--\n",
 	} {
 		rows = append(rows, editCostShape{name: name, tree: parsedTree(t, text)})
 	}
@@ -125,7 +131,15 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 					opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, Unmarked: unmarked, Version: version}
 					neutral, took := NeutralCarry(row.tree, opts)
 					want, renderErr := Render(neutral)
-					got, streamErr := layout.CarryStream(text, offsets, opts)
+					var got CarryStream
+					var streamErr error
+					wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
+						got, streamErr = layout.CarryStream(text, offsets, opts)
+					})
+					if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+						t.Fatalf("%s mask=%d subset=%d version=%v: CarryStream rendered/parsed (whole=%d block=%d parse=%d)",
+							row.name, mask, subset, version, wholeRenders, blockRenders, parses)
+					}
 					var whole *CarryWholeError
 					if errors.As(streamErr, &whole) {
 						if whole.Cause != causeBlankEmptyCode && whole.Cause != causeSpansPastTheBudget {
@@ -172,4 +186,294 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 			t.Fatal("piece-boundary comparison")
 		}
 	}
+}
+
+// TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys exercises every cross-block and
+// nested carry dependency on previously unseen answer keys after record creation and after a
+// splice of an unrelated paragraph. It fails if CarryStream triggers any block/whole render or
+// parse, or if retained carry memory grows across repeated unseen keys.
+func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
+	t.Parallel()
+	const reading1 = ":::reading{#r1}\nFriday morning.\n:::\n"
+	const reading2 = ":::reading{#r2}\nSaturday noon.\n:::\n"
+	const reading3 = ":::reading{#r3}\nSunday dusk.\n:::\n"
+	const askA = ":::ask{#qa urgency=\"low\" state=\"open\"}\nQuestion A?\n\n- Yes\n- No\n:::\n"
+	const askB = ":::ask{#qb urgency=\"med\" state=\"open\"}\nQuestion B?\n\n- Left\n- Right\n:::\n"
+	const askC = "::::ask{#qc urgency=\"high\" state=\"answered\"}\nQuestion C?\n\n- Alpha\n- Beta\n\n" + reading3 + "::::\n"
+
+	raw := strings.Join([]string{
+		"Unrelated paragraph v0.",
+		// Nested decisions with trailing readings inside callout, blockquote, list item, and directive.
+		":::::callout{#c-dec kind=\"note\"}\n::::decision{#d-callout}\nCallout decision.\n\n" + reading1 + "::::\n:::::",
+		"> ::::decision{#d-quote}\n> Quote decision.\n>\n> " + strings.ReplaceAll(strings.TrimSuffix(reading2, "\n"), "\n", "\n> ") + "\n> ::::",
+		"- Spread item.\n\n  ::::decision{#d-list}\n  List decision.\n\n  :::reading{#r-list}\n  List reading.\n  :::\n  ::::\n\n  :::ask{#q-list urgency=\"low\" state=\"open\"}\n  Drop me?\n  :::\n\n- Second item.",
+		// Blockquote holding [bullet L1, ask, bullet L2] (CE2 inside container) + empty-container fill.
+		"> - First bullet\n>\n> :::ask{#q-bq urgency=\"low\" state=\"open\"}\n> Between bullets?\n> :::\n>\n> - Second bullet",
+		"::::callout{#c-empty kind=\"note\"}\n" + askA + "::::",
+		// Nested check with marks inside a callout.
+		"::::callout{#c-check kind=\"note\"}\n:::check{#k-nested subject=\"code\" program=\"worker\"}\nNested check.\n:::\n::::",
+		// Ask with reading and server attrs.
+		strings.TrimSuffix(askC, "\n"),
+		// Flip-opaque list with hr-first item after a droppable ask.
+		"- List one.\n\n" + strings.TrimSuffix(askB, "\n") + "\n\n- ***",
+		// Simple block and flipped list referencing footnote labels defined inside droppable asks below.
+		"Plain ref [^fn1] and [^fn2].",
+		":::decision{#d-ref}\nSimple ref [^fn1].\n:::",
+		"- Flipped ref [^fn1].",
+		"> Nested ref [^fn1] and [^fn2].",
+	}, "\n\n") + "\n"
+
+	tree := parsedTree(t, raw)
+	// Attach two droppable asks whose options define [^fn1] and [^fn2].
+	fn1Tree := parsedTree(t, ":::ask{#q-fn1 urgency=\"low\" state=\"open\"}\nKeep fn1?\n\n- Option\n:::\n\n[^fn1]: Note one.\n")
+	fn1Ask := fn1Tree.Children[0]
+	fn1Ask.Children[1].Children[0].Children = append(fn1Ask.Children[1].Children[0].Children, fn1Tree.Children[1])
+	fn2Tree := parsedTree(t, ":::ask{#q-fn2 urgency=\"low\" state=\"open\"}\nKeep fn2?\n\n- Option\n:::\n\n[^fn2]: Note two.\n")
+	fn2Ask := fn2Tree.Children[0]
+	fn2Ask.Children[1].Children[0].Children = append(fn2Ask.Children[1].Children[0].Children, fn2Tree.Children[1])
+	tree.Children = append(tree.Children, fn1Ask, fn2Ask)
+	// Also insert an ask inside another ask's option.
+	nestedAsk := parsedTree(t, ":::ask{#q-outer urgency=\"low\" state=\"open\"}\nOuter?\n\n- Branch\n:::\n").Children[0]
+	innerAsk := parsedTree(t, ":::ask{#q-inner urgency=\"low\" state=\"open\"}\nInner?\n:::\n").Children[0]
+	nestedAsk.Children[1].Children[0].Children = append(nestedAsk.Children[1].Children[0].Children, innerAsk)
+	tree.Children = append(tree.Children, nestedAsk)
+
+	text, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("initial render: %v", err)
+	}
+	// Splice an edit to ONLY the unrelated paragraph at block 0.
+	editedTree := cloneNode(tree)
+	editedTree.Children[0] = paragraphOf(textOf("Unrelated paragraph v1."))
+	runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: len(tree.Children) - 1}}
+	splicedText, splicedOffsets, splicedLayout, ok, cause, extra := layout.AgentSplice(text, offsets, runs, func(index int) (*Node, error) {
+		if index != 0 {
+			t.Fatalf("AgentSplice read untouched block %d", index)
+		}
+		return editedTree.Children[0], nil
+	})
+	if !ok {
+		t.Fatalf("AgentSplice declined: %s", cause)
+	}
+	if len(extra) != 0 {
+		t.Fatalf("AgentSplice rendered extra blocks %v", extra)
+	}
+
+	_, partsBefore := splicedLayout.AddedBytesForTest()
+	carryBefore := partsBefore["carry inputs"]
+	if carryBefore <= 0 {
+		t.Fatalf("AddedBytesForTest reported %d carry input bytes, want > 0 for recorded carry structures", carryBefore)
+	}
+
+	askIDs := []string{"qa", "qb", "qc", "q-list", "q-bq", "q-fn1", "q-fn2", "q-outer", "q-inner"}
+	unmarked := map[string]struct{}{"k-nested": {}}
+	rng := rand.New(rand.NewPCG(9001, 17))
+	for trial := range 40 {
+		approver := map[string]bool{}
+		answered := map[string]bool{}
+		for i, id := range askIDs {
+			if trial == 0 || rng.IntN(2) == 1 || (trial == 1 && i%2 == 0) {
+				approver[id] = true
+			}
+			if trial%3 != 0 || rng.IntN(2) == 1 {
+				answered[id] = true
+			}
+		}
+		for _, mask := range []CarryMask{
+			CarryAnswer | CarryReading | CarryAttributes | CarryCheckMarks,
+			CarryAnswer | CarryReading,
+			CarryAnswer | CarryAttributes,
+			CarryReading | CarryCheckMarks,
+			CarryAnswer,
+		} {
+			opts := CarryOptions{Mask: mask, ApproverAnswered: approver, Answered: answered, Unmarked: unmarked, Version: trial%2 == 1}
+			wantTree, wantTook := NeutralCarry(editedTree, opts)
+			wantText, err := Render(wantTree)
+			if err != nil {
+				t.Fatalf("trial %d mask %d oracle render: %v", trial, mask, err)
+			}
+			var got CarryStream
+			var streamErr error
+			wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
+				got, streamErr = splicedLayout.CarryStream(splicedText, splicedOffsets, opts)
+			})
+			if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+				t.Fatalf("trial %d mask %d: CarryStream performed rendering/parsing (whole=%d block=%d parse=%d)",
+					trial, mask, wholeRenders, blockRenders, parses)
+			}
+			if streamErr != nil {
+				t.Fatalf("trial %d mask %d: CarryStream error: %v", trial, mask, streamErr)
+			}
+			if got.String() != wantText || got.Took != wantTook {
+				t.Fatalf("trial %d mask %d: mismatch took=%v want=%v\ngot:  %q\nwant: %q",
+					trial, mask, got.Took, wantTook, got.String(), wantText)
+			}
+			wantIDs := map[string]struct{}{}
+			for _, id := range carryTypedIDs(wantTree) {
+				wantIDs[id] = struct{}{}
+			}
+			if !maps.Equal(got.TypedIDs(), wantIDs) {
+				t.Fatalf("trial %d mask %d: typed ids %v, want %v", trial, mask, got.TypedIDs(), wantIDs)
+			}
+		}
+	}
+
+	_, partsAfter := splicedLayout.AddedBytesForTest()
+	if partsAfter["carry inputs"] != carryBefore {
+		t.Fatalf("carry inputs bytes grew from %d to %d across unseen keys", carryBefore, partsAfter["carry inputs"])
+	}
+
+	// Subtest: 24 independently keyed nested asks inside one complex container (2^24 > 16M subsets)
+	// must record finite metadata in milliseconds and stay flat in memory across 64 distinct keys.
+	t.Run("many independently keyed nested asks stay finite without powerset enumeration", func(t *testing.T) {
+		t.Parallel()
+		const count = 24
+		var b strings.Builder
+		b.WriteString("::::callout{#many kind=\"note\"}\nIntro.\n")
+		for i := range count {
+			fmt.Fprintf(&b, "\n:::ask{#many-%d urgency=\"low\" state=\"open\"}\nChoice %d?\n:::\n", i, i)
+		}
+		b.WriteString("::::\n")
+		manyTree := parsedTree(t, b.String())
+		manyText, manyOffsets, manyLayout, err := RenderWithLayout(manyTree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, beforeParts := manyLayout.AddedBytesForTest()
+		beforeBytes := beforeParts["carry inputs"]
+		localRand := rand.New(rand.NewPCG(4242, 7))
+		for keyIndex := range 64 {
+			approver := make(map[string]bool, count)
+			for i := range count {
+				if keyIndex == 0 || (keyIndex > 1 && localRand.IntN(2) == 1) {
+					approver[fmt.Sprintf("many-%d", i)] = true
+				}
+			}
+			opts := CarryOptions{Mask: CarryAnswer | CarryAttributes, ApproverAnswered: approver}
+			var got CarryStream
+			var streamErr error
+			wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
+				got, streamErr = manyLayout.CarryStream(manyText, manyOffsets, opts)
+			})
+			if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+				t.Fatalf("key %d: CarryStream rendered/parsed (whole=%d block=%d parse=%d)",
+					keyIndex, wholeRenders, blockRenders, parses)
+			}
+			if streamErr != nil {
+				t.Fatalf("key %d: %v", keyIndex, streamErr)
+			}
+			wantTree, wantTook := NeutralCarry(manyTree, opts)
+			wantText, err := Render(wantTree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.String() != wantText || got.Took != wantTook {
+				t.Fatalf("key %d: mismatch took=%v want=%v", keyIndex, got.Took, wantTook)
+			}
+		}
+		_, afterParts := manyLayout.AddedBytesForTest()
+		if afterParts["carry inputs"] != beforeBytes {
+			t.Fatalf("carry inputs grew from %d to %d across 64 unseen keys", beforeBytes, afterParts["carry inputs"])
+		}
+	})
+
+	t.Run("fence shrink from 4 to 3 escapes nested colons within reach", func(t *testing.T) {
+		t.Parallel()
+		// Inside a 4-colon decision holding a reading, a list item's second paragraph with
+		// ":::" (2 spaces indented) does not close the 4-colon fence; stripping the reading
+		// shrinks the fence to 3 colons and must escape that ":::" without re-rendering.
+		doc := &Node{
+			Type: "doc",
+			Children: []*Node{
+				paragraphOf(textOf("Header.")),
+				{
+					Type:  "decision",
+					Attrs: Attrs{BlockID: Some("d-reach")},
+					Children: []*Node{
+						{
+							Type:  "bullet_list",
+							Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}},
+							Children: []*Node{
+								{
+									Type:  "list_item",
+									Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(true)}},
+									Children: []*Node{
+										paragraphOf(textOf("Item.")),
+										paragraphOf(textOf(":::")),
+									},
+								},
+							},
+						},
+						{
+							Type:     "reading",
+							Attrs:    Attrs{BlockID: Some("r-reach")},
+							Children: []*Node{paragraphOf(textOf("Note."))},
+						},
+					},
+				},
+			},
+		}
+		rendered, offs, lay, err := RenderWithLayout(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := CarryOptions{Mask: CarryReading}
+		wantTree, wantTook := NeutralCarry(doc, opts)
+		wantText, err := Render(wantTree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got CarryStream
+		var streamErr error
+		wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
+			got, streamErr = lay.CarryStream(rendered, offs, opts)
+		})
+		if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+			t.Fatalf("CarryStream rendered/parsed (whole=%d block=%d parse=%d)", wholeRenders, blockRenders, parses)
+		}
+		if streamErr != nil {
+			t.Fatal(streamErr)
+		}
+		if got.String() != wantText || got.Took != wantTook {
+			t.Fatalf("mismatch took=%v want=%v\ngot:  %q\nwant: %q", got.Took, wantTook, got.String(), wantText)
+		}
+	})
+
+	t.Run("dropping an ask that flips list looseness triggers the existing blank-empty-code guard", func(t *testing.T) {
+		t.Parallel()
+		// Item 1 is tight with 2 written blocks (paragraph + ask), so loosenessReadsSpread is
+		// initially false and item 2's empty code block renders bare. Dropping the ask makes
+		// loosenessReadsSpread true, which must trigger causeBlankEmptyCode without rendering.
+		emptyCode := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
+		callout := &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c-code"), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{emptyCode}}
+		dropAsk := parsedTree(t, ":::ask{#q-loose urgency=\"low\"}\nDrop?\n:::\n").Children[0]
+		item1 := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}},
+			Children: []*Node{paragraphOf(textOf("First.")), dropAsk},
+		}
+		item2 := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(true)}},
+			Children: []*Node{paragraphOf(textOf("Second.")), callout},
+		}
+		list := &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{item1, item2}}
+		doc := &Node{Type: "doc", Children: []*Node{paragraphOf(textOf("Intro.")), list}}
+		rendered, offs, lay, err := RenderWithLayout(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q-loose": true}}
+		var streamErr error
+		wholeRenders, blockRenders, parses := RenderActivityForTest(func() {
+			_, streamErr = lay.CarryStream(rendered, offs, opts)
+		})
+		if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+			t.Fatalf("CarryStream rendered/parsed (whole=%d block=%d parse=%d)", wholeRenders, blockRenders, parses)
+		}
+		var whole *CarryWholeError
+		if !errors.As(streamErr, &whole) || whole.Cause != causeBlankEmptyCode {
+			t.Fatalf("got err=%v, want CarryWholeError(%q)", streamErr, causeBlankEmptyCode)
+		}
+	})
 }

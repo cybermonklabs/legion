@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 )
 
 // CarryMask selects the four document-independent approval carry cases, in their order.
@@ -47,35 +45,31 @@ type CarryNode struct {
 }
 
 type carryVariant struct {
-	text  []byte
-	err   error
-	blank bool
+	text    []byte
+	escapes []carryEscape
+	err     error
+	blank   bool
 }
 
-// ExactCarryCache holds exact block renderings, not hashes. Kept blocks share the cache across
-// layouts; the lock also makes the first render of a complex vector run once.
-type ExactCarryCache struct {
-	mu     sync.Mutex
-	values map[string]carryVariant
-}
-
-// CarryUnit is the sparse render-time record of one top-level block. Simple typed blocks have
-// all their static variants ready before a verdict. Only complex units, label-sensitive blocks
-// and lists whose rule character depends on the marker retain a node.
+// CarryUnit is the sparse render-time record of one top-level block, shared across layouts for
+// kept blocks. Simple typed blocks have all their static variants (V, VEscapes) ready before a
+// verdict; plain blocks with footnote-label escapes keep Escapes; complex units and marker-opaque
+// lists keep a finite structural Record. No live node is retained and no key-indexed cache grows.
 type CarryUnit struct {
 	Nodes      []CarryNode
 	Simple     bool
 	Root       bool
 	Defs       []string
 	V          [4][]byte
+	VEscapes   [4][]carryEscape
 	Err        [4]error
-	Node       *Node
 	Refs       []string
+	Escapes    []carryEscape
+	Record     *carryRecord
 	Flip       []uint32
 	FlipOpaque bool
 	Rule       bool
 	blank      [4]bool
-	memo       ExactCarryCache
 }
 
 type blockCarryUnit struct {
@@ -113,6 +107,12 @@ func (r *renderer) beginCarryBlock() {
 	r.carryFlips = nil
 	r.carryOpaque = false
 	r.carryRecording = true
+	r.carryBlockEscapes = r.carryBlockEscapes[:0]
+	if r.footnoteLabels.longestRuneCount > 0 {
+		r.carryEscapes = &r.carryBlockEscapes
+	} else {
+		r.carryEscapes = nil
+	}
 }
 
 func carryAskFacts(node *Node) *Node {
@@ -237,60 +237,44 @@ func carryDefinitions(node *Node) []string {
 	return labels
 }
 
-func carryHasBracket(node *Node) bool {
-	if node.Type == "text" {
-		return strings.ContainsRune(node.Text, '[')
-	}
-	for _, child := range node.Children {
-		if carryHasBracket(child) {
-			return true
-		}
-	}
-	return false
-}
-
-func carryRefs(node *Node, refs []string) []string {
-	// A textblock's complete text also catches a reference split across differently marked runs.
-	if isTextblock(node.Type) {
-		if !carryHasBracket(node) {
-			return refs
-		}
-		text := TextContent(node)
-		for {
-			at := strings.Index(text, "[^")
-			if at < 0 {
-				return refs
-			}
-			text = text[at+2:]
-			end := strings.IndexByte(text, ']')
-			if end < 0 {
-				return refs
-			}
-			refs = append(refs, strings.Clone(text[:end]))
-		}
-	}
-	for _, child := range node.Children {
-		refs = carryRefs(child, refs)
-	}
-	return refs
-}
-
 func (l *Layout) recordCarryUnit(index int, block *Node, r *renderer, own []byte) {
-	nodes, defs := carryNodes(block, -1, nil), carryDefinitions(block)
-	var refs []string
-	if r.footnoteLabels.longestRuneCount > 0 {
-		refs = carryRefs(block, nil)
+	defer func() {
+		r.carryEscapes = nil
+		r.carryRecording = false
+	}()
+	if r.err != nil {
+		return
 	}
-	if len(nodes) == 0 && len(defs) == 0 && len(refs) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" {
+	nodes, defs := carryNodes(block, -1, nil), carryDefinitions(block)
+	var ownEscapes []carryEscape
+	var refs []string
+	if len(r.carryBlockEscapes) > 0 {
+		ownEscapes = make([]carryEscape, 0, len(r.carryBlockEscapes))
+		for _, escape := range r.carryBlockEscapes {
+			if escape.at >= r.carryStart {
+				ownEscapes = append(ownEscapes, carryEscape{at: escape.at - r.carryStart, label: escape.label})
+				refs = appendUniqueRef(refs, escape.label)
+			}
+		}
+	}
+	if len(nodes) == 0 && len(defs) == 0 && len(ownEscapes) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" {
 		return
 	}
 	root := len(nodes) > 0 && nodes[0].ID == block.ID() && nodes[0].Type == block.Type
-	unit := &CarryUnit{Nodes: nodes, Defs: defs, Refs: refs, Rule: block.Type == "hr", Root: root,
-		Simple: root && len(nodes) == 1, Flip: slices.Clone(r.carryFlips), FlipOpaque: r.carryOpaque}
-	if len(unit.Nodes) > 0 && !unit.Simple || len(unit.Refs) > 0 || unit.FlipOpaque {
-		unit.Node = block
+	unit := &CarryUnit{
+		Nodes:      nodes,
+		Defs:       defs,
+		Refs:       refs,
+		Escapes:    ownEscapes,
+		Rule:       block.Type == "hr",
+		Root:       root,
+		Simple:     root && len(nodes) == 1,
+		Flip:       slices.Clone(r.carryFlips),
+		FlipOpaque: r.carryOpaque,
 	}
-	if unit.Simple {
+	switch {
+	case unit.Simple:
+		unit.VEscapes[0] = ownEscapes
 		for slot := 1; slot < len(unit.V); slot++ {
 			opts := CarryOptions{}
 			switch {
@@ -313,30 +297,59 @@ func (l *Layout) recordCarryUnit(index int, block *Node, r *renderer, own []byte
 			if !took {
 				continue
 			}
-			variant := renderCarryBlock(next.Children[0], r.footnoteLabels, r.otherListMarker, r.bareEmptyCode)
+			variant := renderSimpleCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode)
 			unit.Err[slot], unit.blank[slot] = variant.err, variant.blank
 			if !bytes.Equal(variant.text, own) {
 				unit.V[slot] = variant.text
+				unit.VEscapes[slot] = variant.escapes
+				for _, escape := range variant.escapes {
+					unit.Refs = appendUniqueRef(unit.Refs, escape.label)
+				}
 			}
 		}
+	case len(unit.Nodes) > 0 || unit.FlipOpaque:
+		ctx := &renderer{
+			footnoteLabels: r.footnoteLabels,
+			breakLineHTML:  r.breakLineHTML,
+			bareEmptyCode:  r.bareEmptyCode,
+			spanBudget:     maxSpanCells,
+		}
+		fact := 0
+		unit.Record = buildCarryRecord(block, ctx, "", []carryHead{{line: ""}}, isList(block), r.otherListMarker, &fact, &unit.Refs)
 	}
 	l.carryUnits = append(l.carryUnits, blockCarryUnit{block: int32(index), unit: unit})
 }
 
-func renderCarryBlock(node *Node, labels footnoteLabelSet, other, bare bool) (variant carryVariant) {
+// renderSimpleCarryVariant renders one static variant of a simple top-level typed block at
+// layout recording time. CarryStream never calls it.
+func renderSimpleCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare bool) (variant carryVariant) {
 	defer recoverPanic(&variant, &variant.err, "rendering an approval carry block")
+	var escapes []carryEscape
+	r := &renderer{
+		footnoteLabels:  labels,
+		breakLineHTML:   breakLineHTML,
+		otherListMarker: other,
+		spanBudget:      maxSpanCells,
+		bareEmptyCode:   bare,
+	}
+	if labels.longestRuneCount > 0 {
+		r.carryEscapes = &escapes
+	}
 	// The separator gives every backward-looking inline writer the same context as a whole
 	// document. No byte before that separator can affect the block (Layout.Splice).
-	r := &renderer{footnoteLabels: labels, otherListMarker: other, spanBudget: maxSpanCells, bareEmptyCode: bare}
 	r.b.WriteString("\n\n")
-	written := asWritten(node)
-	r.breakLineHTML = htmlOnBreakLines(node, written)
-	r.block(written, "")
+	r.block(node, "")
 	variant.err, variant.blank = r.err, r.wroteBlankEmptyCode
 	if r.spansCutShort {
 		variant.err = &CarryWholeError{Cause: causeSpansPastTheBudget}
 	}
 	variant.text = slices.Clone(r.b.Bytes()[2:])
+	for _, escape := range escapes {
+		if escape.at >= 2 {
+			escape.at -= 2
+			variant.escapes = append(variant.escapes, escape)
+		}
+	}
 	return
 }
 
@@ -576,6 +589,61 @@ func (s *CarryStream) flipped(text string, from, to int, flips []uint32) {
 	s.pieces = append(s.pieces, carryPiece{text: text[from:to], flips: flips})
 }
 
+func (s *CarryStream) patchedText(text string, from, to int, flips []uint32, escapes []carryEscape, labels footnoteLabelSet) {
+	if len(s.pieces) > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	block := text[from:to]
+	cursor, fi, ei := 0, 0, 0
+	for {
+		for ei < len(escapes) && carryReferenceEscaped(labels, escapes[ei].label) {
+			ei++
+		}
+		hasFlip, hasSkip := fi < len(flips), ei < len(escapes)
+		if !hasFlip && !hasSkip {
+			break
+		}
+		if hasFlip && (!hasSkip || int(flips[fi]) < escapes[ei].at) {
+			at := int(flips[fi])
+			if at > cursor {
+				s.pieces = append(s.pieces, carryPiece{text: block[cursor:at]})
+			}
+			s.pieces = append(s.pieces, carryPiece{text: flippedCarryMarker(block[at])})
+			cursor = at + 1
+			fi++
+		} else {
+			at := escapes[ei].at
+			if at > cursor {
+				s.pieces = append(s.pieces, carryPiece{text: block[cursor:at]})
+			}
+			cursor = at + 1
+			ei++
+		}
+	}
+	if cursor < len(block) {
+		s.pieces = append(s.pieces, carryPiece{text: block[cursor:]})
+	}
+}
+
+func (s *CarryStream) patchedBytes(data []byte, escapes []carryEscape, labels footnoteLabelSet) {
+	if len(s.pieces) > 0 {
+		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
+	}
+	cursor := 0
+	for _, escape := range escapes {
+		if carryReferenceEscaped(labels, escape.label) {
+			continue
+		}
+		if escape.at > cursor {
+			s.pieces = append(s.pieces, carryPiece{data: data[cursor:escape.at]})
+		}
+		cursor = escape.at + 1
+	}
+	if cursor < len(data) {
+		s.pieces = append(s.pieces, carryPiece{data: data[cursor:]})
+	}
+}
+
 func carryActions(node CarryNode, opts CarryOptions) uint8 {
 	if node.Ask != nil && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.ID] {
 		return 8
@@ -622,24 +690,11 @@ func (unit *CarryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 	return string(vector), took, drop
 }
 
-func (unit *CarryUnit) rendered(key string, opts CarryOptions, labels footnoteLabelSet, other, bare bool) carryVariant {
-	unit.memo.mu.Lock()
-	defer unit.memo.mu.Unlock()
-	if value, held := unit.memo.values[key]; held {
-		return value
-	}
-	tree, _ := NeutralCarry(&Node{Type: "doc", Children: []*Node{unit.Node}}, opts)
-	value := renderCarryBlock(tree.Children[0], labels, other, bare)
-	if unit.memo.values == nil {
-		unit.memo.values = make(map[string]carryVariant)
-	}
-	unit.memo.values[key] = value
-	return value
-}
-
-// CarryStream selects static variants and exact memoised complex renderings. It never reads a
-// Yjs block and never renders a whole tree. The only document-wide work is scanning records and
-// comparing the output bytes. The offsets supply typed ids even when the live tree is sparse.
+// CarryStream selects static variants and composes recorded structures from render-time records
+// alone, with no lazy render. It never reads a Yjs block, walks no ProseMirror node, calls no
+// renderer or parser, and grows no cache across answer keys. The only document-wide work is
+// scanning records and comparing the output bytes. The offsets supply typed ids even when the
+// live tree is sparse.
 func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (CarryStream, error) {
 	stream := CarryStream{typed: opts.Typed, offsets: offsets}
 	if l == nil || len(l.ends) == 0 {
@@ -653,7 +708,7 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 	}
 	removed := make(map[string]struct{})
 	var labels []string
-	labelKey := ""
+	labelsChanged := false
 	if opts.Mask&CarryAnswer != 0 {
 		var drops []string
 		for _, held := range l.carryUnits {
@@ -682,16 +737,11 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 					labels = slices.Delete(labels, at, at+1)
 				}
 			}
-			keyLabels := slices.Clone(labels)
-			slices.Sort(keyLabels)
-			labelKey = "L"
-			for _, label := range keyLabels {
-				labelKey += strconv.Itoa(len(label)) + ":" + label
-			}
+			labelsChanged = true
 		}
 	}
 	escaped := l.footnotes.set
-	if labelKey != "" {
+	if labelsChanged {
 		escaped = footnoteLabelsOf(labels)
 	}
 	var markers listMarkers
@@ -718,7 +768,7 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		browserDrops = browserDrops || flags&blockBrowserDrops != 0
 		other := markers.next(flags & blockMarkerClass)
 		flip := other != (flags&blockOtherListMarker != 0)
-		dirty := unit != nil && labelKey != "" && unit.labelDirty(l.footnotes.set, escaped)
+		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
 		if !took && !flip && !dirty {
 			stream.base(text, l.start(index), int(l.ends[index]))
 			continue
@@ -726,9 +776,22 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 		if unit == nil {
 			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
 		}
-		var variant carryVariant
 		switch {
-		case unit.Simple && !dirty && !flip:
+		case unit.Record != nil:
+			selected := selectCarryRecord(unit.Record, key)
+			if len(stream.pieces) > 0 {
+				stream.pieces = append(stream.pieces, carryPiece{text: "\n\n"})
+			}
+			composer := carryComposer{
+				context: renderer{bareEmptyCode: l.carryBareEmptyCode},
+				stream:  &stream,
+				labels:  escaped,
+			}
+			composer.compose(selected, "", other, false)
+			if composer.err != nil {
+				return CarryStream{}, composer.err
+			}
+		case unit.Simple && !flip:
 			slot := 0
 			if len(key) > 0 {
 				slot = int(key[0] & 3)
@@ -736,24 +799,38 @@ func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptio
 					slot = 1
 				}
 			}
-			variant = carryVariant{text: unit.V[slot], err: unit.Err[slot], blank: unit.blank[slot]}
-			if variant.text == nil && variant.err == nil {
-				stream.base(text, l.start(index), int(l.ends[index]))
+			if unit.Err[slot] != nil {
+				return CarryStream{}, unit.Err[slot]
+			}
+			if unit.blank[slot] {
+				return CarryStream{}, &CarryWholeError{Cause: causeBlankEmptyCode}
+			}
+			if unit.V[slot] == nil {
+				if !dirty {
+					stream.base(text, l.start(index), int(l.ends[index]))
+				} else {
+					stream.patchedText(text, l.start(index), int(l.ends[index]), nil, unit.Escapes, escaped)
+				}
 				continue
 			}
-		case !took && flip && !dirty && !unit.FlipOpaque:
-			stream.flipped(text, l.start(index), int(l.ends[index]), unit.Flip)
-			continue
+			if !dirty {
+				stream.variant(unit.V[slot])
+			} else {
+				stream.patchedBytes(unit.V[slot], unit.VEscapes[slot], escaped)
+			}
+		case !took && !unit.FlipOpaque:
+			if flip && !dirty {
+				stream.flipped(text, l.start(index), int(l.ends[index]), unit.Flip)
+			} else {
+				var flips []uint32
+				if flip {
+					flips = unit.Flip
+				}
+				stream.patchedText(text, l.start(index), int(l.ends[index]), flips, unit.Escapes, escaped)
+			}
 		default:
-			variant = unit.rendered(key+"/"+strconv.FormatBool(other)+"/"+labelKey, opts, escaped, other, l.carryBareEmptyCode)
+			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
 		}
-		if variant.err != nil {
-			return CarryStream{}, variant.err
-		}
-		if variant.blank {
-			return CarryStream{}, &CarryWholeError{Cause: causeBlankEmptyCode}
-		}
-		stream.variant(variant.text)
 	}
 	stream.removed = removed
 	if survivors == 0 || survivors == 1 && l.flags[firstIndex]&blockEmptyParagraph != 0 {

@@ -118,6 +118,9 @@ type renderer struct {
 	carryStart                  int
 	carryFlips                  []uint32
 	carryRecording, carryOpaque bool
+	// carryEscapes is present only while recording a leaf's membership-dependent escapes.
+	carryEscapes      *[]carryEscape
+	carryBlockEscapes []carryEscape
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -440,6 +443,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
+	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {
@@ -586,26 +590,8 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 }
 
-// loosenessReadsSpread reports whether goldmark's looseness reads list's and its items' spread as
-// list holds them (parseList): an item is spread exactly where it writes more than one block, an
-// empty paragraph beside other blocks writing nothing, and the list only where no item is.
-func loosenessReadsSpread(list *Node) bool {
-	anySpread := false
-	for _, item := range list.Children {
-		written := 0
-		for _, child := range item.Children {
-			if child.Type != "paragraph" || len(child.Children) > 0 {
-				written++
-			}
-		}
-		spread := listSpread(item).Value()
-		if spread != (written > 1) {
-			return false
-		}
-		anySpread = anySpread || spread
-	}
-	return !anySpread || !listSpread(list).Value()
-}
+// loosenessReadsSpread delegates to renderReadsLoose.
+func loosenessReadsSpread(list *Node) bool { return renderReadsLoose(list) }
 
 // holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph,
 // which both parsers read an empty container as holding (emptyParagraphFirst).
@@ -716,19 +702,8 @@ func spreadElsewhere(blocks []*Node) bool {
 	return false
 }
 
-// itemWritesOnly reports whether block is the one block item writes, an empty paragraph it opens
-// with writing nothing (opensWithUnwrittenParagraph): no blank line between two of item's blocks
-// is written there, so a spread item is spread by a line inside block alone.
-func itemWritesOnly(item, block *Node) bool {
-	if item == nil || !listSpread(item).Value() {
-		return false
-	}
-	children := item.Children
-	if opensWithUnwrittenParagraph(item) {
-		children = children[1:]
-	}
-	return len(children) == 1 && children[0] == block
-}
+// itemWritesOnly delegates to renderItemWritesOnly.
+func itemWritesOnly(item renderNode, block renderNode) bool { return renderItemWritesOnly(item, block) }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
@@ -764,39 +739,9 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 	for index, child := range blocks {
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
 		if index > 0 {
-			blanks := 0
-			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
-				blanks = 1
-			}
-			if isList(previous) {
-				if after, exact := r.blanksAfterList(previous, child); exact {
-					blanks = after
-				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
-				// In a quote the blank lines after a footnote definition are the definition's, an
-				// empty definition's own line being one of them (definitionSpreadBlanks). A spread
-				// item writes what spreads it where no blank line between two of its other blocks
-				// does, and a tight one writes one only to keep a block that cannot open on the
-				// line after a paragraph off the definition's, and none after a definition ending
-				// in a list no line continues (endsInClosedList) or an empty one.
-				own := 0
-				if holdsOnlyAnEmptyParagraph(previous) {
-					own = 1
-				}
-				switch {
-				case spread && !spreadElsewhere(blocks):
-					blanks = definitionSpreadBlanks(child) - own
-				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
-					blanks = 1
-				}
-			}
+			blanks, quote := r.itemSeparation(blocks[index-1], child, spread, spreadElsewhere(blocks))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			// A quote on the line after a paragraph opens there, and a list opening it whose first
-			// item cannot interrupt a paragraph would not: a quote line first leaves the list its
-			// own line.
-			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+			if quote {
 				r.writeSyntax(">\n" + indent)
 			}
 		}

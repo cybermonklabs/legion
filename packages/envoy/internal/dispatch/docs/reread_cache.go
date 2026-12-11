@@ -82,7 +82,7 @@ type rereadEntry struct {
 
 // rereadFactsOf makes every carry fact during the version's one whole render.
 // Equal stored and rendered text share one string. The tree is not retained: the layout
-// keeps only compact agreement inputs, static variants and complex block nodes.
+// keeps only compact agreement inputs, static variants and finite structural carry records.
 func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*rereadEntry, error) {
 	defer wholeRenderAt("", cause)()
 	rendering, offsets, layout, err := pmdoc.RenderWithLayout(tree)

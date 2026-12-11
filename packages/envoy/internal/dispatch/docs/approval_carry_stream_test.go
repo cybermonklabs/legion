@@ -35,7 +35,15 @@ func compareTheBlockCarryToWhole(t testing.TB, input carryInput) (string, bool, 
 		children[index] = pmdoc.StandIn(index, 1)
 	}
 	input.version = &pmdoc.Node{Type: "doc", Children: children}
-	got, gotCarry, gotErr := carryVerdictFromBlocks(input, carryCases[:])
+	var got string
+	var gotCarry bool
+	var gotErr error
+	wholeRenders, blockRenders, parses := pmdoc.RenderActivityForTest(func() {
+		got, gotCarry, gotErr = carryVerdictFromBlocks(input, carryCases[:])
+	})
+	if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+		t.Fatalf("carryVerdictFromBlocks rendered/parsed (whole=%d block=%d parse=%d)", wholeRenders, blockRenders, parses)
+	}
 	if got != want || gotCarry != carried || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
 		t.Fatalf("block carry (%q,%v,%v), whole carry (%q,%v,%v)", got, gotCarry, gotErr, want, carried, wantErr)
 	}
@@ -59,8 +67,14 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		"Context.\n\n" + ask + "\n" + readDecision + "\n" + marked,
 		"::::callout{#holder kind=\"note\"}\n" + ask + "::::\n",
 		"::::callout{#holder kind=\"note\"}\n" + reworded + "::::\n",
+		":::::callout{#holder kind=\"note\"}\n" + decision + ":::::\n",
+		":::::callout{#holder kind=\"note\"}\n" + readDecision + ":::::\n",
+		"::::callout{#holder kind=\"note\"}\n" + check + "::::\n",
+		"::::callout{#holder kind=\"note\"}\n" + marked + "::::\n",
 		"- One\n\n" + oldAsk + "\n- Two\n",
 		"- One\n\n- Two\n",
+		"- One\n\n" + ask + "\n- ***\n",
+		"- One\n\n- ***\n",
 	}
 	var trees []*pmdoc.Node
 	var texts []string
@@ -220,6 +234,135 @@ func TestACarryReadsNoUntouchedBlock(t *testing.T) {
 		}
 		if count := rendersOf(renders(), approvedText); count > 1 {
 			t.Fatalf("approved version A rendered %d times across %d answer masks, want at most once", count, index+1)
+		}
+	}
+	if count := rendersOf(renders(), approvedText); count != 1 {
+		t.Errorf("approved version A rendered %d times, want exactly its initial cache fill", count)
+	}
+	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
+		t.Errorf("unrelated prose edits left %d reviews and %d carried approval events, want the original review alone", reviews, approvals)
+	}
+}
+
+// TestACarryRendersNoUntouchedComplexBlock proves that unrelated prose edits over complex
+// untouched blocks (nested decisions with readings, nested asks in blockquotes/list items,
+// dropped footnote definitions with escaped references, flip-opaque lists, and nested check
+// marks) drive previously unseen answer keys with zero renders of untouched blocks and at most
+// one whole render of approved version A.
+func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
+	// Not parallel: countRenders records every document render in this process.
+	const prose = "Complex context v0."
+	const content = prose + "\n\n" +
+		":::::callout{#c-dec kind=\"note\"}\n::::decision{#d1}\nShip on Friday.\n\n:::reading{#r1}\nFriday morning.\n:::\n::::\n:::::\n\n" +
+		"> - First.\n>\n> :::ask{#q1 urgency=\"low\"}\n> Between lists?\n>\n> - Yes: Keep.\n> - No: Drop.\n> :::\n>\n> - Second.\n\n" +
+		"- Spread item.\n\n  :::ask{#q2 urgency=\"low\"}\n  Drop in list?\n\n  - Yes: Keep.\n  - No: Drop.\n  :::\n\n- Other item.\n\n" +
+		"- Opaque before.\n\n" +
+		":::ask{#q3 urgency=\"low\"}\nBefore opaque list?\n\n- Yes: Keep.\n- No: Drop.\n:::\n\n" +
+		"- ***\n\n" +
+		"::::callout{#c-check kind=\"note\"}\n:::check{#k1 subject=\"code\" program=\"worker\"}\nNested check.\n:::\n::::\n\n" +
+		"Literal [^fn1] in untouched paragraph.\n"
+	database := storetest.Open(t)
+	tree, err := pmdoc.Parse(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Append an ask whose option defines [^fn1] so dropping it toggles the escape in the untouched paragraph.
+	fnTree, err := pmdoc.Parse(":::ask{#q4 urgency=\"low\"}\nDrop footnote?\n\n- Yes: Define.\n- No: Omit.\n:::\n\n[^fn1]: Defined inside ask.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fnAsk := fnTree.Children[0]
+	fnAsk.Children[1].Children[0].Children = append(fnAsk.Children[1].Children[0].Children, fnTree.Children[1])
+	tree.Children = append(tree.Children, fnAsk)
+	fullMarkdown, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactID := createDocument(t, database, fullMarkdown)
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		t.Fatalf("store version 1's document: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	readPointLoadRoom(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+	reconcileBlockIndex(t, service, "")
+	if number := latestVersionNumber(t, service, artifactID); number != 1 {
+		t.Fatalf("the seed left version %d, want version 1", number)
+	}
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	answer := func(blockID, person string) {
+		t.Helper()
+		ask := blockAskOn(t, service, artifactID, blockID)
+		now := time.Now().UTC()
+		change := asks.Answered(model.AskAnswer{User: person, Selected: []string{"Yes"}, At: now})
+		change.Who, change.At = model.Actor{Kind: "user", ID: person}, now
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			_, err := asks.Settle(ctx, tx, ask.ID, change)
+			return err
+		}); err != nil {
+			t.Fatalf("answer %s as %s: %v", blockID, person, err)
+		}
+	}
+	answer("q1", "bob")
+	answer("q2", "bob")
+	answer("q3", "bob")
+	answer("q4", "bob")
+	approveStoredVersion(t, database, artifactID, 1, "alice")
+	approvedText := versionMarkdown(t, database, artifactID, 1)
+	edited := editWorkBlockHolding(t, service, artifactID, prose)
+	renders := countRenders(t)
+	steps := []struct{ block, person string }{
+		{"q1", "alice"},
+		{"q2", "alice"},
+		{"q3", "alice"},
+		{"q4", "alice"},
+		{"q1", "bob"},
+	}
+	for index, row := range steps {
+		answer(row.block, row.person)
+		before, after := fmt.Sprintf("Complex context v%d.", index), fmt.Sprintf("Complex context v%d.", index+1)
+		var outcome EditOutcome
+		var editErr error
+		wholeRenders, blockRenders, parses := pmdoc.RenderActivityForTest(func() {
+			outcome, editErr = editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: before, With: after}}, nil)
+		})
+		if editErr != nil || !outcome.Changed {
+			t.Fatalf("step %d: changed=%t, error %v", index+1, outcome.Changed, editErr)
+		}
+		work, held := readBlockWork(t, service)
+		if !held {
+			t.Fatal("the service has no block-work recorder")
+		}
+		editWorkOnlyBlocks(t, "the edit reads", work.Read, edited)
+		editWorkOnlyBlocks(t, "the edit copies", work.Copied, edited)
+		editWorkOnlyBlocks(t, "the edit renders", editWorkRenderedBlocks(work), edited)
+		for _, whole := range work.Whole {
+			if whole.Cause != wholeCauseApprovedVersion {
+				t.Errorf("step %d: whole work %+v, want only approved version's one render", index+1, whole)
+			}
+		}
+		if len(work.Loaded) != 0 {
+			t.Errorf("step %d: loaded %+v, want no stored history", index+1, work.Loaded)
+		}
+		if count := rendersOf(renders(), approvedText); count > 1 {
+			t.Fatalf("approved version A rendered %d times across %d steps, want at most once", count, index+1)
+		}
+		// After step 1 fills A's re-read entry once, every subsequent unseen answer key must
+		// perform zero whole renders, zero whole parses, and render only the edited paragraph.
+		if index > 0 {
+			if wholeRenders != 0 || parses != 0 {
+				t.Fatalf("step %d: unseen key triggered wholeRenders=%d parses=%d, want 0", index+1, wholeRenders, parses)
+			}
+			// Splice + before/after single-block readback render only the single edited paragraph.
+			if blockRenders > 4 {
+				t.Fatalf("step %d: unseen key invoked renderer.block %d times, want <= 4 (edited paragraph only)", index+1, blockRenders)
+			}
 		}
 	}
 	if count := rendersOf(renders(), approvedText); count != 1 {
