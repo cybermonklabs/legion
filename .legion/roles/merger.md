@@ -11,6 +11,9 @@
   The `priority-conflicts` check fails another pull request that would conflict with it: wait for it to merge.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
 
+- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
+  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+
 - **After a merge of `main` that touched `bun.lock`**, take one side whole.
   Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.
 

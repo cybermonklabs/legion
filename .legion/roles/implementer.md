@@ -26,6 +26,9 @@
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
   Under gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail: cite CI's run at the head for them.
 
+- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
+  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+
 - **A change to the daemon API** adds one contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
   It edits no contract number.
 
