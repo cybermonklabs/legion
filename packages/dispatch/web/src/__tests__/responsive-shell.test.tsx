@@ -11,7 +11,8 @@ import { CONTROL } from "../components/control-names";
 import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
-import { installResizeObserver } from "./scroll-box";
+import { issueSidebarFold } from "./issue-details";
+import { installResizeObserver, type WatchedScroll, watchScrolls } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
 import { userOnFakeClock } from "./user";
 import { noCoverage, noDecisions } from "./waiting-reads";
@@ -603,63 +604,87 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
   }
 });
 
-test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
-  const user = userEvent.setup();
-  const answer = Promise.withResolvers<IssueDetails>();
-  let reads = 0;
-  const client = renderShellAt(
-    1440,
-    [],
-    0,
-    [],
-    "/issues/CORE-1/collaborators?issue_page=new",
-    () => {
-      reads += 1;
-      return answer.promise;
+// From 761 to 1279 px Shift+M opens and closes the issue page's folded sidebar
+// (`IssueOutlinePage`), and the page takes the key while its issue read is still out. Pressed
+// twice before the read answers, the fold stays closed once the address it followed lands, the
+// reader keeps the focus, nothing scrolls, and the fold's own control still opens it. Pressed
+// once, the fold is open when the issue draws.
+for (const toggles of [2, 1]) {
+  test(
+    toggles === 2
+      ? "Shift+M twice before the issue read answers keeps the followed address from reopening the tablet sidebar"
+      : "Shift+M once before the issue read answers keeps the tablet sidebar open",
+    async () => {
+      const user = userEvent.setup();
+      const answer = Promise.withResolvers<IssueDetails>();
+      let reads = 0;
+      const client = renderShellAt(
+        1024,
+        [],
+        0,
+        [],
+        "/issues/CORE-1/collaborators?issue_page=new",
+        () => {
+          reads += 1;
+          return answer.promise;
+        }
+      );
+      const outlineReads = [
+        ...stubReads(),
+        spyOn(api, "getIssueEvents").mockResolvedValue([]),
+        spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+        spyOn(api, "listHandoffs").mockResolvedValue([]),
+      ];
+      const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+        agents: [],
+        issue_key: issue.key,
+        legion_registry: "ok",
+        people: [],
+      });
+      const scrolls: WatchedScroll[] = [];
+      let stopScrolls = () => {};
+      try {
+        await screen.findByText("Loading issue…");
+        expect(reads, "the issue read was not held").toBeGreaterThan(0);
+        expect(screen.queryByTestId("issue-column")).toBeNull();
+        stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+        for (let press = 0; press < toggles; press += 1) {
+          await user.keyboard("{Shift>}M{/Shift}");
+        }
+        expect(screen.getByText("Loading issue…")).toBeInTheDocument();
+        const reader = screen.getByRole("link", { name: "Skip to content" });
+        act(() => reader.focus());
+        expect(reader).toHaveFocus();
+        await act(async () => answer.resolve(issue));
+        await screen.findByTestId("issue-column");
+        await act(nextFrame);
+        await act(nextFrame);
+        const fold = issueSidebarFold();
+        if (toggles === 1) {
+          expect(fold, "the page dropped the Shift+M pressed before its read").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        } else {
+          expect(fold, "the held address reopened the reader-closed sidebar").toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+          expect(document.activeElement, "the held address took the reader's focus").toBe(reader);
+          expect(scrolls, "the held address scrolled the page").toEqual([]);
+          await user.click(fold);
+          expect(fold, "the reader could not reopen the sidebar").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+        }
+      } finally {
+        stopScrolls();
+        cleanup();
+        client.clear();
+        collaborators.mockRestore();
+        for (const read of outlineReads) read.mockRestore();
+      }
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
-  try {
-    await screen.findByText("Loading issue…");
-    expect(reads, "the issue read was not held").toBeGreaterThan(0);
-    expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
-    expect(drawer).toHaveAttribute("hidden");
-    await user.keyboard("{Shift>}M{/Shift}");
-    expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(
-      "hidden"
-    );
-    await user.click(screen.getByTestId("details-close"));
-    expect(drawer, "Close did not close Details before the read answered").toHaveAttribute(
-      "hidden"
-    );
-    const reader = screen.getByRole("link", { name: "Skip to content" });
-    act(() => reader.focus());
-    expect(reader).toHaveFocus();
-    await act(async () => answer.resolve(issue));
-    await screen.findByTestId("issue-column");
-    await act(nextFrame);
-    await act(nextFrame);
-    expect(
-      document.activeElement,
-      "the held address reopened reader-closed Details and focused Close"
-    ).toBe(reader);
-    expect(drawer, "the held address reopened reader-closed Details").toHaveAttribute("hidden");
-  } finally {
-    cleanup();
-    client.clear();
-    collaborators.mockRestore();
-    for (const read of outlineReads) read.mockRestore();
-  }
-});
+}

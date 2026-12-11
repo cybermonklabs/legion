@@ -17,7 +17,7 @@ import {
 import { IssueReferencedBy } from "../issue/IssueReferencedBy";
 import { SIDEBAR_GROUPS, SidebarFold, useRowRefusals } from "../issue/IssueSidebar";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -107,6 +107,12 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       when: () => folded,
     },
   ]);
+  // The view row pushes the `issue` scope (`useIssueKeymap`) only once the issue is held, so the
+  // page pushes it while its read is out: a Shift+M pressed over "Loading issue…" opens the fold
+  // the issue then draws. It pushes nothing once the issue is held: a page that mounts holding
+  // its issue runs its layout effects after its slots', so a scope it pushed would stand above,
+  // and outrank, the ones they push.
+  useKeymapScope(issue.isPending ? "issue" : null);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
