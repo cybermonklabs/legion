@@ -1,4 +1,3 @@
--- census: 20261210185356_merge_bot_staging_end_mode.census.sql
 -- Ending mode is written atomically with the verdict; an unknown historical mode
 -- must not authorize new land-mode head checks.
 alter table merge_bot_stagings add column ended_mode text;

@@ -1,4 +1,3 @@
--- census: 20261210191300_merge_bot_infrastructure_cooldowns.census.sql
 -- Persist consecutive infrastructure-ending levels for exact ordered member
 -- numbers and heads. mergebotstore.nextStagingCooldownCount caps the level at
 -- four. Store.EndStaging and Store.EndStalledStaging save it with the ending.

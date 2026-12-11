@@ -1,4 +1,3 @@
--- census: 20261210131526_merge_bot_check_claims.census.sql
 -- Add check-post claimant identities, all observed check ids, and an indexed
 -- reconciliation cursor for duplicate or interrupted check and CI writes.
 -- Rollout: expand only bot tree-check state. Defaults keep older writers valid,

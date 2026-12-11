@@ -1,4 +1,3 @@
--- census: 20261210131429_merge_bot_tree_checks.census.sql
 -- Persist tested-tree decisions, check-run posts and CI dispatch progress so
 -- unfinished checks resume after a stop instead of repeating completed work.
 -- Rollout: create bot-only state and indexes that older builds ignore. Apply

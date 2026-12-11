@@ -1,4 +1,3 @@
--- census: 20261210131448_merge_bot_staging_prefixes.census.sql
 -- Index ordered staging-member prefixes for exact-group and earlier-group tree
 -- checks. The nullable marker tracks passed stagings whose head checks are pending.
 -- Rollout: expand bot-only staging state; older builds ignore the new column and

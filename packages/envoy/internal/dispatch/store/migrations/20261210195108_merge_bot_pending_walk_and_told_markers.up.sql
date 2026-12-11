@@ -1,4 +1,3 @@
--- census: 20261210195108_merge_bot_pending_walk_and_told_markers.census.sql
 -- Persist each repository's bounded pending-half walk and acknowledgement state
 -- for departure and whole-unit notices. mergebotstore.Store.NextHalf uses
 -- Store.readHalfCursor and Store.saveHalfCursor to resume the walk across steps.

@@ -1,4 +1,3 @@
--- census: 20261210131258_merge_bot_tells.census.sql
 -- Deduplicate issue comments by repository, pull request, head and staging.
 -- The teller commits this row with its comment; a null comment id records a
 -- departure whose pull request has no issue.

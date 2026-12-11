@@ -1,4 +1,3 @@
--- census: 20261210131614_merge_bot_pending_tree_checks.census.sql
 -- Bound and rotate unfinished, active tree checks without scanning completed
 -- history. mergebotstore.Store.UnfinishedTreeChecks reads this order and advances
 -- reconciled_at for its selected batch. Store.StartTreeCheck inserts the rows.
