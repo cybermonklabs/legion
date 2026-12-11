@@ -22,6 +22,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   plan, job set, shared-cache reads and native Bazel writes. It reads attempt 1 only.
   The run and every required job must complete successfully. Each Bazel job supplies
   its own log and canonical invocation options from its attempt-1 result artifact.
+  Artifact names use CI's job and matrix entry. Lint requires exactly one plan entry
+  and reads `bazel-results-lint-<entry>-1`.
   The invocation must name a remote cache and enable `--remote_upload_local_results`.
   Disabled cache reads or test-result reuse fail the check. Unreadable logs or
   invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
