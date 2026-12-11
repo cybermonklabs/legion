@@ -570,9 +570,9 @@ function ChangeComposer({
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
         {/* Send is held while a Send of the decision reads the document or a Change of the
-            decision is out (`pending`), never disabled, and says so: it keeps the focus the press
-            gave it, and the form's submit sends nothing then. Only an empty field, which has
-            nothing to send, disables it. */}
+            decision is out (`pending`), and a submit sends nothing then. An accepted submit puts
+            focus on the decision row before starting the write (`keepFocusOnRow`). Only an empty
+            field, which has nothing to send, disables this button. */}
         <button
           aria-disabled={pending || undefined}
           className={lineButtonOf(tones)}
@@ -580,7 +580,7 @@ function ChangeComposer({
           type="submit"
           {...pageChrome}
         >
-          {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
+          {CONTROL_LABELS.send_change}
         </button>
         <button className={lineButtonOf(tones)} onClick={onDone} type="button" {...pageChrome}>
           {CONTROL_LABELS.cancel}
