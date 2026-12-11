@@ -555,13 +555,25 @@ func goingSearchIDs(t *testing.T, rig blockRig, caller model.Actor, query string
 	return ids
 }
 
+// goingSearchTotal is the total the run's search answers for query as caller, asked of no
+// project: what it counts, which a match it may not count must not move.
+func goingSearchTotal(t *testing.T, rig blockRig, caller model.Actor, query string) int {
+	t.Helper()
+	found, err := rig.served.runGoingSearch(t.Context(), goingTestOrigin(), query, "", caller.Recorded(), caller, false)
+	if err != nil {
+		t.Fatalf("search %q as %s: %v", query, caller.ID, err)
+	}
+	return found.Total
+}
+
 // A scoped run's meaning search fills each meaning arm's candidates from the projects its
 // author's scope covers alone (meaningCoveredProjects), so a private project the author does not
 // name cannot take them: contracts.SearchKindDepth+1 issues of HIDDEN, one more than the issue
 // arm takes and every one nearer the query than OTHER-2, of a public project, leave OTHER-2
-// found. The control is the same search by an author scoped to no project: the crowd is the
-// arm's whole candidate set and OTHER-2 is not reached, which is what the scoped search answers
-// too when its scope is applied above the arm's limit alone.
+// found, and the one hit the scoped search counts. The control is the same search by an author
+// scoped to no project: the crowd is the arm's whole candidate set, counted, and OTHER-2 is not
+// reached, which is what the scoped search answers too when its scope is applied above the arm's
+// limit alone.
 func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T) {
 	t.Parallel()
 	const query, crowd, visible = "wibbleflorp", "A hidden neighbour", "A visible neighbour"
@@ -590,8 +602,14 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 		t.Fatalf("the unscoped search found OTHER-2 among %v, so the crowd of %d does not fill the issue arm's %d candidates and this test proves nothing",
 			ids, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
 	}
+	if total := goingSearchTotal(t, rig, unscoped, query); total < contracts.SearchKindDepth {
+		t.Fatalf("the unscoped search counted %d hits, fewer than the issue arm's %d the crowd fills, so the scoped count below proves nothing", total, contracts.SearchKindDepth)
+	}
 	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"OTHER-2"}) {
 		t.Errorf("the scoped search matched %v, want OTHER-2 alone: HIDDEN's issues, which the scope does not cover, took the issue arm's candidates", ids)
+	}
+	if total := goingSearchTotal(t, rig, scoped, query); total != 1 {
+		t.Errorf("the scoped search counted %d hits, want 1, OTHER-2's: HIDDEN's issues, which the scope does not cover, are counted", total)
 	}
 }
 
@@ -620,10 +638,16 @@ func TestAScopedRunsKeywordSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 		t.Fatalf("the unscoped search found OTHER-2 among %v, so the crowd of %d does not fill the read's %d candidates of a kind and this test proves nothing",
 			ids, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
 	}
+	if total := goingSearchTotal(t, rig, unscoped, query); total != contracts.SearchKindDepth+2 {
+		t.Fatalf("the unscoped search counted %d matches, want %d, HIDDEN's crowd and OTHER-2, or the scoped count below proves nothing", total, contracts.SearchKindDepth+2)
+	}
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
 		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
 	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"OTHER-2"}) {
 		t.Errorf("the scoped search matched %v, want OTHER-2 alone: HIDDEN's issues, which the scope does not cover, took the bm25 read's candidates", ids)
+	}
+	if total := goingSearchTotal(t, rig, scoped, query); total != 1 {
+		t.Errorf("the scoped search counted %d matches, want 1, OTHER-2's: HIDDEN's issues, which the scope does not cover, are counted", total)
 	}
 }
 
