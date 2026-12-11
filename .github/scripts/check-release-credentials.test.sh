@@ -814,6 +814,21 @@ check "exits 1" "$(is "$status" 1)"
 check "names the Claude download step and claude_envoy_names" \
   "$(contains "$out" "job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
 
+echo "case: a chain whose artifacts no names job of its build scans still waits for every names job of that build"
+# Before the pairing, rule 8 held each first step that tests a build to every names job of that
+# build. The pairing lets a chain skip a names job that scans another package's artifacts while a
+# names job of the build scans its own; it does not let a chain that no names job checks wait for
+# none. Without codex_envoy_names nothing scans the Codex tarball, so its download still waits for
+# claude_envoy_names, as rule 8 held it before the pairing.
+root=$(packages_fixture packages-chain-unscanned)
+mutate "$root/$RELEASE" $'  codex_envoy_names:\n    needs: claude_envoy_build\n    runs-on: ubuntu-24.04\n    environment:\n      name: release\n      deployment: false\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          sparse-checkout: .github\n          persist-credentials: false\n      - uses: ./.github/actions/scan-packed\n        with:\n          artifact: codex-envoy-tarball\n          terms: ${{ secrets.PRIVATE_NAME_TERMS }}\n' ""
+mutate "$root/$RELEASE" "needs: [claude_envoy_build, claude_envoy_names, codex_envoy_names]" "needs: [claude_envoy_build, claude_envoy_names]"
+mutate "$root/$RELEASE" "$codex_gate" " }}"
+run_check "$root"
+check "a Codex download that no names job checks and that waits for none: exits 1" "$(is "$status" 1)"
+check "names the Codex download step and claude_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
+
 echo "case: a credentialed job runs bun install"
 root=$(fixture bun-install)
 add_publish_step "$root" $'      - name: Install the publish dependencies\n        run: bun install --frozen-lockfile\n'
