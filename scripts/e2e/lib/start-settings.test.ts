@@ -2441,7 +2441,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2457,6 +2457,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
+          ...[628, 633].map(
+            (line) =>
+              "scripts/e2e/review-clone-refs-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
+          ),
         ],
       },
       {
