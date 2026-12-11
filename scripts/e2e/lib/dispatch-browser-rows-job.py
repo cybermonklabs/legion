@@ -8,8 +8,10 @@ Playwright's Chromium, and runs each row the harness names, one spec file at a t
 --workers=1 and --retries=0, each on a database of its own. A row of `expect: pass` holds when
 Playwright exits 0 with at least one test passed and none failed. A row of `expect: fail`, a
 negative control, names a grep and holds only on the failure of the tests it names: Playwright
-exits 1 with at least one test failed and none that did not run, so a spec or grep that matches
-no test, or a setup or server start that fails, holds no row; its result names the failed tests.
+exits 1 with at least one test failed, each failed test's report names an assertion's error
+(`expect(`), and no test was interrupted or did not run. So a spec or grep that matches no test,
+a server start that fails, and a fixture or hook that throws rather than asserts hold no row. Each
+row's result names its failed tests.
 
 The Job holds no checkout, so the harness writes this file into the Job's command. Everything it
 reads comes from the environment the harness sets:
@@ -30,10 +32,9 @@ published its logs, so the Job does not start another attempt to reach the same 
 when it reached none or its logs could not be published; results.json then carries `failure` and
 no `verdict`.
 
-It reads and writes Cloud Storage at STORAGE_EMULATOR_HOST where that is set, the variable
-Google's own clients read for a Storage emulator, and at https://storage.googleapis.com
-otherwise. Its run is under `if __name__ == '__main__'`, so a test can load this file as a module
-and call row_verdict.
+It writes Cloud Storage at https://storage.googleapis.com, with the token the metadata server
+gives the Job's pod (at GCE_METADATA_HOST where that is set). Its run is under
+`if __name__ == '__main__'`, so a test can load this file as a module and call row_verdict.
 """
 
 import hashlib, json, os, re, resource, shlex, shutil, subprocess, sys, tarfile, threading, time, urllib.error, urllib.parse, urllib.request
@@ -51,15 +52,8 @@ def token():
         return json.load(response)['access_token']
 
 
-def storage():
-    """Cloud Storage's base URL: STORAGE_EMULATOR_HOST where it is set, with http:// where it names
-    no scheme, as Google's own clients read it, else https://storage.googleapis.com."""
-    base = os.environ.get('STORAGE_EMULATOR_HOST') or 'https://storage.googleapis.com'
-    return (base if '://' in base else 'http://' + base).rstrip('/')
-
-
 def upload(name, data, content_type):
-    url = (storage() + '/upload/storage/v1/b/' + bucket + '/o?'
+    url = ('https://storage.googleapis.com/upload/storage/v1/b/' + bucket + '/o?'
            + urllib.parse.urlencode({'uploadType': 'media', 'name': name}))
     for attempt in range(6):
         request = urllib.request.Request(url, data=data, method='POST', headers={
@@ -266,12 +260,31 @@ def postgres_bin():
     return found[-1].parent
 
 
-# The summary Playwright's line reporter prints last: a `  <count> <kind>` line for each kind of
-# outcome, and under `  <count> failed` each failed test's title, indented four spaces and padded
-# with a rule of U+2500 to 100 columns.
-summary_line = re.compile(r'^\s+(\d+) (passed|failed|flaky|skipped|did not run)', re.M)
-failed_line = re.compile(r'^\s+\d+ failed\s*$')
-colour = re.compile(r'\x1b\[[0-9;]*m')
+# What Playwright's line reporter prints, as Playwright 1.64.1 writes it (the playwright package's
+# lib/runner/index.js: LineReporter, and TerminalReporter's summary and failure reports). With its
+# colours on, under FORCE_COLOR or on a terminal, it writes them, and it writes the cursor-up and
+# erase-line pair `ESC[1A ESC[2K` before each line it rewrites, the summary's first line among
+# them; with its colours off it strips every escape itself. The verdict reads the text without
+# them.
+escape = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+# The summary it prints last: a line `  <count> <kind>` at two spaces for each kind of outcome,
+# `passed` followed by the run's duration in parentheses, and under `failed`, `interrupted` and
+# `flaky` each such test's title at four spaces, padded with a rule of U+2500 to 100 columns.
+summary_line = re.compile(r'  (\d+) (passed|failed|interrupted|flaky|skipped|did not run)(?: \(\S+\))?')
+# The report it prints as a test fails: `  <n>) <title>`, padded with the rule, where the title
+# goes on with ` <U+203A> <step>` when the error was inside a test.step, then each of the test's
+# errors, every line at four spaces or more. An assertion's error opens with the matcher's line
+# `expect(<receiver>).<matcher>(...)` after `Error: `, or, where the assertion names a message of
+# its own, after the line `Error: <message>`. A fixture or a hook that throws opens its error with
+# its own message, a timeout with `Test timeout of`, and a test the run stopped with
+# `Test was interrupted.`
+report_header = re.compile(r'  \d+\) (.*)')
+assertion_line = re.compile(r'    (?:Error: )?expect\(')
+
+
+def title_of(line):
+    """A test's title from its summary or report line: the line without its indent or rule."""
+    return re.sub(r'\s*\u2500*$', '', line.strip())
 
 
 def row_verdict(row, code, log_text):
@@ -280,28 +293,45 @@ def row_verdict(row, code, log_text):
     pairs and failed_tests the titles of the tests it lists as failed.
 
     An expect-pass row holds on exit 0 with at least one test passed and none failed. An
-    expect-fail row holds only on the failure its grep names: exit 1 with at least one test failed
-    and none that did not run. So neither holds where no test ran: Playwright exits 1 on
-    `No tests found` with no summary, and a failed setup or server start fails no test or leaves
-    tests unrun."""
-    text = colour.sub('', log_text)
-    totals = summary_line.findall(text)
-    counts = {}
-    for count, kind in totals:
-        counts[kind] = counts.get(kind, 0) + int(count)
-    failed_tests = []
-    lines = text.splitlines()
+    expect-fail row holds only on the failure its grep names: exit 1 with at least one test
+    failed, each failed test's report naming an assertion's error, and no test interrupted or
+    left unrun. So no row holds where no test ran: Playwright exits 1 on `No tests found` with no
+    summary, and a server start that fails fails no test or leaves tests unrun. Nor does a control
+    whose failed test's report names no assertion, as the report of a fixture or a hook that threw
+    does not, or whose run stopped with a test interrupted. A fixture that fails an `expect` of its
+    own reads as an assertion here."""
+    lines = escape.sub('', log_text).splitlines()
+    totals, counts, listed, reports = [], {}, {}, []
     for index, line in enumerate(lines):
-        if failed_line.match(line):
+        summary = summary_line.fullmatch(line)
+        if summary:
+            count, kind = summary.groups()
+            totals.append((count, kind))
+            counts[kind] = counts.get(kind, 0) + int(count)
             for title in lines[index + 1:]:
                 if not title.startswith('    '):
                     break
-                failed_tests.append(re.sub(r'\s*\u2500*$', '', title.strip()))
+                listed.setdefault(kind, []).append(title_of(title))
+        report = report_header.fullmatch(line)
+        if report:
+            errors = []
+            for error in lines[index + 1:]:
+                if error and not error.startswith('    '):
+                    break
+                errors.append(error)
+            reports.append((title_of(report.group(1)), any(assertion_line.match(error) for error in errors)))
+    failed_tests = listed.get('failed', [])
+
+    def failed_in_assertion(title):
+        # A report's title is the summary's, or the summary's with ` <U+203A> <step>` after it.
+        return any(asserted for report, asserted in reports if report == title or report.startswith(title + ' \u203a '))
+
     if row['expect'] == 'pass':
         held = code == 0 and counts.get('passed', 0) > 0 and counts.get('failed', 0) == 0
     else:
         held = (bool(row.get('grep')) and code == 1 and counts.get('failed', 0) > 0
-                and counts.get('did not run', 0) == 0)
+                and len(failed_tests) == counts['failed'] and all(map(failed_in_assertion, failed_tests))
+                and counts.get('interrupted', 0) == 0 and counts.get('did not run', 0) == 0)
     return {'held': held, 'totals': totals, 'failed_tests': failed_tests}
 
 

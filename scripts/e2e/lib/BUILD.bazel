@@ -1,7 +1,8 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
-# (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
+# (`bun test --parallel=8 --timeout 200000 --preload @legion/test-fixtures/row-deadline
+# scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
 # bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the worker image's
 # Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.

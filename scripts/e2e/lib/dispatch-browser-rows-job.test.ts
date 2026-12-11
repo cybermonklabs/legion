@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, expect } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -12,24 +12,34 @@ import type { Server } from "bun";
 // merge, so it may say pass only with its proof in hand.
 //
 // The program's row_verdict, loaded as a module by a python3 each row spawns, judges Playwright
-// line-reporter output the row writes: an expect-fail row, a negative control, holds only on exit
-// 1 with a failed test and none that did not run, never on `No tests found`; an expect-pass row
-// holds only on exit 0 with a test passed and none failed.
+// line-reporter output the row writes in the shape Playwright 1.64.1 prints it: an expect-fail
+// row, a negative control, holds only on exit 1 with a failed test, each failed test's report
+// naming an assertion's error, and none interrupted or unrun, never on `No tests found`; an
+// expect-pass row holds only on exit 0 with a test passed and none failed.
 //
 // The real harness runs against a stand-in kubectl first on its PATH, which records every call and
 // answers for one Job, and a server this file starts, which answers the metadata server's token
-// request (GCE_METADATA_HOST) and Cloud Storage's object reads (STORAGE_EMULATOR_HOST). It exits 2
-// when the logs archive is missing or does not match results.json's digest, when results.json
-// names a failure or another commit, and when the Job failed without complete results, a Job it
-// deletes. DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
+// request (GCE_METADATA_HOST) and Cloud Storage's object reads (STORAGE_EMULATOR_HOST). It exits 1
+// when a row did not hold, and 2 when the logs archive is missing or does not match results.json's
+// digest, when results.json names a failure, another commit or other rows, when the Job failed
+// without complete results, a Job it deletes by name, and when the create's answer never came, a
+// Job it deletes by its run's label. A host without setsid is refused before any Job is created.
+// DISPATCH_BROWSER_ROWS_POLL_SECONDS=1 keeps each of its waits to a second.
 
 const harness = join(import.meta.dir, "..", "dispatch-browser-rows-job.sh");
 const program = join(import.meta.dir, "dispatch-browser-rows-job.py");
 const scratch = temporaryDirectories("dispatch-browser-rows-job-test");
-// Read once, at module scope: a host without one of these skips the rows naming it, and under
-// GITHUB_ACTIONS fails each by its own name (hostGate).
-const host = hostGate({ programs: ["bash", "python3", "setsid"] });
+// The programs the harness runs on a whole run, which the row without setsid links into a PATH of
+// its own, so that setsid is the one program that PATH lacks.
+const harnessPrograms = ["cat", "dirname", "mkdir", "mv", "od", "python3", "rm", "sleep", "tr"];
+// Read once, at module scope: each gate names the programs its rows run, and a host without one of
+// them skips every row of that gate, and under GITHUB_ACTIONS fails each by its own name (hostGate).
+const verdictHost = hostGate({ programs: ["python3"] });
+const harnessHost = hostGate({ programs: ["bash", "python3", "setsid"] });
+const setsidlessHost = hostGate({ programs: ["bash", ...harnessPrograms] });
 const python3 = hostTool("python3") ?? "python3";
+const bash = hostTool("bash") ?? "bash";
+const programPaths = harnessPrograms.map((name) => [name, hostTool(name)] as const);
 
 type Row = {
   label: string;
@@ -81,26 +91,139 @@ const tested: Row = {
   expect: "pass",
 };
 
-// A test's title as the line reporter prints it, and its header padded with a rule to 100 columns.
-const failedTitle = "[chromium] › textarea-list-tab.e2e.ts:21:5 › Tab on a list line indents it";
-function ruled(header: string): string {
-  return `${header} ${"\u2500".repeat(Math.max(0, 99 - header.length))}`;
+// Tests' titles as the line reporter prints them, run from packages/dispatch.
+const failedTitle =
+  "[chromium] › e2e/textarea-list-tab.e2e.ts:21:3 › a flat list › Tab on a list line indents it";
+const liftTitle =
+  "[chromium] › e2e/textarea-list-tab.e2e.ts:38:3 › a nested list › Shift+Tab on a nested line lifts it";
+
+/** HEADER padded with a rule of U+2500 to 100 columns, as the reporter pads a title, the rule
+ *  painted by PAINT. */
+function ruled(header: string, paint: (rule: string) => string = (rule) => rule): string {
+  return `${header} ${paint("\u2500".repeat(Math.max(0, 99 - header.length)))}`;
 }
-const failure = [
+
+/** What a run of TITLES prints before its first report, with the reporter's colours off. */
+function opening(...titles: string[]): string[] {
+  const tests = titles.length === 1 ? "1 test" : `${titles.length} tests`;
+  return [
+    "",
+    `Running ${tests} using 1 worker`,
+    "",
+    ...titles.map((title, index) => `[${index + 1}/${titles.length}] ${title}`),
+  ];
+}
+
+/** The report the line reporter prints as a test fails, with its colours off: the numbered TITLE
+ *  padded with the rule, then each line of ERROR at four spaces, then two blank lines. */
+function report(index: number, title: string, error: readonly string[]): string[] {
+  return [
+    ruled(`  ${index}) ${title}`),
+    "",
+    ...error.map((line) => (line === "" ? "" : `    ${line}`)),
+    "",
+    "",
+  ];
+}
+
+/** The summary's line for the TITLES of one KIND of outcome, and each title under it. */
+function summary(kind: string, titles: readonly string[]): string[] {
+  return [`  ${titles.length} ${kind}`, ...titles.map((title) => ruled(`    ${title}`))];
+}
+
+// Failed tests' errors as Playwright 1.64.1 prints them, each line as it stands under the report's
+// four-space indent: the message, the code around the error's line with a caret under its column,
+// and the stack. They are a failed assertion's; one whose assertion names a message of its own, in
+// a test.step; the sign-in fixture's that threw; and a hook's that threw, whose quoted code holds
+// the assertion that never ran.
+const assertionError = [
+  "Error: expect(received).toBe(expected) // Object.is equality",
   "",
-  "Running 1 test using 1 worker",
-  `[1/1] ${failedTitle}`,
-  ruled(`  1) ${failedTitle}`),
+  'Expected: "  - one"',
+  'Received: "- one"',
   "",
-  "    Error: expect(received).toBe(expected) // Object.is equality",
+  '  21 |   test("Tab on a list line indents it", async ({ page }) => {',
+  '  22 |     await box.press("Tab");',
+  '> 23 |     expect(await box.inputValue()).toBe("  - one");',
+  "     |                                    ^",
+  "  24 |   });",
+  "  25 |",
+  '  26 |   test("Enter after an item continues the list", async ({ page }) => {',
+  "    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:23:36",
   "",
-  '    Expected: "  - one"',
-  '    Received: "- one"',
+  "Error Context: ../../../out/list-tab-control/textarea-list-tab-Tab-on-a-list-line-indents-it-chromium/error-context.md",
+];
+const namedAssertionError = [
+  "Error: Tab keeps both endpoints",
   "",
+  "expect(received).toEqual(expected) // deep equality",
+  "",
+  "- Expected  - 1",
+  "+ Received  + 1",
+  "",
+  "  Object {",
+  '-   "end": 7,',
+  '+   "end": 5,',
+  '    "start": 2,',
+  "  }",
+  "",
+  '  26 |     await test.step("press Tab", async () => {',
+  '  27 |       await box.press("Tab");',
+  '> 28 |       expect.soft(await selection(box), "Tab keeps both endpoints").toEqual(kept);',
+  "     |                                                                     ^",
+  "  29 |     });",
+  "  30 |   });",
+  "  31 |",
+  "    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:28:69",
+  "    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:26:5",
+  "",
+  "Error Context: ../../../out/list-tab-control/textarea-list-tab-Tab-on-a-list-line-indents-it-chromium/error-context.md",
+];
+const signInError = [
+  "Error: the dev sign-in of alice answered 502: Bad Gateway",
+  "",
+  "   at users.ts:29",
+  "",
+  "  27 |     const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });",
+  "  28 |     if (response.status() !== 302) {",
+  "> 29 |       throw devSignInError(login, response.status(), await response.text());",
+  "     |             ^",
+  "  30 |     }",
+  "  31 |   });",
+  "  32 | }",
+  "    at /work/head/packages/dispatch/e2e/users.ts:29:13",
+  "    at signIn (/work/head/packages/dispatch/e2e/users.ts:21:3)",
+  "    at Object.context (/work/head/packages/dispatch/e2e/test.ts:96:7)",
+  "",
+  "Error Context: ../../../out/list-tab-control/textarea-list-tab-Tab-on-a-list-line-indents-it-chromium/error-context.md",
+];
+const hookError = [
+  "Error: the seed's insert failed",
+  "",
+  '  34 | test.describe("a nested list", () => {',
+  "  35 |   test.beforeEach(async ({ request }) => {",
+  '> 36 |     if (!(await seedNestedList(request)).ok) throw new Error("the seed\'s insert failed");',
+  "     |                                                    ^",
+  "  37 |   });",
+  '  38 |   test("Shift+Tab on a nested line lifts it", async ({ page }) => {',
+  '  39 |     expect(await box.inputValue()).toBe("- one");',
+  "    at /work/head/packages/dispatch/e2e/textarea-list-tab.e2e.ts:36:52",
+  "",
+  "Error Context: ../../../out/list-tab-control/a-nested-list-Shift-Tab-on-a-nested-line-lifts-it-chromium/error-context.md",
 ];
 
-host.describe("row_verdict", () => {
-  host.test("an expect-fail row whose spec or grep matches no test does not hold", () => {
+// One test that failed its assertion, before the summary.
+const failure = [...opening(failedTitle), ...report(1, failedTitle, assertionError)];
+
+// What the reporter writes with its colours on: its colours, and the cursor-up and erase-line pair
+// before each line it rewrites, the summary's first line among them.
+const rewrite = "\u001b[1A\u001b[2K";
+const red = (text: string) => `\u001b[31m${text}\u001b[39m`;
+const green = (text: string) => `\u001b[32m${text}\u001b[39m`;
+const dim = (text: string) => `\u001b[2m${text}\u001b[22m`;
+
+verdictHost.describe("row_verdict", () => {
+  verdictHost.test("an expect-fail row whose spec or grep matches no test does not hold", () => {
     expect(rowVerdict(negativeControl, 1, ["Error: No tests found"])).toEqual({
       held: false,
       totals: [],
@@ -108,11 +231,10 @@ host.describe("row_verdict", () => {
     });
   });
 
-  host.test("an expect-fail row that left a test unrun does not hold", () => {
+  verdictHost.test("an expect-fail row that left a test unrun does not hold", () => {
     const verdict = rowVerdict(negativeControl, 1, [
       ...failure,
-      "  1 failed",
-      ruled(`    ${failedTitle}`),
+      ...summary("failed", [failedTitle]),
       "  2 did not run",
     ]);
     expect(verdict.held).toBe(false);
@@ -122,7 +244,7 @@ host.describe("row_verdict", () => {
     ]);
   });
 
-  host.test("an expect-fail row that failed no test does not hold", () => {
+  verdictHost.test("an expect-fail row that failed no test does not hold", () => {
     const verdict = rowVerdict(negativeControl, 1, [
       "Error: the web server exited early",
       "  1 passed (2.1s)",
@@ -131,27 +253,143 @@ host.describe("row_verdict", () => {
     expect(verdict).toEqual({ held: false, totals: [["1", "passed"]], failed_tests: [] });
   });
 
-  // Coloured as the reporter colours a terminal's summary, which the verdict reads through.
-  host.test("an expect-fail row holds on the failure its grep names and records its title", () => {
+  // Coloured as the reporter writes to a terminal or under FORCE_COLOR, which the verdict reads
+  // through.
+  verdictHost.test(
+    "an expect-fail row holds on the assertion its grep names and records its title",
+    () => {
+      const verdict = rowVerdict(negativeControl, 1, [
+        "",
+        `${dim("Running ")}1${dim(" test using ")}1${dim(" worker")}`,
+        "",
+        `${rewrite}[1/1] ${failedTitle}`,
+        `${rewrite}${red(ruled(`  1) ${failedTitle}`, dim))}`,
+        "",
+        `    Error: ${dim("expect(")}${red("received")}${dim(").")}toBe${dim("(")}${green("expected")}${dim(") // Object.is equality")}`,
+        "",
+        `    Expected: ${green('"  - one"')}`,
+        `    Received: ${red('"- one"')}`,
+        "",
+        dim("    Error Context: test-results/error-context.md"),
+        "",
+        "",
+        `${rewrite}${red("  1 failed")}`,
+        red(ruled(`    ${failedTitle}`, dim)),
+      ]);
+      expect(verdict).toEqual({
+        held: true,
+        totals: [["1", "failed"]],
+        failed_tests: [failedTitle],
+      });
+    }
+  );
+
+  // The report's title names the test.step the assertion failed in, after the summary's title.
+  verdictHost.test("an expect-fail row holds on an assertion that names its own message", () => {
     const verdict = rowVerdict(negativeControl, 1, [
-      ...failure,
-      "\u001b[31m  1 failed\u001b[39m",
-      `\u001b[31m    ${failedTitle} \u001b[2m${"\u2500".repeat(20)}\u001b[22m\u001b[39m`,
+      ...opening(failedTitle),
+      ...report(1, `${failedTitle} › press Tab`, namedAssertionError),
+      ...summary("failed", [failedTitle]),
     ]);
     expect(verdict).toEqual({ held: true, totals: [["1", "failed"]], failed_tests: [failedTitle] });
   });
 
-  host.test("an expect-fail row that names no grep does not hold", () => {
+  verdictHost.test("an expect-fail row whose fixture setup threw does not hold", () => {
+    const verdict = rowVerdict(negativeControl, 1, [
+      ...opening(failedTitle),
+      ...report(1, failedTitle, signInError),
+      ...summary("failed", [failedTitle]),
+    ]);
+    expect(verdict).toEqual({
+      held: false,
+      totals: [["1", "failed"]],
+      failed_tests: [failedTitle],
+    });
+  });
+
+  // The code the report quotes holds an assertion, but the error it reports is the hook's.
+  verdictHost.test("an expect-fail row whose hook threw does not hold", () => {
+    const verdict = rowVerdict({ ...negativeControl, grep: "Shift\\+Tab" }, 1, [
+      ...opening(liftTitle),
+      ...report(1, liftTitle, hookError),
+      ...summary("failed", [liftTitle]),
+    ]);
+    expect(verdict).toEqual({ held: false, totals: [["1", "failed"]], failed_tests: [liftTitle] });
+  });
+
+  verdictHost.test(
+    "an expect-fail row holds only when every failed test failed in an assertion",
+    () => {
+      const verdict = rowVerdict({ ...negativeControl, grep: "Tab" }, 1, [
+        "",
+        "Running 2 tests using 1 worker",
+        "",
+        `[1/2] ${failedTitle}`,
+        ...report(1, failedTitle, assertionError),
+        `[2/2] ${liftTitle}`,
+        ...report(2, liftTitle, hookError),
+        ...summary("failed", [failedTitle, liftTitle]),
+      ]);
+      expect(verdict).toEqual({
+        held: false,
+        totals: [["2", "failed"]],
+        failed_tests: [failedTitle, liftTitle],
+      });
+    }
+  );
+
+  // A run stopped at its maximum of failures, as Playwright prints it: the test still running is
+  // interrupted, and the run exits 1.
+  verdictHost.test("an expect-fail row with a test interrupted does not hold", () => {
+    const verdict = rowVerdict({ ...negativeControl, grep: "Tab" }, 1, [
+      "",
+      "Running 2 tests using 2 workers",
+      "",
+      `[1/2] ${liftTitle}`,
+      `[2/2] ${failedTitle}`,
+      ...report(1, failedTitle, assertionError),
+      "Testing stopped early after 1 maximum allowed failures.",
+      "",
+      ...report(2, liftTitle, ["Test was interrupted."]),
+      ...summary("failed", [failedTitle]),
+      ...summary("interrupted", [liftTitle]),
+      "  1 error was not a part of any test, see above for details",
+    ]);
+    expect(verdict).toEqual({
+      held: false,
+      totals: [
+        ["1", "failed"],
+        ["1", "interrupted"],
+      ],
+      failed_tests: [failedTitle],
+    });
+  });
+
+  // A line the server under test wrote is no summary: the summary's line is a count and a kind at
+  // two spaces and nothing after them but a passed run's duration.
+  verdictHost.test("an expect-fail row reads only the summary's own lines", () => {
+    const verdict = rowVerdict(negativeControl, 1, [
+      "",
+      "Running 1 test using 1 worker",
+      "",
+      "  1 failed to bind 127.0.0.1:5433, retrying",
+      `[1/1] ${failedTitle}`,
+      "  1 passed (2.1s)",
+      "  1 error was not a part of any test, see above for details",
+    ]);
+    expect(verdict).toEqual({ held: false, totals: [["1", "passed"]], failed_tests: [] });
+  });
+
+  verdictHost.test("an expect-fail row that names no grep does not hold", () => {
     const verdict = rowVerdict({ ...negativeControl, grep: null }, 1, [
       ...failure,
-      "  1 failed",
-      ruled(`    ${failedTitle}`),
+      ...summary("failed", [failedTitle]),
     ]);
     expect(verdict.held).toBe(false);
     expect(verdict.failed_tests).toEqual([failedTitle]);
   });
 
-  host.test("an expect-pass row with no test passed does not hold", () => {
+  verdictHost.test("an expect-pass row with no test passed does not hold", () => {
     expect(rowVerdict(tested, 0, ["", "Running 2 tests using 1 worker", "  2 skipped"])).toEqual({
       held: false,
       totals: [["2", "skipped"]],
@@ -159,7 +397,7 @@ host.describe("row_verdict", () => {
     });
   });
 
-  host.test("an expect-pass row holds with a test passed and none failed", () => {
+  verdictHost.test("an expect-pass row holds with a test passed and none failed", () => {
     const verdict = rowVerdict(tested, 0, [
       "",
       "Running 3 tests using 1 worker",
@@ -169,7 +407,7 @@ host.describe("row_verdict", () => {
   });
 });
 
-host.describe("the harness", () => {
+describe("the harness", () => {
   // Under .invalid no one can own the bucket, so no read of it reaches anyone's data.
   const bucket = "dispatch-browser-rows.test.invalid";
   const objectPrefix = "rows-test/runs";
@@ -181,6 +419,15 @@ host.describe("the harness", () => {
   const logs = `${objectPrefix}/${job}/logs.tar.gz`;
   const archive = "the logs archive of the run";
   const archiveDigest = createHash("sha256").update(archive).digest("hex");
+  // The one row each run is given, as results.json repeats it with its defaults filled in.
+  const listTab = {
+    label: "list-tab",
+    spec: "textarea-list-tab.e2e.ts",
+    project: "chromium",
+    grep: null,
+    client: "head",
+    expect: "pass",
+  };
 
   // What the server answers for each object name; each row sets its own.
   let objects = new Map<string, string>();
@@ -227,14 +474,6 @@ host.describe("the harness", () => {
 
   /** results.json as the program writes it at the end of a run whose one row held. */
   function resultsJson(change: Record<string, unknown> = {}): string {
-    const row = {
-      label: "list-tab",
-      spec: "textarea-list-tab.e2e.ts",
-      project: "chromium",
-      grep: null,
-      client: "head",
-      expect: "pass",
-    };
     return JSON.stringify({
       complete: true,
       repo: "cybermonklabs/legion",
@@ -245,7 +484,13 @@ host.describe("the harness", () => {
       tested_tree: "89abcdef0123456789abcdef0123456789abcdef",
       entries: { head: "index-a1b2c3.js" },
       rows: {
-        "list-tab": { ...row, exit: 0, held: true, totals: [["3", "passed"]], failed_tests: [] },
+        "list-tab": {
+          ...listTab,
+          exit: 0,
+          held: true,
+          totals: [["3", "passed"]],
+          failed_tests: [],
+        },
       },
       verdict: "pass",
       exit: 0,
@@ -259,8 +504,16 @@ host.describe("the harness", () => {
     });
   }
 
-  /** Starts the harness in DIR with the stand-in kubectl answering CONDITIONS for the Job. */
-  function startHarness(dir: string, conditions: string): Started {
+  /**
+   * Starts the harness in DIR with the stand-in kubectl answering CONDITIONS for the Job. With
+   * refuseCreate the stand-in's create answers no name and exits 1. With withoutSetsid the harness
+   * runs on a PATH of the stand-in and links to the programs it runs, setsid left out.
+   */
+  function startHarness(
+    dir: string,
+    conditions: string,
+    options: { refuseCreate?: boolean; withoutSetsid?: boolean } = {}
+  ): Started {
     const bin = join(dir, "bin");
     mkdirSync(bin);
     writeFileSync(
@@ -269,19 +522,29 @@ host.describe("the harness", () => {
 printf '%s\\n' "$*" >> "$FAKE_KUBECTL_CALLS"
 case " $* " in
   *" auth can-i "*) echo yes ;;
-  *" create "*) printf '%s' "$FAKE_KUBECTL_JOB" ;;
+  *" create "*) [ -z "$FAKE_KUBECTL_REFUSE_CREATE" ] || exit 1; printf '%s' "$FAKE_KUBECTL_JOB" ;;
   *" get job $FAKE_KUBECTL_JOB -o "*) printf '%s' "$FAKE_KUBECTL_CONDITIONS" ;;
 esac
 `,
       { mode: 0o755 }
     );
+    let path = `${bin}:${process.env.PATH ?? ""}`;
+    if (options.withoutSetsid) {
+      const tools = join(dir, "tools");
+      mkdirSync(tools);
+      for (const [name, target] of programPaths) {
+        if (target === null) throw new Error(`this host has no ${name}`);
+        symlinkSync(target, join(tools, name));
+      }
+      path = `${bin}:${tools}`;
+    }
     const rows = join(dir, "rows.json");
     writeFileSync(rows, JSON.stringify([{ label: "list-tab", spec: "textarea-list-tab.e2e.ts" }]));
     const port = server?.port;
     if (port === undefined) throw new Error("the server did not start");
     const run = Bun.spawn(
       [
-        "bash",
+        bash,
         harness,
         "--commit",
         commit,
@@ -301,13 +564,14 @@ esac
       {
         env: {
           ...process.env,
-          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          PATH: path,
           GCE_METADATA_HOST: `127.0.0.1:${port}`,
           STORAGE_EMULATOR_HOST: `http://127.0.0.1:${port}`,
           DISPATCH_BROWSER_ROWS_POLL_SECONDS: "1",
           FAKE_KUBECTL_CALLS: join(dir, "kubectl-calls"),
           FAKE_KUBECTL_JOB: job,
           FAKE_KUBECTL_CONDITIONS: conditions,
+          FAKE_KUBECTL_REFUSE_CREATE: options.refuseCreate ? "1" : "",
         },
         detached: true,
         stdin: "ignore",
@@ -335,23 +599,55 @@ esac
       return [];
     }
   }
+  // Every delete the harness asked kubectl for, by the Job's name or by its run's label.
   const deletes = (dir: string) =>
-    calls(dir).filter((call) => call.startsWith(`-n ${namespace} delete job ${job} `));
+    calls(dir).filter((call) => call.startsWith(`-n ${namespace} delete `));
+  const deleteByName = `-n ${namespace} delete job ${job} --cascade=foreground --ignore-not-found`;
 
-  // The control: without it, a harness that exits 2 on every run would pass the rows below.
-  host.test("a run whose every check holds exits 0 and leaves the Job to its TTL", async () => {
-    const dir = scratch();
-    objects = new Map([
-      [results, resultsJson()],
-      [logs, archive],
-    ]);
-    const { code, out } = await finished(startHarness(dir, "Complete "));
-    expect(code, out).toBe(0);
-    expect(out).toContain("verdict: pass");
-    expect(deletes(dir), out).toEqual([]);
-  });
+  // The control: without it, a harness that exits 2 on every run, or deletes the Job on every
+  // run, would pass the rows below.
+  harnessHost.test(
+    "a run whose every check holds exits 0 and leaves the Job to its TTL",
+    async () => {
+      const dir = scratch();
+      objects = new Map([
+        [results, resultsJson()],
+        [logs, archive],
+      ]);
+      const { code, out } = await finished(startHarness(dir, "Complete "));
+      expect(code, out).toBe(0);
+      expect(out).toContain("verdict: pass");
+      expect(deletes(dir), out).toEqual([]);
+    }
+  );
 
-  host.test("a run whose logs archive is missing exits 2", async () => {
+  harnessHost.test(
+    "a run in which a row did not hold exits 1 and leaves the Job to its TTL",
+    async () => {
+      const dir = scratch();
+      const failed = {
+        exit: 1,
+        held: false,
+        totals: [["1", "failed"]],
+        failed_tests: [failedTitle],
+      };
+      objects = new Map([
+        [
+          results,
+          resultsJson({ rows: { "list-tab": { ...listTab, ...failed } }, verdict: "fail" }),
+        ],
+        [logs, archive],
+      ]);
+      const { code, out } = await finished(startHarness(dir, "Complete "));
+      expect(code, out).toBe(1);
+      expect(out).toContain(`    failed: ${failedTitle}`);
+      expect(out).toContain("verdict: fail");
+      expect(out).not.toContain("not proved");
+      expect(deletes(dir), out).toEqual([]);
+    }
+  );
+
+  harnessHost.test("a run whose logs archive is missing exits 2", async () => {
     const dir = scratch();
     objects = new Map([[results, resultsJson()]]);
     const { code, out } = await finished(startHarness(dir, "Complete "));
@@ -359,32 +655,45 @@ esac
     expect(out).toContain("not proved: the logs archive could not be read");
   });
 
-  host.test("a run whose logs archive does not match results.json's digest exits 2", async () => {
-    const dir = scratch();
-    objects = new Map([
-      [results, resultsJson()],
-      [logs, "another archive"],
-    ]);
-    const { code, out } = await finished(startHarness(dir, "Complete "));
-    expect(code, out).toBe(2);
-    expect(out).toContain("not proved: the logs archive does not match");
-  });
+  harnessHost.test(
+    "a run whose logs archive does not match results.json's digest exits 2",
+    async () => {
+      const dir = scratch();
+      objects = new Map([
+        [results, resultsJson()],
+        [logs, "another archive"],
+      ]);
+      const { code, out } = await finished(startHarness(dir, "Complete "));
+      expect(code, out).toBe(2);
+      expect(out).toContain("not proved: the logs archive does not match");
+    }
+  );
 
-  // A failed upload of the logs, as the program recorded one: its verdict stayed, with a failure
-  // and exit 1 beside it. The archive here is whole, so the failure alone decides the row.
-  host.test("a run whose results.json carries a failure exits 2", async () => {
+  // A failed upload of the logs, as the program records it: the failure and exit 1, and neither a
+  // verdict nor an artifact. The bucket holds no archive.
+  harnessHost.test("a run whose logs were not published exits 2", async () => {
     const dir = scratch();
     objects = new Map([
-      [results, resultsJson({ failure: "publishing the logs failed: HTTP Error 503", exit: 1 })],
-      [logs, archive],
+      [
+        results,
+        resultsJson({
+          failure: "publishing the logs failed: HTTP Error 503: Service Unavailable",
+          exit: 1,
+          verdict: undefined,
+          artifact: undefined,
+        }),
+      ],
     ]);
     const { code, out } = await finished(startHarness(dir, "Failed "));
     expect(code, out).toBe(2);
-    expect(out).toContain("not proved: the Job reached no verdict: exit 1");
-    expect(out).not.toContain("not proved: the logs archive");
+    expect(out).toContain(
+      "not proved: the Job reached no verdict: exit 1, failure: publishing the logs failed"
+    );
+    expect(out).toContain("verdict: none");
+    expect(out).toContain("not proved: the logs archive could not be read");
   });
 
-  host.test("a run whose results.json is of another commit exits 2", async () => {
+  harnessHost.test("a run whose results.json is of another commit exits 2", async () => {
     const dir = scratch();
     objects = new Map([
       [results, resultsJson({ commit: "fedcba9876543210fedcba9876543210fedcba98" })],
@@ -395,7 +704,22 @@ esac
     expect(out).toContain("not of this run's");
   });
 
-  host.test(
+  harnessHost.test("a run whose results.json holds other rows exits 2", async () => {
+    const dir = scratch();
+    const held = { exit: 0, held: true, totals: [["3", "passed"]], failed_tests: [] };
+    objects = new Map([
+      [
+        results,
+        resultsJson({ rows: { "list-tab": { ...listTab, grep: "Tab on a list line", ...held } } }),
+      ],
+      [logs, archive],
+    ]);
+    const { code, out } = await finished(startHarness(dir, "Complete "));
+    expect(code, out).toBe(2);
+    expect(out).toContain("not proved: results.json's rows are not this run's rows");
+  });
+
+  harnessHost.test(
     "a Job that fails without complete results is deleted and the run exits 2",
     async () => {
       const dir = scratch();
@@ -403,11 +727,28 @@ esac
       const { code, out } = await finished(startHarness(dir, "FailureTarget Failed "));
       expect(code, out).toBe(2);
       expect(out).toContain("the Job failed and left no complete results");
-      expect(deletes(dir), out).toHaveLength(1);
+      expect(deletes(dir), out).toEqual([deleteByName]);
     }
   );
 
-  host.test("a TERM during the wait deletes the Job and the run exits 143", async () => {
+  harnessHost.test(
+    "a create whose answer never came deletes the Job by the run's label and the run exits 2",
+    async () => {
+      const dir = scratch();
+      objects = new Map();
+      const { code, out } = await finished(startHarness(dir, "", { refuseCreate: true }));
+      expect(code, out).toBe(2);
+      expect(out).toContain("kubectl did not create the Job");
+      const manifest = JSON.parse(readFileSync(join(dir, "out", "job.json"), "utf8"));
+      const label = manifest.metadata.labels["dispatch-browser-rows-run"];
+      expect(label, out).toMatch(/^[0-9a-f]{8}$/);
+      expect(deletes(dir), out).toEqual([
+        `-n ${namespace} delete job -l dispatch-browser-rows-run=${label} --cascade=foreground --ignore-not-found`,
+      ]);
+    }
+  );
+
+  harnessHost.test("a TERM during the wait deletes the Job and the run exits 143", async () => {
     const dir = scratch();
     objects = new Map();
     const started = startHarness(dir, "");
@@ -420,6 +761,19 @@ esac
     process.kill(started.run.pid, "SIGTERM");
     const { code, out } = await finished(started);
     expect(code, out).toBe(143);
-    expect(deletes(dir), out).toHaveLength(1);
+    expect(deletes(dir), out).toEqual([deleteByName]);
+  });
+
+  // Complete results wait in the bucket, so only the missing setsid can stop the run.
+  setsidlessHost.test("a host without setsid is refused before the Job is created", async () => {
+    const dir = scratch();
+    objects = new Map([
+      [results, resultsJson()],
+      [logs, archive],
+    ]);
+    const { code, out } = await finished(startHarness(dir, "Complete ", { withoutSetsid: true }));
+    expect(code, out).toBe(2);
+    expect(out).toContain("dispatch-browser-rows-job: no setsid on PATH");
+    expect(calls(dir), out).toEqual([]);
   });
 });

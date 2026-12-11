@@ -9,9 +9,10 @@
 # --workers=1 and --retries=0, each on a database of its own. A row of `expect: pass`, a row of the
 # tested tree, holds when Playwright exits 0 with at least one test passed and none failed. A row
 # of `expect: fail`, a negative control served the control commit's client, must name a grep, and
-# holds only when Playwright exits 1 with at least one test failed and none that did not run: a
-# spec or grep that matches no test, or a setup or server start that fails, holds no row. Each
-# row's result names its failed tests.
+# holds only when Playwright exits 1 with at least one test failed, each failed test's report
+# naming an assertion's error (`expect(`), and no test interrupted or unrun: a spec or grep that
+# matches no test, a server start that fails, and a fixture or hook that throws rather than
+# asserts hold no row. Each row's result names its failed tests.
 #
 # It is two files: this harness, which renders the Job, creates it and reads its verdict, and
 # `lib/dispatch-browser-rows-job.py`, the program the Job runs inside the image, whose header says
@@ -22,9 +23,11 @@
 # placed on a worker cluster is gone with its log once the Job ends: <bucket>/<prefix>/<job>/
 # results.json after every step, and <bucket>/<prefix>/<job>/logs.tar.gz, every step's log, at its
 # end. The Job's pod writes with the token its own metadata server gives it, and this harness reads
-# with the token of the pod that runs it, so both identities must reach the bucket. Both read
-# Cloud Storage at STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients read
-# for a Storage emulator, and the metadata server at GCE_METADATA_HOST where that is set.
+# with the token of the pod that runs it, so both identities must reach the bucket. Both read the
+# metadata server at GCE_METADATA_HOST where that is set. This harness reads Cloud Storage at
+# STORAGE_EMULATOR_HOST where it is set, the variable Google's own clients read for a Storage
+# emulator, as lib/dispatch-browser-rows-job.test.ts sets it; the manifest gives the Job no such
+# variable, so the program writes to https://storage.googleapis.com.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, credentials, compute class, bucket and the
@@ -311,6 +314,7 @@ if [ -n "$node_selector" ]; then
 fi
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
+command -v setsid > /dev/null 2>&1 || refuse "no setsid on PATH: the clean-up runs each kubectl under setsid -w, in a session of its own"
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 program=$here/lib/dispatch-browser-rows-job.py
 [ -r "$program" ] || refuse "the program is not at $program; it is part of this recipe"
@@ -505,12 +509,12 @@ cleanup() {
   elif [ -n "$workload" ]; then
     echo "== cleanup: no complete results were read; deleting Job $namespace/$workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
-      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+      echo "cleanup: the Job's delete failed"
     setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found
   else
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
     setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
-      { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
+      echo "cleanup: the Job's delete failed"
     # An empty listing is no proof that none is left: a create the API server stored after this
     # listing leaves a Job this never saw. List it again once this script has ended, and delete it
     # with `kubectl -n <namespace> delete job -l dispatch-browser-rows-run=<the printed value>
