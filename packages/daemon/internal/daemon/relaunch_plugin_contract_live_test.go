@@ -8,9 +8,16 @@
 // runs in. The Sandbox runtime keeps that pod and decides, in relaunch (runtime/sandbox/relaunch.go),
 // whether the start installs the pair this daemon pins (sandbox.Options.Plugins): by the contract
 // the pod's template records of the daemon that made it (anotherContract), and by the pod's image
-// where the template records none (podImageDrift). Each row below reads what that decision did by
-// what really ran: the start wrapper the launch adapter saw, the files bun installed, the plugins
-// Oh My Pi loaded and the contract its pi-legion registered on through the daemon's API.
+// where the template records none (podImageDrift). A Resume into a kept pod on another image than
+// the configured one whose template records no contract, or one below the task-branch adoption
+// entry (api.DaemonAPITaskBranchAdoption), never reaches that decision: that pod's Oh My Pi may not
+// take --resume-in-cwd, so the runtime refuses the Resume (resumeDirectoryUnknown,
+// runtime.ErrResumeDirectoryUnknown), and the claim starts a fresh agent in the pod in its place,
+// a Spawn carrying InPlaceOfResume and the pair the daemon's configuration names
+// (specs.stalePluginInstall), which that Spawn installs (supervise's startFresh). Each row below
+// reads what the runtime did by what really ran: the start wrapper the launch adapter saw, the
+// files bun installed, the plugins Oh My Pi loaded and the contract its pi-legion registered on
+// through the daemon's API.
 //
 // The backend is the idle rig (idle_rig_test.go): the real daemon `run` over its own PostgreSQL and
 // NATS, the real Sandbox runtime over the rig's Kubernetes API stand-in (issueSandboxAPI), and one
@@ -26,26 +33,32 @@
 // (runtime/sandbox/live_lifecycle_test.go: checkStalePluginInstall) cover them.
 //
 // The builds. The driver packs, once, with scripts/e2e/lib/pack-plugin.sh, pi-envoy, a pi-legion
-// that declares D and a pi-legion that declares D-1 (--daemon-contract), and refuses a D-1 below
+// that declares D and a pi-legion that declares D-1 (--daemon-contract). It refuses a D-1 below
 // api.DaemonAPIFloor(), since a pod below the floor gets a floor round and the row would turn into
-// a replacement. Each image the stand-in serves has a directory of its own holding its two plugin
-// roots, each tarball unpacked as worker.Dockerfile unpacks the image's (`tar xzf
-// --strip-components=1`): the configured image (idleRigImage) and the other image at D
-// (contractProofOtherImage) carry the pi-legion that declares D, the older image
-// (idleRigOlderImage) the one that declares D-1, each beside pi-envoy. The adapter's pod root links
-// /opt/legion/pi-envoy and /opt/legion/pi-legion through a link of the issue's own to the directory
-// of the image the stand-in records for the issue's pod, which the driver moves whenever it moves
-// that image. The pair this daemon pins (sandbox.Options.Plugins, set through the rig's
-// launchTools) is the D pi-legion and the pi-envoy tarballs as the pack wrote them; the pair the
-// daemon's configuration names (runtime.kubernetes.plugins, which a stale claim's own launch spec
-// carries, specs.stalePluginInstall) is a copy of the same two tarballs at paths of its own, so the
-// start wrapper's install line says which of the two pairs a start installed.
+// a replacement, and a D-1 below api.DaemonAPITaskBranchAdoption(), since the runtime refuses a
+// Resume into a pod on another image recorded below it, so older-contract and operator-resume
+// would start a fresh agent in place of their Resume. Each image the stand-in serves has a
+// directory of its own holding its two plugin roots, each tarball unpacked as worker.Dockerfile
+// unpacks the image's (`tar xzf --strip-components=1`): the configured image (idleRigImage) and
+// the other image at D (contractProofOtherImage) carry the pi-legion that declares D, the older
+// image (idleRigOlderImage) the one that declares D-1, each beside pi-envoy. The adapter's pod
+// root links /opt/legion/pi-envoy and /opt/legion/pi-legion through a link of the issue's own to
+// the directory of the image the stand-in records for the issue's pod, which the driver moves
+// whenever it moves that image. The pair this daemon pins (sandbox.Options.Plugins, set through
+// the rig's launchTools) is the D pi-legion and the pi-envoy tarballs as the pack wrote them; the
+// pair the daemon's configuration names (runtime.kubernetes.plugins, which a stale claim's own
+// launch spec carries, and so does the Spawn of a fresh agent in place of a refused Resume,
+// specs.stalePluginInstall) is a copy of the same two tarballs at paths of its own, so the start
+// wrapper's install line says which of the two pairs a start installed.
 //
 // What each row reads:
 //
 //   - the relaunch's spec: every Spawn and Resume the daemon asks of the runtime, with its plugin
-//     pair and the session it continues, which a recorder around the runtime keeps
+//     pair, the session it continues, whether it is a fresh agent's in place of a refused Resume
+//     (InPlaceOfResume), and the runtime's answer, which a recorder around the runtime keeps
 //     (contractProofRuntime, set through the rig's wrapRuntime);
+//   - the refusal: on the row whose Resume the runtime refuses, the error the recorder kept and
+//     the daemon's own line of the fresh agent it starts in its place (contractProofResumeRefused);
 //   - the start command: the adapter's diff of the relaunched generation (testlaunch.Diff), whose
 //     original argv holds the start wrapper and the pair its install line names, or no wrapper, and
 //     whose rewritten argv names the --extension roots Oh My Pi loaded;
@@ -74,10 +87,13 @@
 // The rows, each on a claim of its own issue, each a subtest of its own, so one that fails ends
 // there and the next still runs:
 //
-//   - older-contract: the template records D-1 and the pod runs the older image; the Resume
-//     installs the pinned pair, and the first registration declares D;
+//   - older-contract: the template records D-1, at or above the task-branch adoption entry, and
+//     the pod runs the older image; the Resume installs the pinned pair, and the first
+//     registration declares D;
 //   - no-record/other-image: the template records no contract and the pod runs the older image;
-//     the Resume installs the pinned pair, and the first registration declares D;
+//     the runtime refuses the Resume of the claim's session, which carries no pair, and the claim's
+//     fresh agent in its place, a Spawn carrying InPlaceOfResume and the configured pair, installs
+//     that pair into the same pod, and its first registration, in a new session, declares D;
 //   - daemons-contract/other-image: the template records D and the pod runs the other image, whose
 //     pair speaks D; the Resume installs nothing and loads the image's pair, which registers D;
 //   - no-record/configured-image: no recorded contract, the configured image; the Resume installs
@@ -162,6 +178,12 @@ const contractProofProfile = "legion-relaunch-plugin-contract"
 // contractProofRegister is the route a pane's pi-legion registers on.
 const contractProofRegister = "/legion/v1/claims/register"
 
+// contractProofResumeRefused is the daemon's line of a Resume the runtime refused with
+// runtime.ErrResumeDirectoryUnknown, written before the claim spawns a fresh agent in its place
+// (supervise's forgetLine for SessionLossResumeDirectoryUnknown, which startFresh writes with the
+// claim and the session it forgets).
+const contractProofResumeRefused = "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
+
 // The issues of the rows, by the name the rig calls each.
 const (
 	contractProofOlder           = "older-contract"
@@ -232,9 +254,13 @@ func TestARelaunchSpeaksTheDaemonsContractAndAPodThatSpeaksItInstallsNothingLive
 func newContractProofLive(t *testing.T) *contractProofLive {
 	t.Helper()
 	omp := testbin.OMP(t)
-	contract, floor := api.DaemonAPIVersion(), api.DaemonAPIFloor()
+	contract, floor, resumeInCWD := api.DaemonAPIVersion(), api.DaemonAPIFloor(), api.DaemonAPITaskBranchAdoption()
 	if contract-1 < floor {
 		t.Fatalf("D-1 is %d, below the floor %d: a pod that records it gets a floor round, so the older rows would replace their pods", contract-1, floor)
+	}
+	if contract-1 < resumeInCWD {
+		t.Fatalf("D-1 is %d, below the task-branch adoption contract %d: the runtime refuses a Resume into a pod on another image that records it (resumeDirectoryUnknown), "+
+			"so older-contract and operator-resume would start a fresh agent in place of their Resume", contract-1, resumeInCWD)
 	}
 	bun, err := exec.LookPath("bun")
 	if err != nil {
@@ -251,7 +277,8 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
-	contractProofNote("Oh My Pi %s at %s; D %d, D-1 %d, floor %d; evidence %s", strings.TrimSpace(string(version)), omp, contract, l.older, floor, l.evidence)
+	contractProofNote("Oh My Pi %s at %s; D %d, D-1 %d, floor %d, task-branch adoption %d; evidence %s",
+		strings.TrimSpace(string(version)), omp, contract, l.older, floor, resumeInCWD, l.evidence)
 
 	legion := buildProofLegion(t, root, work)
 	l.adapterTool = buildLaunchAdapter(t, root, work)
@@ -626,8 +653,8 @@ func contractProofNote(format string, args ...any) {
 
 // contractProofRuntime is the runtime the daemon is handed: the Sandbox runtime itself, every one
 // of its methods kept, with each Spawn and Resume the daemon asks of it recorded before the runtime
-// acts on it, and the next installing Resume of a claim held where a row asks for it
-// (holdInstallingResume).
+// acts on it and the runtime's answer kept once it comes, and the next installing Resume of a
+// claim held where a row asks for it (holdInstallingResume).
 type contractProofRuntime struct {
 	*sandbox.Runtime
 
@@ -637,14 +664,20 @@ type contractProofRuntime struct {
 }
 
 // contractProofAsk is one launch the daemon asked of the runtime: Spawn or Resume, its claim and
-// generation, the plugin pair its spec carries, the session it continues, and when it was asked.
+// generation, the plugin pair its spec carries, the session it continues, whether it is a fresh
+// agent's in place of a Resume the runtime refused (runtime.SpawnSpec.InPlaceOfResume), when it was
+// asked, and, once the runtime has answered it (answered), the error it answered, nil for a launch
+// it started.
 type contractProofAsk struct {
 	op                        string
 	claim                     claim.Token
 	generation                uint64
 	plugins                   *legionruntime.PluginInstall
 	resumeFile, resumeSession string
+	inPlace                   bool
 	at                        time.Time
+	answered                  bool
+	err                       error
 }
 
 // contractProofHold is a held Resume: reached closes once the Resume is held, and closing release
@@ -660,12 +693,14 @@ type contractProofHold struct {
 func (h *contractProofHold) let() { h.once.Do(func() { close(h.release) }) }
 
 func (w *contractProofRuntime) Spawn(ctx context.Context, spec legionruntime.SpawnSpec) (legionruntime.Locator, error) {
-	w.keep("Spawn", spec)
-	return w.Runtime.Spawn(ctx, spec)
+	ask := w.keep("Spawn", spec)
+	loc, err := w.Runtime.Spawn(ctx, spec)
+	w.answer(ask, err)
+	return loc, err
 }
 
 func (w *contractProofRuntime) Resume(ctx context.Context, prev *legionruntime.Locator, spec legionruntime.SpawnSpec) (legionruntime.Locator, error) {
-	w.keep("Resume", spec)
+	ask := w.keep("Resume", spec)
 	if hold := w.heldBy(spec); hold != nil {
 		close(hold.reached)
 		select {
@@ -674,12 +709,15 @@ func (w *contractProofRuntime) Resume(ctx context.Context, prev *legionruntime.L
 			return legionruntime.Locator{}, ctx.Err()
 		}
 	}
-	return w.Runtime.Resume(ctx, prev, spec)
+	loc, err := w.Runtime.Resume(ctx, prev, spec)
+	w.answer(ask, err)
+	return loc, err
 }
 
-func (w *contractProofRuntime) keep(op string, spec legionruntime.SpawnSpec) {
+// keep records the ask op of spec, and answers its place among the asks.
+func (w *contractProofRuntime) keep(op string, spec legionruntime.SpawnSpec) int {
 	ask := contractProofAsk{op: op, claim: spec.Claim, generation: spec.Generation,
-		resumeFile: spec.ResumeSessionFile, resumeSession: spec.ResumeSession, at: time.Now()}
+		resumeFile: spec.ResumeSessionFile, resumeSession: spec.ResumeSession, inPlace: spec.InPlaceOfResume, at: time.Now()}
 	if spec.Plugins != nil {
 		pair := *spec.Plugins
 		ask.plugins = &pair
@@ -687,6 +725,15 @@ func (w *contractProofRuntime) keep(op string, spec legionruntime.SpawnSpec) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.asks = append(w.asks, ask)
+	return len(w.asks) - 1
+}
+
+// answer keeps err as the runtime's answer to the ask at place i, before the daemon reads it: a
+// launch the daemon asks next of the same claim is recorded after it.
+func (w *contractProofRuntime) answer(i int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.asks[i].answered, w.asks[i].err = true, err
 }
 
 // heldBy is the hold that takes spec, a Resume of the hold's claim whose spec carries a pair, and
@@ -1121,14 +1168,16 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 }
 
 // contractProofBefore is what a row reads before it relaunches its claim: the claim, its pod's uid
-// and launcher starts, how many asks the runtime had been asked and how many retirements the daemon
-// had logged of the claim.
+// and launcher starts, how many asks the runtime had been asked, and how many retirements of the
+// claim and Resumes of it refused for an unknown resume directory the daemon had logged
+// (contractProofResumeRefused).
 type contractProofBefore struct {
 	claim   api.OperatorClaim
 	uid     string
 	starts  int
 	asks    int
 	retired int
+	refused int
 }
 
 // ready settles the row's claim and reads what the relaunch is measured from, holding the
@@ -1155,7 +1204,8 @@ func (r *contractProofRow) snapshot(held api.OperatorClaim) contractProofBefore 
 		r.fails("pod", "the stand-in holds no pod of %s", r.issue.key)
 	}
 	return contractProofBefore{claim: held, uid: seen.uid, starts: r.rig.pods.starts(r.issue.pod), asks: len(r.runtime().recorded()),
-		retired: r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)})}
+		retired: r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)}),
+		refused: r.rig.logged(contractProofResumeRefused, map[string]string{"claim": string(r.token)})}
 }
 
 // buildOn makes the row's pod one built on image whose template records contract, or records none
@@ -1276,8 +1326,13 @@ func contractProofPlugins(root, slot string) string {
 
 // contractProofWant is what a row holds its relaunch to.
 type contractProofWant struct {
-	// op is the launch the daemon asks of the runtime: Resume, or Spawn for a new claim.
+	// op is the launch the daemon asks of the runtime: Resume, or Spawn for a new claim or for a
+	// fresh agent in place of a refused Resume (inPlace).
 	op string
+	// inPlace is whether the launch is the Spawn of a fresh agent in place of a Resume of the
+	// claim's session that the runtime refused with runtime.ErrResumeDirectoryUnknown
+	// (refusedResume): its spec carries InPlaceOfResume, and its agent runs in a new session.
+	inPlace bool
 	// token and role are the claim relaunched.
 	token claim.Token
 	role  claim.Role
@@ -1312,12 +1367,12 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 	}
 
 	// The spec.
-	if ask.op != want.op || !samePair(ask.plugins, want.spec) {
-		miss("spec", "the daemon asked %s of generation %d with %s, want %s with %s",
-			ask.op, ask.generation, describePair(ask.plugins), want.op, describePair(want.spec))
+	if ask.op != want.op || !samePair(ask.plugins, want.spec) || want.inPlace && !ask.inPlace {
+		miss("spec", "the daemon asked %s of generation %d with %s%s, want %s with %s%s",
+			ask.op, ask.generation, describePair(ask.plugins), describeInPlace(ask.inPlace), want.op, describePair(want.spec), describeInPlace(want.inPlace))
 	}
-	contractProofNote("the daemon asked the runtime a %s of %s, generation %d, whose spec carries %s",
-		ask.op, want.token, ask.generation, describePair(ask.plugins))
+	contractProofNote("the daemon asked the runtime a %s of %s, generation %d, whose spec carries %s%s",
+		ask.op, want.token, ask.generation, describePair(ask.plugins), describeInPlace(ask.inPlace))
 
 	// The registration: the first of the relaunched generation's processes, on this daemon's
 	// contract, and no refusal before it.
@@ -1371,6 +1426,9 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 			ask.resumeSession, ask.resumeFile, before.claim.Session, before.claim.SessionFile)
 	case want.op == "Resume" && after.Session != before.claim.Session:
 		miss("session", "%s is in session %s after its Resume, want %s", want.token, after.Session, before.claim.Session)
+	case want.inPlace && (after.Session == "" || after.Session == before.claim.Session || ask.resumeFile != "" || ask.resumeSession != ""):
+		miss("session", "the Spawn of %s in place of its refused Resume continues %q (file %q) and the claim records session %q, want a new session, not %s",
+			want.token, ask.resumeSession, ask.resumeFile, after.Session, before.claim.Session)
 	case want.op == "Spawn" && (after.Session == "" || ask.resumeFile != "" || ask.resumeSession != ""):
 		miss("session", "the Spawn of %s continues %q (file %q) and the claim records session %q, want a new session",
 			want.token, ask.resumeSession, ask.resumeFile, after.Session)
@@ -1592,6 +1650,15 @@ func describePair(pair *legionruntime.PluginInstall) string {
 	return fmt.Sprintf("the pair %s and %s (contract %d)", pair.PiLegion, pair.PiEnvoy, pair.Contract)
 }
 
+// describeInPlace is what a launch's note says of InPlaceOfResume: nothing for a launch that does
+// not carry it.
+func describeInPlace(inPlace bool) string {
+	if !inPlace {
+		return ""
+	}
+	return ", in place of a refused Resume (InPlaceOfResume)"
+}
+
 // retired holds that the daemon logged the retirement of the row's claim for prompt failures after
 // before, which makes the relaunch a retirement's, and notes the recall of the task carrying marker
 // that the Hindsight stand-in held.
@@ -1648,11 +1715,65 @@ func (r *contractProofRow) staleRefusal(before contractProofBefore, first contra
 	contractProofNote("the Resume of generation %d carried no pair and installed nothing; its process registered %s: the claim is stale", first.generation, refused[0])
 }
 
+// refusedResume holds the relaunch first after before, ahead of the launch observe reads: a Resume
+// of the claim's session whose spec carries no pair, which the runtime answered with
+// runtime.ErrResumeDirectoryUnknown, since the kept pod runs another image than the configured one
+// and records no contract (resumeDirectoryUnknown), and which the daemon logged once as such
+// (contractProofResumeRefused) before it spawned a fresh agent in its place. A Resume the runtime
+// answered any other way ends the row at refused, before any read of what ran. It answers the
+// launch the daemon asked of the claim next, the fresh agent's, which the daemon asks in the
+// Resume's own try, so at its generation, after the line.
+func (r *contractProofRow) refusedResume(before contractProofBefore) contractProofAsk {
+	r.t.Helper()
+	rt := r.runtime()
+	at := -1
+	r.within("spec", "the relaunch of "+string(r.token), func() bool {
+		asks := rt.recorded()
+		for i := min(before.asks, len(asks)); i < len(asks); i++ {
+			if asks[i].claim == r.token {
+				at = i
+				return true
+			}
+		}
+		return false
+	})
+	var resume contractProofAsk
+	r.within("refused", "the runtime's answer to the relaunch of "+string(r.token), func() bool {
+		resume = rt.recorded()[at]
+		return resume.answered
+	})
+	switch {
+	case resume.op != "Resume" || resume.plugins != nil:
+		r.fails("spec", "the relaunch after the retirement was a %s carrying %s, want a Resume carrying no pair", resume.op, describePair(resume.plugins))
+	case resume.resumeFile != before.claim.SessionFile && resume.resumeSession != before.claim.Session:
+		r.fails("session", "the Resume continues %q (file %q), want the claim's session %s (file %s)",
+			resume.resumeSession, resume.resumeFile, before.claim.Session, before.claim.SessionFile)
+	case !errors.Is(resume.err, legionruntime.ErrResumeDirectoryUnknown):
+		r.fails("refused", "the runtime answered the Resume of %s at generation %d with %v, want runtime.ErrResumeDirectoryUnknown: the kept pod runs the older image and records no contract",
+			r.token, resume.generation, resume.err)
+	}
+	contractProofNote("the daemon asked the runtime a Resume of %s, generation %d, whose spec carries %s, and the runtime refused it: %v",
+		r.token, resume.generation, describePair(resume.plugins), resume.err)
+	next := r.awaitAsk("spec", "the launch of "+string(r.token)+" in place of its refused Resume", at+1, func(ask contractProofAsk) bool {
+		return ask.claim == r.token
+	})
+	if next.generation != resume.generation {
+		r.fails("spec", "the launch after the refused Resume of generation %d is of generation %d, want the same: the fresh agent starts in the Resume's own try",
+			resume.generation, next.generation)
+	}
+	if logged := r.rig.logged(contractProofResumeRefused, map[string]string{"claim": string(r.token)}); logged != before.refused+1 {
+		r.fails("refused", "the daemon logged %d lines %q for %s since before its relaunch, want one", logged-before.refused, contractProofResumeRefused, r.token)
+	}
+	contractProofNote("the daemon logged %q for %s", contractProofResumeRefused, r.token)
+	return next
+}
+
 // ---- the rows ----------------------------------------------------------------------------------------
 
-// olderContract is the row whose pod's template records D-1 and whose pod runs the older image,
-// whose own pair speaks D-1: the claim registered on D, its relaunch's spec carries no pair, and
-// the Resume after its silent failure installs the pinned pair, which registers D.
+// olderContract is the row whose pod's template records D-1, at or above the task-branch adoption
+// entry, so the runtime keeps the Resume (resumeDirectoryUnknown), and whose pod runs the older
+// image, whose own pair speaks D-1: the claim registered on D, its relaunch's spec carries no pair,
+// and the Resume after its silent failure installs the pinned pair, which registers D.
 func (r *contractProofRow) olderContract() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.older, true, before.claim)
@@ -1665,14 +1786,20 @@ func (r *contractProofRow) olderContract() {
 }
 
 // noRecordOtherImage is olderContract with a template that records no contract: the older image is
-// not the configured one, so the Resume installs the pinned pair (podImageDrift), which registers D.
+// not the configured one, and a pod that records no contract counts as made below the task-branch
+// adoption entry, so the runtime refuses the Resume of the claim's session (refusedResume) before
+// any install decision. The claim spawns a fresh agent in the kept pod in its place, whose spec
+// carries InPlaceOfResume and the configured pair (specs.stalePluginInstall for
+// SessionLossResumeDirectoryUnknown): that pair is installed and loaded, and the fresh agent's first
+// registration, in a new session, declares D.
 func (r *contractProofRow) noRecordOtherImage() {
 	before := r.ready()
 	r.buildOn(r.olderImage, r.older, false, before.claim)
 	planted := r.plant(r.issue.role, before.claim.Generation)
 	marker := r.silent()
-	ask := r.awaitAsk("spec", "the relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool { return ask.claim == r.token })
-	r.observe(before, ask, contractProofWant{op: "Resume", token: r.token, role: r.issue.role, installs: &r.pinned, image: r.olderImage, planted: planted})
+	ask := r.refusedResume(before)
+	r.observe(before, ask, contractProofWant{op: "Spawn", inPlace: true, token: r.token, role: r.issue.role, spec: &r.configuredPair,
+		installs: &r.configuredPair, image: r.olderImage, planted: planted})
 	r.retired(before, marker)
 	r.settle(r.token)
 }

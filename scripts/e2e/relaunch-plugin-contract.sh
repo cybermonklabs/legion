@@ -15,10 +15,15 @@
 # `ok <row>`, or `FAIL <row> at <assertion>`; each runs on its own, so one that fails does not keep
 # the next from running, and the run fails when any row failed:
 #
-#   older-contract                the template records the contract before the daemon's and the
-#                                 pod runs the older image: the Resume after a silent prompt
-#                                 failure installs the pinned pair, which registers the daemon's
-#   no-record/other-image         no recorded contract, the older image: the same
+#   older-contract                the template records the contract before the daemon's, at or
+#                                 above the task-branch adoption contract, and the pod runs the
+#                                 older image: the Resume after a silent prompt failure installs
+#                                 the pinned pair, which registers the daemon's
+#   no-record/other-image         no recorded contract, the older image: the runtime refuses the
+#                                 Resume, since that pod's Oh My Pi may not take --resume-in-cwd,
+#                                 and the claim's fresh agent in its place, in the same pod and a
+#                                 new session, installs the configured pair, which registers the
+#                                 daemon's
 #   daemons-contract/other-image  the daemon's contract recorded on another image: the Resume
 #                                 installs nothing and loads that image's pair
 #   no-record/configured-image    no recorded contract, the configured image: nothing installed
