@@ -147,11 +147,11 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 // shaped to a contract this door never declared.
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
 	if !ok {
 		return

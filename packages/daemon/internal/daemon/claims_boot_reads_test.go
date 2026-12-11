@@ -272,6 +272,9 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	if live := countReads(boot.reads, "internal/store Store.LiveClaimsTx 1"); live != 1 {
 		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the repeated stop of the retired reviewer after restart = %d; body %s", status, body)
+	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
 	}
