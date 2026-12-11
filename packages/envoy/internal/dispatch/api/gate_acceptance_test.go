@@ -1,18 +1,25 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -182,4 +189,103 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	}
 	t.Logf("acceptance read error: %v; recorded reason=%s fact=%s; bot log: %s",
 		readErr, group.LeftOut[0].Reason, group.LeftOut[0].Fact, logged.String())
+}
+
+type acceptanceMintTransport struct {
+	base        http.RoundTripper
+	scopedMints atomic.Int64
+}
+
+func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	scoped := false
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens") && r.GetBody != nil {
+		body, err := r.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		var grant struct {
+			RepositoryIDs []int64           `json:"repository_ids"`
+			Permissions   map[string]string `json:"permissions"`
+		}
+		err = json.NewDecoder(body).Decode(&grant)
+		body.Close()
+		if err != nil {
+			return nil, err
+		}
+		scoped = len(grant.RepositoryIDs) == 1 && len(grant.Permissions) == 1 && grant.Permissions["contents"] == "read"
+	}
+	response, err := m.base.RoundTrip(r)
+	if err != nil || !scoped || response.StatusCode != http.StatusCreated || m.scopedMints.Add(1) != 1 {
+		return response, err
+	}
+	// The first scoped token is live but inside the window's renewal margin.
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, err
+	}
+	answer["expires_at"], err = json.Marshal(time.Now().Add(50 * time.Second))
+	if err != nil {
+		return nil, err
+	}
+	body, err = json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.Header.Del("Content-Length")
+	return response, nil
+}
+
+func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
+	t.Parallel()
+	r, h := newAcceptanceGateRig(t, true)
+	head := h.Origin.SHA("m_apart")
+	accepted := h.Origin.Git(t, h.Origin.Clone(t), "rev-parse", head+"^2")
+	passOwnerAcceptance(t, r, accepted)
+	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	mints := &acceptanceMintTransport{base: transport}
+	r.gate.s.deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: mints}))
+	var workerCalls atomic.Int64
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		workerCalls.Add(1)
+		var input conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid worker request", http.StatusBadRequest)
+			return
+		}
+		if input.FetchToken != "fake merge-window contents token" {
+			t.Errorf("acceptance worker received %q; want its repository-scoped contents token", input.FetchToken)
+			http.Error(w, "repository-scoped contents token required", http.StatusForbidden)
+			return
+		}
+		answer, err := h.Evaluator.Worker.ForwardMerges(request.Context(), input)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "forward-merge read failed", http.StatusBadGateway)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
+	for range 3 {
+		requireAcceptanceReadiness(t, r, head, true)
+	}
+	if got := workerCalls.Load(); got != 3 {
+		t.Fatalf("the acceptance path made %d worker calls, want three real carry reads", got)
+	}
+	if got := mints.scopedMints.Load(); got != 2 {
+		t.Fatalf("the acceptance path made %d scoped mints, want the near-expiry mint renewed once and then reused", got)
+	}
 }

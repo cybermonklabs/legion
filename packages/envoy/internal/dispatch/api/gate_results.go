@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -21,8 +23,15 @@ import (
 // head uses the window's approval carry (conflicts.Client.ForwardMerges), whatever that shared
 // carry admits, not a separate rule.
 type GateReader struct {
-	s      *server
-	worker *conflicts.Client
+	s          *server
+	worker     *conflicts.Client
+	contentsMu sync.Mutex
+	contents   map[string]gateContentsToken
+}
+
+type gateContentsToken struct {
+	value   string
+	expires time.Time
 }
 
 // NewGateReader reads through deps and the same conflict worker that the window uses.
@@ -84,7 +93,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if !ok {
 		return true, false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
 	}
-	token, err := g.s.deps.GitHub.RepositoryToken(ctx, owner, name)
+	token, err := g.contentsToken(ctx, owner, name, repo)
 	if err != nil {
 		return true, false, err
 	}
@@ -101,6 +110,26 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 		}
 	}
 	return true, true, nil
+}
+
+func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string) (string, error) {
+	g.contentsMu.Lock()
+	cached := g.contents[repo]
+	g.contentsMu.Unlock()
+	if time.Now().Before(cached.expires.Add(-time.Minute)) {
+		return cached.value, nil
+	}
+	value, expires, err := g.s.deps.GitHub.RepositoryContentsToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	g.contentsMu.Lock()
+	if g.contents == nil {
+		g.contents = make(map[string]gateContentsToken)
+	}
+	g.contents[repo] = gateContentsToken{value: value, expires: expires}
+	g.contentsMu.Unlock()
+	return value, nil
 }
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
