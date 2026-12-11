@@ -457,7 +457,7 @@ d=$(mktemp -d) && query='sum by (route, event, action, hook) (increase(envoy_web
 ## Staging and reading a corpus
 
 Each corpus version a run uses is staged under the build bucket's `in/`, `<version>` naming the
-mix, the seed and the commit whose generator wrote it (`provisional-2026-12-07-seed-1-16d20acf`).
+mix, the seed and the commit whose generator wrote it (`provisional-2026-12-07-seed-1-15edc0b6`).
 Generate into `<parent>/corpus`: the recursive copy retains the `corpus` directory name under `<version>/`.
 Staging copies with `--if-generation-match=0`, so it never replaces a version another run uses.
 
@@ -468,8 +468,8 @@ gcloud storage objects describe gs://<build-io bucket>/in/envoy-intake-corpus/<v
 
 | Version | Mix | Manifest sha256 | Generation of `manifest.json` |
 | --- | --- | --- | --- |
-| `provisional-2026-12-07-seed-1-16d20acf` | `mix/provisional-2026-12-07.json` | `799d99e9310180cbca8dd878cab3d34b895b1d9a74933d23d757da1082ab1d04` | `1796984945198801` |
-| `session-capture-2026-12-11-seed-1-b6361169` | `captured-mix.json`, built from `testdata/prometheus/session-capture.json` as below | `ffb1192884fd272823a65c4b3f774319480352e027e8f762e78114f8a7893cbf` | `1796986281539050` |
+| `provisional-2026-12-07-seed-1-15edc0b6` | `mix/provisional-2026-12-07.json` | `5490fe40accac26b48ea7bf43961667ff87ad40fe6c467c2b6d4c608609d5b99` | `1797005297292808` |
+| `session-capture-2026-12-11-seed-1-15edc0b6` | `captured-mix.json`, built from `testdata/prometheus/session-capture.json` as below | `45a8a5ea93a409f90cf4b97189f8227672460f29c0d08206c5ee918828ecbcc5` | `1797005520730509` |
 
 The captured version's mix comes from the committed session capture, with this reading text and file name, which the manifest records:
 
