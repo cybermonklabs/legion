@@ -170,6 +170,11 @@ when the strip press opens the title editor; a fresh page then checks pointer pr
 Edit title and the title's words, and Enter on Edit title and on the native PR anchor.
 The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
 unchanged.
+At the drawer case's exact 516 px P, both of its loads, with a mouse and with touch, also take
+the layout rows' broad header reading (`judgeHeaderFrame` in `layout-judges.ts`): Pin's and
+Close issue's labels and marks, the identity row's tree on one line, the heights of Edit title
+and the waiting count, the PR line's top padding and the state line's column gap.
+That reading is soft too, so its failure still leaves the press-target checks to run.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a

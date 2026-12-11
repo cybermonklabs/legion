@@ -166,6 +166,8 @@ import {
   rowAct,
 } from "./issue-page-g";
 import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
+import { measureHeaderFrame } from "./layout-issue-measure";
+import { judgeHeaderFrame } from "./layout-judges";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -14072,6 +14074,22 @@ test("title editing and its pull request keep separate press targets", async ({
           expect(drawerBox.width, `${named}: the drawer keeps its default 384 px width`).toBe(384);
           const frame = await boxOf(page.locator("[data-page-frame]"), `${named}: page frame P`);
           expect(frame.width, `${named}: the drawer leaves a 516 px page frame P`).toBe(516);
+          // The layout rows' broad header reading (`judgeHeaderFrame`) at this same P. It is soft,
+          // so a failed reading still leaves this row's native geometry and press checks to run.
+          const broad = judgeHeaderFrame(
+            {
+              route: address,
+              state: touch ? "comment-drawer-open-touch" : "comment-drawer-open-mouse",
+              width,
+            },
+            await page.evaluate(measureHeaderFrame)
+          );
+          expect
+            .soft(
+              broad.map(({ message }) => message),
+              `${named}: the header's labels, icons, tree, heights, padding and gap follow P`
+            )
+            .toEqual([]);
         };
         await at(page, width);
         await openPage();
