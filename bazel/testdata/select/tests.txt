@@ -1,5 +1,6 @@
 # The test targets the stand-in Bazel of bazel/bazel-select.test.sh answers its queries from, one label a line.
 //:browser_image
+//:pgvector_textsearch_image
 //.github/actions/architecture-check:check_test
 //.github/ci/jobs:airlock-lean_steps
 //.github/ci/jobs:broker-client_steps
@@ -38,6 +39,7 @@
 //.github/ci/jobs:lint_release_paths_steps
 //.github/ci/jobs:listener-server-change_steps
 //.github/ci/jobs:merge-window-image_steps
+//.github/ci/jobs:pgvector-textsearch-image_steps
 //.github/ci/jobs:pi-envoy_steps
 //.github/ci/jobs:pi-legion-build_steps
 //.github/ci/jobs:pi-legion_steps
@@ -252,6 +254,7 @@
 //packages/dispatch:build
 //packages/dispatch:bun_test
 //packages/dispatch:bun_test_harness
+//packages/dispatch:e2e_ask_card
 //packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_chromium_bus
 //packages/dispatch:e2e_embedder

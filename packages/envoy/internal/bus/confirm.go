@@ -138,7 +138,7 @@ func (c *Client) publishConfirmedWithin(ctx context.Context, window clientWindow
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
-		return c.refused(err, len(msg.Data))
+		return c.refused(err, msg)
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, window)
 }

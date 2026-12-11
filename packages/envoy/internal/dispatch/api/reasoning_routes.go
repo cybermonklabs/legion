@@ -45,9 +45,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensCatalogueRead is where a caller reads the ids a lens's kind may take, which a refusal of an
-// id the catalogue does not hold names.
-const lensCatalogueRead = "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+// lensCatalogueRead names the answering version's read of the ids a lens's kind may take.
+func lensCatalogueRead(version apiVersion) string {
+	if version == apiV2 {
+		return "GET /api/v2/lens-kinds lists the catalogue's kinds"
+	}
+	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+}
 
 // Codes of the reasoning routes' refusals of a body; INVALID_POINTER, a far end of the wrong
 // type, which a route answers as the store's pointer rules answer it (writeHandlerError); and
@@ -228,7 +232,7 @@ func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead)
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead(contextAPIVersion(ctx)))
 	}
 	return node, nil
 }
@@ -253,8 +257,8 @@ type lensInvocationInput struct {
 	Actor *model.Actor `json:"actor"`
 	// On is the address of the node the lens is invoked on, which stands under the issue the
 	// path names (FindNodeUnderIssue): the issue itself, a document or a block of one, an ask, a
-	// comment or a message or a block of one, or another lens, a finding, a risk or a
-	// constraint of the issue.
+	// comment or a message or a block of one, a recorded result (`dispatch://result/<uuid>`) of a
+	// check of the issue, or another lens, a finding, a risk or a constraint of the issue.
 	On string `json:"on" required:"true"`
 	// Kind is the id of the lens_kind node of the catalogue the lens is of.
 	Kind string `json:"kind" required:"true"`
@@ -425,13 +429,18 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.invokeLensFrom(w, r, input)
+}
+
+// invokeLensFrom is the shared write, naming the answering version's catalogue read in refusals.
+func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input lensInvocationInput) {
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead(requestAPIVersion(r)))
 		return
 	}
 	if blankText(input.On) {

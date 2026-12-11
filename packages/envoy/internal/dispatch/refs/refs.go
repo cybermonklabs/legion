@@ -170,12 +170,13 @@ func (r Replacement) Held() []Target {
 }
 
 // SettlingForms is the replacement settling the source's rows of the forms queues too
-// (RefsFormsOwed, and RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
-// into), in the statements that settle the whole grammar's (queueSettleSourceOwed), so the settle
-// costs the write no more than a statement after the first. A writer asks for it only where the
-// replacement is the last of the writes that index the source's whole text - the blocks it holds,
-// an ask's parts - queued after every delete that index makes, each of which owes the first queue
-// the source (migrations 20261117025906-20261117025910): a comment's or a message's references
+// (RefsFormsOwed, and RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
+// delete from it relays into), in the statements that settle the whole grammar's
+// (queueSettleSourceOwed), so the settle costs the write no more than a statement after the first.
+// A writer asks for it only where the replacement is the last of the writes that index the
+// source's whole text - the blocks it holds, an ask's parts - queued after every delete that index
+// makes, each of which owes the first queue the source (migrations
+// 20261117025906-20261117025910): a comment's or a message's references
 // after its blocks, a document's after its block index, the question of an ask after its parts. A
 // write that leaves the blocks for later, or queues them after the replacement, settles them there
 // instead (ItemIndexing.SettlingForms) or leaves the source owed.
@@ -273,14 +274,14 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
 // in the same statement, and of the rows it owes the queues a delete from that one relays into
-// (RefsStoreFormsOwed and RefsDecisionsFormsOwed, with RefsDecisionsFormsSeedOwed, the bootstrap
-// half of the second) in a statement after that one: a write passes forms only once it has indexed
-// the source's whole text, its blocks too, after every delete that index made, which is the
-// statement order of its write phase. The delete from RefsFormsOwed relays each row it removes
-// into RefsStoreFormsOwed and RefsDecisionsFormsOwed (migrations 20261206140100 and
-// 20261126040100), whoever sends it, at the end of its statement, so the rows it relays are
-// cleared by a statement that comes after it (settleRelayedFormsStatement), never by one beside it
-// in a common table expression, which would run before the relay and leave the row for good. It
+// (RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, with
+// RefsDecisionsFormsSeedOwed, the bootstrap half of the last) in a statement after that one: a
+// write passes forms only once it has indexed the source's whole text, its blocks too, after every
+// delete that index made, which is the statement order of its write phase. The delete from
+// RefsFormsOwed relays each row it removes into those three live queues, whoever sends it, at
+// the end of its statement, so the rows it relays are cleared by a statement that comes after it
+// (settleRelayedFormsStatement), never by one beside it in a common table expression, which would
+// run before the relay and leave the row for good. It
 // runs in the write's own transaction, which holds that source's owner: every write of the text
 // was committed before this transaction read it, so whatever enqueued_at a row holds, the text
 // this write indexed is the text the row is owed for. It is the queues' four source kinds that are
@@ -292,8 +293,8 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
 // that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
-// RefsFormsOwed and knows nothing of RefsStoreFormsOwed or RefsDecisionsFormsOwed leaves what the
-// relay wrote there owed, which is what those queues are for.
+// RefsFormsOwed and knows nothing of one of its relayed queues leaves what the relay wrote there
+// owed, which is what those queues are for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -308,6 +309,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
+	// kept for one release: result-forms-ref-repair
 	if forms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)
@@ -388,6 +390,11 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
+// QueueStampAt queues Stamp with the literal eventID for a test control.
+func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
+	queueStamp(b, fromKind, fromID, &eventID)
+}
+
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
@@ -398,24 +405,62 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	}
 	b.Queue("stamp references", `
 		update refs set source_seq = `+refsID+`
-		where from_kind = $1 and from_id = $2 and source_seq is null
-	`, refsArgs...)
-	var blockRefs string
+		where `+unstampedRefs("$1", "$2"), refsArgs...)
+	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
+	// Each statement names its table in its own text, block_refs for a document and tables.refs
+	// for an item, which is where the registers of the projected tables' writers find it (docs'
+	// TestTheIndexPassesAreStoreWritersAndNoRepairExists, api's TestNoProjectionRowIsWrittenWithoutTheStore).
+	switch {
+	case !held:
+		return
+	case fromKind == "artifact":
+		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	default:
+		tables, _ := ItemKind(fromKind).tables()
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	}
+}
+
+// Unstamped reports whether Stamp, run now in q's transaction, would give at least one edge of one
+// source a source_seq: whether a row its statements update exists, read by their own predicates
+// (unstampedRefs, unstampedBlockRefs). A writer that appends its event only where the stamp
+// records it reads this in the transaction that then stamps.
+func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (bool, error) {
+	query, args := `select exists (select 1 from refs where `+unstampedRefs("$1", "$2")+`)`, []any{fromKind, fromID}
+	if table, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$3"); held {
+		query += ` or exists (select 1 from ` + table + ` where ` + unstamped + `)`
+		args = append(args, fromID)
+	}
+	var found bool
+	if err := q.QueryRow(ctx, query, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("read whether %s %s holds an edge with no provenance: %w", fromKind, fromID, err)
+	}
+	return found, nil
+}
+
+// unstampedRefs is the predicate, over the placeholders kind and id, of a source's own refs rows
+// that hold no provenance yet: the rows Stamp records its event on.
+func unstampedRefs(kind, id string) string {
+	return `from_kind = ` + kind + ` and from_id = ` + id + ` and source_seq is null`
+}
+
+// unstampedBlockRefs is the table of the mentions fromKind/fromID's blocks hold, and the
+// predicate, over the placeholder id, of those that hold no provenance yet: the rows Stamp records
+// its event on. held is false for a source whose blocks hold no mention.
+func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, held bool) {
 	switch fromKind {
 	case "artifact":
-		blockRefs = `update block_refs set source_seq = ` + blocksID + ` where artifact_id = $1 and source_seq is null`
+		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
 	case string(ItemComment), string(ItemMessage), string(ItemAsk):
 		// An item's blocks are keyed by its uuid; an id that is none names no item and holds no
 		// block mention.
 		if uuid.Validate(fromID) != nil {
-			return
+			return "", "", false
 		}
 		tables, _ := ItemKind(fromKind).tables()
-		blockRefs = `update ` + tables.refs + ` set source_seq = ` + blocksID + ` where ` + tables.item + ` = $1::uuid and source_seq is null`
-	default:
-		return
+		return tables.refs, tables.item + ` = ` + id + `::uuid and source_seq is null`, true
 	}
-	b.Queue("stamp block references", blockRefs, blocksArgs...)
+	return "", "", false
 }
 
 // CountedChangeLimit bounds the targets of one kind (issue, ask, artifact, block) an event names,

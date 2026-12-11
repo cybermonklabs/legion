@@ -373,7 +373,11 @@ session routes read; a view that is not complete (`store.ErrRoleViewNotReady`) l
 and the send goes on.
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
-is answered the 503 above. A role send's forward, published as a core message whose reply carries
+is answered the 503 above, with one exception. A publish that reads the connected server's payload
+limit before its send and before its context check (`checkEnvelopePayload`, `internal/bus/nats.go`)
+is answered the 413 above (`bus.ErrTooLarge`) when that read answers and the envelope is past that
+limit. A fitting envelope, or one whose limit read did not answer or reported no limit, is answered
+the 503. A role send's forward, published as a core message whose reply carries
 the stream's acknowledgement, checks its context
 immediately before it publishes (`publishConfirmed`, `internal/bus/confirm.go`): one check sees
 both a spent deadline and a cancel while the deadline is still ahead, so a cancel during a wait for

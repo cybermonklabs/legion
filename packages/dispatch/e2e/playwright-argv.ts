@@ -47,7 +47,7 @@
  *  A NON-DASH target, measured in this tree, where the target is a spec path and the reading is
  *  the listing it produced. These two rows are the evidence for the other half of the OPTIONAL
  *  rule - what such an option does with a token that does NOT begin with a dash
- *  (dispatch://INFRA-1280) - which is the half `clockFileOnCommandLine` rests on, and
+ *  - which is the half `clockFileOnCommandLine` rests on, and
  *  `e2e/__tests__/clock-selection.test.ts` holds a row of its own for each of them, "a
  *  wall-clock path behind `--shuffle`, which Playwright takes as the seed" and "a wall-clock
  *  path behind `--only-changed`, which Playwright takes as a git ref".
@@ -200,6 +200,19 @@ export function valuesTakenAt(argv: readonly string[], index: number): number {
     taken += 1;
   }
   return taken;
+}
+
+/** Whether Playwright reads `argv` as list mode: a `--list` that is no option's value, before any
+ *  `--` that is none either. Clusters are read through `optionThatEnds`, so `-x-list` lists rows
+ *  and `-x-` ends the options. */
+export function listsRows(argv: readonly string[]): boolean {
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = optionThatEnds(argv[index] ?? "");
+    if (word === "--") break;
+    if (word === "--list") return true;
+    index += valuesTakenAt(argv, index);
+  }
+  return false;
 }
 
 /** Whether commander reads `token` as an option, not a value (`maybeOption` and

@@ -51,7 +51,9 @@ type KindBackfill struct {
 	// and is no work the run leaves undone.
 	Complete bool
 	// Remaining is how many rows of the kind still name no node, a retired document's rows
-	// aside.
+	// aside, which the pass counts after its last batch. A pass an error stopped before that
+	// count leaves Remaining at zero and Complete false: that zero is no count of the rows left,
+	// so a zero Remaining says the kind is done only where Complete is true.
 	Remaining int64
 }
 

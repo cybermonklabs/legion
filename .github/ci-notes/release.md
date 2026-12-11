@@ -514,12 +514,17 @@ or replaces its image under the rule in
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
-No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand every secret the run can read to a job that runs a
-PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
+No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
+call, which passes the three cache secrets by name and which this call skips, and otherwise
+reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
+run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
+every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
+`attest` job this call skips: its workflow-level
 block, which applies to the build (packages: write, actions: read and checks: write for the
 ci-ok report its build runs only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, and attestations:
+.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, id-token:
+write for the Bazel cache of that call's Bazel steps,
+.github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
 read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.

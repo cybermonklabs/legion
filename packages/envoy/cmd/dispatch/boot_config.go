@@ -51,8 +51,9 @@ type bootConfig struct {
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
 	// (mergeWindowRepos); empty turns the window off.
 	MergeWindowRepos []string
-	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
-	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
+	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker shared by the
+	// merge window's evaluator and the forward-merge API read (mergeWindowWorkerURL); set whenever
+	// MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
 	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's configured queue
 	// cap: the most entries its merge queue holds before the window's evaluator frees no more pull
@@ -237,10 +238,15 @@ type bootConfig struct {
 	// it.
 	ReconcileAtStart bool
 	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
-	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
+	// scale to (store.WithPoolBudget), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
 	// under the test hooks, sets it, which cmd/dispatch's test harness sets
 	// (startDispatchProcessWith).
 	PoolBudget int
+	// PoolIdle is how long an idle connection in this process's Postgres pools stays open before
+	// pgxpool retires it (store.WithMaxConnIdleTime), zero to keep DATABASE_URL's idle time and
+	// health-check period, else pgxpool's 30m and 1m; only DISPATCH_TEST_POOL_IDLE, under the test
+	// hooks, sets it.
+	PoolIdle time.Duration
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

@@ -40,8 +40,8 @@ const ownServerPort = 5432
 // would be paid inside a test: in an issue pod initdb took about 0.8 s, the copy about
 // 0.15 s. An initdb that failed fails t with what initdb wrote. postgres runs as a child of the
 // test process with fsync off, listening on no TCP address (listen_addresses is empty) and on one
-// unix socket, in a directory from testtmp, since a socket under t.TempDir() can pass the 107
-// bytes a socket path holds (docs/testing.md, "Unix sockets in Go tests"). That directory is the
+// unix socket, in a directory from testtmp.Dir, since a socket under t.TempDir() can pass the
+// helper's socket-path limit (docs/testing.md, "Unix sockets in Go tests"). That directory is the
 // test's alone (mode 0700), and the URL goes to no other binary. What postgres writes is kept, and
 // printed when t has failed. ownServer returns once a connection to the postgres database succeeds
 // (testwait.Until, whose failure names the last error), and fails t at once where postgres exits

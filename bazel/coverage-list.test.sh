@@ -498,6 +498,7 @@ cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
 cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
+touch "$root/scripts/helper.py"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -515,8 +516,18 @@ case "$query" in
     case "$format" in
       streamed_jsonproto)
         printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
+        if [ "$query" = 'tests("//...")' ]; then
+          printf '%s\n' \
+            '{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_ask_card","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/dispatch","--","bun","run","e2e:ask-card:run"]}]}}' \
+            '{"type":"RULE","rule":{"name":"//scripts:checkout_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","scripts","--","bash","-c","'\''./own.test.sh && python3 helper.py'\''"]}]}}'
+        fi
         ;;
-      label) printf '%s\n' '//scripts:modelled_test' ;;
+      label)
+        printf '%s\n' '//scripts:modelled_test'
+        if [ "$query" = 'tests("//...")' ]; then
+          printf '%s\n' '//packages/dispatch:e2e_ask_card' '//scripts:checkout_test'
+        fi
+        ;;
       *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
     esac
     ;;
@@ -536,9 +547,25 @@ esac
 STUB
 cat > "$work/native-bin/bun" <<'STUB'
 #!/usr/bin/env bash
-[ "$*" = "run browser --list --reporter=json" ] || exit 2
 if [ "${NATIVE_INVENTORY_FAIL:-}" = bun ]; then exit 43; fi
-printf '{"config":{"rootDir":"%s/web/e2e"},"suites":[{"specs":[{"file":"ask.e2e.ts","tests":[{"projectName":"chromium"},{"projectName":"iphone"}]}]}]}\n' "$NATIVE_ROOT"
+case "$*" in
+  "run browser --list --reporter=json")
+    printf '{"config":{"rootDir":"%s/web/e2e"},"suites":[{"specs":[{"file":"ask.e2e.ts","tests":[{"projectName":"chromium"},{"projectName":"iphone"}]}]}]}\n' "$NATIVE_ROOT"
+    ;;
+  "run e2e:ask-card:run --list --reporter=json")
+    [ "$PWD" = "$NATIVE_ROOT/packages/dispatch" ] || exit 2
+    printf '{"config":{"rootDir":"%s/packages/dispatch/e2e"},"suites":[{"suites":[{"specs":[' "$NATIVE_ROOT"
+    separator=
+    for spec in rewrite define menu quote; do
+      printf '%s{"file":"ask-card-%s.e2e.ts","tests":[{"projectName":"chromium"}' "$separator" "$spec"
+      if [ "${OMIT_ASK_CARD:-}" != "$spec" ]; then printf ',{"projectName":"iphone"}'; fi
+      printf ']}'
+      separator=,
+    done
+    printf ']}]}]}\n'
+    ;;
+  *) echo "unexpected Bun inventory: $*" >&2; exit 2 ;;
+esac
 STUB
 chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
 native_list() {
@@ -558,6 +585,10 @@ check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}
 check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
 check "native Python modules are held" "$(contains "$list" "^python${tab}kept_test${tab}plain${tab}")"
 check "native harnesses are held" "$(contains "$list" "^harness${tab}scripts/own.test.sh${tab}plain${tab}")"
+check "a non-Playwright checkout step still holds the shell script its quoted command names" \
+  "$(has "$list" "harness${tab}scripts/own.test.sh${tab}no-unit${tab}//scripts:checkout_test")"
+check "it still holds another file its quoted command names" \
+  "$(has "$list" "harness${tab}scripts/helper.py${tab}no-unit${tab}//scripts:checkout_test")"
 check "a cross-output replacement term leaves the browser caller native and PR-only" \
   "$(contains "$list" "^job${tab}browser${tab}browser${tab}native fallback, pull-request-only;")"
 check "Playwright lists both actual projects" "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
@@ -576,5 +607,86 @@ for framework in go bun; do
   check "failed $framework inventory exits 2" "$(is "$status" 2)"
   check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 done
+
+echo "case: graph-backed ask-card coverage retains all four specs in both projects"
+cp -R "$root" "$work/root-ask-card"
+root="$work/root-ask-card"
+mkdir -p "$root/packages/dispatch/e2e"
+cat > "$root/packages/dispatch/package.json" <<'JSON'
+{
+  "scripts": {
+    "e2e:ask-card:run": "playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone e2e/ask-card-rewrite.e2e.ts e2e/ask-card-define.e2e.ts e2e/ask-card-menu.e2e.ts e2e/ask-card-quote.e2e.ts"
+  }
+}
+JSON
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Graph-backed browser inventory fixture
+env:
+  CI_OK_EXEMPT: '[]'
+jobs:
+  changes:
+    outputs:
+      dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
+  dispatch-browser-pr:
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true'
+    steps:
+      - name: Browser-test ask cards
+        working-directory: packages/dispatch
+        run: bun run e2e:ask-card:run
+YAML
+cat > "$root/units.json" <<'JSON'
+{
+  "dispatch-browser-pr": {
+    "ask-card": { "patterns": ["//packages/dispatch:e2e_ask_card"], "runs": [] }
+  }
+}
+JSON
+: > "$work/ask-card-run.list"
+for spec in rewrite define menu quote; do
+  touch "$root/packages/dispatch/e2e/ask-card-$spec.e2e.ts"
+  for project in chromium iphone; do
+    printf 'browser\tpackages/dispatch/e2e/ask-card-%s.e2e.ts project=%s\tdispatch-browser-pr\tnative Playwright\n' \
+      "$spec" "$project" >> "$work/ask-card-run.list"
+  done
+done
+status=0
+list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
+check "the graph-backed browser listing exits 0" "$(is "$status" 0)"
+check "the graph-backed browser listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the browser caller is held by its ask-card unit, not a native fallback" \
+  "$(has "$list" "job${tab}dispatch-browser-pr${tab}dispatch-browser-pr${tab}units ask-card")"
+for spec in rewrite define menu quote; do
+  for project in chromium iphone; do
+    check "ask-card $spec in $project is held by the graph-backed unit" \
+      "$(has "$list" "browser${tab}packages/dispatch/e2e/ask-card-$spec.e2e.ts project=$project${tab}dispatch-browser-pr/ask-card${tab}//packages/dispatch:e2e_ask_card")"
+  done
+done
+check "all eight browser entries belong to the graph-backed unit" "$(is "$(count "$list" "^browser${tab}")" 8)"
+printf '%s\n' "$list" > "$work/ask-card-head.list"
+status=0
+out=$(python3 "$tool" --compare "$work/ask-card-run.list" "$work/ask-card-head.list" --root "$root") || status=$?
+check "the graph retains native ask-card coverage" "$(is "$status" 0)"
+check "all eight native browser entries are held" "$(is "$(count "$out" "^held${tab}browser${tab}")" 8)"
+
+echo "case: omitting one graph-backed Playwright project entry fails coverage comparison"
+status=0
+list=$(OMIT_ASK_CARD=quote native_list "$root/units.json" 2> "$work/err") || status=$?
+check "an incomplete but valid framework listing exits 0" "$(is "$status" 0)"
+check "the incomplete framework listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+printf '%s\n' "$list" > "$work/ask-card-omitted.list"
+status=0
+out=$(python3 "$tool" --compare "$work/ask-card-run.list" "$work/ask-card-omitted.list" --root "$root") || status=$?
+check "the omitted browser entry makes comparison exit 1" "$(is "$status" 1)"
+check "comparison names the missing ask-card spec and project" \
+  "$(contains "$out" "^MISSING${tab}browser${tab}packages/dispatch/e2e/ask-card-quote.e2e.ts project=iphone${tab}dispatch-browser-pr${tab}")"
+check "exactly the omitted browser entry is missing" "$(is "$(count "$out" "^MISSING${tab}browser${tab}")" 1)"
+check "the other seven native browser entries are still held" "$(is "$(count "$out" "^held${tab}browser${tab}")" 7)"
+
+echo "case: a failed graph-backed Playwright inventory cannot produce coverage"
+status=0
+NATIVE_INVENTORY_FAIL=bun native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
+check "failed graph-backed Playwright inventory exits 2" "$(is "$status" 2)"
+check "the failure names the ask-card inventory command" \
+  "$(contains "$(cat "$work/err")" "native inventory bun run e2e:ask-card:run --list --reporter=json")"
 
 summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"

@@ -518,6 +518,12 @@
                   "startTime": "08:00",
                   "transactionLogRetentionDays": 7
                 },
+                "databaseFlags": [
+                  {
+                    "name": "cloudsql.enable_pg_textsearch",
+                    "value": "on"
+                  }
+                ],
                 "deletionProtectionEnabled": true,
                 "diskAutoresize": true,
                 "diskSize": 10,
@@ -4057,6 +4063,12 @@
                   "startTime": "08:00",
                   "transactionLogRetentionDays": 7
                 },
+                "databaseFlags": [
+                  {
+                    "name": "cloudsql.enable_pg_textsearch",
+                    "value": "on"
+                  }
+                ],
                 "deletionProtectionEnabled": true,
                 "diskAutoresize": true,
                 "diskSize": 10,
@@ -12178,6 +12190,12 @@
                   "startTime": "08:00",
                   "transactionLogRetentionDays": 7
                 },
+                "databaseFlags": [
+                  {
+                    "name": "cloudsql.enable_pg_textsearch",
+                    "value": "on"
+                  }
+                ],
                 "deletionProtectionEnabled": true,
                 "diskAutoresize": true,
                 "diskSize": 10,
