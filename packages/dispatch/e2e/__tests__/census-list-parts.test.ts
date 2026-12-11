@@ -3546,6 +3546,68 @@ for (const [name, barrel, refused] of [
     rowLimit("short")
   );
 
+// A file of a declared view (its entry file or a member file of the view) that draws in a private
+// element what a helper outside the inventory makes of the words function fails; the same value
+// drawn in the status mark passes.
+for (const [name, where, refused] of [
+  ["status words a helper makes, drawn privately by a view's entry file, fail", "board", true],
+  [
+    "status words a helper makes, drawn in the status mark by a view's entry file, pass",
+    "board",
+    false,
+  ],
+  ["status words a helper makes, drawn privately by a member file of a view, fail", "rail", true],
+  [
+    "status words a helper makes, drawn in the status mark by a member file of a view, pass",
+    "rail",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      const rail = "features/project/CollapsedColumn.tsx";
+      built.table.inventory = [
+        { file: board, parts: ["status"] },
+        { file: rail, parts: ["status"] },
+      ];
+      built.files["features/project/words.ts"] =
+        'import { statusLabel } from "./board-model";\nexport function words(status: string) { return statusLabel(status as never); }\n';
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const tag = refused ? "span" : "StatusPill";
+      const drawn = `<${tag}>{label(column.status)}</${tag}>`;
+      const taken =
+        'import { StatusPill } from "../../components/list/status";\nimport { words as label } from "./words";\n';
+      built.files[rail] =
+        `${imports(built.table, rail, ["status"])}${taken}` +
+        (where === "rail"
+          ? `export const CollapsedColumn = ({ column }) => ${drawn};\n`
+          : "export const CollapsedColumn = () => null;\n");
+      built.files[board] =
+        `${imports(built.table, board, others)}${taken}` +
+        'import { CollapsedColumn } from "./CollapsedColumn";\nimport { statusLabel } from "./board-model";\n' +
+        (where === "board"
+          ? `export const ColumnHead = ({ column }) => <header>${drawn}<CollapsedColumn/></header>;\n`
+          : "export const ColumnHead = ({ column }) => <header><StatusPill>{statusLabel(column.status)}</StatusPill><CollapsedColumn/></header>;\n");
+      const result = await census(treeOf(built));
+      if (refused) {
+        const stem = where === "board" ? "IssueBoard" : "CollapsedColumn";
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            new RegExp(`^hit features/project/${stem}\\.tsx:\\d+: outside-the-set status: `)
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
