@@ -229,6 +229,7 @@ verdict() {
     HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$classes")" \
     MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" \
     ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
@@ -612,6 +613,8 @@ classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
 check "maps each job one output of changes selects to that output" \
   "$(is "$(jq -c .selected_by <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs","dispatch-browser-pr":"dispatch_browser_pr"}')"
 check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["dispatch-browser-pr"]')"
+check "a PR-only gate grants no schedule exception" \
+  "$(is "$(jq -c .pull_request_on_schedule <<<"$classes")" '[]')"
 check "names the one whose if: admits only merge_group, and not envoy-client, whose if: names merge_group with !=" \
   "$(is "$(jq -c .merge_group_only <<<"$classes")" '["worker-image"]')"
 check "names the merge-group-only job in selected_by and merge_group_only and in no other list" \
@@ -619,7 +622,7 @@ check "names the merge-group-only job in selected_by and merge_group_only and in
     '["merge_group_only","selected_by"]')"
 check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
 check "leaves the exempt job out of every class" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .pull_request_on_schedule[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
 echo "case: a test that an output is not 'true' counts"
@@ -642,10 +645,36 @@ check "no output selects a job whose if: tests a second one, or tests its one fo
 check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 
+echo "case: only the grouped pull-request-or-schedule gate grants the scheduled exception"
+cat > "$work/schedule-classes.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["exempt"]'
+jobs:
+  daily:
+    if: (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') && needs.changes.outputs.preview == 'true'
+  pr-only:
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.preview == 'true'
+  conjunction:
+    if: needs.changes.outputs.pull_request == 'true' && github.event_name == 'schedule' && needs.changes.outputs.preview == 'true'
+  unrelated-alternative:
+    if: needs.changes.outputs.pull_request == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.preview == 'true'
+  unclassified:
+    if: (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') && needs.changes.outputs.preview == 'true' && needs.changes.outputs.other == 'true'
+  exempt:
+    if: (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') && needs.changes.outputs.preview == 'true'
+YAML
+schedule_classes=$("$script_dir/ci-ok-classes.sh" "$work/schedule-classes.yaml")
+check "records the grouped alternative, not a conjunction or an unrelated schedule term" \
+  "$(is "$(jq -c .pull_request_on_schedule <<<"$schedule_classes")" '["daily"]')"
+check "keeps every classifiable PR-gated job in the existing class for its other readers" \
+  "$(is "$(jq -c .pull_request_only <<<"$schedule_classes")" '["daily","pr-only","conjunction","unrelated-alternative"]')"
+
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "records the real browser caller's scheduled exception" \
+  "$(is "$(jq -c .pull_request_on_schedule <<<"$classes")" '["dispatch-browser-pr"]')"
 check "runs changes and lint on every change" \
   "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
@@ -930,7 +959,7 @@ check "with the group's base, head and branches" \
 check "and a job that may read its run's creation" \
   "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
 check "and --outputs writes every class as a step output, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_only selected_by unclassified ')"
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_on_schedule pull_request_only selected_by unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

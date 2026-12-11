@@ -1771,8 +1771,8 @@ check "both normal Bazel shard steps are skipped" \
   "$(is "$(grep -c '^Browser-test dispatch dashboard .*of.*)=false$' <<<"$refs" || true)" 2)"
 check "all three normal shard blob, record and trace uploads are skipped" \
   "$(is "$(grep -c '^actions/upload-artifact@.*=false$' <<<"$refs" || true)" 3)"
-check "the normal shard record is not collected" \
-  "$(contains "$refs" '^What the run left behind=false$')"
+check "the normal shard record is not restored" \
+  "$(contains "$refs" "^Restore the shard's test outputs=false$")"
 shards=$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdicts false \
   --verdict 'bazel_units={"dispatch-browser-pr":{"shard":[1]}}')
 check "selected normal shard work runs its browser step" \
@@ -1828,5 +1828,128 @@ for unit in ask-card embedder; do
       "$(contains "$verdict_out" "^::error::dispatch-browser-pr ended $result, but changes selected it")"
   done
 done
+
+echo "case: scheduled main admits both existing browser callers and all eighteen daily targets"
+daily_units='bazel_units={"dispatch-browser":{"shard":[1,2,3,4,5,6]},"dispatch-browser-pr":{"shard":[1,2,3,4,5,6],"references":[1,2,3,4,5,6]}}'
+daily_jobs=$(outputs --event schedule --ref refs/heads/main --verdicts false --verdict "$daily_units" --ci-jobs)
+for caller in dispatch-browser dispatch-browser-pr; do
+  check "scheduled main starts $caller even with no graph reach" \
+    "$(is "$(value "$daily_jobs" "$caller")" true)"
+  check "its existing shard job runs" \
+    "$(is "$(value "$(jobs_of "$ci" "$caller" --event schedule --ref refs/heads/main --verdicts false --verdict "$daily_units")" shard)" true)"
+done
+daily_outputs=$(outputs_json "$ci" "$(raw_outputs --event schedule --ref refs/heads/main --verdicts false --verdict "$daily_units")")
+daily_event=$(verdict_event schedule "$daily_outputs")
+for caller in dispatch-browser dispatch-browser-pr; do
+  image_verdict "$daily_event" "$daily_outputs" success "$caller"
+  check "scheduled main accepts $caller's success" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled absent; do
+    image_verdict "$daily_event" "$daily_outputs" "$result" "$caller"
+    check "scheduled main requires $caller rather than $result" "$(is "$verdict_status" 1)"
+    check "the daily error names $caller" "$(contains "$verdict_out" "^::error::$caller ")"
+  done
+done
+for event in workflow_dispatch merge_group pull_request_review; do
+  check "$event does not gain the daily PR-caller admission" \
+    "$(is "$(value "$(outputs --event "$event" --ref refs/heads/main --ci-jobs)" dispatch-browser-pr)" false)"
+  nonrequired_outputs=$(outputs_json "$ci" "$(raw_outputs --event "$event" --ref refs/heads/main --verdicts false)")
+  image_verdict "$(verdict_event "$event" "$nonrequired_outputs")" "$nonrequired_outputs" skipped dispatch-browser-pr
+  check "$event still accepts the nonrequired PR-caller skip" "$(is "$verdict_status" 0)"
+done
+daily_steps=$(steps_of "$ci" dispatch-browser-pr --event schedule --ref refs/heads/main --verdict "$daily_units")
+check "the PR caller also runs the references target step" \
+  "$(is "$(running "$daily_steps" | grep -c '^Browser-test the reference rows' || true)" 1)"
+broken=$(copy_with "$work/no-browser-daily-admission" ci.yaml \
+  "(needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule')" \
+  "needs.changes.outputs.pull_request == 'true'")
+check "removing scheduled admission loses the PR caller" \
+  "$(is "$(value "$(outputs_of "$broken" --event schedule --ref refs/heads/main --verdict "$daily_units" --ci-jobs)" dispatch-browser-pr)" false)"
+
+# Ask the existing native unit reader; no query or Bazel executable is used by its units verb.
+browser_units=$(cd "$repo" && bazel/bazel-select.sh units)
+expected_daily=$(for lane in full pull_request references; do
+  for shard in 1 2 3 4 5 6; do echo "//packages/dispatch:e2e_${lane}_shard_$shard"; done
+done | sort)
+actual_daily=$(jq -r '
+  .["dispatch-browser"].shard.patterns[],
+  .["dispatch-browser-pr"].shard.patterns[],
+  .["dispatch-browser-pr"].references.patterns[]' <<<"$browser_units" | sort)
+check "the three existing units declare every daily target exactly once" "$(is "$actual_daily" "$expected_daily")"
+
+python3 - "$repo" <<'PY'
+import copy
+import json
+from pathlib import Path
+import re
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / ".github/scripts"))
+import ci_router_outputs as router
+from ci_router_outputs import Evaluator, Succeeded, evaluated_env, interpolate, resolved_matrix, runs
+
+# This fixture supplies env explicitly; the router reader itself does not model it.
+router.MODELLED = re.compile(router.MODELLED.pattern + r"|env\.[A-Za-z0-9_-]+", router.MODELLED.flags)
+
+workflow = yaml.safe_load((root / ".github/workflows/dispatch-browser.yaml").read_text())
+shard = workflow["jobs"]["shard"]
+units = {"dispatch-browser": {"shard": [1, 2, 3, 4, 5, 6]},
+         "dispatch-browser-pr": {"shard": [1, 2, 3, 4, 5, 6], "references": [1, 2, 3, 4, 5, 6]}}
+
+def registered(document, event, ref):
+    rows, unresolved = resolved_matrix(document["strategy"]["matrix"], Evaluator({}))
+    assert not unresolved
+    registrations = []
+    for row in rows:
+        labels = []
+        for lane, caller in (("full", "dispatch-browser"), ("pull-request", "dispatch-browser-pr")):
+            context = {
+                "github": {"event_name": event, "ref": ref},
+                "inputs": {"lane": lane, "job": caller,
+                           "ci-ok-changes": json.dumps({"outputs": {"bazel_units": json.dumps(units)}})},
+                "matrix": row,
+                "needs": Succeeded(),
+                "steps": Succeeded(),
+            }
+            evaluator = Evaluator(context)
+            context["env"] = evaluated_env(workflow, evaluator)
+            context["env"].update(evaluated_env(document, evaluator))
+            daily = event == "schedule" and ref == "refs/heads/main"
+            expected_job_bound = 90 if daily and lane == "full" else 56
+            assert interpolate(document["timeout-minutes"], evaluator) == expected_job_bound
+            for step in document["steps"]:
+                given = step.get("with", {})
+                if step.get("uses") != "./.github/actions/bazel-test" or given.get("unit") not in ("shard", "references"):
+                    continue
+                if not runs(step, evaluator, "browser shard step"):
+                    continue
+                step_evaluator = Evaluator(dict(context, env={
+                    **context["env"], **evaluated_env(step, evaluator),
+                }))
+                bound = 5 if given["unit"] == "references" else 34 if lane == "full" else 14
+                assert interpolate(step["timeout-minutes"], step_evaluator) == bound * (2 if daily else 1)
+                if given["unit"] == "references":
+                    assert interpolate(step["continue-on-error"], step_evaluator) == (not daily)
+                if interpolate(given.get("daily-compare", False), step_evaluator) is True:
+                    labels.extend(interpolate(given["daily-targets"], step_evaluator).split())
+        registrations.append(sorted(labels))
+    # Each leg receives the unit-wide registration and compares only its requested labels.
+    assert registrations and all(labels == registrations[0] for labels in registrations)
+    return registrations[0]
+
+expected = sorted(f"//packages/dispatch:e2e_{lane}_shard_{n}"
+                  for lane in ("full", "pull_request", "references") for n in range(1, 7))
+assert registered(shard, "schedule", "refs/heads/main") == expected
+assert registered(shard, "pull_request", "refs/heads/main") == []
+assert registered(shard, "workflow_dispatch", "refs/heads/main") == []
+assert registered(shard, "schedule", "refs/heads/feature") == []
+broken = copy.deepcopy(shard)
+for step in broken["steps"]:
+    if step.get("with", {}).get("unit") == "references":
+        step["with"]["daily-compare"] = False
+assert len(registered(broken, "schedule", "refs/heads/main")) == 12
+print("PASS: daily registration evaluates to all eighteen only on scheduled main; omitted references fail completeness")
+PY
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

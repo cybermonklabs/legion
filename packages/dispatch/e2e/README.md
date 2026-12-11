@@ -736,9 +736,11 @@ Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no 
 Native browser commands outside Bazel print their output in the GitHub job log.
 The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
-The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
-The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
-They come from the real Bazel client environment.
+The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
+No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
+Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
+Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
+A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.

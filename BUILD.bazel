@@ -496,6 +496,25 @@ filegroup(
     ],
 )
 
+# Browser shards read these setup declarations as well as their package data. These pins
+# describe the runtime; they do not stand in for separately supplied executable/build bytes.
+# keep
+filegroup(
+    name = "dispatch_browser_runtime_inputs",
+    srcs = [
+        ".github/ci-images.yaml",
+        ".github/ci-tools.yaml",
+        ".github/docker/browser.Dockerfile",
+        ".github/workflows/dispatch-browser.yaml",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The other built image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(

@@ -879,8 +879,15 @@ harness_test(
     name = "dispatch_browser_shard_record_test",
     src = "dispatch-browser-shard-record.test.sh",
     data = [
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-shard-suite.test.sh",
+        "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -1115,6 +1122,7 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -1262,11 +1270,12 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The shard job's wait script, named in its step target's data.
+# The shard target owns the wait and declares the script beside its preparation helper.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 
@@ -1276,6 +1285,8 @@ exports_files(
 # ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# The root package's //:dispatch_browser_runtime_inputs also reads ci-tools.sh and
+# dispatch-browser-shard-by-name.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1311,9 +1322,12 @@ exports_files(
         "dispatch-browser-reading-leg-exits.sh",
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-run-reads.sh",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
@@ -1355,6 +1369,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",

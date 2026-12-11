@@ -26,6 +26,10 @@ description: >-
   and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
   bazel-test replaces them with the effective services of its caller. Connection
   addresses never identify a service, and these keys grant no cache eligibility.
+  It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
+  GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
+  target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
+  value enters a test's action key.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
@@ -98,6 +102,9 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Record the run identity
+      shell: bash
+      run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:

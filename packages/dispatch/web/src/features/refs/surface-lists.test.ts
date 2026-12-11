@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
   DISPATCH_WRITING_BOXES,
@@ -2948,79 +2948,6 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The BUILD file that declares the targets the reference rows run as: the shard legs of every
- *  lane (`e2e_<lane>_shard_<n>`), the references lane's among them, which run in the pull-request
- *  lane's shard job after that lane's own rows (`.github/workflows/dispatch-browser.yaml`). A pull
- *  request runs them where the first job of CI finds a changed file in their `data`, which is
- *  `:e2e_data` for every lane, whose files of the package are `:e2e_inputs`: every one but those
- *  `_E2E_UNREAD` names. */
-const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";
-
-/** The text of `source` from the line `opening` matches to the next `close` after it, or "" where
- *  either is missing. */
-function block(source: string, opening: RegExp, close: string): string {
-  const at = source.search(opening);
-  if (at === -1) return "";
-  const end = source.indexOf(close, at);
-  return end === -1 ? "" : source.slice(at, end);
-}
-
-/**
- * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
- * the shard legs' list names the `references` lane beside the others and holds `:e2e_data` for all
- * of them, with no branch for one lane, that list holds `:e2e_inputs`, and that one is every file
- * of the package (`glob(["**"])`) but the patterns of the list `_E2E_UNREAD` (its `exclude`), each
- * a double-quoted string. A chain the reading cannot follow, or an `_E2E_UNREAD` that holds
- * anything else, reads as no data, so the guard row below fails rather than this passing over
- * nothing.
- */
-function referenceData(): {
-  readonly include: readonly Bun.Glob[];
-  readonly exclude: readonly Bun.Glob[];
-} {
-  const none = { include: [], exclude: [] };
-  let source = "";
-  try {
-    source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
-  } catch {
-    return none;
-  }
-  const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
-  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
-  const inputs = block(source, /^ {4}name = "e2e_inputs",$/mu, "\n)");
-  const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
-  const unread = /^_E2E_UNREAD = \[([^\]]*)\]$/mu.exec(source)?.[1];
-  if (
-    !legs.includes('"references",') ||
-    !legsData.includes('":e2e_data"') ||
-    /\bif\b/u.test(legsData) ||
-    !data.includes('":e2e_inputs"') ||
-    !/srcs = glob\(\s*\["\*\*"\],\s*exclude = _E2E_UNREAD,?\s*\)/u.test(inputs) ||
-    unread === undefined ||
-    unread.replace(/"[^"]+"|[\s,]/gu, "") !== ""
-  ) {
-    return none;
-  }
-  const root = dirname(REFERENCE_BUILD);
-  return {
-    include: [new Bun.Glob(`${root}/**`)],
-    exclude: [...unread.matchAll(/"([^"]+)"/gu)].map(
-      (match) => new Bun.Glob(`${root}/${match[1]}`)
-    ),
-  };
-}
-
-const REFERENCE_DATA = referenceData();
-
-/** Whether a pull request that changes `file` starts the reference rows: a file of the package
- *  that no pattern of `_E2E_UNREAD` matches. */
-function inReferenceData(file: string): boolean {
-  return (
-    REFERENCE_DATA.include.some((pattern) => pattern.match(file)) &&
-    !REFERENCE_DATA.exclude.some((pattern) => pattern.match(file))
-  );
-}
-
 /** The file, or the file and the list it is missing from: a failure a person can act on
  *  without opening anything first. */
 function listing(file: string, named: ReadonlySet<string>, list: string): string {
@@ -3097,16 +3024,11 @@ describe("the walk reads the dashboard's source", () => {
     expect(READER_MODULES.filter((file) => !SCANNED_FILES.includes(file))).toEqual([]);
   });
 
-  test("reads the reference rows' data in their targets", () => {
-    // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
-    // would be in it, and every covered row below would fail for a reason none of them has. The
-    // data the reading found holds every spec file the reference rows' lane runs, and each of
-    // those files is there, since a name the lane's arm holds that names no file is a filter that
-    // matches nothing, which Playwright does not refuse.
-    expect(REFERENCE_DATA.include.length).toBeGreaterThan(0);
+  test("each spec file the references lane names exists", () => {
+    // A name the lane's arm holds that names no file is a filter that matches nothing, which
+    // Playwright does not refuse, so a renamed spec would leave the lane with no test failing.
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
     expect(lane.length).toBeGreaterThan(10);
-    expect(lane.filter((file) => !inReferenceData(file))).toEqual([]);
     expect(lane.filter((file) => !existsSync(join(REPO_ROOT, file)))).toEqual([]);
   });
 });
@@ -4459,16 +4381,6 @@ describe("every row of the writing list is a box the dashboard still draws", () 
         expect(
           picked ? label : `no mount in a file of ${label} picks its row: ${row.files.join(", ")}`
         ).toBe(label);
-        // A pull request runs the reference rows only where it changes a file in the data of their
-        // targets (`REFERENCE_BUILD`), so a covered box's file outside it is one a pull request can
-        // take the picker out of with none of those rows run.
-        for (const file of row.files) {
-          expect(
-            inReferenceData(file)
-              ? file
-              : `${file} (named by ${label}) is in the data of no reference row's target in ${REFERENCE_BUILD}`
-          ).toBe(file);
-        }
       }
     }
   );

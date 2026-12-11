@@ -4,12 +4,13 @@
 # `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
 # and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
 # SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY, $mg is MERGE_GROUP_ONLY and $event is the event the run is judged as (ci.yaml's
-# verdict step hands `pull_request` on a run that selects as a pull request, and
-# `github.event_name` on every other run, so `merge_group` on a merge_group run alone). A job is
-# selected when its output is 'true' and, for a PULL_REQUEST_ONLY job, the run is a pull_request
-# run, and for a MERGE_GROUP_ONLY job a merge_group run; `why` says which. ci-ok.sh reads this file
-# with `jq -L .github/scripts 'include "ci-ok"; …'`.
+# PULL_REQUEST_ONLY, $pr_schedule is its PULL_REQUEST_ON_SCHEDULE exception, $mg is
+# MERGE_GROUP_ONLY and $event is the event the run is judged as (ci.yaml's verdict step hands
+# `pull_request` on a run that selects as a pull request, and `github.event_name` on every other
+# run, so `merge_group` on a merge_group run alone). A job is selected when its output is 'true'
+# and its class admits the event: a PULL_REQUEST_ONLY job needs pull_request, or schedule when
+# PULL_REQUEST_ON_SCHEDULE names it; a MERGE_GROUP_ONLY job needs merge_group. `why` says which.
+# ci-ok.sh reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
 #
 # `$out.bazel_units` is the tool's own answer, before the label terms: each job whose units
 # bazel-diff's answer reached (or that the first job runs whole) and the legs each runs
@@ -31,10 +32,11 @@
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:
   "the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection";
-def selection($job; $map; $out; $pr; $mg; $event):
+def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
   | ($pr | any(. == $job)) as $pr_only
+  | ($pr_schedule | any(. == $job)) as $on_schedule
   | ($mg | any(. == $job)) as $mg_only
   | (($out.bazel_units | try (fromjson | objects) catch empty) // {}) as $units
   | if $value != "true" then
@@ -45,8 +47,8 @@ def selection($job; $map; $out; $pr; $mg; $event):
          why: "reached by the tool, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end
-    elif $pr_only and $event != "pull_request" then
-      {selected: false, why: "it runs only on pull_request, and this run is \($event)"}
+    elif $pr_only and $event != "pull_request" and ($event != "schedule" or ($on_schedule | not)) then
+      {selected: false, why: "it runs only on pull_request\(if $on_schedule then " or schedule" else "" end), and this run is \($event)"}
     elif $mg_only and $event != "merge_group" then
       {selected: false, why: "it runs only on merge_group, and this run is \($event)"}
     else {selected: true,

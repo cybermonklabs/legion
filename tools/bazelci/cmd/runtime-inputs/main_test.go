@@ -94,7 +94,10 @@ func TestRunnerCommandAssignments(t *testing.T) {
 }
 
 func TestCommandUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"}} {
+	for _, args := range [][]string{
+		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
+		{"browser"}, {"browser", "nightly"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
+	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
@@ -195,5 +198,34 @@ func TestOutputFailureUsesStderr(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run([]string{"services"}, failingWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "output closed") {
 		t.Errorf("exit %d, stderr %q", code, &stderr)
+	}
+}
+
+func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("BROWSER_IMAGE", "example/browser@sha256:"+strings.Repeat("a", 64))
+	t.Setenv("BROWSER_CONTAINER_OPTIONS", "--init")
+	for _, c := range []struct {
+		lane, connections, want string
+		unset                   []string
+	}{
+		{"references", "", "CONNECTIONS is not set", []string{"CONNECTIONS"}},
+		{"references", "many", `CONNECTIONS is "many", not a whole number`, nil},
+		{"pull-request", "100", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
+		{"pull-request", "100", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
+		{"full", "100", "DISPATCH_E2E_LEGACY_WEB_DIST is not set", []string{"DISPATCH_E2E_LEGACY_WEB_DIST"}},
+		// Every variable is set; the empty working directory holds none of the prepared bytes.
+		{"references", "100", "browser executable is missing or not executable: packages/envoy/out/dispatch-e2e-broker/dispatch", nil},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			t.Setenv("CONNECTIONS", c.connections)
+			t.Setenv("DISPATCH_E2E_LEGACY_WEB_DIST", "/nowhere/web")
+			for _, name := range c.unset {
+				t.Setenv(name, "")
+				os.Unsetenv(name)
+			}
+			assertCommandFailure(t, []string{"browser", c.lane}, c.want)
+		})
 	}
 }

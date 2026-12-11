@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One shard leg of the Dispatch browser suite: the stacks' binaries, the lane's projects, the
-# Playwright run over this leg's share of their row time, the row count the merge job reads,
-# and the memory and CPU sampler this leg starts and reads back.
+# One shard leg of the Dispatch browser suite: its own file store and private runtime,
+# readiness and no-growth checks, the lane's projects with four Playwright workers,
+# and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
 #
 # Who runs it, and what it takes:
 #
@@ -13,10 +13,9 @@
 # workflow's own `lane` input where it is `pull-request` or `full`, and `references` for the
 # reference rows, which the pull-request lane's legs run after their own rows in a run of their
 # own (the targets `e2e_references_shard_<n>`). It decides which projects run, whether the run is
-# held to the `@pr` rows and whether it is held to the references lane's spec files, and an
-# unknown one ends this script below. A references run follows the pull-request run in one job,
-# which left its reports, record, stacks' run directories and traces where this run writes its own
-# and uploaded them already: this run removes them first, before anything of its own is written.
+# held to the `@pr` rows and whether it is held to the references lane's spec files.
+# An unknown lane ends the script. Each execution starts its own file store and uses a fresh
+# temporary directory, including when a references target follows a pull-request target.
 # <connections> is the connection limit each stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -29,14 +28,15 @@
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
 #
-# The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
-# is the root the Playwright config path and the reporter path below are read from.
+# The Bazel target sets the working directory to packages/dispatch, the root the Playwright
+# config and reporter paths below are read from. The workflow bounds the target's execution.
 #
-# It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
-# reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
-# and the stacks' binaries are read from.
+# It reads $RUNNER_TEMP as the parent of its private runtime directory and $GITHUB_WORKSPACE
+# as the checkout holding the sampler and prepared binaries. Reports and diagnostic records
+# leave through $TEST_UNDECLARED_OUTPUTS_DIR, not through the caller's temporary directory.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
+# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE and $TEST_UNDECLARED_OUTPUTS_DIR
+# set, and $DISPATCH_E2E_LEGACY_WEB_DIST too for the full lane:
 #   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
@@ -61,34 +61,115 @@ legs=$4
   exit 1
 }
 
-# $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
-# makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
+[ "$lane" != full ] ||
+  : "${DISPATCH_E2E_LEGACY_WEB_DIST:?prepare and declare the historical dashboard before running a full-lane shard}"
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
+# Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
+# temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
+export RUNNER_TEMP
+RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
 export TMPDIR="$RUNNER_TEMP"
-# The stacks' logs stay after a green run as well as a red one (e2e/global-teardown.ts), so the
-# record step after this one keeps each stack's postgres.log, which holds every reset's own lines
-# (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
-# A references run follows the pull-request run in one job, which left its output here, uploaded
-# already (the header says what), so the lane clears it before it writes any of its own.
-if [ "$lane" = references ]; then
-  rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP"/dispatch-e2e-run-* e2e/test-results
-fi
-# The two directories this step's output is sorted into, each of them one artifact
-# below: the leg's report, which the merge job reads, and the record of what the run
-# left behind. One directory per artifact because only the first line of a multi-line
-# `path:` is translated into the container's own filesystem - the step below says what
-# that cost when it was not done.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
-# The sampler, started as a background process of this step's own shell and killed by
-# the trap below, as the alone job starts and kills it. It writes memory-samples.txt
-# and cpu-samples.txt into the directory it is given, which the record below is, and
-# the reading at the end of this step takes them from there.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
+scripts="$GITHUB_WORKSPACE/.github/scripts"
+collection="$GITHUB_WORKSPACE/packages/envoy/internal/tests3/one-collection.sh"
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
+sampler=
+store=
+readiness=
+browser=
+reporter=
+
+# A signal can arrive before setsid creates the owned group. In that case signal its
+# direct child, too, and track both identities until the grace period ends before reaping.
+stop_owned_group() {
+  local pid=$1 signal=$2 grace=$3 label=$4 deadline
+  kill -"$signal" -- "-$pid" 2>/dev/null || kill -"$signal" "$pid" 2>/dev/null || true
+  deadline=$((SECONDS + grace))
+  while { kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; } &&
+    [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
+    echo "::warning::the target's $label did not stop within $grace s; killing its owned processes"
+  fi
+  kill -KILL -- "-$pid" 2>/dev/null || true
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# Bun and Playwright must receive INT rather than inherit the ignore of a shell's & job.
+# Keep the process group until all its descendants stop, even when the runner exits first.
+stop_browser() {
+  [ -n "$browser" ] || return 0
+  stop_owned_group "$browser" INT 30 browser
+  browser=
+}
+
+# Check the same live store after every suite outcome, then stop it before collecting its
+# complete log. An earlier failure keeps its status even when a cleanup also fails.
+finish() {
+  local status=$? cleanup_status=0 check_status=0
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if [ -n "$readiness" ]; then
+    # one-collection.sh's nested timeouts lead groups of their own. Freeze the direct
+    # child before walking its children, so those groups cannot escape by reparenting.
+    stop_tree "$readiness" || cleanup_status=$?
+    wait "$readiness" 2>/dev/null
+  fi
+  stop_browser
+  if [ -n "$reporter" ]; then
+    kill "$reporter" 2>/dev/null
+    wait "$reporter" 2>/dev/null
+  fi
+  if [ -n "$sampler" ]; then
+    stop_owned_group "$sampler" TERM 5 sampler
+  fi
+  if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
+    if [ -z "$(proc_start "$store")" ]; then
+      echo "::error::the target's file store stopped during the browser run"
+      cleanup_status=1
+    fi
+    timeout --kill-after=5s 120s "$collection" check dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
+      check_status=$?
+    echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
+    [ "$check_status" -eq 0 ] || cleanup_status=$check_status
+    printf 'collection=dispatch-e2e-objects\nstatus=%s\n' "$check_status" \
+      > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
+  fi
+  if [ -n "$store" ]; then
+    # The store is this target's own and goes with its runtime, and the no-growth check above
+    # has already read it, so it gets no graceful stop: SeaweedFS 3.97's waits 10 s for a master
+    # to drop its volumes (-volume.preStopSeconds), then up to 30 s more for each connection to
+    # the volume server that carries no request (httpdown's StopTimeout; the connection's idle
+    # deadline), and the store's own filer and S3 gateway leave such connections. The weed.log
+    # line "graceful stop cluster http server" is where such a stop waits.
+    kill -KILL "$store" 2>/dev/null
+    wait "$store" 2>/dev/null
+  fi
+  "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
+  if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
+    cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
+  fi
+  mv "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
+  if [ -d "$RUNNER_TEMP/test-results" ]; then
+    mv "$RUNNER_TEMP/test-results" "$outputs/" || cleanup_status=$?
+  fi
+  if [ "$cleanup_status" -eq 0 ]; then
+    rm -rf "$RUNNER_TEMP" || cleanup_status=$?
+  else
+    echo "::error::target cleanup failed; remaining diagnostics are in $RUNNER_TEMP"
+  fi
+  [ "$status" -ne 0 ] || status=$cleanup_status
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
+setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
 # This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
@@ -173,10 +254,11 @@ case "$lane" in
     # filter, a regular expression matched against a spec's absolute path, and each
     # matches the one file of that name under e2e/ and no other. The rows' targets name the same
     # data as every lane's (packages/dispatch's :e2e_data), so a file added to this list needs no
-    # entry anywhere else to be read by them, and surface-lists.test.ts holds the list's files to
-    # the sources the covered writing boxes draw. A reading spec this list does not name runs on
-    # no pull request, so the walk's gate reads this arm the same way and
-    # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
+    # entry anywhere else to be read by them. A name here that matches no file would be a filter
+    # that matches nothing, which Playwright does not refuse, so surface-lists.test.ts holds each
+    # name to an existing file. A reading spec this list does not name runs on no pull request, so
+    # the walk's gate reads this arm the same way and fails naming it
+    # (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
     lane_grep=""
     lane_files="e2e/bare-references.e2e.ts e2e/btw.e2e.ts e2e/mention-composer.e2e.ts
@@ -193,6 +275,43 @@ case "$lane" in
     exit 1
     ;;
 esac
+
+# The file store belongs to this target, never to an earlier workflow step or another lane.
+# Keep the image's volume flags and the single-node Raft flags used by the browser job.
+export DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333
+export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+[ "$lane" != references ] || export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files-references
+mkdir -p "$RUNNER_TEMP/weed"
+weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
+  -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
+  -master.raftHashicorp -master.raftBootstrap > "$RUNNER_TEMP/weed.log" 2>&1 &
+store=$!
+# A live proof reads this one owned process, never a scan for a matching command.
+# The archived copy is diagnostic only: cached output must never be used to signal a PID.
+# weed.pid holds one line: "PID START_TICKS", or "PID gone" if the store already exited.
+store_start=$(proc_start "$store")
+printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
+mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
+ready_status=0
+# Readiness runs in a session of its own: stopping its tree at the deadline freezes and kills
+# only that session's processes, never a member of this wrapper's own process group.
+(cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
+readiness=$!
+ready_deadline=$((SECONDS + 180))
+while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$ready_deadline" ]; do sleep 0.1; done
+if [ -n "$(proc_start "$readiness")" ]; then
+  ready_status=124
+  stop_tree "$readiness" || true
+  wait "$readiness" 2>/dev/null || true
+else
+  wait "$readiness" || ready_status=$?
+fi
+readiness=
+if [ "$ready_status" -ne 0 ]; then
+  echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"
+  cat "$RUNNER_TEMP/weed.log"
+  exit "$ready_status"
+fi
 # Why the projects are named at all: a shard splits the rows of every project the run
 # selects, so a project this leg does not name is a project it would spread over the
 # job's machines. `visual` and `visual-phone` are in the default selection, and their
@@ -232,19 +351,27 @@ esac
 # nothing red. It prints one line to the log before the first row: this leg's rows, the row time
 # it expects of this leg and of the run, and how many of its rows it placed by an estimate.
 #
-# The suite's own status is carried in a file, not in `$?` and not in `${PIPESTATUS[0]}`:
-# the run is piped into `tee`, and without the `||` a failing suite would end this script
-# at once under `set -e` and pipefail, before the row count and the sampler's readings
-# below are written. The `||` writes the status and lets the pipeline succeed. Each side
-# of a pipeline is its own subshell, so a variable set in the left-hand one does not
-# survive it, which is why the status goes into a file; the script exits on it at the end.
-rm -f "$RUNNER_TEMP/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
-    --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts 2>&1 ||
-    echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
+# Keep the browser in its own session so a signal to this wrapper can stop its whole
+# process tree. The FIFO keeps tee's status separate without losing the suite's status.
+mkfifo "$RUNNER_TEMP/playwright.pipe"
+tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
+reporter=$!
+NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+  --output "$RUNNER_TEMP/test-results" \
+  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
+browser=$!
 status=0
-[ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
-kill "$sampler" 2>/dev/null || true
+wait "$browser" || status=$?
+stop_browser
+# The sampler's readings end with the suite: its report below, and the uploaded samples a reader
+# takes the same numbers from again, hold no tick of the store's check, its shutdown or the record.
+stop_owned_group "$sampler" TERM 5 sampler
+sampler=
+report_status=0
+wait "$reporter" || report_status=$?
+reporter=
+[ "$status" -ne 0 ] || status=$report_status
 # The row count this leg printed, for the merge job's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
@@ -254,5 +381,6 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwrig
 # ends on the suite's own status.
 title="shard $shard"
 [ "$lane" != references ] || title="shard $shard references"
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
+"$scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title" ||
+  { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
 exit "$status"

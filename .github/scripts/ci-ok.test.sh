@@ -5,11 +5,12 @@
 #
 # Every input of ci-ok.sh but the one GitHub read below comes from its environment, so each case
 # hands it the NEEDS ci.yaml's ci-ok job builds with `toJSON(needs)`, which ci-ok-report.sh builds
-# for its early post too, and the SELECTED_BY, PULL_REQUEST_ONLY, MERGE_GROUP_ONLY and ALWAYS_RUN
-# ci-ok-classes.sh reads off ci.yaml's jobs, shrunk to five selected jobs in the shapes ci.yaml
-# gives them: typecheck, envoy-client and docs, each selected by its own output, worker-image,
-# which also runs only on a merge group, and dispatch-browser-pr, which also runs only on a pull
-# request. The always-run list is ci.yaml's own `changes` and lint, and a third job,
+# for its early post too, and the SELECTED_BY, PULL_REQUEST_ONLY, PULL_REQUEST_ON_SCHEDULE,
+# MERGE_GROUP_ONLY and ALWAYS_RUN ci-ok-classes.sh reads off ci.yaml's jobs, shrunk to five selected
+# jobs in the shapes ci.yaml gives them: typecheck, envoy-client and docs, each selected by its own
+# output, worker-image, which also runs only on a merge group, and dispatch-browser-pr, initially
+# pull-request-only; the real-class cases below also exercise its scheduled exception.
+# The always-run list is ci.yaml's own `changes` and lint, and a third job,
 # smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
 # another event than pull_request, which is what PULL_REQUEST_ONLY and MERGE_GROUP_ONLY turn on;
 # the script takes the event as a string and knows no workflow's
@@ -102,6 +103,7 @@ check_runs changes lint typecheck envoy-client worker-image docs smoke-gate cont
 
 selected_by='{"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs", "dispatch-browser-pr": "dispatch_browser_pr"}'
 pull_request_only='["dispatch-browser-pr"]'
+pull_request_on_schedule='[]'
 merge_group_only='["worker-image"]'
 always_run='["changes", "lint"]'
 # The same list with a third always-run job, which ci-ok.sh must judge as it judges lint.
@@ -148,20 +150,23 @@ gated_selects=$(with_units "$selects" typecheck worker-image docs)
 unmatched_selects=$(with_units "$selects" typecheck worker-image)
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
-# defaults to pull_request and the always-run list to ci.yaml's own two jobs. MERGE_GROUP_ONLY is
-# $merge_group_only, and is left out of the environment while merge_group_only is unset. The
-# GitHub half of the environment is the ci-ok job's own, pointed at the stand-in above: the head
-# its check runs are on, the run they must belong to, and gh-read.sh's retry delay turned off.
+# defaults to pull_request and the always-run list to ci.yaml's own two jobs. MERGE_GROUP_ONLY and
+# PULL_REQUEST_ON_SCHEDULE come from their lowercase variables, and are left out of the environment
+# while those variables are unset. The GitHub half of the environment is the ci-ok job's own,
+# pointed at the stand-in above: the head its check runs are on, the run they must belong to, and
+# gh-read.sh's retry delay turned off.
 # GITHUB_STEP_SUMMARY is a fresh file of each case, never the summary of the job running this
 # harness, and step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
   local merge_group=()
   [ -z "${merge_group_only+set}" ] || merge_group=("MERGE_GROUP_ONLY=$merge_group_only")
+  local pr_schedule=()
+  [ -z "${pull_request_on_schedule+set}" ] || pr_schedule=("PULL_REQUEST_ON_SCHEDULE=$pull_request_on_schedule")
   : > "$work/step-summary"
   set +e
   out=$(env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
-    PULL_REQUEST_ONLY="$pull_request_only" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
+    PULL_REQUEST_ONLY="$pull_request_only" "${pr_schedule[@]}" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
@@ -302,6 +307,21 @@ check "  naming the input whose job SELECTED_BY does not map" \
 merge_group_only=$saved_merge_group_only
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "the same run with the fixture's MERGE_GROUP_ONLY passes (control)" "$(is "$status" 0)"
+
+echo "case: PULL_REQUEST_ON_SCHEDULE missing, or naming a job SELECTED_BY does not, is refused"
+saved_pull_request_on_schedule=$pull_request_on_schedule
+unset pull_request_on_schedule
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "missing: fails" "$(is "$status" 1)"
+check "  naming the missing input" "$(contains "$out" '^::error::ci-ok.sh needs PULL_REQUEST_ON_SCHEDULE in its environment$')"
+pull_request_on_schedule='["no-such-job"]'
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "naming a job SELECTED_BY does not: fails" "$(is "$status" 1)"
+check "  naming the input whose job SELECTED_BY does not map" \
+  "$(contains "$out" '^::error::PULL_REQUEST_ON_SCHEDULE is not a JSON array of jobs SELECTED_BY names: ')"
+pull_request_on_schedule=$saved_pull_request_on_schedule
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
+check "the same run with an empty schedule exception passes (control)" "$(is "$status" 0)"
 
 echo "case: changes' docs output is false and docs was skipped, on an event that is not a pull request"
 run_ci_ok "$(needs success "$push_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" push
@@ -657,10 +677,10 @@ print(f"needed={needed}|file={uses}|if={with_if}|removed_present={removed in cal
 PY
 }
 
-# run_real_classes <caller> <caller result>: ci-ok.sh over a pull request's NEEDS in which
-# `changes` selected the caller's output alone, every job ci-ok-classes.sh says runs on every
-# change succeeded, the caller ended with the result given, every other job its output selects
-# succeeded, and every job no output selected was skipped.
+# run_real_classes <caller> <caller result> [event]: ci-ok.sh over NEEDS in which `changes` selected
+# the caller's output alone, every job ci-ok-classes.sh says runs on every change succeeded,
+# the caller ended with the result given, every other job its output selects succeeded, and
+# every job no output selected was skipped. The event defaults to pull_request.
 run_real_classes() {
   local caller=$1 result=$2 classes needs_json
   classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
@@ -675,9 +695,10 @@ run_real_classes() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT=pull_request \
+    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT="${3:-pull_request}" \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$classes")" \
     MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" \
     ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
@@ -751,7 +772,7 @@ check "it passes as the pull request does" "$(is "$dispatched_status/$status" 0/
 check "  with the pull request's verdict, line for line" "$(is "$dispatched_out" "$out")"
 check "  which names docs as held back on a pull request and not run at this head" \
   "$(contains "$dispatched_out" "^$not_run_docs\$")"
-check "  reads dispatch-browser-pr, which only a pull request runs, as selected" \
+check "  reads the PR-gated dispatch-browser-pr caller as selected" \
   "$(contains "$dispatched_out" '^dispatch-browser-pr: success (selected: needs.changes.outputs.dispatch_browser_pr is true on a pull_request)$')"
 check "  and worker-image, which only a merge group runs, as not selected, though its output is true" \
   "$(contains "$dispatched_out" '^worker-image: skipped (not selected: it runs only on merge_group, and this run is pull_request)$')"
@@ -760,8 +781,29 @@ run_ci_ok "$(needs success "$plain_selects" success typecheck=success envoy-clie
   "$(event_of workflow_dispatch "$plain_selects")"
 check "the same dispatch without the input names no job held back" "$(is "$(contains "$out" 'not run at this head')" false)"
 real_classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
-check "ci.yaml's one job that only a pull request runs and ci-ok judges is the one ci-ok reads as such" \
+check "ci.yaml's one PR-gated job ci-ok judges is the one ci-ok reads as such" \
   "$(is "$(jq -c '.pull_request_only | sort' <<<"$real_classes")" '["dispatch-browser-pr"]')"
+check "its actual grouped schedule alternative is recorded centrally" \
+  "$(is "$(jq -c .pull_request_on_schedule <<<"$real_classes")" '["dispatch-browser-pr"]')"
+
+echo "case: the real browser caller's class requires success on pull requests and schedules only"
+for event in pull_request schedule; do
+  run_real_classes dispatch-browser-pr success "$event"
+  check "$event: success passes" "$(is "$status" 0)"
+  check "$event: the caller is selected" \
+    "$(contains "$out" "^dispatch-browser-pr: success (selected: needs.changes.outputs.dispatch_browser_pr is true on a $event)\$")"
+  for result in skipped failure cancelled absent; do
+    run_real_classes dispatch-browser-pr "$result" "$event"
+    check "$event: $result fails" "$(is "$status" 1)"
+    check "$event: the error names the caller" "$(contains "$out" '^::error::dispatch-browser-pr ')"
+  done
+done
+for event in merge_group workflow_dispatch pull_request_review; do
+  run_real_classes dispatch-browser-pr skipped "$event"
+  check "$event: a nonrequired skip still passes" "$(is "$status" 0)"
+  check "$event: the reason names both admitted events" \
+    "$(contains "$out" "^dispatch-browser-pr: skipped (not selected: it runs only on pull_request or schedule, and this run is $event)\$")"
+done
 
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not

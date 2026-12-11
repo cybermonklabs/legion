@@ -1,0 +1,473 @@
+#!/usr/bin/env bash
+# Exercise the real shard wrapper, run-identity reader, readiness script and one-collection
+# preparation/check.
+# Only their executable boundaries are stand-ins: no browser, Postgres, SeaweedFS or network
+# runs here. The stand-in store and browser are real owned processes, so signals and cleanup
+# are exercised rather than inferred from source text. This is not browser/runtime proof.
+# The record/restoration harness runs this companion. Run its entry point from the root:
+# bash .github/scripts/dispatch-browser-shard-record.test.sh
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$script_dir/../.." && pwd)
+work=$(mktemp -d)
+real_timeout=$(command -v timeout)
+real_setsid=$(command -v setsid)
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+source "$repo/scripts/e2e/lib/process-tree.sh"
+
+cleanup() {
+  local file pid
+  for file in "$work"/*/control/*.pid; do
+    [ -f "$file" ] || continue
+    pid=$(cat "$file")
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fixture() {
+  local dir="$work/$1"
+  mkdir -p "$dir/repo/.github/scripts" "$dir/repo/packages/dispatch" \
+    "$dir/repo/packages/envoy/internal/tests3" "$dir/repo/scripts/e2e/lib" \
+    "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control"
+  cp "$script_dir/dispatch-browser-shard-suite.sh" \
+    "$script_dir/dispatch-browser-shard-record.sh" \
+    "$script_dir/dispatch-browser-wait-for-store.sh" \
+    "$script_dir/dispatch-browser-run-identity.sh" "$dir/repo/.github/scripts/"
+  cp "$repo/packages/envoy/internal/tests3/one-collection.sh" "$dir/repo/packages/envoy/internal/tests3/"
+  cp "$repo/scripts/e2e/lib/process-tree.sh" "$dir/repo/scripts/e2e/lib/"
+  cat > "$dir/repo/.github/scripts/dispatch-browser-samples.sh" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  sample)
+    echo memory > "$2/memory-samples.txt"
+    echo cpu > "$2/cpu-samples.txt"
+    case "$MODE" in sampler-stubborn | sampler-stubborn-failure) trap '' TERM ;; esac
+    echo "$$" > "$CONTROL/sampler.pid"
+    exec sleep 300
+    ;;
+  report)
+    # Whether the sampler still wrote when its report read the samples.
+    if kill -0 "$(cat "$CONTROL/sampler.pid")" 2>/dev/null; then echo running; else echo stopped; fi > "$CONTROL/report.sampler"
+    echo "samples: $3"
+    ;;
+  *) exit 2 ;;
+esac
+STANDIN
+  cat > "$dir/bin/weed" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  server)
+    printf '%s\n' "$*" > "$CONTROL/store.args"
+    echo "$RUNNER_TEMP" > "$CONTROL/runtime"
+    echo "$$" > "$CONTROL/store.pid"
+    echo 'target-owned store started'
+    : > "$CONTROL/store.ready"
+    [ "$MODE" != dead-store ] || exit 7
+    # Each line is weed's own message after glog's severity letter: the readiness script reads
+    # only the message, so the source location glog writes between them is left out.
+    if [ "$MODE" = outside-store ]; then
+      # Another process holds the S3 port, and answers on it: weed 3.97 ends at the bind.
+      sleep 2
+      echo 'F0000 S3 API Server listener on 127.0.0.1:18333 error: listen tcp 127.0.0.1:18333: bind: address already in use'
+      exit 1
+    fi
+    echo 'I0000 Start Seaweed S3 API Server 30GB 3.97 at http port 18333'
+    child=
+    # A graceful stop that waits, as SeaweedFS 3.97's does on a connection that carries no
+    # request: the target must never ask for one.
+    stop_store() {
+      : > "$CONTROL/store.stopping"
+      case "$MODE" in
+        store-delayed*) while :; do sleep 0.01; done ;;
+        store-stubborn*) trap '' TERM INT HUP; exec sleep 300 ;;
+      esac
+      kill "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+      exit 0
+    }
+    trap stop_store TERM INT HUP
+    while :; do sleep 1 & child=$!; wait "$child" || true; done
+    ;;
+  shell)
+    while IFS= read -r command; do
+      printf '%s\n' "$command" >> "$CONTROL/store.commands"
+      case "$command" in
+        'fs.configure -locationPrefix='*) ;;
+        fs.configure)
+          if [ "$MODE" = prepare-failure ]; then
+            echo '{}'
+          else
+            echo '{"locationPrefix":"/","collection":"dispatch-e2e-objects","replication":"000"}'
+          fi
+          ;;
+        'fs.mkdir '*)
+          if [ "$MODE" = signal-preparation ] || [ "$MODE" = preparation-timeout ]; then
+            echo "$$" > "$CONTROL/preparation.pid"
+            "$REAL_TIMEOUT" 300 sleep 300 & nested=$!
+            echo "$nested" > "$CONTROL/nested.pid"
+            while ! kill -0 -- "-$nested" 2>/dev/null; do sleep 0.01; done
+            echo 'preparation diagnostic' >> "$RUNNER_TEMP/weed.log"
+            : > "$CONTROL/preparation.ready"
+            : > "$CONTROL/readiness.ready"
+            wait "$nested"
+          fi
+          printf 'procesing name:"%s"\n' "${command##*/}" >> "$RUNNER_TEMP/weed.log"
+          ;;
+        collection.list) echo 'collection:"dispatch-e2e-objects" volumeCount:7' ;;
+        *) echo "unexpected weed command: $command" >&2; exit 2 ;;
+      esac
+    done
+    ;;
+  *) exit 2 ;;
+esac
+STANDIN
+  cat > "$dir/bin/wget" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CONTROL/master.calls"
+echo '{"Url":"127.0.0.1:8080"}'
+STANDIN
+  cat > "$dir/bin/curl" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+output= method=GET url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) output=$2; shift 2 ;;
+    -X) method=$2; shift 2 ;;
+    --max-time | --proto | --data-binary) shift 2 ;;
+    http://*) url=$1; shift ;;
+    *) shift ;;
+  esac
+done
+printf '%s %s\n' "$method" "$url" >> "$CONTROL/s3.calls"
+if [ "$MODE" = readiness-failure ] && [ "$method" = PUT ] && [[ $url == */readiness ]]; then exit 28; fi
+[ -z "$output" ] || printf ready > "$output"
+STANDIN
+  cat > "$dir/bin/timeout" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CONTROL/timeouts"
+exec "$REAL_TIMEOUT" "$@"
+STANDIN
+  cat > "$dir/bin/setsid" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$MODE:$1" in
+  launch-browser:bun | launch-sampler:*/dispatch-browser-samples.sh | launch-preparation:*/dispatch-browser-wait-for-store.sh)
+    echo "$$" > "$CONTROL/launch.pid"
+    : > "$CONTROL/launch.ready"
+    exec sleep 300
+    ;;
+esac
+exec "$REAL_SETSID" "$@"
+STANDIN
+  cat > "$dir/bin/bun" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = x ] && [ "$2" = playwright ] && [ "$3" = test ] || exit 2
+printf '%s\n' "$*" > "$CONTROL/browser.args"
+printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
+  > "$CONTROL/browser.identity"
+printf '%s\n' "$DISPATCH_E2E_FILE_STORE_BUCKET" > "$CONTROL/bucket"
+echo "$$" > "$CONTROL/browser.pid"
+mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR" "$RUNNER_TEMP/test-results" \
+  "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log"
+echo blob > "$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME"
+echo selection > "$DISPATCH_E2E_LEG_ROWS_DIR/shard-1.selection.jsonl"
+echo ran > "$DISPATCH_E2E_LEG_ROWS_DIR/shard-1.ran.jsonl"
+echo trace > "$RUNNER_TEMP/test-results/trace.zip"
+echo 'worker diagnostic' > "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log/dispatch.log"
+echo 'Running 4 tests using 4 workers'
+case "$MODE" in
+  growth | failed-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
+  store-dies) kill -TERM "$(cat "$CONTROL/store.pid")"; while kill -0 "$(cat "$CONTROL/store.pid")" 2>/dev/null; do sleep 0.1; done ;;
+  signal-browser | launch-sampler | store-delayed-signal | store-stubborn-signal)
+    sleep 300 & child=$!
+    echo "$child" > "$CONTROL/browser-child.pid"
+    trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; echo browser-interrupted; exit 130' INT
+    : > "$CONTROL/browser.ready"
+    wait "$child"
+    ;;
+esac
+case "$MODE" in
+  sampler-stubborn | sampler-stubborn-failure)
+    while [ ! -f "$CONTROL/sampler.pid" ]; do sleep 0.01; done
+    ;;
+esac
+case "$MODE" in
+  suite-failure | failed-growth | sampler-stubborn-failure | store-delayed-failure | store-stubborn-failure) exit 42 ;;
+esac
+STANDIN
+  # As in gh-read.test.sh, advance a stand-in clock at sleep rather than wait out a
+  # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
+  # Only the wrapper's clock changes; its owned processes remain real.
+  cat > "$dir/clock.sh" <<'STANDIN'
+if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
+  unset SECONDS
+  SECONDS=0
+  sleep() {
+    if [ "$MODE" = preparation-timeout ] && [ ! -f "$CONTROL/readiness.deadline" ]; then
+      if [ -f "$CONTROL/readiness.ready" ] && [ -f "$CONTROL/readiness.advance" ]; then
+        SECONDS=181
+        printf '%s\n' "$SECONDS" > "$CONTROL/readiness.clock"
+        : > "$CONTROL/readiness.deadline"
+      else
+        command sleep "$@"
+      fi
+      return
+    fi
+    command sleep "$@"
+  }
+fi
+STANDIN
+  chmod +x "$dir/bin/"* "$dir/repo/.github/scripts/"*.sh \
+    "$dir/repo/packages/envoy/internal/tests3/one-collection.sh"
+  echo "$dir"
+}
+
+start_suite() {
+  local dir=$1 mode=$2 lane=$3
+  local legacy_env=() clock_env=()
+  [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
+  case "$mode" in
+    preparation-timeout) clock_env=(BASH_ENV="$dir/clock.sh") ;;
+  esac
+  # As the target does: Bazel passes none of the five identity fields, and the command starts
+  # with the reader that exports them from the file the job recorded.
+  (
+    cd "$dir/repo/packages/dispatch"
+    exec env -u DISPATCH_E2E_LEGACY_WEB_DIST -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT -u GITHUB_JOB \
+      -u RUNNER_NAME -u GITHUB_SHA -u OTHER --default-signal=INT,QUIT \
+      PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
+      REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
+      RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
+      "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-run-identity.sh" bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 "$LANE" 100 6'
+  ) > "$dir/log" 2>&1 &
+  wrapper=$!
+}
+
+finish_suite() {
+  status=0
+  wait "$wrapper" || status=$?
+  out=$(cat "$1/log")
+}
+
+await_file() {
+  local deadline=$((SECONDS + 15))
+  until [ -f "$1" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "fixture never reached $1" >&2
+      cat "${1%/control/*}/log" >&2
+      exit 1
+    fi
+    sleep 0.05
+  done
+}
+
+stopped() {
+  local file=$1
+  [ -f "$file" ] && [ -z "$(proc_start "$(cat "$file")")" ] && echo true || echo false
+}
+
+for lane in full pull-request references; do
+  echo "case: $lane owns its store and restores all output from its own runtime"
+  dir=$(fixture "$lane")
+  printf 'GITHUB_RUN_ID=run-%s\nGITHUB_RUN_ATTEMPT=2\nGITHUB_JOB=shard\nRUNNER_NAME=GitHub Actions 7\nGITHUB_SHA=sha-%s\nOTHER=ignored\n' \
+    "$lane" "$lane" > "$dir/temp/run-identity.env"
+  start_suite "$dir" success "$lane"
+  finish_suite "$dir"
+  check 'succeeds' "$(is "$status" 0)"
+  check 'gives the browser run the identity the job recorded, and no other name' \
+    "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
+  check 'stops its store' "$(stopped "$dir/control/store.pid")"
+  check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  check 'stops its sampler before its report reads the samples' "$(is "$(cat "$dir/control/report.sampler")" stopped)"
+  check 'keeps the store log' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+  read -r store_pid store_start < "$dir/outputs/dispatch-e2e-record/weed.pid"
+  check 'records the owned store PID and start ticks' \
+    "$([ "$store_pid" = "$(cat "$dir/control/store.pid")" ] && [[ $store_start =~ ^[0-9]+$ ]] && echo true || echo false)"
+  check 'keeps worker diagnostics' "$(is "$(cat "$dir/outputs/dispatch-e2e-record/workers/worker-0/dispatch.log")" 'worker diagnostic')"
+  check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-shard-1.zip" ] && echo true || echo false)"
+  check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/shard-1.txt")" 4)"
+  check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
+  check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
+  bucket=dispatch-e2e-files
+  [ "$lane" != references ] || bucket=dispatch-e2e-files-references
+  check 'keeps its real preparation receipt' \
+    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-prepared.txt")" "$(printf 'collection=dispatch-e2e-objects\nbucket=%s' "$bucket")")"
+  check 'keeps the actual final check status' \
+    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstatus=0')")"
+  check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
+  check 'probes that same bucket' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:18333/$bucket/readiness")"
+  check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
+  check 'retains four workers and six shards' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/6 --workers 4')"
+  check 'retains the volume and Raft settings' "$(contains "$(cat "$dir/control/store.args")" '-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 -master.raftHashicorp -master.raftBootstrap')"
+  check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
+done
+
+for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store outside-store store-dies; do
+  echo "case: $mode fails without losing the original status or diagnostic log"
+  dir=$(fixture "$mode")
+  start_suite "$dir" "$mode" full
+  finish_suite "$dir"
+  expected=1
+  case "$mode" in suite-failure | failed-growth) expected=42 ;; esac
+  check 'returns the expected failure' "$(is "$status" "$expected")"
+  [ "$mode" != suite-failure ] || check 'runs the browser with no identity where the job recorded none' \
+    "$(is "$(cat "$dir/control/browser.identity")" 'unset|unset|unset|unset|unset|unset')"
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  check 'keeps the diagnostic log after failure' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+  case "$mode" in
+    growth | failed-growth)
+      check 'the real no-growth check refuses injected growth' "$(contains "$out" 'a write grew the store')"
+      check 'records the actual failed check status' \
+        "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=1$')"
+      ;;
+    prepare-failure) check 'the real preparation rejects the missing rule' "$(contains "$out" 'the filer holds no rule')" ;;
+    readiness-failure) check 'names the unanswered readiness request' "$(contains "$out" 'did not answer within 15 s')" ;;
+    dead-store) check 'refuses an unrelated responding endpoint' "$(contains "$out" 'stopped before readiness')" ;;
+    outside-store)
+      check 'refuses a port its own store did not bind' "$(contains "$out" 'stopped before readiness')"
+      check 'sends no request to the store that answers on the port' "$([ ! -s "$dir/control/s3.calls" ] && echo true || echo false)"
+      check 'prepares no store it does not own' "$([ ! -e "$dir/control/store.commands" ] && echo true || echo false)"
+      ;;
+    store-dies) check 'refuses a store that died during the suite' "$(contains "$out" 'file store stopped during the browser run')" ;;
+  esac
+done
+
+echo 'case: the 180 s readiness deadline stops preparation and its nested timeout group'
+dir=$(fixture readiness-deadline)
+start_suite "$dir" preparation-timeout full
+await_file "$dir/control/readiness.ready"
+await_file "$dir/control/sampler.pid"
+check 'reaches real in-flight preparation' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
+check 'starts the real nested timeout descendant' "$(is "$(stopped "$dir/control/nested.pid")" false)"
+check 'the nested timeout leads its own process group' \
+  "$(is "$(proc_group "$(cat "$dir/control/nested.pid")")" "$(cat "$dir/control/nested.pid")")"
+: > "$dir/control/readiness.advance"
+finish_suite "$dir"
+check 'advances the wrapper clock past 180 s' "$(is "$(cat "$dir/control/readiness.clock")" 181)"
+check 'returns the readiness deadline status without the watchdog' "$(is "$status" 124)"
+check 'names the readiness deadline' "$(contains "$out" '124 is the 180 s bound')"
+check 'stops in-flight preparation at the deadline' "$(stopped "$dir/control/preparation.pid")"
+check 'stops the nested timeout descendant at the deadline' "$(stopped "$dir/control/nested.pid")"
+check 'stops its owned store at the deadline' "$(stopped "$dir/control/store.pid")"
+check 'stops its sampler at the deadline' "$(stopped "$dir/control/sampler.pid")"
+check 'keeps preparation diagnostics after the deadline' \
+  "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/weed.log")" 'preparation diagnostic')"
+check 'keeps sampler diagnostics after the deadline' \
+  "$([ -s "$dir/outputs/dispatch-e2e-record/memory-samples.txt" ] && [ -s "$dir/outputs/dispatch-e2e-record/cpu-samples.txt" ] && echo true || echo false)"
+
+for phase in browser preparation; do
+  for signal in TERM HUP INT; do
+    echo "case: $signal during $phase stops only this execution and keeps diagnostics"
+    dir=$(fixture "$phase-$signal")
+    # Start in the foreground of a fresh shell with default signal dispositions, as Bazel does.
+    # Bash's own asynchronous-list INT ignore must not keep the test from reaching the wrapper.
+    (
+      cd "$dir/repo/packages/dispatch"
+      exec "$real_timeout" --kill-after=5s 50s env --default-signal=INT,QUIT PATH="$dir/bin:$PATH" CONTROL="$dir/control" \
+        MODE="signal-$phase" REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" RUNNER_TEMP="$dir/temp" \
+        GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
+        DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy" \
+        bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 full 100 6'
+    ) > "$dir/log" 2>&1 &
+    wrapper=$!
+    await_file "$dir/control/$phase.ready"
+    if [ "$phase" = preparation ]; then
+      check 'recognizes in-flight preparation as running' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
+    fi
+    kill -"$signal" "$(cat "$dir/control/wrapper.pid")"
+    finish_suite "$dir"
+    case "$signal" in TERM) expected=143 ;; HUP) expected=129 ;; INT) expected=130 ;; esac
+    check 'keeps the signal status' "$(is "$status" "$expected")"
+    check 'stops its store' "$(stopped "$dir/control/store.pid")"
+    check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+    if [ "$phase" = browser ]; then
+      check 'stops the browser descendant' "$(stopped "$dir/control/browser-child.pid")"
+      check 'allows graceful browser teardown' "$(contains "$out" browser-interrupted)"
+    else
+      check 'stops in-flight preparation' "$(stopped "$dir/control/preparation.pid")"
+      check 'stops the nested timeout descendant' "$(stopped "$dir/control/nested.pid")"
+    fi
+    check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+  done
+done
+
+# These stand-ins stop before the browser, readiness or sampler establishes its session.
+# The outer watchdog makes a missed direct child finite.
+for phase in browser preparation sampler; do
+  echo "case: TERM at the $phase launch boundary stops the owned direct child"
+  dir=$(fixture "launch-$phase")
+  start_suite "$dir" "launch-$phase" full
+  await_file "$dir/control/launch.ready"
+  await_file "$dir/control/store.ready"
+  [ "$phase" != sampler ] || await_file "$dir/control/browser.ready"
+  [ "$phase" = sampler ] || await_file "$dir/control/sampler.pid"
+  check 'has not established its owned group' \
+    "$(! kill -0 -- "-$(cat "$dir/control/launch.pid")" 2>/dev/null && echo true || echo false)"
+  kill -TERM "$(cat "$dir/control/wrapper.pid")"
+  finish_suite "$dir"
+  check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
+  check 'stops the pre-group direct child' "$(stopped "$dir/control/launch.pid")"
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  if [ "$phase" != sampler ]; then
+    check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  else
+    check 'allows graceful browser teardown' "$(contains "$out" browser-interrupted)"
+    check 'stops the browser descendant' "$(stopped "$dir/control/browser-child.pid")"
+  fi
+  check 'keeps launch-boundary diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+done
+
+for mode in sampler-stubborn sampler-stubborn-failure; do
+  echo "case: $mode bounds sampler cleanup without changing the suite status"
+  dir=$(fixture "$mode")
+  start_suite "$dir" "$mode" full
+  finish_suite "$dir"
+  expected=0
+  [ "$mode" != sampler-stubborn-failure ] || expected=42
+  check 'keeps the original suite status' "$(is "$status" "$expected")"
+  check 'kills the sampler that ignores TERM' "$(stopped "$dir/control/sampler.pid")"
+  check 'names the bounded cleanup' "$(contains "$out" 'sampler did not stop within 5 s')"
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'keeps cleanup diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+done
+
+for mode in store-delayed store-delayed-failure store-delayed-signal store-stubborn store-stubborn-failure store-stubborn-signal; do
+  echo "case: $mode is stopped at once, with no graceful stop to wait for"
+  dir=$(fixture "$mode")
+  start_suite "$dir" "$mode" full
+  case "$mode" in
+    *-signal)
+      await_file "$dir/control/browser.ready"
+      kill -TERM "$(cat "$dir/control/wrapper.pid")"
+      ;;
+  esac
+  finish_suite "$dir"
+  expected=0
+  case "$mode" in
+    *-failure) expected=42 ;;
+    *-signal) expected=143 ;;
+  esac
+  check 'keeps the suite or signal status, which the store'"'"'s stop never changes' "$(is "$status" "$expected")"
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'asks the store for no graceful stop' "$([ ! -e "$dir/control/store.stopping" ] && echo true || echo false)"
+  check 'keeps the final no-growth check result' \
+    "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=0$')"
+  check 'keeps store diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+  check 'removes the cleaned runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
+done
+
+summary 'dispatch-browser-shard-suite.sh lifecycle and readiness'
