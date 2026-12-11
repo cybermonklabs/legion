@@ -62,6 +62,9 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 	accept := func(ctx context.Context, missing []string) error {
 		return absentAssignments(ctx, nc, step, missing, missingAccepted)
 	}
+	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok {
+		accept = nil // Every listed stream's subjects are required for mailbox disjointness.
+	}
 	listed, _, err := streams.ListStreams(ctx, nc, accept)
 	var unknown *Unknown
 	switch {
@@ -87,7 +90,7 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 		}
 		census.Consumers[name] = consumers
 	}
-	if err := writersInside(step, census); err != nil {
+	if err := writersInside(ctx, step, census); err != nil {
 		return nil, err
 	}
 	return census, nil
@@ -125,12 +128,20 @@ func absentAssignments(ctx context.Context, nc *nats.Conn, step string, missing,
 // any stream, that is not a literal subject or overlaps a protected subject; every other setting
 // through which the server writes a protected stream with no client (classifyServerWrites:
 // sources, a mirror, message schedules, subject delete markers); and a push consumer delivering
-// onto a protected subject.
-func writersInside(step string, census *Census) error {
+// onto a protected subject. The one republish it does not judge as a literal destination is the
+// declared mailbox's exact one, whose whole destination language must first be disjoint from every
+// protected subject and every subject of every listed stream, the mailbox's own included
+// (streamset.MailboxDisjoint).
+func writersInside(ctx context.Context, step string, census *Census) error {
 	protected := protectedSubjects(census.Streams)
+	declared := streamDeclarations(ctx)
+	if err := streamset.MailboxDisjoint(declared, census.Streams, protected); err != nil {
+		return refusef(step, "%v", err)
+	}
 	for _, info := range census.Streams {
 		cfg := info.Config
-		if cfg.RePublish != nil {
+		stream, _ := streamset.Find(declared, cfg.Name)
+		if cfg.RePublish != nil && !streamset.AdmitsMailboxRepublish(stream, info) {
 			if err := destination(step, protected, fmt.Sprintf("stream %s's republish of %q", cfg.Name, cfg.RePublish.Source), cfg.RePublish.Destination); err != nil {
 				return err
 			}
@@ -142,6 +153,12 @@ func writersInside(step string, census *Census) error {
 		}
 		if !isProtectedStream(cfg.Name) {
 			continue
+		}
+		if cfg.Sealed {
+			return refusef(step, "the protected stream %s is sealed", cfg.Name)
+		}
+		if cfg.AllowMsgTTL && !stream.Config.AllowMsgTTL {
+			return refusef(step, "the protected stream %s has undeclared allow_msg_ttl", cfg.Name)
 		}
 		writes := slices.DeleteFunc(classifyServerWrites(info), func(write streamset.ServerWrite) bool {
 			return write.Setting == streamset.SettingRePublish || write.Setting == streamset.SettingSubjectTransform

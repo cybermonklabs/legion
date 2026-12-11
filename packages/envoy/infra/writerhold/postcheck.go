@@ -81,14 +81,15 @@ type Change struct {
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
 //     stream is absent.
 //
-// Each present stream must again show no sources, no mirror, no republish, no subject transform,
-// allow_msg_schedules false and no subject_delete_marker_ttl, and then the writer census runs again over the account, read
-// again while its answer is not whole, as the hold's own census is (wholeCensusIn). Any other
-// difference stops the command naming the stream. The readings, in streamset.HoldStreams' order
+// Each present stream passes serverWriters again, with only the declared mailbox's exact
+// republish admitted, and then the writer census runs again over the account, read again while
+// its answer is not whole, as the hold's own census is (wholeCensusIn). The mailbox destination
+// must still be disjoint from every protected and listed subject, including its own. Any other
+// difference stops the command naming the stream. The readings, in protectedStreamNames' order
 // and then in step 1's order for the streams outside it, are returned.
 func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, changes map[string]Change) ([]StreamReading, error) {
 	recorded := make(map[string]StreamReading, len(step1))
-	names := streamset.HoldStreams()
+	names := protectedStreamNames(ctx)
 	for _, reading := range step1 {
 		recorded[reading.Name] = reading
 		if !slices.Contains(names, reading.Name) {
@@ -151,7 +152,7 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			}
 			return nil, refusef(StepPostcheck, "%s is absent after the command, which states it %s it with %d writes", name, change.Kind, change.Writes)
 		}
-		if err := serverWriters(StepPostcheck, info); err != nil {
+		if err := serverWriters(ctx, StepPostcheck, info); err != nil {
 			return nil, err
 		}
 		now := readingOf(info)

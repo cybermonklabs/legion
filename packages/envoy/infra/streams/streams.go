@@ -234,7 +234,9 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // the hold row held (ErrWrongPhase). No grant outside a hold holds a stream create or update: a
 // create or an update carries a configuration of the caller's choosing, whose republish could write
 // any subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before
-// it sends any store create or update (markerFailures).
+// it sends any store create or update (markerFailures). Rows that include the mailbox also require
+// a complete, runtime-disjoint inventory (mailboxProof) before any row is made, raised or stamped.
+// Its exact republish, declared message TTL and allow_atomic are preserved.
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	return update(ctx, conn, streamset.Declared(settings), phase)
 }
@@ -271,6 +273,9 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 // carries gets one update of its configuration as read with those stamps set (stamp); a row that
 // carries none stamps nothing.
 func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, refused func(streamset.Stream, streamset.Info) []streamset.Difference) (Report, error) {
+	if proof := mailboxProof(ctx, conn, declared); proof.ExitCode() != 0 {
+		return proof, nil
+	}
 	js, err := conn.JetStream(nats.MaxWait(RequestWait))
 	if err != nil {
 		return Report{}, err
@@ -328,7 +333,7 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 			}
 			report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 		}
-		stamped, err := stamp(ctx, js, stream, info.Config, found && len(raise) == 0)
+		stamped, err := stamp(ctx, conn, js, stream, info, found && len(raise) == 0)
 		if err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: err.Error(), Err: err})
 			return report, nil
@@ -359,7 +364,7 @@ func makeOrRaise(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 // a stamp differs it sends one update of that configuration with the row's stamps set, every other
 // setting and metadata key kept, and names what it set; it sends nothing, and answers "", for a
 // store that carries them already or a row that carries none.
-func stamp(ctx context.Context, js nats.JetStreamContext, stream streamset.Stream, deployed nats.StreamConfig, read bool) (string, error) {
+func stamp(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream streamset.Stream, deployed streamset.Info, read bool) (string, error) {
 	want := map[string]string{}
 	for _, key := range topologyStampKeys {
 		if value := stream.Config.Metadata[key]; value != "" {
@@ -369,14 +374,18 @@ func stamp(ctx context.Context, js nats.JetStreamContext, stream streamset.Strea
 	if len(want) == 0 {
 		return "", nil
 	}
-	config := deployed
+	info := deployed
 	if !read {
-		info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
-		if err != nil {
+		var found bool
+		var err error
+		if info, found, err = StreamInfo(ctx, conn, stream.Name); err != nil {
 			return "", fmt.Errorf("read %s to stamp its topology: %w", stream.Name, err)
 		}
-		config = info.Config
+		if !found {
+			return "", fmt.Errorf("read %s to stamp its topology: stream not found", stream.Name)
+		}
 	}
+	config := info.Config
 	var set []string
 	for _, key := range topologyStampKeys {
 		if value, ok := want[key]; ok && config.Metadata[key] != value {
@@ -391,7 +400,11 @@ func stamp(ctx context.Context, js nats.JetStreamContext, stream streamset.Strea
 		config.Metadata = map[string]string{}
 	}
 	maps.Copy(config.Metadata, want)
-	if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
+	if stream.Name == streamset.MailboxStream {
+		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+stream.Name, streamset.MailboxConfig{StreamConfig: config, AllowAtomicPublish: info.AllowAtomicPublish}, nil); err != nil {
+			return "", fmt.Errorf("stamp %s's topology: %w", stream.Name, err)
+		}
+	} else if _, err := js.UpdateStream(&config, nats.Context(ctx)); err != nil {
 		return "", fmt.Errorf("stamp %s's topology: %w", stream.Name, err)
 	}
 	return "stamped: " + strings.Join(set, "; "), nil

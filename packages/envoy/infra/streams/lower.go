@@ -144,6 +144,9 @@ func lower(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase 
 	if err := requirePhase(ctx, lowerCommand, phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return LowerResult{}, err
 	}
+	if proof := mailboxProof(ctx, conn, rows); proof.ExitCode() != 0 {
+		return LowerResult{}, fmt.Errorf("%w: %s", ErrLowerRefused, strings.Join(proof.Lines(), "; "))
+	}
 	present, unknown := presentStreams(ctx, conn)
 	if unknown != "" {
 		return LowerResult{}, fmt.Errorf("%s: %s", lowerCommand, unknown)
@@ -197,7 +200,7 @@ func lower(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase 
 			continue
 		}
 		reading := &result.Readings[index]
-		lowered := lowerUpdate{StreamConfig: plan.info.Config, AllowMsgSchedules: plan.info.AllowMsgSchedules}
+		lowered := lowerUpdate{StreamConfig: plan.info.Config, AllowMsgSchedules: plan.info.AllowMsgSchedules, AllowAtomicPublish: plan.info.AllowAtomicPublish}
 		if plan.bytes {
 			lowered.MaxBytes = reading.TargetMaxBytes
 		}
@@ -268,11 +271,12 @@ func lowerLimitText(limit int64, age bool) string {
 }
 
 // lowerUpdate is the body of lower's STREAM.UPDATE: the store's configuration as read, and its
-// allow_msg_schedules, which nats.go v1.55.0's configuration lacks (streamset.Info), so the update
-// keeps that setting too.
+// allow_msg_schedules and allow_atomic, which nats.go v1.55.0's configuration lacks
+// (streamset.Info), so the update keeps those settings too.
 type lowerUpdate struct {
 	nats.StreamConfig
-	AllowMsgSchedules bool `json:"allow_msg_schedules,omitempty"`
+	AllowMsgSchedules  bool `json:"allow_msg_schedules,omitempty"`
+	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
 }
 
 // lowerInfo is store name's info on conn, read as StreamInfo reads it, found false for a store the

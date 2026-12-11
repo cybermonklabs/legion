@@ -195,6 +195,35 @@ again, and its done entry follows that intent. A buckets or streams command give
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, as `hold set` does.
 
+### The session mailbox's exact republish
+
+Only a build that declares `ENVOY_MAILBOXES` with republish from `notifications.envoy.mailbox.session.>` to `envoy.live.session.>` can admit that republish.
+No broader wildcard, other prefix, placeholder, function or headers-only republish is admitted.
+The mailbox stays protected: sources, mirrors, subject transforms, schedules, subject delete-marker TTL and a sealed mailbox remain refused, and `allow_msg_ttl` needs its declaration.
+A stream named `ENVOY_MAILBOXES` that the build does not declare stops the census; the census does not delete it as an undeclared stream.
+This build has no production mailbox row.
+
+The declaration is not the safety proof.
+The preflight, the census, a held command's reading before its change and its postcheck compare the whole destination language against every protected subject, every declared subject and every subject of every listed stream, including the mailbox itself.
+They use the complete `STREAM.LIST` reading checked against `STREAM.NAMES`; a missing stream's configuration, an unreadable list or a list that is not whole supplies no proof.
+A proof that fails before a held command's change stops the command before its callback runs.
+A proof that fails at the postcheck fails the command, which writes its stop, and the hold stays held.
+The streams census reuses the same complete inventory inside its existing meta barrier and decides nothing until that barrier succeeds.
+The make, raise and lower paths also require the complete inventory before changing any row when their rows include the mailbox.
+They keep the exact republish, declared message TTL and `allow_atomic`, which the legacy client configuration does not represent.
+Every other stream keeps its existing repair and refusal rules.
+
+An operator's mailbox write can emit a live frame during a hold.
+Disjointness prevents that frame becoming a second stored write; it does not promise silence on the live subjects.
+Kept streams gain no expiry tolerance or new scan: their identity, sequence and written-message accounting stays exact.
+Restored streams keep the existing archive verifier and its terminal failure rules.
+
+`TestMailboxRepublishHoldContract` runs in `writerhold_test` linked to nats-server 2.15.3 and in `run_2151_race.sh` linked to 2.15.1.
+It uses a test-only row and per-fixture permissions; it declares no production byte limit or account layout, and a different linked version fails rather than skips.
+The production prepare grant still lacks the mailbox's info and the complete listings that its preflight needs; it cannot prove this exception.
+The production topology row, its representation of `allow_atomic` and the corresponding grants are prerequisites for the full command route.
+Account blocks remain refused.
+
 ### Every exit after an intent writes its stop
 
 Every command's exit after its intent, an UNKNOWN included, writes the command's stop, which ends

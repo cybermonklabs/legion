@@ -49,14 +49,19 @@ func oldReleasedGrant() natsgrant.Permissions {
 }
 
 // startGrantHub starts a grantHub, shut down when t ends.
-func startGrantHub(t *testing.T) *grantHub {
+func startGrantHub(t *testing.T, profile ...natsgrant.Permissions) *grantHub {
 	t.Helper()
 	hub := &grantHub{seeds: map[natsgrant.OperatorPhase]string{}}
 	var users []string
 	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 		seed, public := testnats.User(t)
 		hub.seeds[phase] = seed
-		users = append(users, fmt.Sprintf("{ nkey: %q, permissions: %s }", public, permissionsConfig(natsgrant.Operator(phase))))
+		grant := natsgrant.Operator(phase)
+		for _, extra := range profile {
+			grant.Publish = append(grant.Publish, extra.Publish...)
+			grant.Subscribe = append(grant.Subscribe, extra.Subscribe...)
+		}
+		users = append(users, fmt.Sprintf("{ nkey: %q, permissions: %s }", public, permissionsConfig(grant)))
 	}
 	seed, public := testnats.User(t)
 	hub.oldReleased = seed

@@ -173,10 +173,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
 // STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
 // such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
-// to remove the setting before the hold, so under a hold the census never meets one. A declared
-// stream that is sealed, or allows a per-message TTL or message schedules, settings nats-server
-// cannot turn off, fails the census naming the setting, and it stops: the hold's window restores
-// that stream from its backup. Every listing it relies on runs inside in.MetaBarrier, and the
+// to remove the setting before the hold, so under a hold the census never meets one. The declared
+// mailbox's exact republish is kept only after MailboxDisjoint proves its whole destination
+// language disjoint from every declared, protected and listed subject; an unsafe mailbox stops the
+// census before any reconcile. A declared stream that is sealed, allows undeclared per-message
+// TTL or allows message schedules, settings nats-server cannot turn off, fails the census naming
+// the setting, and it stops: the hold's window restores that stream from its backup. Every listing
+// it relies on runs inside in.MetaBarrier, and the
 // census decides and changes nothing until that barrier and its listings were answered by one meta
 // leader; a listing is complete only when STREAM.LIST's own total equals the streams it returned,
 // its missing list is empty and STREAM.NAMES agrees (ListStreams), and each kept stream's
@@ -249,6 +252,9 @@ func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, de
 	if err != nil {
 		return Report{Unknown: []string{"the listing inside the meta barrier: " + err.Error()}}, nil
 	}
+	if err := streamset.MailboxDisjoint(declared, streams, []string{"$KV.>"}); err != nil {
+		return Report{Failures: []Finding{{Stream: streamset.MailboxStream, What: err.Error()}}}, nil
+	}
 	var report Report
 	var kept []string
 	for _, info := range streams {
@@ -272,6 +278,9 @@ func censusWithDeclared(ctx context.Context, conn *nats.Conn, in CensusInput, de
 			return report, nil
 		}
 		writes := streamset.ServerWrites(info)
+		if streamset.AdmitsMailboxRepublish(stream, info) {
+			writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingRePublish })
+		}
 		if len(writes) == 0 {
 			continue
 		}

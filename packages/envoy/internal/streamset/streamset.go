@@ -84,6 +84,9 @@ type Stream struct {
 	// (topology.Store.Config), a bucket's the stream nats.go makes for Bucket, with the metadata the
 	// row declares (its topology stamps), at the deployment's copies.
 	Config nats.StreamConfig
+	// AllowAtomicPublish is allow_atomic, which legacy nats.StreamConfig does not
+	// represent. This flag alone declares no production row.
+	AllowAtomicPublish bool
 }
 
 // Declared is the declared set under s: every row of topology.DeclaredFor at s's session age and
@@ -186,6 +189,8 @@ type Info struct {
 	// AllowMsgSchedules is config.allow_msg_schedules: messages the server publishes later, on a
 	// subject the message names.
 	AllowMsgSchedules bool
+	// AllowAtomicPublish is config.allow_atomic, kept across held mailbox updates.
+	AllowAtomicPublish bool
 	// TimeStamp is the answer's top-level ts: the answering server's clock when it gathered the
 	// info (nats-server's StreamInfo.TimeStamp). It is zero when the answer carries none. A restore's
 	// verification (infra/internal/restoreverify) takes its expiry bounds from it.
@@ -197,7 +202,8 @@ type Info struct {
 func (i *Info) UnmarshalJSON(raw []byte) error {
 	var newer struct {
 		Config struct {
-			AllowMsgSchedules bool `json:"allow_msg_schedules"`
+			AllowMsgSchedules  bool `json:"allow_msg_schedules"`
+			AllowAtomicPublish bool `json:"allow_atomic"`
 		} `json:"config"`
 		TimeStamp time.Time `json:"ts"`
 	}
@@ -208,6 +214,7 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	i.AllowMsgSchedules = newer.Config.AllowMsgSchedules
+	i.AllowAtomicPublish = newer.Config.AllowAtomicPublish
 	i.TimeStamp = newer.TimeStamp
 	return nil
 }
@@ -407,6 +414,9 @@ func Drift(s Stream, info Info) []Difference {
 		d.raise("num_replicas", want.Replicas, got.Replicas)
 	}
 	for _, write := range ServerWrites(info) {
+		if write.Setting == SettingRePublish && AdmitsMailboxRepublish(s, info) {
+			continue
+		}
 		// The value is the stream's own text, which a client holding its STREAM.UPDATE chose, so it
 		// is quoted wherever a report prints it; allow_msg_schedules holds only true, and
 		// subject_delete_marker_ttl a duration this package formats.
@@ -421,8 +431,14 @@ func Drift(s Stream, info Info) []Difference {
 		}
 		d.stop(write.Setting, write.Off, value)
 	}
+	if want.RePublish != nil && got.RePublish == nil {
+		d.stop(SettingRePublish, want.RePublish.Source+" -> "+want.RePublish.Destination, "none")
+	}
 	if got.Sealed {
 		d.immutable("sealed", false, true)
+	}
+	if s.AllowAtomicPublish && !info.AllowAtomicPublish {
+		d.raise("allow_atomic", true, false)
 	}
 	// A per-message TTL is a support flag nats-server turns on in an update and never off
 	// (server/stream.go of nats-server 2.15.3 refuses an update from AllowMsgTTL to none): on a
@@ -580,6 +596,9 @@ func sourceNames(sources []*nats.StreamSource) []string {
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
 	if stream.Transient {
 		return fmt.Errorf("%s is the writer hold's to make", stream.Name)
+	}
+	if stream.Name == MailboxStream {
+		return ensureMailbox(ctx, conn, stream)
 	}
 	info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
 	if errors.Is(err, nats.ErrStreamNotFound) {

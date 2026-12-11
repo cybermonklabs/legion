@@ -87,7 +87,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	if id == "" && c.Workflow == "" {
 		return "", refusef(StepPreflight, "%s names no hold and no workflow to set one of", c.Command)
 	}
-	names, err := heldStreamNames(c.ExtraStreams)
+	names, err := heldStreamNames(ctx, c.ExtraStreams)
 	if err != nil {
 		return id, err
 	}
