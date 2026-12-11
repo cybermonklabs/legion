@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,10 +45,7 @@ func sqlPredicate(t *testing.T, tx pgx.Tx, row OutboxRow, predicate string) bool
 	return readable
 }
 
-func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+func predicateSamples(at time.Time) []OutboxPayload {
 	samples := make([]OutboxPayload, 0)
 	for _, payload := range OnePayloadOfEachKind("LEGION-208", at) {
 		samples = append(samples, payload)
@@ -62,6 +60,14 @@ func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
 		SuperviseRequest{Op: "retire_look", Role: claim.RoleTester, CheckLook: 1, CheckOpenedAt: at},
 		SuperviseRequest{Op: "pause_stop", Role: claim.RoleTester, Pause: 1},
 	)
+	return samples
+}
+
+func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	samples := predicateSamples(at)
 	checked, nulls, removed := 0, 0, 0
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, payload := range samples {
@@ -168,4 +174,74 @@ func TestTheReadablePredicateRaisesNoErrorOnAnyPayload(t *testing.T) {
 		t.Fatal("no malformed payloads reached the predicate")
 	}
 	t.Logf("predicate returned without error for %d malformed payloads", checked)
+}
+
+func TestRequiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := requiredKeyScope{Kind: OutboxKindSupervise, Discriminator: "op", Value: "start"}
+	if !slices.Contains(requiredKeys[start], "tree") || !slices.Contains(requiredKeys[start], "role") {
+		t.Error("the supervise start branch must require tree and role")
+	}
+	message := requiredKeyScope{Kind: OutboxKindDispatchMessage}
+	if !slices.Contains(requiredKeys[message], "body") {
+		t.Error("a dispatch message must require body")
+	}
+	samples := predicateSamples(at)
+	checked := 0
+	inTx(t, st, func(tx pgx.Tx) {
+		for scope, keys := range requiredKeys {
+			matched := 0
+			for _, payload := range samples {
+				if payload.OutboxKind() != scope.Kind {
+					continue
+				}
+				row, err := NewOutboxRow(exampleRowIssue(scope.Kind), payload, at)
+				if err != nil {
+					t.Fatalf("fixture for %s: %v", scope.Kind, err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(row.Payload, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if scope.Discriminator != "" {
+					var value string
+					if err := json.Unmarshal(fields[scope.Discriminator], &value); err != nil || value != scope.Value {
+						continue
+					}
+				}
+				matched++
+				for _, key := range keys {
+					original, present := fields[key]
+					if !present {
+						t.Errorf("%s discriminator %s=%q accepts a fixture without allegedly required key %q", scope.Kind, scope.Discriminator, scope.Value, key)
+						continue
+					}
+					delete(fields, key)
+					encoded, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					candidate := row
+					candidate.Payload = encoded
+					if _, unreadable := DecodeOutboxPayload(candidate); unreadable == nil {
+						t.Errorf("%s discriminator %s=%q reads a fixture without allegedly required key %q", scope.Kind, scope.Discriminator, scope.Value, key)
+					}
+					if sqlPredicate(t, tx, candidate, string(requiredKeysClause(scope.Kind))) {
+						t.Errorf("%s discriminator %s=%q required-key clause admitted absent %q", scope.Kind, scope.Discriminator, scope.Value, key)
+					}
+					fields[key] = original
+					checked++
+				}
+			}
+			if matched == 0 {
+				t.Errorf("%s discriminator %s=%q has no fixture", scope.Kind, scope.Discriminator, scope.Value)
+			}
+		}
+	})
+	if checked == 0 {
+		t.Fatal("no required-key branch was exercised")
+	}
+	t.Logf("checked %d required-key fixture removals across %d branches", checked, len(requiredKeys))
 }
