@@ -14,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 		// changes, for the reason goingCatalogueDescription gives.
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
 			"routes: %d tool specs that write, every tool spec agents operated Dispatch with when /api/v2 began that "+
-			"writes but dispatch_review and dispatch_project_update, and no tool spec that writes and was added "+
-			"later. Each is "+
+			"writes but dispatch_review and dispatch_project_update, and of the tool specs that write added later "+
+			"dispatch_lens alone, whose /api/v2 route has landed. Each is "+
 			"carried whole - its own name (action), its own description, the arguments it takes (request), each "+
 			"with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a "+
 			"number's value, both left out where it states none), with "+
