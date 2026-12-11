@@ -16,14 +16,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createPriority, createProject, getArtifactText, listPriorities } from "./api";
-import {
-  connectedDot,
-  documentEditor,
-  documentTexts,
-  openSpec,
-  placeCaretIn,
-  selectIn,
-} from "./editor";
+import { connectedDot, documentEditor, documentTexts, openSpec, placeCaretIn } from "./editor";
 import type { EngineTree, ItemAtDepth, TaskBox } from "./engine-tree";
 import { selectionInEditor } from "./list-items";
 import { expect, type Locator, type Page, test } from "./test";
@@ -58,12 +51,11 @@ interface Run {
   readonly anchor: string;
   /** What the editor shows of the seed. */
   readonly seeded: Shown;
-  /** Where the caret goes: beside `quote`, or over it as a selection of it, then moved by the key
-   *  `move`, where there is one. `at` is where the selection then stands, as `selectionInEditor`
-   *  reads it, and `focus` where its focus stands where that is not at `at`: the end of a
-   *  selected `quote`. */
+  /** Where the caret goes: beside `quote`, then moved by the key `move`, where there is one, which
+   *  can extend it to a selection. `at` is where the selection then stands, as `selectionInEditor`
+   *  reads it, and `focus` where its focus stands where that is not at `at`. */
   readonly caret: {
-    readonly edge: "before" | "after" | "over";
+    readonly edge: "before" | "after";
     readonly quote: string;
     readonly move?: string;
     readonly at: readonly [paragraph: string, offset: number];
@@ -285,7 +277,9 @@ const RUNS: readonly Run[] = [
       paragraphs: ["foo"],
       tasks: [["foo", false]],
     },
-    caret: { edge: "over", quote: "foo", at: ["foo", 0], focus: ["foo", 3] },
+    // The task's words are selected as a person selects them with the keyboard, Shift+End from
+    // before them, so the selection ends where the paragraph ends.
+    caret: { edge: "before", quote: "foo", move: "Shift+End", at: ["foo", 0], focus: ["foo", 3] },
     // The space replaces the task's words, so it is the whole text of the task's paragraph, which
     // each writer writes as a character reference after the box.
     steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
@@ -454,8 +448,7 @@ async function placeTheCaret(page: Page, editor: Locator, run: Run): Promise<voi
   if (run.editDraws !== undefined) {
     await expect(editor.locator(run.editDraws), "the seed draws the edit's mark").toHaveCount(0);
   }
-  if (run.caret.edge === "over") await selectIn(editor, run.caret.quote);
-  else await placeCaretIn(editor, run.caret.edge, run.caret.quote);
+  await placeCaretIn(editor, run.caret.edge, run.caret.quote);
   if (run.caret.move !== undefined) await page.keyboard.press(run.caret.move);
   await expect
     .poll(() => selectionInEditor(editor), "the selection stands elsewhere")
