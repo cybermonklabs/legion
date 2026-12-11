@@ -15,8 +15,12 @@ import (
 )
 
 func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
-	for _, different := range []bool{false, true} {
-		t.Run(fmt.Sprintf("different=%v", different), func(t *testing.T) {
+	for _, tc := range []struct {
+		different bool
+		appID     int64
+	}{{false, 5341240}, {true, 5341240}, {false, 1}, {false, 0}} {
+		different := tc.different
+		t.Run(fmt.Sprintf("different=%v/app=%d", different, tc.appID), func(t *testing.T) {
 			var mu sync.Mutex
 			var opened, enqueued int
 			var snapshots int
@@ -83,7 +87,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 							mergeTime = body.At.Add(time.Second)
 						}
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "completed_at": body.At})
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": body.Name, "head_sha": body.Head, "completed_at": body.At, "app": map[string]int64{"id": tc.appID}})
 				case strings.HasPrefix(path, "/git/commits/group-"):
 					sha := strings.TrimPrefix(path, "/git/commits/")
 					tree := "part-tree"
@@ -133,11 +137,19 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 				args = append(args, "--last-group-differs")
 			}
 			var stdout, stderr bytes.Buffer
-			if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
-				t.Fatalf("live exit %d: %s", code, &stderr)
+			want := 0
+			if tc.appID != 5341240 {
+				want = 3
 			}
-			if opened != 10 || enqueued != 10 || len(posted) != 10 {
-				t.Fatalf("opened=%d enqueued=%d posted=%d", opened, enqueued, len(posted))
+			if code := run(t.Context(), args, &stdout, &stderr); code != want {
+				t.Fatalf("live exit %d, want %d: %s", code, want, &stderr)
+			}
+			if want == 0 {
+				if opened != 10 || enqueued != 10 || len(posted) != 10 {
+					t.Fatalf("opened=%d enqueued=%d posted=%d", opened, enqueued, len(posted))
+				}
+			} else if opened != 1 || enqueued != 0 || len(posted) != 0 {
+				t.Fatalf("unverified App entered the queue: opened=%d enqueued=%d posted=%d", opened, enqueued, len(posted))
 			}
 			stdout.Reset()
 			stderr.Reset()
@@ -145,7 +157,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 			if different {
 				args = append(args, "--last-group-differs")
 			}
-			if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+			if code := run(t.Context(), args, &stdout, &stderr); code != want {
 				t.Fatalf("record replay exit %d: %s", code, &stderr)
 			}
 		})

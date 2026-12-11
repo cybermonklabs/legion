@@ -77,6 +77,9 @@ binary when a caller needs to distinguish exit 3 from exit 1.
 The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
+For each pull request, retain the head check made with that same enqueue token.
+Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
+Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
 
 ```sh
 go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
