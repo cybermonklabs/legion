@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The skill-scenario inventories of Dispatch's routes name `POST /api/v2/projects/{key}/spec-check-results`
+  beside `POST /api/v1/projects/{key}/results`: the controller's scoped-body inventory excludes its
+  `verdict` as a state or routing tag, and the inventory of human-text fields lists its `observed`.
+time: 2026-12-11T21:27:05Z
+custom:
+    Issue: pr6467
