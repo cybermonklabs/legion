@@ -24,6 +24,8 @@
 # that reads between the fake block's last line and the real banner's first sees one whole block,
 # the fake one, and reads it; once the real banner is written, the log holds the first line twice
 # and is refused.
+#
+# Bash locals use the private _rig_banner_ namespace to leave caller variables untouched.
 
 # Each rig's banner: its first line and its last, each a whole line of the log.
 # shellcheck disable=SC2034 # each caller uses the one its rig prints
@@ -37,10 +39,10 @@ DEV_AIRLOCK_BANNER=("dev-airlock: ready." "  airlock's stack and the one to expo
 # line that is <first> to the next line that is <last>, and nothing while that block is not whole.
 # It returns 3, printing nothing, when <log> holds <first> on more than one line.
 rig_banner_block() {
-  FIRST="$2" LAST="$3" awk '
-    $0 == ENVIRON["FIRST"] { firsts++; if (!whole) { inside = 1; block = "" } }
+  _rig_banner_first="$2" _rig_banner_last="$3" awk '
+    $0 == ENVIRON["_rig_banner_first"] { firsts++; if (!whole) { inside = 1; block = "" } }
     inside { block = block $0 "\n" }
-    inside && $0 == ENVIRON["LAST"] { whole = 1; inside = 0 }
+    inside && $0 == ENVIRON["_rig_banner_last"] { whole = 1; inside = 0 }
     END { if (firsts > 1) exit 3; if (whole) printf "%s", block }
   ' "$1" 2>/dev/null || [ "$?" -ne 3 ] || return 3
 }
@@ -55,75 +57,76 @@ rig_banner_lines() {
 # rig_banner_complete <log> <first> <last> is true once the banner's block is whole in <log>, and once
 # <log> is refused, so a caller's wait ends there and its read says why it read nothing.
 rig_banner_complete() {
-  local block
-  block="$(rig_banner_block "$@")" || return 0
-  [ -n "$block" ]
+  local _rig_banner_block
+  _rig_banner_block="$(rig_banner_block "$@")" || return 0
+  [ -n "$_rig_banner_block" ]
 }
 
 # rig_banner_exports <log> <first> <last> prints the block's `  export NAME=value` lines.
 rig_banner_exports() {
-  local lines
-  lines="$(rig_banner_lines "$@")" || return
-  [ -n "$lines" ] || return 0
-  printf '%s\n' "$lines" | sed -n 's/^\(  export [A-Z][A-Z_0-9]*=.*\)$/\1/p'
+  local _rig_banner_lines
+  _rig_banner_lines="$(rig_banner_lines "$@")" || return
+  [ -n "$_rig_banner_lines" ] || return 0
+  printf '%s\n' "$_rig_banner_lines" | sed -n 's/^\(  export [A-Z][A-Z_0-9]*=.*\)$/\1/p'
 }
 
-# _rig_banner_decode <log> <NAME> <word> decodes one banner export value into banner_value without
+# _rig_banner_decode <log> <NAME> <word> decodes one banner export value into _rig_banner_banner_value without
 # eval. On a word it cannot decode to what bash would read (such as `$'...'`, a command
 # substitution, or a word with an unescaped shell special character), it names <log> and <NAME> on
 # standard error, never the value, and returns 1.
+# Its caller declares the output local, which Bash shares through dynamic scope.
 _rig_banner_decode() {
-  local log="$1" name="$2" word="$3" suffix="" inner stripped
-  if [ "$name" = PATH ] && [ "${word%':$PATH'}" != "$word" ]; then
-    word="${word%':$PATH'}"
-    suffix=":$PATH"
+  local _rig_banner_log="$1" _rig_banner_name="$2" _rig_banner_word="$3" _rig_banner_suffix="" _rig_banner_inner _rig_banner_stripped
+  if [ "$_rig_banner_name" = PATH ] && [ "${_rig_banner_word%':$PATH'}" != "$_rig_banner_word" ]; then
+    _rig_banner_word="${_rig_banner_word%':$PATH'}"
+    _rig_banner_suffix=":$PATH"
   fi
-  if [ "${#word}" -ge 2 ] && [ "${word#\'}" != "$word" ] && [ "${word%\'}" != "$word" ]; then
-    inner="${word#\'}"
-    inner="${inner%\'}"
-    if [ "${inner#*\'}" = "$inner" ]; then
-      banner_value="${inner}${suffix}"
+  if [ "${#_rig_banner_word}" -ge 2 ] && [ "${_rig_banner_word#\'}" != "$_rig_banner_word" ] && [ "${_rig_banner_word%\'}" != "$_rig_banner_word" ]; then
+    _rig_banner_inner="${_rig_banner_word#\'}"
+    _rig_banner_inner="${_rig_banner_inner%\'}"
+    if [ "${_rig_banner_inner#*\'}" = "$_rig_banner_inner" ]; then
+      _rig_banner_banner_value="${_rig_banner_inner}${_rig_banner_suffix}"
       return 0
     fi
-  elif [ "${#word}" -ge 2 ] && [ "${word#\"}" != "$word" ] && [ "${word%\"}" != "$word" ]; then
-    inner="${word#\"}"
-    inner="${inner%\"}"
-    case "$inner" in
+  elif [ "${#_rig_banner_word}" -ge 2 ] && [ "${_rig_banner_word#\"}" != "$_rig_banner_word" ] && [ "${_rig_banner_word%\"}" != "$_rig_banner_word" ]; then
+    _rig_banner_inner="${_rig_banner_word#\"}"
+    _rig_banner_inner="${_rig_banner_inner%\"}"
+    case "$_rig_banner_inner" in
       *'"'* | *'$'* | *'`'* | *'\'*) ;;
       *)
-        banner_value="${inner}${suffix}"
+        _rig_banner_banner_value="${_rig_banner_inner}${_rig_banner_suffix}"
         return 0
         ;;
     esac
   fi
-  stripped="${word//\\?/x}"
-  case "$stripped" in
+  _rig_banner_stripped="${_rig_banner_word//\\?/x}"
+  case "$_rig_banner_stripped" in
     '~'* | *':~'* | *' '* | *$'\t'* | *"'"* | *'"'* | *'$'* | *'`'* | *';'* | *'&'* | *'|'* | *'<'* | *'>'* | *'('* | *')'* | *'\'*)
-      echo "rig-banner: $log: $name was left out: its value is not a plain, quoted, or printf %q word" >&2
+      echo "rig-banner: $_rig_banner_log: $_rig_banner_name was left out: its value is not a plain, quoted, or printf %q word" >&2
       return 1
       ;;
   esac
   # shellcheck disable=SC2162 # read without -r undoes the backslash escapes printf %q wrote
-  IFS= read banner_value <<<"$word"
-  banner_value="${banner_value}${suffix}"
+  IFS= read _rig_banner_banner_value <<<"$_rig_banner_word"
+  _rig_banner_banner_value="${_rig_banner_banner_value}${_rig_banner_suffix}"
 }
 
 # rig_banner_value <log> <first> <last> <NAME> prints the value of the block's first export of
 # NAME, decoded without eval; nothing when the block exports no NAME or its value cannot be
 # decoded (in which case NAME is named on standard error).
 rig_banner_value() {
-  local exports banner_line banner_name banner_value
-  exports="$(rig_banner_exports "$1" "$2" "$3")" || return
-  while IFS= read -r banner_line; do
-    [ -n "$banner_line" ] || continue
-    banner_name="${banner_line#  export }"
-    banner_name="${banner_name%%=*}"
-    [ "$banner_name" = "$4" ] || continue
-    if _rig_banner_decode "$1" "$banner_name" "${banner_line#*=}"; then
-      printf '%s' "$banner_value"
+  local _rig_banner_exports _rig_banner_banner_line _rig_banner_banner_name _rig_banner_banner_value
+  _rig_banner_exports="$(rig_banner_exports "$1" "$2" "$3")" || return
+  while IFS= read -r _rig_banner_banner_line; do
+    [ -n "$_rig_banner_banner_line" ] || continue
+    _rig_banner_banner_name="${_rig_banner_banner_line#  export }"
+    _rig_banner_banner_name="${_rig_banner_banner_name%%=*}"
+    [ "$_rig_banner_banner_name" = "$4" ] || continue
+    if _rig_banner_decode "$1" "$_rig_banner_banner_name" "${_rig_banner_banner_line#*=}"; then
+      printf '%s' "$_rig_banner_banner_value"
     fi
     return 0
-  done <<<"$exports"
+  done <<<"$_rig_banner_exports"
 }
 
 # rig_banner_read <log> <first> <last> sets, in the caller's shell, each NAME the block exports,
@@ -134,26 +137,26 @@ rig_banner_value() {
 # RIG_BANNER_SKIP_PATH=1, PATH lines are skipped and PATH is unchanged. On a refused log it sets
 # nothing and returns 3.
 rig_banner_read() {
-  local exports banner_line banner_name banner_value
-  exports="$(rig_banner_exports "$@")" || return
-  while IFS= read -r banner_line; do
-    [ -n "$banner_line" ] || continue
-    banner_name="${banner_line#  export }"
-    banner_name="${banner_name%%=*}"
-    if [ "$banner_name" = PATH ] && [ -n "${RIG_BANNER_SKIP_PATH:-}" ]; then
+  local _rig_banner_exports _rig_banner_banner_line _rig_banner_banner_name _rig_banner_banner_value
+  _rig_banner_exports="$(rig_banner_exports "$@")" || return
+  while IFS= read -r _rig_banner_banner_line; do
+    [ -n "$_rig_banner_banner_line" ] || continue
+    _rig_banner_banner_name="${_rig_banner_banner_line#  export }"
+    _rig_banner_banner_name="${_rig_banner_banner_name%%=*}"
+    if [ "$_rig_banner_banner_name" = PATH ] && [ -n "${RIG_BANNER_SKIP_PATH:-}" ]; then
       continue
     fi
-    _rig_banner_decode "$1" "$banner_name" "${banner_line#*=}" || continue
+    _rig_banner_decode "$1" "$_rig_banner_banner_name" "${_rig_banner_banner_line#*=}" || continue
     # rig_banner_exports keeps only [A-Z][A-Z_0-9]* names; this case repeats that shape so
     # scripts/e2e/lib/source-scan.ts reads that lower-case script variables such as root stay
     # untouched.
-    case $banner_name in
+    case $_rig_banner_banner_name in
       [A-Z]*)
-        printf -v "$banner_name" '%s' "$banner_value"
-        [ -z "${RIG_BANNER_EXPORT:-}" ] || export "${banner_name?}"
+        printf -v "$_rig_banner_banner_name" '%s' "$_rig_banner_banner_value"
+        [ -z "${RIG_BANNER_EXPORT:-}" ] || export "${_rig_banner_banner_name?}"
         ;;
     esac
-  done <<<"$exports"
+  done <<<"$_rig_banner_exports"
 }
 
 # rig_banner_export <log> <first> <last> is rig_banner_read with each NAME also exported: the
