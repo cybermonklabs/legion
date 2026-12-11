@@ -118,7 +118,17 @@ func TestTheInertCloseReadsButPublishesNothing(t *testing.T) {
 			_ = testwait.Receive(t, "the interleaved accounting runner to stop before its database closes", returned)
 		}
 	}()
-	pid := testwait.Receive(t, "the interleaved migration's backend id", started)
+	// Inventory or recorder setup can fail before the runner reaches its backend hook.
+	startup := testwait.Context(t)
+	var pid uint32
+	select {
+	case pid = <-started:
+	case got := <-returned:
+		finished = true
+		t.Fatalf("migration ended before reporting its backend id: %v", got.err)
+	case <-startup.Done():
+		t.Fatalf("waiting for the interleaved migration's backend id: %v", startup.Err())
+	}
 	testwait.Until(t, "that backend to queue on the interleaving gate", func() (bool, bool) {
 		var waiting bool
 		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and locktype = 'advisory'
