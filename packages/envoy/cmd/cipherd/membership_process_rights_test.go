@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"errors"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func membershipDSN(t testing.TB, dsn, key, value string) string {
@@ -37,17 +40,25 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 	name := "membership_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	password := uuid.NewString()
 	quoted := pgx.Identifier{name}.Sanitize()
+	var schema string
+	if db.QueryRow(t.Context(), `select current_schema()`).Scan(&schema) != nil {
+		t.Fatal("read restricted writer schema")
+	}
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
 	membershipSQL(t, db, "create role "+quoted+" login password '"+password+"' nosuperuser nocreatedb nocreaterole noinherit")
 	t.Cleanup(func() {
 		ctx, cancel := testdb.DropContext(t)
 		defer cancel()
+		_, _ = db.Exec(ctx, "revoke all privileges on all tables in schema "+quotedSchema+" from "+quoted)
+		_, _ = db.Exec(ctx, "revoke all privileges on all functions in schema "+quotedSchema+" from "+quoted)
+		_, _ = db.Exec(ctx, "revoke all privileges on schema "+quotedSchema+" from "+quoted)
 		_, _ = db.Exec(ctx, "drop owned by "+quoted)
 		_, err := db.Exec(ctx, "drop role "+quoted)
 		if err != nil {
-			t.Error("restricted fixture login cleanup failed")
+			t.Errorf("restricted fixture login cleanup failed (SQLSTATE=%s)", membershipSQLState(err))
 		}
 	})
-	membershipSQL(t, db, "grant usage on schema public to "+quoted)
+	membershipSQL(t, db, "grant usage on schema "+quotedSchema+" to "+quoted)
 	// Only existing serving source operations and the SELECTs required by the
 	// invoker derivation. DDL, source deletion and maintenance retain the owner.
 	membershipSQL(t, db, "grant select on credential_requests,requests,credential_request_events,credential_request_dismissals to "+quoted)
@@ -63,8 +74,38 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 }
 func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 	t.Helper()
+	// libpq does not expand a URI supplied in PGDATABASE. Parse it once and
+	// provide individual settings; no credential is placed in the process argv.
+	u, err := url.Parse(dsn)
+	if err != nil || u.User == nil || u.Hostname() == "" {
+		t.Fatal("restricted writer requires an authenticated TCP PostgreSQL URL")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "5432"
+	}
+	password, _ := u.User.Password()
+	env := append(pendingEnv(t), "PGHOST="+u.Hostname(), "PGPORT="+port, "PGUSER="+u.User.Username(), "PGPASSWORD="+password, "PGDATABASE="+strings.TrimPrefix(u.Path, "/"))
+	needOptions := false
+	for key, values := range u.Query() {
+		switch key {
+		case "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
+			env = append(env, "PG"+strings.ToUpper(key)+"="+values[len(values)-1])
+		case "application_name":
+			env = append(env, "PGAPPNAME="+values[len(values)-1])
+		case "default_transaction_isolation", "search_path", "idle_in_transaction_session_timeout":
+			needOptions = true
+		case "pool_max_conns", "pool_min_conns":
+			// These are pgxpool settings, not PostgreSQL/libpq settings.
+		default:
+			t.Fatal("unsupported restricted writer connection setting: ", key)
+		}
+	}
+	if needOptions {
+		env = append(env, "PGOPTIONS="+membershipPSQLOptions(u))
+	}
 	cmd := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose")
-	cmd.Env = append(pendingEnv(t), "PGDATABASE="+dsn)
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(sql)
 	raw, err := cmd.CombinedOutput()
 	exit := 0
@@ -88,18 +129,65 @@ func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 	return exit, code
 }
 
+func membershipPSQLOptions(u *url.URL) string {
+	var options []string
+	for _, key := range []string{"default_transaction_isolation", "search_path", "idle_in_transaction_session_timeout"} {
+		if value := u.Query().Get(key); value != "" {
+			value = strings.NewReplacer(`\`, `\\`, " ", `\ `).Replace(value)
+			options = append(options, "-c "+key+"="+value)
+		}
+	}
+	return strings.Join(options, " ")
+}
+
 func (s *membershipSuite) compatibilityHistory(t *testing.T) {
 	dsn := s.clone(t, 1)
 	db := membershipConnect(t, dsn)
 	role := membershipRestrictedRole(t, db, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
-	// Every interval is an actual command boundary: the first two concurrent
-	// files, after all files/before seed, seed, cutover, backfill and reconciliation.
-	classes := []string{"concurrent_index", "seed_lock", "seed_select", "cutover_lock", "backfill_select", "reconcile_anchors"}
-	gates := make([]*membershipGate, len(classes))
-	for i, class := range classes {
-		gates[i] = proxy.arm(class, 1)
-		defer gates[i].open()
+	// Every version record is a separate gate, including the transactional
+	// creating file, each concurrent index, and the later grant transaction.
+	files, err := filepath.Glob(filepath.Join(s.e.manifest.Source, "internal/cipher/store/migrations/*.up.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatal("read pending membership migration intervals")
+	}
+	var classes []string
+	var gates []*membershipGate
+	records, indexes := 0, 0
+	for _, file := range files {
+		version, err := strconv.ParseInt(strings.SplitN(filepath.Base(file), "_", 2)[0], 10, 64)
+		if err != nil {
+			t.Fatal("read migration version")
+		}
+		var applied bool
+		if db.QueryRow(t.Context(), `select exists(select 1 from broker_schema_migrations where version=$1)`, version).Scan(&applied) != nil {
+			t.Fatal("read compatible migration history")
+		}
+		if applied {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal("read migration class")
+		}
+		if bytes.Contains(raw, []byte("-- pgmigrate:non-transactional")) {
+			indexes++
+			classes = append(classes, "concurrent_index")
+			gates = append(gates, proxy.arm("concurrent_index", indexes))
+		}
+		records++
+		classes = append(classes, "migration_record")
+		gates = append(gates, proxy.arm("migration_record", records))
+	}
+	if records == 0 || indexes == 0 {
+		t.Fatal("compatibility history needs transactional and concurrent files")
+	}
+	for _, class := range []string{"seed_lock", "seed_select", "cutover_lock", "backfill_select", "reconcile_anchors"} {
+		classes = append(classes, class)
+		gates = append(gates, proxy.arm(class, 1))
+	}
+	for _, g := range gates {
+		defer g.open()
 	}
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-compatibility-history", proxy)
 	ok, noEarly := true, true
@@ -107,8 +195,36 @@ func (s *membershipSuite) compatibilityHistory(t *testing.T) {
 	for i, g := range gates {
 		stmt := membershipAwaitGate(t, g, r)
 		id := "compat-" + uuid.NewString()
-		exit, code := membershipPSQL(t, role.dsn, `insert into credential_requests(id,kind,approver,body,expires_at)values('`+id+`','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`)
-		ok = ok && exit == 0 && code != "42501"
+		type result struct {
+			exit int
+			code string
+		}
+		done := make(chan result, 1)
+		go func() {
+			exit, code := membershipPSQL(t, role.dsn, `insert into credential_requests(id,kind,approver,body,expires_at)values('`+id+`','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`)
+			done <- result{exit, code}
+		}()
+		var got result
+		testwait.Until(t, "compatibility insert result or creating-DDL lock", func() (bool, bool) {
+			select {
+			case got = <-done:
+				return true, true
+			default:
+			}
+			var ddlWait bool
+			err := db.QueryRow(t.Context(), `select exists(select 1 from pg_stat_activity where usename=$1 and $2::int=any(pg_blocking_pids(pid)))`, role.name, int32(stmt.PID)).Scan(&ddlWait)
+			if err != nil {
+				t.Fatal("observe compatibility source insert")
+			}
+			if ddlWait {
+				// A transactional DDL boundary can hold a source lock. Let it
+				// commit, but the next ordinal gate still holds off later grants.
+				g.open()
+			}
+			return false, false
+		})
+		exit, code := got.exit, got.code
+		ok = ok && exit == 0 && code == ""
 		if classes[i] == "seed_lock" {
 			var n int
 			err := db.QueryRow(t.Context(), `select count(*)from pg_trigger where not tgisinternal and tgname like 'pending_membership_%'and tgrelid=any(array['credential_requests'::regclass,'requests'::regclass,'credential_request_events'::regclass,'credential_request_dismissals'::regclass])`).Scan(&n)
@@ -154,9 +270,17 @@ func (s *membershipSuite) rights(t *testing.T, iso string) {
 // DDL and maintenance source mutations remain owner operations. No restricted
 // login gains a source privilege just to make a maintenance row succeed.
 func membershipMaintenanceClass(name string) bool {
-	return slices.Contains([]string{"source_delete", "event_update_delete", "dismissal_update_delete", "migration_0026_0033_and_maintenance_sql", "direct_fixture_write"}, name)
+	return slices.Contains([]string{"source_delete", "event_update_delete", "dismissal_update_delete", "migration_0026_0033_and_maintenance_sql", "direct_fixture_write", "secret_record_without_request"}, name)
 }
 func (s *membershipSuite) writerClass(t *testing.T, dsn string, db *pgx.Conn, role membershipRestricted, iso, actor, name string) {
+	if actor == "compatibility" && !membershipMaintenanceClass(name) {
+		// The rollback login executes the source DML itself. An owner-backed
+		// broker followed by an unrelated UPDATE cannot prove invoker rights.
+		ok := membershipRestrictedWriter(t, db, role, name)
+		s.e.judge(t, "rights/"+iso+"/"+actor+"/"+name, ok && membershipLists(t, db),
+			map[string]any{"actor_class": "authenticated restricted compatibility source writer", "login": role.name, "source_writer_class": name})
+		return
+	}
 	f := s.fixture
 	profiles := membershipBodyConfig(t, f)
 	front := s.origin
@@ -176,7 +300,6 @@ func (s *membershipSuite) writerClass(t *testing.T, dsn string, db *pgx.Conn, ro
 	id, request := *asked.RecordID, asked.RequestID
 	authority := "serving image"
 	ok := true
-	var observed any
 	switch name {
 	case "record_insert", "old_writer":
 		ok = membershipLists(t, db)
@@ -282,14 +405,114 @@ func (s *membershipSuite) writerClass(t *testing.T, dsn string, db *pgx.Conn, ro
 	default:
 		t.Fatal("writer class has no actual operation")
 	}
-	if actor == "compatibility" && !membershipMaintenanceClass(name) {
-		// Authenticate as the compatibility login in a separate process as well as
-		// running the actual rollback image above. Its source update must fire the
-		// invoker trigger without an owner pool or SET ROLE.
-		exit, code := membershipPSQL(t, role.dsn, `update requests set reason=reason where id='`+request+`';`)
-		ok = ok && exit == 0
-		observed = map[string]any{"restricted_process_exit": exit, "sqlstate": code, "login": role.name}
-	}
-	s.e.judge(t, "rights/"+iso+"/"+actor+"/"+name, ok, map[string]any{"actor_class": authority, "binary": binary, "process_pid": p.Cmd.Process.Pid, "record_id": id, "restricted": observed})
+	s.e.judge(t, "rights/"+iso+"/"+actor+"/"+name, ok, map[string]any{"actor_class": authority, "binary": binary, "process_pid": p.Cmd.Process.Pid, "record_id": id})
 	membershipStopBroker(t, p)
+}
+
+func membershipRestrictedWriter(t *testing.T, db *pgx.Conn, role membershipRestricted, name string) bool {
+	t.Helper()
+	writer := membershipConnect(t, role.dsn)
+	id := strings.ReplaceAll(uuid.NewString(), "-", "") + strings.ReplaceAll(uuid.NewString(), "-", "")
+	request := uuid.NewString()
+	var enrollment string
+	if db.QueryRow(t.Context(), `select id::text from enrollments limit 1`).Scan(&enrollment) != nil {
+		t.Fatal("restricted source writer needs an existing enrollment")
+	}
+	exec := func(sql string, args ...any) bool {
+		tag, err := writer.Exec(t.Context(), sql, args...)
+		return err == nil && tag.RowsAffected() > 0 && membershipLists(t, db)
+	}
+	if name == "immediately_decided_no_record" {
+		var before, after int64
+		if db.QueryRow(t.Context(), `select count(*)from pending_memberships`).Scan(&before) != nil ||
+			!exec(`insert into requests(id,enrollment_id,reason,state,rules_version)values($1,$2,'immediate','granted','v1')`, request, enrollment) ||
+			db.QueryRow(t.Context(), `select count(*)from pending_memberships`).Scan(&after) != nil {
+			return false
+		}
+		return before == after
+	}
+	if name == "machine_terminal_event" || name == "machine_nonterminal_event_ignored" || name == "login_device_no_requests_row" {
+		machineID := strings.ReplaceAll(uuid.NewString(), "-", "") + strings.ReplaceAll(uuid.NewString(), "-", "")
+		if !exec(`insert into credential_requests(id,kind,approver,body,expires_at)values($1,'launcher_credential','ada@example.com','{}',now()+interval '1 hour')`, machineID) {
+			return false
+		}
+		event := "expired"
+		if name == "machine_nonterminal_event_ignored" {
+			event = "revoked"
+		}
+		return name == "login_device_no_requests_row" || exec(`insert into credential_request_events(record_id,event,actor)values($1,$2,'broker')`, machineID, event)
+	}
+	if !exec(`insert into credential_requests(id,kind,approver,body,expires_at,enrollment_id)values($1,'agent_secret','ada@example.com','{}',now()+interval '1 hour',$2)`, id, enrollment) {
+		return false
+	}
+	if name == "record_insert" {
+		return true
+	}
+	if !exec(`insert into requests(id,enrollment_id,record_id,reason,state,rules_version,pending_expires_at)values($1,$2,$3,'restricted source operation','pending','v1',now()+interval '1 hour')`, request, enrollment, id) {
+		return false
+	}
+	switch name {
+	case "old_writer":
+		return true
+	case "exact_judge_boundary", "exact_deadline_boundary":
+		return membershipBoundaryEquality(t, writer, id, request, name) && membershipLists(t, db)
+	case "request_insert_state_deadline_hold", "log_judged_handover":
+		return exec(`update requests set judge_until=now()+interval '30 minutes'where id=$1`, request) &&
+			exec(`update requests set judge_until=null,pending_expires_at=now()-interval '1 hour'where id=$1`, request)
+	case "dismissal", "dismiss_keeps_stored_pending", "backfill_dismiss_expire_adopt":
+		return exec(`update requests set pending_expires_at=now()-interval '1 hour'where id=$1`, request) &&
+			exec(`insert into credential_request_dismissals(record_id,dismissed_by)values($1,'ada@example.com')`, id)
+	case "adopt_move_held_keys_unchanged":
+		var next string
+		if db.QueryRow(t.Context(), `select id::text from enrollments where id<>$1::uuid limit 1`, enrollment).Scan(&next) != nil {
+			return false
+		}
+		return exec(`update requests set enrollment_id=$2 where id=$1`, request, next)
+	}
+	state := "cancelled"
+	switch name {
+	case "apply_decision_grant":
+		state = "granted"
+	case "apply_decision_deny", "deny_undecidable":
+		state = "denied"
+	case "expire_pending", "end_pending_requests_idempotent_event":
+		state = "expired"
+	case "rollback", "cancel_before_deadline", "cancel_at_or_after_deadline", "cancel_null_deadline", "requests_then_terminal_event_same_record", "broker_moved_end", "enrollment_end":
+		// These source-ending paths all cancel the authoritative request.
+	default:
+		t.Fatal("restricted writer class has no source DML: ", name)
+	}
+	if name == "cancel_at_or_after_deadline" || state == "expired" {
+		if !exec(`update requests set pending_expires_at=now()-interval '1 hour'where id=$1`, request) {
+			return false
+		}
+	} else if name == "cancel_null_deadline" {
+		if !exec(`update requests set pending_expires_at=null where id=$1`, request) {
+			return false
+		}
+	}
+	tx, err := writer.Begin(t.Context())
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback(t.Context())
+	before := membershipRevision(t, db, id)
+	_, err = tx.Exec(t.Context(), `update requests set state=$2,decided_at=now(),decided_by='broker'where id=$1`, request, state)
+	if err == nil {
+		event := state
+		if event == "granted" {
+			event = "approved"
+		}
+		_, err = tx.Exec(t.Context(), `insert into credential_request_events(record_id,event,actor)values($1,$2,'broker')on conflict do nothing`, id, event)
+		if err == nil && name == "end_pending_requests_idempotent_event" {
+			_, err = tx.Exec(t.Context(), `insert into credential_request_events(record_id,event,actor)values($1,$2,'broker')on conflict do nothing`, id, event)
+		}
+	}
+	if err != nil {
+		return false
+	}
+	if name == "rollback" {
+		return tx.Rollback(t.Context()) == nil && membershipRevision(t, db, id) == before && membershipLists(t, db)
+	}
+	return tx.Commit(t.Context()) == nil && membershipRevision(t, db, id) > before && membershipLists(t, db)
 }

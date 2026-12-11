@@ -42,18 +42,33 @@ func membershipMutations() []membershipMutation {
 	return []membershipMutation{
 		{"early-checkpoint", runner, "select id,approver,created_at from credential_requests where id=any($1::text[]) order by id", "select id,approver,created_at from credential_requests where false and id=any($1::text[]) order by id", []string{"checkpoint/seed"}},
 		{"early-ready", runner, "if err = beginStage(\"reconciliation\"); err != nil {", "if _, err = conn.Exec(ctx, `update pending_membership_generations set ready=true where generation=$1`, report.Generation); err != nil { return report, err }; if err = beginStage(\"reconciliation\"); err != nil {", []string{"reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity"}},
-		{"stale-backfill", runner, "update pending_memberships a set stored_pending=d.stored_pending,pending=d.pending,expired=d.expired,", "update pending_memberships a set stored_pending=tstzrange(null,null,'[)'),pending=tstzrange(null,null,'[)'),expired=d.expired,", []string{"race/read_committed/backfill-then-writer"}},
+		{"stale-backfill", runner, "rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", "if _, err := tx.Exec(ctx, `create temporary table membership_stale on commit drop as select * from pending_membership_derive(array(select record_id from pending_memberships where not computed order by record_id limit 1000))`); err != nil { return err }; rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1`, pendingMembershipBatchRows)", []string{"race/read_committed/backfill-then-writer"}},
 		{"missing-old-trigger", "internal/cipher/store/migrations/20261210223843_pending_membership.up.sql", "create or replace trigger pending_membership_request after insert or update or delete on requests\n    for each row execute function pending_membership_track_reference();", "", []string{"writers/old-during-backfill", "writers/head-during-backfill"}},
 		{"second-pool-acquisition", "internal/cipher/store/migrate.go", "return initializePendingMembership(ctx, run, runner.Conn())", "second, secondErr := s.Pool.Acquire(ctx); if secondErr != nil { return report, secondErr }; defer second.Release(); return initializePendingMembership(ctx, run, second.Conn())", []string{"runner/size-one-owned-connection"}},
 		{"boot-backfill", "internal/cipher/store/store.go", "return s.migrate(ctx, migrationFiles)", "_, err := s.MigrateAll(ctx); return err", []string{"serving/boot-no-backfill"}},
 		{"ignored-cancellation", "cmd/cipherd/migrate.go", "ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)", "_, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM); ctx = context.Background()", []string{"cancellation/no-false-ready"}},
-		{"early-seed-trigger", "internal/cipher/store/migrations/20261210223843_pending_membership.up.sql", "insert into pending_membership_generations(generation) values (1);", "insert into pending_membership_generations(generation) values (1);", []string{"compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase"}},
-		{"long-source-lock", runner, "rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", "if report.BackfilledRows < 5000 { if _, err := tx.Exec(ctx, `lock table credential_requests,requests in share row exclusive mode; select pg_sleep(3)`); err != nil { return err } }; rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", []string{"source_write_latency_and_lock_waits_during_backfill"}},
+		{"early-seed-trigger", "internal/cipher/store/migrations/20261210223843_pending_membership.up.sql", "  create trigger pending_membership_seed after insert on credential_requests", "  create or replace trigger pending_membership_seed after insert on credential_requests", []string{"compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase"}},
+		{"long-source-lock", runner, "rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", "if report.BackfilledRows < 100000 { if _, err := tx.Exec(ctx, `lock table credential_requests,requests in share row exclusive mode; select pg_sleep(3)`); err != nil { return err } }; rows, err := tx.Query(ctx, `select record_id from pending_memberships where not computed order by record_id limit $1 for update skip locked`, pendingMembershipBatchRows)", []string{"source_write_latency_and_lock_waits_during_backfill"}},
 		{"waiting-backfill", runner, "limit $1 for update skip locked", "limit $1 for update", []string{"race/read_committed/opposite-order-sweep-backfill"}},
-		{"explicit-unready-page", "internal/cipher/requests/pending_page.go", "if !ready {", "if false && !ready {", []string{"serving/unready-legacy-complete", "serving/unready-observability"}},
+		{"explicit-unready-page", "internal/cipher/requests/pending_page.go", "if !ready {", "if false && !ready {", []string{"serving/unready-legacy-complete", "serving/unready-observability", "serving/no-unready-anchor-read"}},
 		{"silent-fallback", "internal/cipher/requests/pending_page.go", "m.logger().Warn(PendingGenerationUnreadyMessage, \"generation\", generation)", "_ = generation", []string{"serving/unready-observability"}},
 		{"false-success", "cmd/cipherd/migrate.go", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 1\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 0\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", []string{"deadline/unfinished-seed"}},
+		{"phase-local-deadline-reset", runner, "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) {", "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) { ctx, phaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 1800000000000); defer phaseCancel()", []string{"deadline/unfinished-seed"}},
 	}
+}
+
+// Every edit, including the second half of a causal control, has its own unique
+// checked source anchor. The smoke test and builder use this same list.
+func (m membershipMutation) edits() []membershipMutation {
+	edits := []membershipMutation{m}
+	switch m.label {
+	case "early-seed-trigger":
+		const tail = "    execute format('revoke all privileges on function %I.%s from public',tables_schema,signature);\n  end loop;\nend\n$$;"
+		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: tail, after: tail + "\nselect pending_membership_install_seed();\n"})
+	case "stale-backfill":
+		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "from pending_membership_derive($1::text[]) d where a.record_id=d.record_id", after: "from membership_stale d where a.record_id=d.record_id and a.record_id=any($1::text[])"})
+	}
+	return edits
 }
 
 const membershipGrantFile = `-- membership-process later per-object grants
@@ -91,26 +106,16 @@ func membershipBuildInputs(t *testing.T, root, out string) {
 		if err := os.MkdirAll(bin, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if mutation.path != "" && mutation.label != "early-seed-trigger" {
-			path := filepath.Join(module, mutation.path)
-			raw, err := os.ReadFile(path)
-			if err != nil || bytes.Count(raw, []byte(mutation.before)) != 1 {
-				t.Fatalf("%s mutation must match its exact candidate boundary once", mutation.label)
-			}
-			if err := os.WriteFile(path, bytes.Replace(raw, []byte(mutation.before), []byte(mutation.after), 1), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if mutation.label == "early-seed-trigger" {
-			path := filepath.Join(module, mutation.path)
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = f.WriteString("\nselect pending_membership_install_seed();\n")
-			closeErr := f.Close()
-			if err != nil || closeErr != nil {
-				t.Fatal("write early seed control")
+		if mutation.path != "" {
+			for _, edit := range mutation.edits() {
+				path := filepath.Join(module, edit.path)
+				raw, err := os.ReadFile(path)
+				if err != nil || bytes.Count(raw, []byte(edit.before)) != 1 {
+					t.Fatalf("%s mutation must match its exact candidate boundary once", mutation.label)
+				}
+				if err := os.WriteFile(path, bytes.Replace(raw, []byte(edit.before), []byte(edit.after), 1), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		if err := os.WriteFile(filepath.Join(module, "internal/cipher/store/migrations/20991231000000_membership_process_grant.up.sql"), []byte(membershipGrantFile), 0600); err != nil {

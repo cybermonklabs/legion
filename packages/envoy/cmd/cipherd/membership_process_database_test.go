@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type membershipStatement struct {
@@ -44,15 +45,17 @@ type membershipGate struct {
 func (g *membershipGate) open() { g.once.Do(func() { close(g.release) }) }
 
 type membershipProxy struct {
-	listener   net.Listener
-	upstream   string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.Mutex
-	gates      []*membershipGate
-	statements []membershipStatement
-	sockets    map[net.Conn]bool
-	wg         sync.WaitGroup
+	listener     net.Listener
+	upstream     string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	gates        []*membershipGate
+	statements   []membershipStatement
+	selector     string // private exact SQL; evidence keeps only its fingerprint
+	selectorArgs []any
+	sockets      map[net.Conn]bool
+	wg           sync.WaitGroup
 }
 
 func membershipDatabaseProxy(t *testing.T, dsn string) *membershipProxy {
@@ -119,8 +122,8 @@ func (p *membershipProxy) snapshot() []membershipStatement {
 	defer p.mu.Unlock()
 	return append([]membershipStatement(nil), p.statements...)
 }
-func (p *membershipProxy) statement(sql string, pid uint32, cursor, iso string, ro bool) bool {
-	s := membershipStatement{Class: membershipClass(sql), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), PID: pid, At: time.Now().UTC(), Isolation: iso, ReadOnly: ro, Cursor: cursor}
+func (p *membershipProxy) statement(class, sql string, pid uint32, cursor, iso string, ro bool) bool {
+	s := membershipStatement{Class: class, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), PID: pid, At: time.Now().UTC(), Isolation: iso, ReadOnly: ro, Cursor: cursor}
 	p.mu.Lock()
 	p.statements = append(p.statements, s)
 	var gate *membershipGate
@@ -129,11 +132,16 @@ func (p *membershipProxy) statement(sql string, pid uint32, cursor, iso string, 
 			g.remaining--
 			if g.remaining == 0 {
 				gate = g
-				break
+				// Other ordinal gates still count this same statement.
 			}
 		}
 	}
 	p.mu.Unlock()
+	if s.Class == "page_selection" {
+		p.mu.Lock()
+		p.selector = sql
+		p.mu.Unlock()
+	}
 	if gate == nil {
 		return true
 	}
@@ -147,6 +155,9 @@ func (p *membershipProxy) statement(sql string, pid uint32, cursor, iso string, 
 }
 func membershipClass(sql string) string {
 	q := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	if strings.Contains(q, "set failing_stage=$2") {
+		return "stage"
+	}
 	switch {
 	case strings.Contains(q, "with page as materialized") && strings.Contains(q, "from pending_memberships where record_id>"):
 		return "reconcile_anchors"
@@ -176,6 +187,10 @@ func membershipClass(sql string) string {
 		return "ready_commit"
 	case strings.Contains(q, "with pending_generation as materialized"):
 		return "page_selection"
+	case strings.Contains(q, "where cr.id = any($1::text[])"):
+		return "page_load"
+	case strings.Contains(q, "select cr.id, cr.kind, cr.approver, cr.body") && strings.Contains(q, "where (cr.approver = $1"):
+		return "legacy_list"
 	case strings.Contains(q, "from pending_memberships"):
 		return "anchor_read"
 	case strings.Contains(q, "insert into broker_schema_migrations"):
@@ -255,6 +270,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 	}
 	var stateMu sync.Mutex
 	var pid uint32
+	var activeClass string
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -268,6 +284,21 @@ func (p *membershipProxy) serve(client net.Conn) {
 				stateMu.Lock()
 				pid = binary.BigEndian.Uint32(payload)
 				stateMu.Unlock()
+			}
+			if kind == 'D' {
+				stateMu.Lock()
+				class, backend := activeClass, pid
+				stateMu.Unlock()
+				var row pgproto3.DataRow
+				if class == "page_selection" && row.Decode(payload) == nil && len(row.Values) == 5 {
+					observed := "page_empty"
+					if row.Values[2] != nil {
+						observed = "page_candidate"
+					}
+					p.mu.Lock()
+					p.statements = append(p.statements, membershipStatement{Class: observed, PID: backend, At: time.Now().UTC()})
+					p.mu.Unlock()
+				}
 			}
 			if kind == 'E' {
 				var e pgproto3.ErrorResponse
@@ -305,6 +336,44 @@ func (p *membershipProxy) serve(client net.Conn) {
 				return
 			}
 			sql = prepared[m.PreparedStatement]
+			if membershipClass(sql) == "page_selection" && len(m.Parameters) == 2 {
+				format := func(i int) int16 {
+					if len(m.ParameterFormatCodes) == 1 {
+						return m.ParameterFormatCodes[0]
+					}
+					if len(m.ParameterFormatCodes) > i {
+						return m.ParameterFormatCodes[i]
+					}
+					return 0
+				}
+				var identities []string
+				var size int64
+				types := pgtype.NewMap()
+				if types.Scan(pgtype.TextArrayOID, format(0), m.Parameters[0], &identities) == nil &&
+					types.Scan(pgtype.Int8OID, format(1), m.Parameters[1], &size) == nil {
+					p.mu.Lock()
+					p.selectorArgs = []any{identities, size}
+					p.mu.Unlock()
+				}
+			}
+			if membershipClass(sql) == "stage" && len(m.Parameters) > 1 {
+				stage := string(m.Parameters[1])
+				class := ""
+				switch stage {
+				case "reconciliation":
+					class = "reconcile_stage"
+				case "backfill":
+					class = "backfill_stage"
+				}
+				if class != "" {
+					stateMu.Lock()
+					backend := pid
+					stateMu.Unlock()
+					if !p.statement(class, sql, backend, "", iso, ro) {
+						return
+					}
+				}
+			}
 			class := membershipClass(sql)
 			if (class == "reconcile_anchors" || class == "reconcile_sources") && len(m.Parameters) > 0 {
 				cursor = string(m.Parameters[0])
@@ -327,8 +396,9 @@ func (p *membershipProxy) serve(client net.Conn) {
 			}
 			stateMu.Lock()
 			backend := pid
+			activeClass = membershipClass(sql)
 			stateMu.Unlock()
-			if !p.statement(sql, backend, cursor, iso, ro) {
+			if !p.statement(membershipClass(sql), sql, backend, cursor, iso, ro) {
 				return
 			}
 		}

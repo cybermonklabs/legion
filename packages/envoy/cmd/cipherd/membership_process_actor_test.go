@@ -175,23 +175,49 @@ func membershipMaintenanceWrites(t *testing.T, db *pgx.Conn, id, name string) bo
 }
 func membershipMigrationWriters(t *testing.T, db *pgx.Conn, source string) bool {
 	t.Helper()
-	for _, file := range []string{"0026_drop_vm_enrollment_kind.up.sql", "0033_credential_request_dismissals.up.sql"} {
-		raw, err := os.ReadFile(filepath.Join(source, "internal/cipher/store/migrations", file))
-		if err != nil {
-			t.Fatal("read exact native maintenance migration")
-		}
-		for _, statement := range pgmigrate.Statements(string(raw)) {
-			q := strings.ToLower(strings.TrimSpace(statement))
-			if file == "0033_credential_request_dismissals.up.sql" && !strings.HasPrefix(q, "insert into credential_request_dismissals") {
-				continue
-			}
-			if file == "0026_drop_vm_enrollment_kind.up.sql" && strings.HasPrefix(q, "alter table") {
-				continue
-			}
-			if _, err := db.Exec(t.Context(), statement); err != nil {
-				return false
-			}
-		}
+	// 0026's final kind constraint has already removed 'vm' from this schema.
+	// Exercise that refusal rather than replaying its retirement CTE over zero
+	// rows. Its supported request-ending/terminal-event paths are covered by the
+	// native ending writers; here 0033 gets fresh, undismissed inputs for BOTH
+	// of its data statements, and maintenance changes those same live sources.
+	_, vmErr := db.Exec(t.Context(), `update enrollments set kind='vm'where id=(select id from enrollments limit 1)`)
+	if membershipSQLState(vmErr) != "23514" {
+		return false
 	}
-	return true
+	id, request := membershipRaceRecord(t, db, "agent_secret")
+	membershipSQL(t, db, `update requests set state='expired',pending_expires_at=now()-interval '1 hour',decided_at=now()where id=$1`, request)
+	machineID, _ := membershipRaceRecord(t, db, "launcher_credential")
+	membershipSQL(t, db, `insert into credential_request_events(record_id,event,actor)values($1,'expired','broker')`, machineID)
+	if !membershipLists(t, db) {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(source, "internal/cipher/store/migrations/0033_credential_request_dismissals.up.sql"))
+	if err != nil {
+		t.Fatal("read exact native maintenance migration")
+	}
+	statements := 0
+	for _, statement := range pgmigrate.Statements(string(raw)) {
+		q := strings.ToLower(strings.TrimSpace(statement))
+		if !strings.HasPrefix(q, "insert into credential_request_dismissals") {
+			continue
+		}
+		tag, err := db.Exec(t.Context(), statement)
+		if err != nil || tag.RowsAffected() == 0 || !membershipLists(t, db) {
+			return false
+		}
+		statements++
+	}
+	var dismissed int
+	if db.QueryRow(t.Context(), `select count(*)from credential_request_dismissals where record_id=any($1::text[])`, []string{id, machineID}).Scan(&dismissed) != nil || statements != 2 || dismissed != 2 {
+		return false
+	}
+	// Supported owner maintenance, with nonempty target sets throughout.
+	membershipSQL(t, db, `update requests set state='pending',pending_expires_at=now()+interval '1 hour',decided_at=null where id=$1`, request)
+	membershipSQL(t, db, `delete from credential_request_dismissals where record_id=$1`, id)
+	membershipSQL(t, db, `update credential_request_events set event='denied'where record_id=$1`, machineID)
+	if !membershipLists(t, db) {
+		return false
+	}
+	membershipSQL(t, db, `delete from credential_request_events where record_id=$1`, machineID)
+	return membershipLists(t, db)
 }

@@ -196,34 +196,46 @@ func (s *membershipSuite) races(t *testing.T, iso string) {
 		t.Run(kind, func(t *testing.T) { s.reconciliationRace(t, iso, kind) })
 	}
 }
-func membershipNewGeneration(t *testing.T, db *pgx.Conn) {
+func membershipNewGeneration(t *testing.T, db *pgx.Conn, ids ...string) {
 	t.Helper()
-	membershipSQL(t, db, `update pending_membership_generations set ready=false,reconciled=false,backfilled_rows=0;update pending_memberships set computed=false`)
+	membershipSQL(t, db, `update pending_membership_generations set ready=false,reconciled=false,backfilled_rows=0`)
+	if len(ids) == 0 {
+		t.Fatal("a race must name its bounded uncomputed anchors")
+	}
+	membershipSQL(t, db, `update pending_memberships set computed=false where record_id=any($1::text[])`, ids)
 }
 func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, iso, prefix string) {
 	if s.e.label == "head" || s.e.label == "stale-backfill" {
 		t.Run("backfill_then_writer", func(t *testing.T) {
 			id, request := membershipRaceRecord(t, db, "agent_secret")
-			membershipNewGeneration(t, db)
+			membershipNewGeneration(t, db, id)
 			proxy := membershipDatabaseProxy(t, dsn)
 			gate := proxy.arm("backfill_update", 1)
 			defer gate.open()
 			r := membershipStartMigrate(t, s.inputs, dsn, "membership-backfill-holder", proxy)
 			held := membershipAwaitGate(t, gate, r)
-			// Select an actual row in the runner's first 1,000-row batch, not an assumed
-			// randomly generated UUID that might lie in a later batch.
-			if db.QueryRow(t.Context(), `select cr.id,req.id::text from pending_memberships a join credential_requests cr on cr.id=a.record_id join requests req on req.record_id=cr.id where a.record_id in(select record_id from pending_memberships order by record_id limit 1000)limit 1`).Scan(&id, &request) != nil {
-				t.Fatal("select backfill-held request")
-			}
 			writer := membershipBegin(t, membershipConnect(t, dsn), iso)
 			done := membershipAsyncSQL(t.Context(), writer, `update requests set state='expired',decided_at=now()where id=$1`, request)
-			waited := membershipBehind(t, db, held.PID, writer.Conn().PgConn().PID())
-			gate.open()
-			err := testwait.Receive(t, "writer behind committed backfill", done)
-			if err == nil {
-				err = writer.Commit(t.Context())
+			waited := false
+			if s.e.label == "stale-backfill" {
+				// The control derives before taking the anchor lock. Commit the
+				// newer source version before releasing its stale update.
+				err := testwait.Receive(t, "unlocked stale-backfill writer", done)
+				if err != nil || writer.Commit(t.Context()) != nil {
+					t.Fatal("stale replay's newer source writer failed")
+				}
 			} else {
-				_ = writer.Rollback(t.Context())
+				waited = membershipBehind(t, db, held.PID, writer.Conn().PgConn().PID())
+			}
+			gate.open()
+			var err error
+			if s.e.label != "stale-backfill" {
+				err = testwait.Receive(t, "writer behind committed backfill", done)
+				if err == nil {
+					err = writer.Commit(t.Context())
+				} else {
+					_ = writer.Rollback(t.Context())
+				}
 			}
 			a := r.finish(t, db)
 			state := membershipSQLState(err)
@@ -239,7 +251,7 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 	if s.e.label == "head" {
 		t.Run("writer_held", func(t *testing.T) {
 			id, request := membershipRaceRecord(t, db, "agent_secret")
-			membershipNewGeneration(t, db)
+			membershipNewGeneration(t, db, id)
 			writer := membershipBegin(t, membershipConnect(t, dsn), iso)
 			if _, err := writer.Exec(t.Context(), `update requests set reason=reason where id=$1`, request); err != nil {
 				t.Fatal("hold source writer anchor")
@@ -257,37 +269,58 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 	}
 	if s.e.label == "head" || s.e.label == "waiting-backfill" {
 		t.Run("opposite_order", func(t *testing.T) {
-			membershipNewGeneration(t, db)
+			id1, req1 := membershipRaceRecord(t, db, "agent_secret")
+			id2, req2 := membershipRaceRecord(t, db, "agent_secret")
+			ids := []string{id1, id2}
+			membershipNewGeneration(t, db, ids...)
 			holder := membershipBegin(t, membershipConnect(t, dsn), iso)
-			var ids []string
-			rows, err := holder.Query(t.Context(), `select record_id from pending_memberships order by record_id limit 2 for update`)
-			if err != nil {
-				t.Fatal("hold opposite-order anchor")
+			// A real source sweep owns both source rows and their anchors. The
+			// backfill's opposite record-id ordering must skip, never wait.
+			for _, request := range []string{req2, req1} {
+				if _, err := holder.Exec(t.Context(), `update requests set reason='opposite-order source sweep'where id=$1`, request); err != nil {
+					t.Fatal("hold opposite-order source writer")
+				}
 			}
-			ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil || len(ids) != 2 {
-				t.Fatal("opposite-order fixture needs two anchors")
-			}
-			r := membershipStartMigrate(t, s.inputs, dsn, "membership-opposite-order", nil)
-			stopped := make(chan bool, 1)
-			go func() {
+			proxy := membershipDatabaseProxy(t, dsn)
+			r := membershipStartMigrate(t, s.inputs, dsn, "membership-opposite-order", proxy)
+			waiting, samples := false, 0
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+		observe:
+			for {
+				var blocked bool
+				err := db.QueryRow(t.Context(), `select exists(select 1 from pg_stat_activity where application_name=$1 and $2::int=any(pg_blocking_pids(pid)))`, r.app, int32(holder.Conn().PgConn().PID())).Scan(&blocked)
+				if err != nil {
+					t.Fatal("observe attributed backfill blocker")
+				}
+				samples++
+				if blocked {
+					waiting = true
+					r.p.Terminate(t)
+					break
+				}
 				select {
 				case <-r.p.Exited:
-					stopped <- true
-				case <-time.After(5 * time.Second):
-					stopped <- false
+					break observe
+				case <-ticker.C:
+				case <-t.Context().Done():
+					t.Fatal("UNKNOWN: opposite-order observation cancelled")
 				}
-			}()
-			didExit := <-stopped
-			var waiting bool
-			_ = db.QueryRow(t.Context(), `select exists(select 1 from pg_stat_activity where application_name=$1 and cardinality(pg_blocking_pids(pid))>0)`, r.app).Scan(&waiting)
-			if !didExit {
-				r.p.Terminate(t)
 			}
-			_ = holder.Rollback(t.Context())
 			a := r.finish(t, db)
-			ok := didExit && !waiting && a.Exit != 0 && !a.Progress.Ready
-			s.e.judge(t, prefix+"opposite-order-sweep-backfill", ok, map[string]any{"attempt": a, "backfill_waited_on_writer": waiting, "opposite_ids": ids})
+			_ = holder.Rollback(t.Context())
+			deadlock := false
+			for _, stmt := range proxy.snapshot() {
+				deadlock = deadlock || stmt.SQLState == "40P01"
+			}
+			ok := !waiting && !deadlock && samples > 0 && a.Exit != 0 && !a.Progress.Ready && a.Progress.Uncomputed == 2
+			s.e.judge(t, prefix+"opposite-order-sweep-backfill", ok, map[string]any{"attempt": a, "backfill_waited_on_writer": waiting, "deadlock": deadlock, "blocking_samples": samples, "opposite_ids": ids})
+			if s.e.label == "head" {
+				resume := membershipStartMigrate(t, s.inputs, dsn, "membership-opposite-order-resume", nil).finish(t, db)
+				if resume.Exit != 0 || !resume.Progress.complete() {
+					t.Fatal("resume after opposite-order source writer failed")
+				}
+			}
 		})
 	}
 }
@@ -354,7 +387,9 @@ func (s *membershipSuite) reconciliationRace(t *testing.T, iso, kind string) {
 	dsn := membershipDefault(t, s.clone(t, 1), iso)
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
-	gate := proxy.arm("reconcile_anchors", 1)
+	// beginStage writes this marker before reconciliation's RR BEGIN and Pin.
+	// Gating reconcile_anchors would already be too late to change its snapshot.
+	gate := proxy.arm("reconcile_stage", 1)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-race", proxy)
 	membershipAwaitGate(t, gate, r)
