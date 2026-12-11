@@ -6,34 +6,18 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// hookStallClock is the clock the test's bus client reads for the time-based parts of its
-// reconnect reporting (bus.WithReconnectErrClock), so the test sees bus.RepairGrace pass without
-// waiting a minute for it. The bus reads it from its own goroutines while the test advances it.
-type hookStallClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *hookStallClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *hookStallClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // errHookStallRewatch is what the test's reconnect hook always fails with, written as the listener's
 // own rewatch failure reads, so the answer is checked against the text an operator would see.
@@ -49,9 +33,9 @@ func failReconnectHooks(t *testing.T, client *bus.Client) {
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	waitFor(t, 30*time.Second, "the failed run of the reconnect hooks to be recorded", func() bool {
-		_, hookErr := client.HookStall()
-		return hookErr != nil
+	testwait.Until(t, "the failed run of the reconnect hooks to be recorded", func() (string, bool) {
+		stall, hookErr := client.HookStall()
+		return fmt.Sprintf("HookStall %v, %v", stall, hookErr), hookErr != nil
 	})
 }
 
@@ -68,6 +52,7 @@ func failReconnectHooks(t *testing.T, client *bus.Client) {
 // the grace: the bus runs the hooks again within seconds, so that must stay 200 healthy rather
 // than report every reconnect. The other is a whole grace of clock before any reconnect, below.
 func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
+	t.Parallel()
 	client, clock, get := hookStallFixture(t, "listener-healthz-hook-stall")
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("/healthz before any reconnect = %d %v, want 200 healthy", code, body)
@@ -103,13 +88,71 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 	t.Logf("/healthz a whole bus.RepairGrace into the stall: %d %s", code, reported)
 }
 
+// In the fixed mode the main client's last reconnect hook reads the cutover marker on the new
+// connection (bus.Client.GateOnMarker), after the hooks that rewatch the caches. A marker it cannot
+// read fails that hook on every run, so the hooks stall while the caches follow their buckets again;
+// past bus.RepairGrace /healthz names the marker read, with the selection bucket and the sentinel's
+// key, as the cause. Before, it named the KV watch rebuild, which sent an operator to watchers that
+// were fine. The control is the stall a failing rewatch causes, which still names the KV watch
+// rebuild (TestHealthzAnswersAHookStallPastTheRepairGrace), and the same listener before the stall,
+// healthy with its marker read.
+func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
+	t.Parallel()
+	client, clock, get := hookStallFixture(t, "listener-healthz-marker-stall")
+	ctx := context.Background()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		t.Fatal(err)
+	}
+	client.GateOnMarker(nil)
+	if err := client.ReadMarker(ctx); err != nil {
+		t.Fatalf("control: the marker read before the stall = %v", err)
+	}
+	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
+		t.Fatalf("control: /healthz with the marker read = %d %v, want 200 healthy", code, body)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A server answer stored over the sentinel, as a request's reply subject can store one.
+	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	waitFor(t, "the failed run of the reconnect hooks to be recorded", func() bool {
+		_, hookErr := client.HookStall()
+		return hookErr != nil
+	})
+	clock.Advance(bus.RepairGrace)
+	code, body := get()
+	if code != http.StatusOK || body["status"] != "degraded" {
+		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %d %v, want 200 degraded", code, body)
+	}
+	reported := fmt.Sprint(body["error"])
+	if !strings.HasPrefix(reported, "cutover marker read") || strings.Contains(reported, "KV watch rebuild") ||
+		body["bucket"] != consumernames.SessionBucket || body["key"] != consumernames.SentinelKey {
+		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %v; want the cutover marker read named as the cause, with bucket %s and key %s, and no KV watch rebuild",
+			body, consumernames.SessionBucket, consumernames.SentinelKey)
+	}
+	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
+}
+
 // hookStallFixture is the listener a hook stall is tested against, on the package's shared NATS
-// server: a bus client whose reconnect reporting reads the clock the test moves, and over it the
-// listener setupUnboundDurableFixture builds. It returns the client, that clock and a get() serving
-// one /healthz request, which is every piece the tests in this file share.
-func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *hookStallClock, func() (int, map[string]any)) {
+// server: a bus client whose reconnect reporting reads a fake clock the test moves
+// (bus.WithReconnectErrClock), so the test sees bus.RepairGrace pass without waiting a minute for
+// it, and over it the listener setupUnboundDurableFixture builds. It returns the client, that clock
+// and a get() serving one /healthz request, which is every piece the tests in this file share.
+func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
-	clock := &hookStallClock{now: time.Now()}
+	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)},
 		bus.WithReplicas(1),
 		bus.WithReconnectErrClock(clock.Now))
@@ -129,6 +172,7 @@ func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *hookStallClo
 // the stall deciding first and reporting such a listener as merely degraded, which every probe that
 // reads /healthz then leaves in service (INFRA-743).
 func TestHealthzReportsARecreatedDurableThroughAHookStall(t *testing.T) {
+	t.Parallel()
 	consumer := "listener-healthz-hook-stall-unbound"
 	client, clock, get := hookStallFixture(t, consumer)
 

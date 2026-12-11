@@ -39,17 +39,20 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // liveTimeCap is a live request's time bound where the test binary has no deadline (-timeout 0):
 // the two minutes the live proof gave a real model call before runnerTime, never runnerTime's day.
 const liveTimeCap = 2 * time.Minute
 
-// liveTime is a live request's time bound: runnerTime where the test binary has a deadline, and
-// liveTimeCap where it has none, so a real call is never left a day.
+// liveTime is a live request's time bound: runnerTime where the test binary has a deadline, read
+// as runnerTime reads it (testwait.GiveUpAt), and liveTimeCap where it has none, so a real call is
+// never left a day.
 func liveTime(t *testing.T) time.Duration {
 	t.Helper()
-	if _, bounded := t.Deadline(); !bounded {
+	if _, bounded := testwait.GiveUpAt(t); !bounded {
 		return liveTimeCap
 	}
 	return runnerTime(t)

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // A session's own conversation, relayed to a person watching it through an agent view on the live
@@ -21,8 +22,10 @@ import (
 // holds whatever the tool printed - so the view is a person's alone, writes nothing to the
 // database, and logs no frame's bytes. What it forwards it forgets.
 const (
-	// How long a viewer waits for the session's own replay before settling for the live frames.
-	// Mirrors AGENT_STREAM_REPLAY_TIMEOUT_MS in packages/contracts/src/agent-stream.ts.
+	// How long one request for the session's replay waits for its answer. A view whose first
+	// request ends unanswered holds the session's frames until a re-arm's request is answered
+	// (live_agent.go). Mirrors AGENT_STREAM_REPLAY_TIMEOUT_MS in
+	// packages/contracts/src/agent-stream.ts.
 	agentStreamReplayTimeout = 2 * time.Second
 	// How often an attached viewer re-arms the session. Well inside the session's own watch
 	// window (AGENT_STREAM_WATCH_TTL_MS), so a live viewer never lets it lapse.
@@ -32,9 +35,11 @@ const (
 	// been handed to the socket's stream (liveSocketStream, 64 frames), which is where a page that
 	// stops reading backs up next. A session publishes a message's snapshot at most every 100 ms
 	// and a view queues for up to agentStreamReplayTimeout before its first write, so 20 snapshots
-	// of 400 KiB fit; NATS's 1 MiB max_payload caps one frame, so a single frame always fits. A
-	// view that fills it ends (behind) rather than losing a frame, and the page's subscribe
-	// rebuilds from the session's replay.
+	// of 400 KiB fit; NATS's 1 MiB max_payload caps one frame, so a single frame always fits. The
+	// budget is sized for that first wait alone: a view whose session answered no replay in time
+	// queues until a re-arm's replay is answered, at least agentStreamWatchInterval, and such a view
+	// of a busy session passes it within seconds. A view that fills it ends (behind) rather than
+	// losing a frame, and the page's subscribe rebuilds from the session's replay.
 	agentStreamBufferBytes = 8 << 20
 	// How long a view whose relay call failed waits before it ends (dropped), so a relay that keeps
 	// failing - a NATS connection that is reconnecting - is not asked again as fast as the page can
@@ -119,23 +124,48 @@ func (q *agentStreamQueue) release(size int) {
 	q.size -= size
 }
 
+// replayAnswer is how a session met a request for its replay (replayAgentStream), in the order of
+// how much the answer tells: nobody there, somebody there who has not answered, an answer.
+type replayAnswer int
+
+const (
+	// replayNoResponder: nobody listens on the session's control subject
+	// (agentstream.ErrNoResponder), as with a session whose plugin cannot stream.
+	replayNoResponder replayAnswer = iota
+	// replayUnanswered: the request ended with no answer, at agentStreamReplayTimeout or on a
+	// failure of the relay's own; somebody may be there and slow, or cut off from Dispatch.
+	replayUnanswered
+	// replayAnswered: the session answered, with the history it can still replay or with an empty
+	// one.
+	replayAnswered
+)
+
+// agentStreamReplay is one replay request's outcome: how the session met it, and the history it
+// answered with, which only an answer (replayAnswered) carries and an empty history leaves empty.
+type agentStreamReplay struct {
+	frame agentstream.Frame
+	state replayAnswer
+}
+
 // replayAgentStream asks the session for its history, reporting separately whether anyone
 // answered at all. Only ErrNoResponder means nobody did: a timeout leaves the question open
 // (somebody may be there and slow), and the viewer is not told a live session cannot stream on
-// the strength of one slow answer.
+// the strength of one slow answer, nor given its silence as an empty history. A session that
+// answers with no bytes has an empty history. The wait for the answer is agentStreamReplayTimeout
+// on the server's clock, so a test that holds a replay decides when that wait ends.
 func (s *server) replayAgentStream(
 	ctx context.Context, source agentstream.Source, sessionID string,
-) (agentstream.Frame, bool) {
-	replayCtx, cancel := context.WithTimeout(ctx, agentStreamReplayTimeout)
+) agentStreamReplay {
+	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
-	if errors.Is(err, agentstream.ErrNoResponder) {
-		return nil, false
+	switch {
+	case errors.Is(err, agentstream.ErrNoResponder):
+		return agentStreamReplay{state: replayNoResponder}
+	case err != nil:
+		return agentStreamReplay{state: replayUnanswered}
 	}
-	if err != nil {
-		return nil, true
-	}
-	return replay, true
+	return agentStreamReplay{frame: replay, state: replayAnswered}
 }
 
 // responderEvent is the stream's `responder` payload; see AgentStreamResponder in
@@ -164,47 +194,55 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, ok := s.deps.AgentStream.(*agentstream.Memory); !ok {
-		writeError(w, "STREAM_UNAVAILABLE", http.StatusServiceUnavailable,
+		writeError(w, r, apicode.StreamUnavailable,
 			"this deployment's relay takes frames from sessions, not from a test hook")
 		return
 	}
 	frame, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
 	if err != nil {
-		writeError(w, "FRAME_INPUT", http.StatusBadRequest, "could not read the frame")
+		writeError(w, r, apicode.FrameInput, "could not read the frame")
 		return
 	}
 	// A frame is JSON text, and a notification carries text: a byte sequence that is not UTF-8
 	// would reach the other processes altered rather than as it was sent.
 	if !utf8.Valid(frame) {
-		writeError(w, "FRAME_INPUT", http.StatusBadRequest, "a frame is UTF-8 text")
+		writeError(w, r, apicode.FrameInput, "a frame is UTF-8 text")
 		return
 	}
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
 	if problem != "" {
-		writeError(w, "SESSION_ID_INPUT", http.StatusBadRequest, problem)
+		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
 	call := testHookCall{Hook: hookPublishFrame, Session: sessionID}
-	switch as := r.URL.Query().Get("as"); as {
+	query := r.URL.Query()
+	switch as := query.Get("as"); as {
 	case "replay":
 		call.As, call.Frame = as, string(frame)
+	case "history":
+		before := soleValue(query["before"])
+		if !agentstream.ValidHistoryCursor(before) {
+			writeInvalidHistoryCursor(w, r)
+			return
+		}
+		call.As, call.Before, call.Frame = as, before, string(frame)
 	case "drop":
-		// Ends every agent view of this session as dropped, as a lost connection does. The page
-		// subscribes again, which asks the session for its replay again and rebuilds the whole
-		// transcript from whatever `as=replay` set by then.
+		// Ends every agent view of this session as dropped, as a connection lost on the way to the
+		// page does. The page subscribes again, which asks the session for its replay again and
+		// rebuilds the whole transcript from whatever `as=replay` set by then.
 		call.As = as
 	case "responder":
 		// Whether anyone is on the session's control subject, with no history behind it: a live
 		// session that has produced nothing, or one whose plugin cannot stream at all.
 		var body publishFrameResponderInput
 		if err := json.Unmarshal(frame, &body); err != nil {
-			writeError(w, "FRAME_INPUT", http.StatusBadRequest, "responder takes {\"responding\": bool}")
+			writeError(w, r, apicode.FrameInput, "responder takes {\"responding\": bool}")
 			return
 		}
 		// This body is the test's alone, so a member it does not declare is a mistake in the
 		// test and is refused by name, as every test hook's body is (decodeJSONTestHook).
 		if err := refuseUndeclaredMembers(&body, frame); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		call.As, call.Responding = as, body.Responding

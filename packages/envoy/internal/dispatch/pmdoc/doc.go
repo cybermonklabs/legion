@@ -15,14 +15,30 @@
 //     one-word edit produces a one-word delta instead of a full-document replace.
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
+//   - RenderExchange and ParseExchange write and read the exchange form a caller asks for
+//     explicitly (ExchangeFormat): each block in an envelope of its own carrying its id, its
+//     typed attributes in the JSON form Node.JSON writes them in, and its base revision.
+//     Canonical Markdown carries a typed block's id and its Markdown attributes, and no other
+//     block's id; the exchange carries every block's, and a paragraph's or a heading's text as
+//     the canonical inline projection that Markdown writes.
+//
+// Core node and mark attributes have typed fields. Each field distinguishes a
+// missing value from an explicit null so a document can be sent back as read.
+// Unrecognized values from Yjs are retained for re-encoding. A typed block's
+// values follow the installed manifest instead of the fixed core schema.
+// Go callers read and write ask and check values through AskView and CheckView,
+// generated from schema/blocks.json. Regenerate them with
+// go generate ./internal/dispatch/pmdoc/ from packages/envoy.
 //
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
 // so two of one type may cover one character: each is stored under its own
 // Y.Text attribute key (markAttributeKey) and found by its type and id.
 //
-// pmdoc has no Postgres, HTTP, or ygo-server dependency; it imports only
-// crdt, goldmark, and the standard library. The Dispatch server composes it.
+// pmdoc imports no Postgres or HTTP package, and of ygo it imports only its crdt package, not
+// its server.
+//
+// The Dispatch server uses pmdoc.
 //
 // # Equivalence with the browser
 //
@@ -39,7 +55,7 @@
 // by the headless Milkdown engine (@legion/proof-editor/headless),
 // and every Update result is decoded back with the browser's own
 // y-prosemirror, not with this package's Read. See read_test.go,
-// update_test.go, and gen/decode.ts.
+// update_test.go, engine_answers_test.go and gen/engine.ts.
 //
 // # Regenerating fixtures
 //
@@ -48,7 +64,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for two, each of which the table cannot hold:
+// keeps a copy of a shape but for three, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -63,13 +79,20 @@
 //     generator's writing parse refuses such a document outright, as the document
 //     service does. A Conversation body is drawn by the read-only engine instead,
 //     so no corpus file can hold them.
+//   - packages/dispatch/e2e/header-only-table.e2e.ts keeps two tables with a
+//     short body row, as packages/proof-editor/tests/live-headless-parity.test.ts
+//     does without a browser, because Go's parse pads a short row and the browser
+//     engine reads it as written, while TestParseMatchesMilkdownForFixtures and
+//     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
+//     priority's description, which the editor loads with setMarkdown, holds
+//     them as written.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
 // testdata/corpus/ and regenerate:
 //
-//	cd gen && bun run gen     # rewrite generated fixtures
-//	cd gen && bun run check   # verify they are up to date (CI)
+//	bash gen/engine-answers.sh   # record engine questions and rewrite fixtures through gen.ts
+//	cd gen && bun run check     # verify they are up to date (CI)
 //
 // gen is a workspace member, so the repo-root bun install covers its
 // dependencies, @legion/proof-editor among them.
@@ -82,5 +105,18 @@
 // documented splice cases and writes their engine JSON.
 // Go tests decode Yjs updates with Read, compare browser fixture JSON, and
 // compare Splice with those replaceRange results; Update output is decoded
-// by the browser's y-prosemirror through gen/decode.ts.
+// by the browser's y-prosemirror.
+//
+// No Go test runs the engine. testdata/engine-answers.json holds the engine's
+// answer to each question the tests ask it (a markdown's reading, an Update
+// result's y-prosemirror decoding, the browser edit of one document, the
+// entity names the engine decodes, the markdown the live Proof editor writes
+// for a document's JSON (serialize) and the markdown its headless engine
+// writes for one (serialize-headless)), each beside its input, and gen.ts
+// writes and checks it with the other fixtures. A test whose question the file
+// does not answer fails; record and answer the questions again with
+//
+//	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc
+
+//go:generate sh -c "cd ../../.. && go run ./internal/dispatch/pmdoc/genviews"

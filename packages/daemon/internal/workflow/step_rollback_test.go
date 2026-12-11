@@ -26,6 +26,7 @@ import (
 // end from the roll forward itself, stopped at the moment of the rollback, when Legion stopped
 // recording it, so its record reads ended whether or not its place runs again.
 func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// open is whether the tester's first run, which this release counted, was still running
@@ -38,9 +39,9 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			stepRoot(t, pool, phase.Implementing)
-			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.open {
-				move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterFailed, "", record.PhaseRow{})
+				move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
 			}
 			before := len(stepWrites(t, pool, "LEGION-208"))
 			// The rollback's moment is the database's clock when the way back runs.
@@ -55,7 +56,15 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			if tc.open {
 				engine := stepEngine(nil)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.recordPass(ctx, tx, "LEGION-208", phase.Testing, phase.Implementing, nil)
+					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+					if err != nil {
+						return err
+					}
+					s, err := firstScope(ctx, tx, engine, *issue)
+					if err != nil {
+						return err
+					}
+					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
 				})
 			}
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
@@ -81,7 +90,7 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			}
 
 			before = len(stepWrites(t, pool, "LEGION-208"))
-			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 			after := stepWrites(t, pool, "LEGION-208")[before:]
 			// The run this release counted has its end; nothing after the roll forward names it.
 			for _, w := range after {
@@ -108,13 +117,14 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 // roll forward, ended no run of the member: the roll forward writes nothing of its merge, and the
 // merge that lands then ends the record this release counted, passed, under its own id.
 func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Retro, nil)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
 		Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
 	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	apply := applyFacts(t, pool, engine)
 	apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "U"})
@@ -146,6 +156,7 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 // again, so the roll forward leaves its counted run ended, and the late completion's report lands
 // on the record this release counted.
 func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T) {
+	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
@@ -202,9 +213,7 @@ func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 }
 
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped (docs/kubernetes.md,
-// "Rolling back the release that records each step", carries the same block; internal/textcheck
-// holds the two to one text).
+// (migrations.WayBack), as an operator runs it with the daemon stopped.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	block, err := migrations.WayBack(migrations.StepRecordsRollForward)

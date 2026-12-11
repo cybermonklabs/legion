@@ -22,6 +22,7 @@ const updateAskMarksAtDeliveryVersion = 20261117200337
 // another round than the one the claim records; and the planner's, whose queued row is for another
 // issue. The negative control is the implementer's mark itself, read before the migration.
 func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, updateAskMarksAtDeliveryVersion-1)
@@ -78,7 +79,7 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 			t.Errorf("the %s holds ask mark %v after the migration, want %s kept: no ask of its own round waits for it", role, at, marked)
 		}
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}

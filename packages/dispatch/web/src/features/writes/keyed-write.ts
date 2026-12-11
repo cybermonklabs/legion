@@ -1,4 +1,5 @@
-import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
   AnswerNotKeptError,
@@ -7,6 +8,7 @@ import {
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
+  isNotOfferedYet,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -17,6 +19,19 @@ import {
 } from "../../api/client";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
+import {
+  expiredRetryNote,
+  notConfirmedRowText,
+  notConfirmedText,
+  notSentRowText,
+  notSentSendNote,
+  notSentText,
+  SEND_KIND_WORDS,
+  STOPPED_SEND_WORDS,
+  sameKeyRetryNote,
+  UNKEYED_CHANGE_WORDS,
+  UNKEYED_RETRY_NOTE,
+} from "./write-words";
 
 /**
  * How long a write may go unanswered before the page says so: past it the write is late, still
@@ -39,30 +54,6 @@ export const KEYED_SEND_ATTEMPT_MS = 15_000;
  *  something else meanwhile. */
 export const FIRST_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
-
-/**
- * What a Retry under a write's own key promises, and where that promise ends: Dispatch keeps a key
- * `IDEMPOTENCY_KEY_TTL_MS` from its first request, so a Retry later than that is a new write to
- * Dispatch, which may make it a second time. `made` is what the write does once it lands
- * (`delivered`, `saved`).
- */
-export function sameKeyRetryNote(made: string): string {
-  const hours = IDEMPOTENCY_KEY_TTL_MS / 3_600_000;
-  return `Retry asks again under the same key, so it is ${made} at most once if you retry within ${hours} hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be ${made} twice.`;
-}
-
-/**
- * What a Retry promises once Dispatch has forgotten the write's key: the key has reached the
- * `IDEMPOTENCY_KEY_TTL_MS` Dispatch keeps one for, so Dispatch holds nothing under it and a Retry
- * is a new write, done a second time if the first one landed. `made` is what the write does once
- * it lands (`delivered`, `saved`). The words say "or more" because `keyExpired` turns true at the
- * lifetime itself, not past it: at exactly that hour the key is spent and "more than" would say
- * something the code does not.
- */
-export function expiredRetryNote(made: string): string {
-  const hours = IDEMPOTENCY_KEY_TTL_MS / 3_600_000;
-  return `Its key is ${hours} hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be ${made} a second time if the first one was.`;
-}
 
 /**
  * Whether Dispatch has forgotten `key` by `now`: the key was minted `IDEMPOTENCY_KEY_TTL_MS` ago
@@ -101,28 +92,52 @@ export function keySpent(carried: WriteMethod | null, key: string, now: number):
   return carried !== null && goesUnderKey(carried) && keyExpired(key, now);
 }
 
-/** A write that stopped trying before Dispatch confirmed it: the reader pressed Stop trying. Not
- *  Dispatch's refusal: the write may have reached it, and a Retry under the same key is answered
- *  with what that first one did rather than done a second time - within the key's lifetime
- *  (`sameKeyRetryNote`). */
+/** A write that stopped trying before Dispatch confirmed it: the reader pressed Stop trying, or a
+ *  reload interrupted it after a request of it went out, longer ago than `KEPT_SEND_RESUME_MS`
+ *  (`refusalFrom`), which ends it as Stop trying would. Not Dispatch's refusal: the write may have
+ *  reached it, and a Retry under the same key is answered with what that first one did rather
+ *  than done a second time - within the key's lifetime (`sameKeyRetryNote`). */
 export class SendStoppedError extends Error {
   constructor(
-    message = `Dispatch has not confirmed this message. ${sameKeyRetryNote("delivered")}`
+    message = `${STOPPED_SEND_WORDS.unconfirmed} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`
   ) {
     super(message);
     this.name = "SendStoppedError";
   }
 }
 
-/** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`), which
- *  the page does not make again on its own: the reader may no longer mean it. It stopped as a
+/** The `SendStoppedError` of an unkeyed write (`PUT` or `DELETE`) that ended without Dispatch's
+ *  verdict after its request went out (`refusalFrom`): the change may have been made
+ *  (`UNKEYED_CHANGE_WORDS`), and its Retry makes the same change again rather than asking under a
+ *  key, which it sends none of (`UNKEYED_RETRY_NOTE`). */
+export function unkeyedStoppedError(): SendStoppedError {
+  return new SendStoppedError(
+    `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
+  );
+}
+
+/** The `SendStoppedError` of a write that ended without Dispatch's verdict after a request of it
+ *  went out as `method`: an unkeyed write (`PUT` or `DELETE`) says the change may have been made
+ *  and promises no same-key Retry (`unkeyedStoppedError`), while a keyed write, or one nothing is
+ *  known to have gone out of (`null`), keeps the keyed wording. A reload's rebuilt refusal
+ *  (`refusalFrom`) and the retry loop's own end after a rolling release (`writeUnderKey`) both
+ *  say it so. */
+export function stoppedErrorFor(method: WriteMethod | null): SendStoppedError {
+  if (method !== null && !goesUnderKey(method)) return unkeyedStoppedError();
+  return new SendStoppedError();
+}
+
+/** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`) before
+ *  any request of it went out under its key (`refusalFrom`, `carried === null`), which the page
+ *  does not make again on its own: the reader may no longer mean it. Nothing of it reached
+ *  Dispatch, so it says it was not sent, in a message's words (`notSentSendNote`). One a reload
+ *  interrupted after its request went out may have landed, and comes back as a plain
+ *  `SendStoppedError` instead, or `SendExpiredError` once its key is spent. It stopped as a
  *  stopped write does, so it offers what a stopped write offers - a Retry under the same key, and
  *  Discard. */
 export class SendInterruptedError extends SendStoppedError {
   constructor() {
-    super(
-      `Not sent: this page was closed before Dispatch confirmed it. ${sameKeyRetryNote("delivered")}`
-    );
+    super(notSentSendNote(SEND_KIND_WORDS.message));
     this.name = "SendInterruptedError";
   }
 }
@@ -134,7 +149,7 @@ export class SendInterruptedError extends SendStoppedError {
  *  (`retriesUnderItsKey`). */
 export class SendExpiredError extends SendStoppedError {
   constructor() {
-    super(`Dispatch has not confirmed this message. ${expiredRetryNote("delivered")}`);
+    super(`${STOPPED_SEND_WORDS.unconfirmed} ${expiredRetryNote(STOPPED_SEND_WORDS.made)}`);
     this.name = "SendExpiredError";
   }
 }
@@ -171,9 +186,11 @@ const refusedAfterUnanswered = new WeakSet<ApiError>();
  * answered with no earlier attempt of the write that may have landed unseen, since
  * `writeUnderKey` makes the write again after every other answer. Dispatch commits nothing of such
  * a write, so it publishes no live event for it (`EndReadHold`). An attempt may have landed unseen
- * where the page had no answer to it in this try of the write, and where an earlier try sent
- * anything under the write's key (`carried`): a lapse stops a try, and the page takes the write up
- * in a try of its own once the person signs in again. A refusal after such an attempt is no
+ * where the page had no answer to it in this try of the write, or an answer that can come after
+ * Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`: a proxy in front of Dispatch can
+ * time a request out after it forwarded it), and where an earlier try sent anything under the
+ * write's key (`carried`): a lapse stops a try, and the page takes the write up in a try of its own
+ * once the person signs in again. A refusal after such an attempt is no
  * verdict: that attempt may have landed, and the retry Dispatch refused says nothing of it - a
  * snooze is a `PUT`, which sends no key, so its retry runs Dispatch's handler again, which refuses
  * a moment that has passed meanwhile - and its event may still come. An earlier try counts however
@@ -185,6 +202,17 @@ export function refusedByDispatch(refusal: unknown): boolean {
   return refusal instanceof ApiError && !refusedAfterUnanswered.has(refusal);
 }
 
+/** Whether `refusal`, which ended a write, is no verdict of Dispatch's: the write stopped - the
+ *  reader's Stop trying, a reload long ago, its key run out - or Dispatch refused it after an
+ *  attempt of it that may have landed unseen (`refusedByDispatch`). Such a write may have landed,
+ *  or may land still. */
+export function endedWithoutVerdict(refusal: unknown): boolean {
+  return (
+    refusal instanceof SendStoppedError ||
+    (refusal instanceof ApiError && !refusedByDispatch(refusal))
+  );
+}
+
 /** `error`, which ends a write, marked as a refusal after an attempt that may have landed unseen
  *  where `unseen` says one went out (`refusedByDispatch`). */
 function endingAfter(error: unknown, unseen: boolean): unknown {
@@ -194,16 +222,19 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
 
 /**
  * What a Retry of a write `refusal` ended does, in the reader's words: the one account of it a
- * surface's sentence (`stoppedWriteNote`) and the shell's indicator both end with. A write that
- * goes under its key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it
- * while Dispatch holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has
- * forgotten it (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a
- * `DELETE` sends no key, and Dispatch keeps nothing under one for it, so neither promise is true
- * of its Retry: that sends the same change again, which is the same however often it is made.
+ * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator
+ * (`notConfirmedRowNote`, `notSentRowNote`) end with. Kept changes on the sign-in page offers
+ * Discard and no Retry, so its rows use `notConfirmedRowText` alone. A write that goes under its
+ * key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it while Dispatch
+ * holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has forgotten it
+ * (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends
+ * no key, and Dispatch keeps nothing under one for it, so neither promise is true of its Retry:
+ * that sends the same change again, which is the same however often it is made
+ * (`UNKEYED_RETRY_NOTE`).
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {
-    return "A Retry sends the same change again, which is the same however often it is made.";
+    return UNKEYED_RETRY_NOTE;
   }
   return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : expiredRetryNote(made);
 }
@@ -213,28 +244,69 @@ export function retryNote(keyed: boolean, refusal: Error, made: string): string 
  *  whether that press goes under its key (`goesUnderKey`). A plain Retry button the sentence does
  *  not name carries no label; one with its own words carries `again`, named so the sentence says
  *  which control to press. `anew` says what a control that is a press of its own sends (`mutate`,
- *  under a key of its own). */
+ *  under a key of its own), and may carry `stopped` so an interrupted write that sent nothing
+ *  reads as not sent (`SendInterruptedError`). */
 export type StoppedControl =
   | { readonly method: WriteMethod; readonly stopped: SendStoppedError }
   | { readonly again: string; readonly method: WriteMethod; readonly stopped: SendStoppedError }
-  | { readonly anew: string };
+  | { readonly anew: string; readonly stopped?: SendStoppedError };
 
 /**
- * What a surface says of its write the reader stopped, in place of a failure it cannot know of:
- * Dispatch has not confirmed `what`, which may have been `made`, and what pressing the surface's
- * control does now. A control that makes the stopped press again ends with what that Retry does
- * (`retryNote`), by the write's method. A control that is a press of its own says what it sends.
- * `SendStoppedError`'s own words are a composer's, of a message and its Retry, so a form says
- * these instead.
+ * What a surface says of its write that ended without Dispatch's verdict, in place of a failure it
+ * cannot know of: where a reload interrupted the write before any request of it went out
+ * (`SendInterruptedError`), it was not sent (`notSentText`), and otherwise Dispatch has not
+ * confirmed `what`, which may have been `made` (`notConfirmedText`), followed by what pressing the
+ * surface's control does now. A control that makes the stopped press again ends with what that
+ * Retry does (`retryNote`), by the write's method. A control that is a press of its own says what
+ * it sends. `SendStoppedError`'s own words are a composer's, of a message and its Retry, so a form
+ * says these instead.
  */
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const unconfirmed = `Dispatch has not confirmed ${what}: it may have been ${made}.`;
+  const lead =
+    control.stopped instanceof SendInterruptedError
+      ? notSentText(what)
+      : notConfirmedText(what, made);
   if ("anew" in control) {
-    return `${unconfirmed} ${control.anew}`;
+    return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
   const note = retryNote(goesUnderKey(control.method), control.stopped, made);
-  return `${unconfirmed}${pressed} ${note}`;
+  return `${lead}${pressed} ${note}`;
+}
+
+/** What a row of Pending changes names of its write: what it is called, what it does once it
+ *  lands (`Write.made`), and whether it goes under its key (`Write.keyed`). */
+export interface RowWrite {
+  readonly keyed: boolean;
+  readonly label: string;
+  readonly made: string;
+}
+
+/**
+ * What a row of the shell's Pending changes says of a write `stopped` ended without Dispatch's
+ * verdict after a request of it went out, or may have: the reader stopped it, a reload
+ * interrupted it after its request went out, or its key ran out. It may have landed, so the row
+ * says that Dispatch has not confirmed it and that it may have been made
+ * (`notConfirmedRowText`), never that it was not saved, and ends with what its Retry does
+ * (`retryNote`). Kept changes on the sign-in page offers no Retry and uses `notConfirmedRowText`
+ * alone. A write a reload interrupted before any request of it went out says so instead
+ * (`notSentRowNote`).
+ */
+export function notConfirmedRowNote(
+  { keyed, label, made }: RowWrite,
+  stopped: SendStoppedError
+): string {
+  return `${notConfirmedRowText(label, made)} ${retryNote(keyed, stopped, made)}`;
+}
+
+/** What a row of Pending changes says of a write a reload interrupted before any request of it
+ *  went out (`SendInterruptedError`): it was not saved, since nothing of it reached Dispatch
+ *  (`notSentRowText`), and what its Retry does (`retryNote`). */
+export function notSentRowNote(
+  { keyed, label, made }: RowWrite,
+  interrupted: SendInterruptedError
+): string {
+  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made)}`;
 }
 
 /** What ended one attempt without Dispatch's verdict, and so makes the write again under its key:
@@ -334,14 +406,18 @@ export interface KeyedWriteOptions {
 
 /** A write whose attempts made more than one kind of request under one key: a page bug, since
  *  Dispatch would refuse the second as `422 KEY_REUSED`, and a queue keeping one request per write
- *  could make only one of them again after a reload. */
+ *  could make only one of them again after a reload. Another precondition (`ifMatch`) is another
+ *  request too: an attempt that named another would save over a body the press never read. */
 export class OneRequestPerWriteError extends Error {
   constructor(first: WriteRequest, next: WriteRequest) {
-    super(
-      `one write makes one request: ${first.method} ${first.path}, then ${next.method} ${next.path}`
-    );
+    super(`one write makes one request: ${requestWords(first)}, then ${requestWords(next)}`);
     this.name = "OneRequestPerWriteError";
   }
+}
+
+/** `request`'s method and path, and its precondition where it names one. */
+function requestWords({ ifMatch, method, path }: WriteRequest): string {
+  return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
 /**
@@ -364,7 +440,12 @@ export class OneRequestPerWriteError extends Error {
  * and for a `DELETE` an earlier attempt of which may have landed and which Dispatch now answers
  * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx, its refusal; an
  * error of the page's own. Every attempt must make the same request, the one the write was
- * `planned` as if it was (`OneRequestPerWriteError`). `signal` stops the trying between attempts -
+ * `planned` as if it was: its method, its path and its precondition (`WriteRequest.ifMatch`),
+ * so a callback that makes the attempt cannot move it (`OneRequestPerWriteError`). A write an
+ * earlier attempt of which may have landed, whose next attempt finds no Dispatch process that
+ * serves its route once the no-route attempts are spent - a release rolling back past it -
+ * ends not confirmed (`stoppedErrorFor` its method), never refused: that earlier attempt may
+ * have reached a process that does serve it. `signal` stops the trying between attempts -
  * a wait ends at once, an attempt in flight is let finish, since it may already have reached
  * Dispatch and its answer is still the write's - and the write then rejects with
  * `SendStoppedError`. A write whose key is spent (`keySpent`) ends with `SendExpiredError`
@@ -387,13 +468,18 @@ export async function writeUnderKey<T>(
   // have reached Dispatch - the connection can fail after it leaves - which is the point: from
   // then on the key may name something there, and its age decides the write.
   let underKey: WriteMethod | null = carried;
-  // Whether an attempt went out that the page has no answer to: a resent `DELETE` then finds the
+  // Whether an attempt went out that the page has no answer to, or one that can come after
+  // Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`): a resent `DELETE` then finds the
   // thing already gone, and a refusal after it, or after an earlier try that sent under the key
   // (`carried`), says nothing of that attempt (`refusedByDispatch`).
   let unanswered = false;
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
-    else if (request.method !== first.method || request.path !== first.path) {
+    else if (
+      request.method !== first.method ||
+      request.path !== first.path ||
+      request.ifMatch !== first.ifMatch
+    ) {
       throw new OneRequestPerWriteError(first, request);
     }
     underKey = request.method;
@@ -430,6 +516,12 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        // No process that answered serves the route any more, once its no-route attempts were
+        // spent (`isNotOfferedYet`), after an attempt that may have landed on one that did: the
+        // write is not confirmed, and a Retry makes the same request.
+        if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
+          throw stoppedErrorFor(first?.method ?? underKey);
+        }
         const gone = error instanceof ApiError && error.status === 404;
         if (gone && unanswered && first?.method === "DELETE") return null;
         if (regained) {
@@ -448,7 +540,7 @@ export async function writeUnderKey<T>(
           unauthorizedWhileSignedIn = false;
         }
         failed?.();
-        unanswered ||= !(error instanceof ApiError) || error.status >= 500;
+        unanswered ||= !(error instanceof ApiError) || mayHaveReachedServer(error.status);
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) throw new SendStoppedError();
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }

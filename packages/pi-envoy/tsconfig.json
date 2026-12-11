@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "ES2024.Promise"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "baseUrl": ".",
@@ -11,6 +11,7 @@
       "@legion/envoy-client/delivery": ["../envoy-client/src/delivery.ts"],
       "@legion/envoy-client/errors": ["../envoy-client/src/errors.ts"],
       "@legion/envoy-client/machine": ["../envoy-client/src/machine.ts"],
+      "@legion/envoy-client/stale-asks": ["../envoy-client/src/stale-asks.ts"],
       "@legion/envoy-client/tool-contract": ["../envoy-client/src/tool-contract.ts"],
       "@legion/envoy-client/transport": ["../envoy-client/src/transport.ts"],
       "@legion/pi-shared/*": ["../pi-shared/src/*"],
@@ -25,7 +26,7 @@
   "include": [
     "extensions/envoy.ts",
     "extensions/askgate/*.ts",
-    "extensions/dispatch-first-omp.test.ts",
+    "extensions/*-omp.test.ts",
     "../pi-shared/src/omp-host.d.ts",
     "../pi-shared/src/text-modules.d.ts",
     "scripts/*.ts",

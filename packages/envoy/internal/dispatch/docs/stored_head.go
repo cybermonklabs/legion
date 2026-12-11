@@ -3,11 +3,12 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The stored head - the greatest version a document's stored history holds - is what this
@@ -38,7 +39,7 @@ import (
 // caller holding the advisory lock is a mistake in the lock order the flush depends on; the query
 // reads that from the database and skips the flush rather than wait out every member
 // (roomQueries.ask).
-func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID string) error {
+func (s *Service) flushOtherRooms(ctx context.Context, tx store.Queryer, artifactID string) error {
 	_, _, err := s.roomQueries.ask(ctx, tx, artifactID, roomQueryFlush)
 	return err
 }
@@ -52,7 +53,7 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID st
 // join, settlement's transaction, takes no second one either. It takes no lock and waits for
 // nothing. It is the one place a read learns the head.
 func (s *Service) readStoredHead(ctx context.Context, artifactID string) (int64, error) {
-	var q Queryer
+	var q store.Queryer
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
@@ -96,7 +97,9 @@ func (s *Service) roomHeld(room string) bool {
 
 // publishedLossTimeout bounds what recordPublishedLoss reads: the other processes' flush, a
 // catch-up of this process's room, or a load of the stored document. The write's writer slot is
-// held until it returns.
+// held until it returns. It runs on the service's clock (Deps.Clock): the real clock in
+// production, and in a test a fake the test moves, so a check the test holds ends only where it
+// moves it.
 const publishedLossTimeout = 10 * time.Second
 
 // recordPublishedLoss judges, once the write is committed and published, which of the write's
@@ -124,32 +127,32 @@ const publishedLossTimeout = 10 * time.Second
 // The read is a point-in-time statement, as the spec says it must be: a deletion landing after it
 // is not reported, and a deletion landing before it is. A room is read as of one moment under its
 // document lock (readLive), since the room's peers write it while the check walks it, and the walk
-// (pmdoc.AuthoredTextRuns) takes no lock. The room's update observer has already brought its
-// replica up to date with this write, so the check reads the write's own blocks rather than a copy
-// of the whole document. It takes no Yjs transaction of its own, which would hold the room's
-// document lock, and so every browser's update to the room, for the whole walk.
+// (pmdoc.AuthoredTextRuns) takes no lock. The check reads the write's own blocks inside one read
+// of the live document through its cached fragment (readLive) rather than copying the whole
+// document. It takes no Yjs transaction of its own, which would hold the room's write lock, and so
+// every browser's update to the room, for the whole walk.
 func (s *Service) recordPublishedLoss(write *liveWrite) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishedLossTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
-		slog.Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
+		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
 	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
 	if err != nil {
 		// Whether another process holds the document is unknown, so the verdict reads the head.
-		slog.Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
+		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
 			"room", write.artifactID, "error", err)
 		others = true
 	}
 	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
 	if err != nil {
-		slog.Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
+		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
 	}
 	write.lost, write.lostVerdict = lost, true
@@ -159,7 +162,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 // room - caught up through rooms first when others says another process may have stored what it
 // lacks - or the stored document when no room is resident here or its catch-up did not bring it
 // to the head.
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
 	if live := s.srv.GetDoc(room); live != nil {
 		current := true
@@ -170,10 +173,10 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *li
 		if current {
 			var lost []int
 			var lossErr error
-			if err := s.readLive(room, live, func(doc *crdt.Doc) {
-				lost, lossErr = write.loss.lost(doc)
+			if err := s.readLive(live, func(_ *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+				lost, lossErr = write.loss.lostInFragment(fragment)
 			}); err != nil {
-				return nil, fmt.Errorf("copy the room: %w", err)
+				return nil, fmt.Errorf("read the room: %w", err)
 			}
 			return lost, lossErr
 		}

@@ -1,16 +1,19 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "baseUrl": ".",
     "paths": {
-      "@legion/contracts": ["../../../packages/contracts/src/index.ts"]
+      "@legion/contracts": ["../../../packages/contracts/src/index.ts"],
+      "@playwright/test": ["../../../packages/dispatch/node_modules/@playwright/test"]
     },
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["plan-ratings-read.test.ts"]
+  "include": ["**/*.ts", "../*.ts"]
 }

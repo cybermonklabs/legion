@@ -1,17 +1,55 @@
+/** @stack real the `/ws/live` socket's own behaviour */
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BUILD_HEADER,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
+} from "@legion/contracts/dispatch-api-limits";
+
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
+  baseUrl,
   createComment,
   createIssue,
   createProject,
+  disconnectLiveSockets,
+  e2eAgentToken,
+  editArtifact,
+  getDashboardBuilds,
+  getIssue,
+  getIssueEvents,
   patchIssue,
   publishAgentStreamFrame,
   rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
+import { listTrigger, pickFromList } from "./filters";
+import { entryChunkOf, webDistOf } from "./harness-processes";
+import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
+import {
+  ensureLegacyPre6421WebDist,
+  LEGACY_PRE_6421_COMMIT,
+  routeLegacyDist,
+} from "./legacy-web-dist";
+import {
+  connect,
+  isLiveSocket,
+  isLiveSocketUrl,
+  type LiveSocketHandshakes,
+  type LiveSockets,
+  probeLiveSocketUpgrade,
+  watchLiveSocketHandshakes,
+  watchLiveSockets,
+} from "./live-socket-watch";
+import { refuseLabelSave } from "./refused-label-write";
+import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
+import { loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
 const agent: FakeSession = {
@@ -135,7 +173,7 @@ async function untilIssueReadsSettle(
 function trackDocumentLoads(page: Page): string[] {
   const loaded: string[] = [];
   page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (loadsDocument(page, request)) {
       loaded.push(request.url());
     }
   });
@@ -325,7 +363,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
     const reconnectReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       if (holdReconnect) {
         held = route;
         await reconnectReleased.promise;
@@ -369,6 +407,163 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   }
 });
 
+async function expectRetirementNotice(page: Page, sockets: LiveSockets) {
+  // The rotation opens the page's next socket, which Dispatch now closes with 4002.
+  await rotateLiveSockets();
+  const notice = page.getByRole("status", { name: "A new version is available" });
+  await expect(notice).toBeVisible();
+  // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
+  await page.waitForTimeout(3_000);
+  expect(sockets.opened, "the retired page opened no further live socket").toHaveLength(2);
+  expect(sockets.open.size).toBe(0);
+  await expect(page.getByTestId("connection-pill")).toHaveCount(0);
+  return notice;
+}
+
+// A page of a build Dispatch has retired is closed with 4002 on its next socket and stops there:
+// no reconnect, no connection pill, and the notice offers Reload. The socket is the browser's own,
+// with no route in front of it, since what this row reads is the events each engine fires when
+// the server closes a socket right after its handshake: an `error` before the `close` would hand
+// the page no close code, and it would reconnect on its backoff, each socket closed with 4002 in
+// turn. The page here is visible, so it offers Reload rather than reloading. The page's first
+// socket opening and starting its feed is also what reads that no earlier row left the build
+// retired: the next reset puts back what this row's retire changed, wherever this row stopped
+// (`retireTheServedBuild`, e2e/seed.ts).
+// SLOW(>=2s): after the notice, three seconds of real time outlast the first reconnect's spread
+// (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would open another.
+test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Retired build" });
+
+  const alice = await asUser(browser, "alice");
+  let retired = false;
+  try {
+    const page = await alice.newPage();
+    const sockets = watchLiveSockets(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    await expect(page.getByText("Retired build", { exact: true })).toBeVisible();
+    await untilFeedStarts(sockets);
+    expect(
+      new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get("web_build")
+    ).toMatch(/^\/assets\/index-[^/]+\.js$/);
+
+    retired = true;
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    await expectRetirementNotice(page, sockets);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+    await alice.close();
+  }
+});
+
+// @webkit: Each engine keeps a tab's storage across a reload and asks before it unloads its own way.
+// SLOW(>=2s): Two Conversation loads and the real quiet window after the notice, which outlasts
+// the socket's first reconnect spread.
+test("a page of a retired build keeps its refused write, its kept write and its typed draft through Reload @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Work to keep" });
+  const closing = await createIssue({ project: "CORE", title: "Closed under a save" });
+  const conversation = `/issues/${issue.key}/conversation`;
+  const composer = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("textbox", { name: "Comment" });
+  const draft = "A comment the retired tab kept";
+  const sockets = watchLiveSockets(page);
+  const loaded = trackDocumentLoads(page);
+  await page.goto(conversation);
+  await expect(composer).toBeVisible();
+  await untilFeedStarts(sockets);
+  const { refusedKey, refusedName } = await refuseLabelSave(page, closing);
+  let refusedResends = 0;
+  page.on("request", (request) => {
+    if (request.headers()["idempotency-key"] === refusedKey) refusedResends += 1;
+  });
+
+  const path = `/api/v1/issues/${issue.key}`;
+  const status = "todo";
+  const statusTrigger = listTrigger(page.getByTestId("issue-header"), "Status");
+  const writes = watchWrites(page, "PATCH", path);
+  const answers = watchAnswers(page, "PATCH", path);
+  const network = await outage(page, `**${path}`, "PATCH");
+  await navigateInApp(page, conversation);
+  await pickFromList(statusTrigger, "Todo");
+  await expect
+    .poll(() => writes.length, "the status change attempted a request")
+    .toBeGreaterThan(0);
+  const attempt = writes[0];
+  if (attempt?.key === undefined) throw new Error("The status change sent no key");
+  const statusKey = attempt.key;
+  const keptName = `dispatch.write:${statusKey}`;
+  expect(attempt.input).toMatchObject({ status });
+  await composer.fill(draft);
+
+  let retired = true;
+  try {
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    const notice = await expectRetirementNotice(page, sockets);
+    expect(await keptEntry(page, keptName)).toMatchObject({
+      key: statusKey,
+      request: { body: expect.objectContaining({ status }), method: "PATCH", path },
+      state: { status: "sending" },
+    });
+    expect(answers).toEqual([]);
+    expect((await getIssue(issue.key)).status).toBe(issue.status);
+    // The docked composer keeps its draft in the tab's `away` store on pagehide, not on input.
+    await expect(composer).toHaveValue(draft);
+
+    await restoreRetiredBuilds();
+    retired = false;
+    // The old document must never send a status change Dispatch can receive.
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+    });
+    const prompts: string[] = [];
+    page.on("dialog", (dialog) => {
+      prompts.push(dialog.type());
+      void dialog.accept();
+    });
+    await Promise.all([
+      page.waitForEvent("load"),
+      notice.getByRole("button", { exact: true, name: "Reload" }).click(),
+    ]);
+    expect(prompts).toEqual(["beforeunload"]);
+
+    const refusal = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `Not saved: Labels of ${closing.key}` });
+    await expect(refusal.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(refusal.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    expect(await keptEntry(page, refusedName)).toMatchObject({
+      key: refusedKey,
+      state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
+    });
+    await expect
+      .poll(() => answers, "Dispatch made the status change under the original key")
+      .toEqual([expect.objectContaining({ key: statusKey, replayed: undefined, status: 200 })]);
+    expect(writes.length).toBeGreaterThan(1);
+    for (const write of writes) expect(write).toEqual(attempt);
+    expect(
+      (await getIssueEvents(issue.key)).filter(
+        (event) => event.type === "issue.updated" && event.payload.status === status
+      )
+    ).toHaveLength(1);
+    await expect(statusTrigger).toHaveAccessibleName("Status Todo");
+    await expect(composer).toHaveValue(draft);
+    await expect
+      .poll(() => sockets.received.filter((type) => type === "events_start").length)
+      .toBe(2);
+    await expect(notice).toHaveCount(0);
+    expect(refusedResends, "nothing was sent under the refused write's key again").toBe(0);
+    expect(loaded).toHaveLength(2);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+  }
+});
+
 // SLOW(>=2s): a cold load in WebKit and in Firefox with the page's first live socket held open
 // through it, which each engine then has to replay the missed change on.
 // @pr: The live socket: a change committed while the page loads has to be replayed, with no reload.
@@ -385,7 +580,7 @@ test("a change committed while the page loads is shown without a reload @pr", as
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
@@ -422,7 +617,7 @@ test("a first live socket opening without a change makes no API request", async 
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
@@ -521,5 +716,455 @@ test("an agent live view survives a rotation in place @pr", async ({ browser }) 
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
   } finally {
     await alice.close();
+  }
+});
+
+function trackApiBuilds(page: Page): { readonly path: string; readonly webBuild: string | null }[] {
+  const builds: { readonly path: string; readonly webBuild: string | null }[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    builds.push({
+      path: `${request.method()} ${url.pathname}`,
+      webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
+    });
+  });
+  return builds;
+}
+
+async function loadedModuleScripts(page: Page): Promise<string[]> {
+  return await page.evaluate(() =>
+    Array.from(
+      document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'),
+      (element) => new URL(element.src, location.href).pathname
+    )
+  );
+}
+
+async function expectFeedStartsWithBuild(
+  sockets: LiveSockets,
+  handshakes: LiveSocketHandshakes,
+  expectedStarts: number
+): Promise<void> {
+  await expect
+    .poll(() => {
+      for (let i = 0; i < handshakes.attempts.length; i += 1) {
+        const attempt = handshakes.attempts[i];
+        if (attempt === undefined) continue;
+        const build = new URL(attempt.url).searchParams.get(LIVE_SOCKET_WEB_BUILD_PARAM);
+        if (!build) {
+          throw new Error(
+            `live socket upgrade #${i + 1} (${attempt.url}) carried no ${LIVE_SOCKET_WEB_BUILD_PARAM} (status ${attempt.status ?? "pending"})`
+          );
+        }
+      }
+      return sockets.received.filter((type) => type === "events_start").length;
+    })
+    .toBeGreaterThanOrEqual(expectedStarts);
+  await expect.poll(() => sockets.open.size).toBe(1);
+}
+
+test.describe("page names its build", () => {
+  test("a newly loaded signed-in page names its build on every request", async ({ browser }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Build header attribution" });
+    await createComment(issue.key, { body: "Seeded comment for build header check" }, bob);
+
+    const bearerResponse = await fetch(`${baseUrl}/api/v1/projects`, {
+      headers: { Authorization: `Bearer ${e2eAgentToken}` },
+    });
+    expect(bearerResponse.status, "a bearer caller with no build is served").toBe(200);
+
+    const currentEntry = entryChunkOf(webDistOf("a"));
+    const builds = await getDashboardBuilds();
+    expect(builds.serving).toBe(currentEntry);
+    expect(builds.live).toContain(currentEntry);
+
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const pending = trackApiRequests(page);
+      const apiRequests = trackApiBuilds(page);
+
+      await page.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        page.getByText("Seeded comment for build header check", { exact: true })
+      ).toBeVisible();
+      await waitForReads(pending);
+
+      const scripts = await loadedModuleScripts(page);
+      expect(scripts).toContain(currentEntry);
+      expect(
+        apiRequests.length,
+        "UNKNOWN: the signed-in page made no /api/ request to check Dispatch-Web-Build on"
+      ).toBeGreaterThan(0);
+      const missing = apiRequests.filter((entry) => !entry.webBuild);
+      expect(
+        missing.length,
+        `${missing.length} of ${apiRequests.length} /api/ requests carried no ${DISPATCH_WEB_BUILD_HEADER}`
+      ).toBe(0);
+      const mismatched = apiRequests.filter((entry) => entry.webBuild !== currentEntry);
+      expect(
+        mismatched,
+        `every /api/ request must carry ${DISPATCH_WEB_BUILD_HEADER}=${currentEntry}`
+      ).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+
+  // SLOW(>=2s): opens the initial live socket and drives two real reconnects (4001 rotation and
+  // 1012 disconnect spread), verifying every upgrade carries the page's entry chunk.
+  test("a newly loaded signed-in page names its build on its live socket and on every reconnect", async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Live socket build attribution" });
+
+    expect(
+      (
+        await probeLiveSocketUpgrade(new URL("/ws/live", baseUrl), {
+          Authorization: `Bearer ${e2eAgentToken}`,
+        })
+      ).status,
+      "a bearer caller opening /ws/live with no build is served (HTTP 101)"
+    ).toBe(101);
+
+    const currentEntry = entryChunkOf(webDistOf("a"));
+    const builds = await getDashboardBuilds();
+    expect(builds.serving).toBe(currentEntry);
+    expect(builds.live).toContain(currentEntry);
+
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const handshakes = await watchLiveSocketHandshakes(page);
+      try {
+        const sockets = watchLiveSockets(page);
+
+        await page.goto(`/issues/${issue.key}/activity`);
+        await expect(
+          page.getByText("Live socket build attribution", { exact: true })
+        ).toBeVisible();
+        await expectFeedStartsWithBuild(sockets, handshakes, 1);
+        expect(await loadedModuleScripts(page)).toContain(currentEntry);
+
+        await rotateLiveSockets();
+        await expectFeedStartsWithBuild(sockets, handshakes, 2);
+
+        await disconnectLiveSockets();
+        await expectFeedStartsWithBuild(sockets, handshakes, 3);
+
+        expect(
+          sockets.opened.length,
+          "UNKNOWN: expected the initial live socket and at least two reconnects"
+        ).toBeGreaterThanOrEqual(3);
+        const seenBuilds = sockets.opened.map((socket) =>
+          new URL(socket.url()).searchParams.get(LIVE_SOCKET_WEB_BUILD_PARAM)
+        );
+        expect(
+          seenBuilds,
+          `every live socket upgrade must name ${LIVE_SOCKET_WEB_BUILD_PARAM}=${currentEntry}`
+        ).toEqual(Array(sockets.opened.length).fill(currentEntry));
+      } finally {
+        await handshakes.stop();
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+  test("a page that loads no entry chunk names a build the cutover admits", async ({ browser }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "No-entry fallback build" });
+
+    const distDir = webDistOf("a");
+    const currentEntry = entryChunkOf(distDir);
+    const indexHtml = readFileSync(join(distDir, "index.html"), "utf8");
+    // Import the original URL so lazy chunks share its module and React instance.
+    // An inline bootstrap leaves no script[src] for runningBuild() to discover.
+    const bootstrap = `import ${JSON.stringify(currentEntry)};`;
+    const rewrittenHtml = indexHtml.replace(
+      `<script type="module" crossorigin src="${currentEntry}"></script>`,
+      `<script type="module">${bootstrap}</script>`
+    );
+    expect(
+      rewrittenHtml,
+      "the routed HTML replaced the entry script with an inline import"
+    ).not.toBe(indexHtml);
+
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const origin = new URL(baseUrl).origin;
+      // Fulfilled HTML has no network address space. Grant only this context's loopback origin.
+      if (browser.browserType().name() === "chromium") {
+        await alice.grantPermissions(["local-network-access"], { origin });
+      }
+      await page.route("**/*", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) {
+          await route.continue();
+          return;
+        }
+        if (
+          loadsDocument(page, request) &&
+          !url.pathname.startsWith("/api/") &&
+          !url.pathname.startsWith("/auth/") &&
+          !url.pathname.startsWith("/ws/")
+        ) {
+          await route.fulfill({
+            body: rewrittenHtml,
+            contentType: "text/html; charset=utf-8",
+            status: 200,
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      const pending = trackApiRequests(page);
+      const sockets = watchLiveSockets(page);
+      const apiBuilds = trackApiBuilds(page);
+
+      await page.goto(`/issues/${issue.key}/activity`);
+      await expect(page.getByText("No-entry fallback build", { exact: true })).toBeVisible();
+      await untilFeedStarts(sockets);
+      await waitForReads(pending);
+
+      const scripts = await loadedModuleScripts(page);
+      expect(scripts).toEqual([]);
+
+      const socketBuild = new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get(
+        LIVE_SOCKET_WEB_BUILD_PARAM
+      );
+      expect(socketBuild, "the live socket named a nonempty fallback build").toBeTruthy();
+      expect(socketBuild).not.toMatch(DASHBOARD_ENTRY_CHUNK_PATTERN);
+      expect(
+        apiBuilds.length,
+        "UNKNOWN: the no-entry page made no /api/ request to verify fallback build headers"
+      ).toBeGreaterThan(0);
+      expect(apiBuilds.filter((entry) => entry.webBuild !== socketBuild)).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+});
+
+// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
+// question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
+// automatic reloads or post-refusal question-map reads.
+test("old bundle keeps unsent work when its upgrade is refused", async ({
+  context: alice,
+}, testInfo) => {
+  // Covers a cold historical SPA build on a shallow checkout when DISPATCH_E2E_LEGACY_WEB_DIST is
+  // unset; a warm cache or explicit DISPATCH_E2E_LEGACY_WEB_DIST finishes in seconds.
+  test.setTimeout(300_000);
+
+  // Playwright closes its context when the row times out or is cancelled.
+  // Use that same cancellation to stop provisioning, including the builder's descendants.
+  const provisioning = new AbortController();
+  const cancelProvisioning = () =>
+    provisioning.abort(new Error("The browser row ended during legacy web provisioning"));
+  alice.once("close", cancelProvisioning);
+  const legacy = await ensureLegacyPre6421WebDist(provisioning.signal).finally(() =>
+    alice.off("close", cancelProvisioning)
+  );
+  const currentEntry = entryChunkOf(webDistOf("a"));
+  expect(legacy.dist.entry).not.toBe(currentEntry);
+  const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
+  expect(expectedEntrySha256, "the legacy dist lists its entry chunk hash").toBeTruthy();
+
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: fixture("ask").markdown,
+    title: "Legacy bundle refusal target",
+  });
+  await expect
+    .poll(
+      async () =>
+        ((await getIssue(issue.key)).open_asks ?? []).filter((ask) => ask.block_id !== null).length,
+      { message: "the issue's question block settles before the legacy page loads" }
+    )
+    .toBe(1);
+  await createComment(issue.key, { body: "Initial comment citing #ask-1 before refusal." }, bob);
+
+  const page = await alice.newPage();
+  try {
+    const handshakes = await watchLiveSocketHandshakes(page);
+    try {
+      const sockets = watchLiveSockets(page);
+      const loaded = trackDocumentLoads(page);
+      const pending = trackApiRequests(page);
+      const questionMapReads: string[] = [];
+      let loadedEntrySha256: string | undefined;
+
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/v1/references/questions") {
+          questionMapReads.push(url.search);
+        }
+      });
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        if (url.pathname !== legacy.dist.entry || response.status() !== 200) return;
+        void response
+          .body()
+          .then((body) => {
+            loadedEntrySha256 = createHash("sha256").update(body).digest("hex");
+          })
+          .catch(() => undefined);
+      });
+      const routed = await routeLegacyDist(page, legacy.dist, new URL(baseUrl).origin);
+      await page.clock.install();
+      await page.goto(`/issues/${issue.key}/conversation`);
+
+      const composer = page
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeVisible();
+      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect
+        .poll(
+          () => questionMapReads.length,
+          "the legacy page primed at least one real GET /api/v1/references/questions read"
+        )
+        .toBeGreaterThan(0);
+      await waitForReads(pending);
+
+      // The browser ran unmodified HTML and entry chunk bytes from before build attribution.
+      expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
+      expect(routed.navigationCount).toBe(1);
+      await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
+
+      // Real HTTP 400 refusal observed directly over Chromium CDP (no 101, no 4002, no fake socket).
+      await expect
+        .poll(
+          () => handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
+          "the legacy page's live socket upgrade received an HTTP status"
+        )
+        .not.toBeUndefined();
+      expect(
+        handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
+        "Dispatch refused the historical bundle's first answered live socket upgrade"
+      ).toBe(400);
+      await expect
+        .poll(
+          () =>
+            handshakes.attempts.filter((attempt) => attempt.status === 400 && attempt.closed)
+              .length,
+          "Dispatch refused the historical bundle's /ws/live upgrade with HTTP 400"
+        )
+        .toBeGreaterThan(0);
+      expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);
+      expect(
+        handshakes.attempts.every(
+          (attempt) => !new URL(attempt.url).searchParams.has(LIVE_SOCKET_WEB_BUILD_PARAM)
+        )
+      ).toBe(true);
+      expect(sockets.received).toEqual([]);
+
+      // Type unsent work into both the comment composer AND the genuinely unpersisted Create issue
+      // dialog (Title and Spec stay in React state alone, so any automatic reload loses them).
+      const commentDraft = "Unsent comment draft kept after HTTP 400 refusal";
+      const dialogTitle = "Unsent create-issue title lost on any automatic reload";
+      const dialogSpec = "Unsent create-issue spec lost on any automatic reload";
+      await composer.fill(commentDraft);
+      await expect(composer).toHaveValue(commentDraft);
+      await composer.blur();
+      await page.locator("body").focus();
+      await page.keyboard.press("c");
+
+      const dialog = page.getByRole("dialog", { name: "Create issue" });
+      await expect(dialog).toBeVisible();
+      const titleInput = dialog.getByRole("textbox", { name: "Title" });
+      const specInput = dialog.getByRole("textbox", { name: "Spec (optional)" });
+      await titleInput.fill(dialogTitle);
+      await specInput.fill(dialogSpec);
+      await waitForReads(pending);
+
+      const questionMapsBeforeWindow = questionMapReads.length;
+      expect(loaded).toHaveLength(1);
+
+      // Later writer events that would trigger a question-map refresh if live updates ran or the
+      // page reloaded.
+      await createComment(
+        issue.key,
+        { body: "Later writer comment after refusal mentioning #ask-1." },
+        bob
+      );
+      await editArtifact(
+        issue.primary_artifact_id,
+        { ops: [{ after: "end", markdown: "Later spec edit after refusal.\n", op: "insert" }] },
+        bob
+      );
+
+      // The pinned historical bundle's stuck threshold is 120 s, independent of this tree's timers.
+      // Advance in steps so its reconnect attempts and existing connection pill's timer run normally.
+      const legacyStuckMs = 120_000;
+      const stepMs = 15_000;
+      for (let elapsed = 0; elapsed < legacyStuckMs + stepMs; elapsed += stepMs) {
+        await page.clock.fastForward(stepMs);
+        await page.clock.runFor(1);
+      }
+
+      // Both unpersisted dialog fields and the comment composer draft survive the full 120 s window.
+      await expect(
+        dialog,
+        "unsent Create issue dialog survived without an automatic reload"
+      ).toBeVisible();
+      await expect(titleInput, "unsent Create issue title survived").toHaveValue(dialogTitle);
+      await expect(specInput, "unsent Create issue spec survived").toHaveValue(dialogSpec);
+      await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(composer, "unsent comment draft survived").toHaveValue(commentDraft);
+
+      const pill = page.getByTestId("connection-pill");
+      await expect(pill).toBeVisible();
+      await expect(pill).toContainText("Live updates are not reaching this page");
+      await expect(pill.getByRole("button", { exact: true, name: "Reload" })).toBeVisible();
+      await expect(page.getByRole("status", { name: "A new version is available" })).toHaveCount(0);
+      expect(loaded, "the old bundle did not reload automatically").toHaveLength(1);
+      expect(
+        questionMapReads.slice(questionMapsBeforeWindow),
+        "no question-map GET ran after refusal or after the later writer events"
+      ).toEqual([]);
+      expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);
+      expect(sockets.received).toEqual([]);
+
+      // Known-refused handshake control: the exact URL the browser attempted answers 400
+      // WEB_BUILD_REQUIRED under the same signed-in cookie.
+      const firstAttemptUrl = handshakes.attempts[0]?.url;
+      expect(firstAttemptUrl, "at least one /ws/live upgrade URL was captured").toBeTruthy();
+      const probeUrl = new URL(firstAttemptUrl ?? "ws://none/ws/live");
+      probeUrl.protocol = probeUrl.protocol === "wss:" ? "https:" : "http:";
+      const refusalResponse = await alice.request.get(probeUrl.href);
+      expect(refusalResponse.status()).toBe(400);
+      const refusalBody = (await refusalResponse.json()) as { readonly code?: string };
+      expect(refusalBody.code).toBe("WEB_BUILD_REQUIRED");
+
+      writeFileSync(
+        testInfo.outputPath("legacy-bundle-provenance.json"),
+        `${JSON.stringify(
+          {
+            attemptedUrls: handshakes.attempts.map((attempt) => attempt.url),
+            commit: LEGACY_PRE_6421_COMMIT,
+            entry: legacy.dist.entry,
+            entrySha256: loadedEntrySha256,
+            handshakes: handshakes.attempts,
+            indexSha256: legacy.dist.indexSha256,
+            refusalCode: refusalBody.code,
+            source: legacy.source,
+          },
+          null,
+          2
+        )}\n`
+      );
+    } finally {
+      await handshakes.stop();
+    }
+  } finally {
+    await page.close();
   }
 });

@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,11 +28,19 @@ import (
 // A case reads the gate's verdict, so its server runs the gate under a bound the case owns
 // (newDuplicateTestHandler), never production's duplicateGateTimeout: a read that outruns that
 // bound goes in unchecked, as it must in production, and a case run under it would measure the
-// machine. TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself.
+// machine. The server's clock is held, so the gate's own context never ends on its own, and the
+// bound the case passes is also the read's statement_timeout, which no slowed read reaches.
+// TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself, on a fake
+// clock it moves.
 
 func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+}
+
+func createIssueOnTheSide(t *testing.T, handler http.Handler, body map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return startJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v1/issues", body)
 }
 
 func createDuplicateTestProject(t *testing.T, handler http.Handler, key string) {
@@ -69,20 +81,33 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 }
 
 // nearCopyVerdictBound is the near-copy gate's bound on a server whose case reads the gate's
-// verdict: the wait Envoy's tests give a step they cannot hurry (testwait.Bounded: a minute, or
-// what the test binary's deadline leaves less a second), not production's duplicateGateTimeout.
-// Under production's bound a read on a loaded machine ran out of it and the create went
-// in unchecked, so a case wanting a refusal failed on the machine's speed, and a case wanting a
-// create passed whatever the gate would have said.
+// verdict: the moment the shared wait gives up (testwait.GiveUpAt), read now, and under -timeout 0
+// a span past the run, not production's duplicateGateTimeout. Under production's bound a read on
+// a loaded machine ran out of it and the create went in unchecked, so a case wanting a refusal
+// failed on the machine's speed, and a case wanting a create passed whatever the gate would have
+// said. The gate also hands the bound to Postgres as the read's statement_timeout, which no clock
+// of the test reaches, so the case passes it rather than only holding the server's clock.
 func nearCopyVerdictBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, time.Minute, time.Second)
+	t.Helper()
+	return sharedWaitBound(t)
+}
+
+// nearCopyVerdictOptions is the server of a case that reads the gate's verdict: its clock held, so
+// no bound on it ends a read or a check on its own; its gate under nearCopyVerdictBound; and a settle
+// past the run, so a document settles only when the case starts it (settleDocumentNow).
+func nearCopyVerdictOptions(t *testing.T) testServerOptions {
+	t.Helper()
+	return testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, duplicateBound: nearCopyVerdictBound(t),
+	}
 }
 
 // newDuplicateTestHandler is the server a near-copy case drives: its gate runs under
-// nearCopyVerdictBound.
+// nearCopyVerdictBound on a clock the case holds, and its documents settle only when a case
+// starts it, so no settlement competes with the case's own writes.
 func newDuplicateTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t)})
+	handler, database, _ := newTestServer(t, nearCopyVerdictOptions(t))
 	return handler, database
 }
 
@@ -120,6 +145,7 @@ const (
 )
 
 func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -158,14 +184,182 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
+// A candidate's snippet is its title as written, with a word marked where its lexemes, or the
+// lexemes of one of its parts, are among the terms the check matched against that candidate
+// (candidateSnippet): a tag the title holds stands in it, one over 2,047 bytes included, and a
+// U+E000 the title holds is text, never a sentinel. Each of the gate's statements is read: the
+// score (duplicateScoreQuery) for a title and spec it can score, and the equality
+// (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is never cut, so a
+// long title keeps its `*`, and a compound the parser also reads in parts writes its text once.
+func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
+	longTag := `<img alt="` + strings.Repeat("語", 690) + `">`
+	long := "Change the return type of the astrolabe reader from Vec<String> to a slice so that callers " +
+		"can compute 2*3 offsets without copying every row of the table twice"
+	segments := make([]string, 20)
+	for index := range segments {
+		segments[index] = fmt.Sprintf("seg%d", index+1)
+	}
+	everyPair := "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C\uE00F"
+	markedWord := regexp.MustCompile(`<mark>([^<]*)</mark>`)
+	for _, row := range []struct {
+		name, project, title, spec string
+		holds                      string // a marked word the snippet holds, beside the others
+	}{
+		{"a tag, scored", "DUPA", "Astrolabe calibration drifts <img src=x> after a reseat", duplicateSpecAstrolabe, ""},
+		{"a tag over 2,047 bytes, scored", "DUPE", "Astrolabe calibration drifts " + longTag + " after a reseat", duplicateSpecAstrolabe, ""},
+		{"a short tag beside a tag over 2,047 bytes, scored", "DUPG", "Astrolabe <b>calibration</b> drifts " + longTag + " after a reseat", duplicateSpecAstrolabe, ""},
+		{"a stored U+E000, scored", "DUPB", "Astrolabe calibration \uE000 drifts after a reseat", duplicateSpecAstrolabe, ""},
+		{"29 words that hold Vec<String> and 2*3, scored", "DUPH", long, duplicateSpecAstrolabe, ""},
+		{"29 words that hold 2*3 and no tag, scored", "DUPI", strings.Replace(long, "Vec<String>", "a vector", 1), duplicateSpecAstrolabe, ""},
+		{"a tag, equal lexemes", "DUPC", "Gyroscope <img src=x> drift", "", ""},
+		{"a tag over 2,047 bytes, equal lexemes", "DUPF", "Gyroscope " + longTag + " drift", "", ""},
+		{"a stored U+E000, equal lexemes", "DUPD", "Gyroscope \uE000 drift", "", ""},
+		{"twenty underscore-joined segments", "DUPJ", "Gyroscope " + strings.Join(segments, "_") + " drift", "", ""},
+		{"a character of every sentinel pair", "DUPK", "Gyroscope " + everyPair + " <b>x</b> drift", "", ""},
+		{"a hyphenated title, scored", "DUPL", "Fix the near-copy check of the astrolabe calibration for sign-in", duplicateSpecAstrolabe,
+			"<mark>near-copy</mark>"},
+		{"a title that holds a URL, scored", "DUPM", "Astrolabe calibration drifts at https://x.example/a/b after a reseat", duplicateSpecAstrolabe,
+			"https://<mark>x.example/a/b</mark>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			createDuplicateTestProject(t, handler, row.project)
+			issue := map[string]any{"project": row.project, "title": row.title}
+			if row.spec != "" {
+				issue["spec"] = row.spec
+			}
+			first := requireCreatedIssue(t, createIssueRequest(t, handler, issue))
+			refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, issue))
+			if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != first.Key {
+				t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, first.Key)
+			}
+			snippet := refusal.Candidates[0].Snippet
+			if got, want := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(snippet), html.EscapeString(row.title); got != want {
+				t.Errorf("snippet %q reads %q without its marks, want the title as written, %q", snippet, got, want)
+			}
+			marks := strings.Count(snippet, "<mark>")
+			if marks == 0 || marks != strings.Count(snippet, "</mark>") {
+				t.Errorf("snippet %q holds %d <mark> and %d </mark>, want as many of each and at least one",
+					snippet, marks, strings.Count(snippet, "</mark>"))
+			}
+			if !strings.Contains(snippet, row.holds) {
+				t.Errorf("snippet %q holds no %q", snippet, row.holds)
+			}
+			for _, match := range markedWord.FindAllStringSubmatch(snippet, -1) {
+				if word := match[1]; word == "" || strings.ContainsAny(word, " &;") {
+					t.Errorf("snippet %q marks %q, which is no word of the title", snippet, word)
+				}
+			}
+		})
+	}
+}
+
+// A candidate's snippet marks a word at its own place in the title where its lexemes, or the
+// lexemes of one of its parts, are among the terms the check matched against that candidate. Each
+// row's headline marks those words (snippetOfHeadline). The first row marks a plain word; each
+// other row's title holds a tag over 2,047 bytes beside the marked words, which ts_headline leaves
+// out, a run of more than sixteen underscore-joined segments, which search_text breaks with a
+// space after the sixteenth underscore, or a U+E000, a sentinel's character.
+func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	long := `<img alt="` + strings.Repeat("語", 690) + `">`
+	escaped := html.EscapeString(long)
+	underscored := "a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_"
+	m := func(word string) string { return markStart + word + markEnd }
+	for _, row := range []struct{ name, title, headline, want string }{
+		{"a word marked", "Gyroscope drift", m("Gyroscope") + " drift", "<mark>Gyroscope</mark> drift"},
+		{"a token left out between two marked words", "drifts " + long + " reseat", m("drifts") + "  " + m("reseat"),
+			"<mark>drifts</mark> " + escaped + " <mark>reseat</mark>"},
+		{"a token left out right after a marked word", "drifts" + long + " after", m("drifts") + " after",
+			"<mark>drifts</mark>" + escaped + " after"},
+		{"a token left out right before a marked word", "drifts " + long + "reseat", "drifts " + m("reseat"),
+			"drifts " + escaped + "<mark>reseat</mark>"},
+		{"a token left out at the end", "drift " + long, m("drift") + " ", "<mark>drift</mark> " + escaped},
+		{"search_text's space", underscored + "q drift", underscored + " q " + m("drift"), underscored + "q <mark>drift</mark>"},
+		{"a stored U+E000", "Gyroscope " + markStart + " drift", m("Gyroscope") + " " + markStart + " drift",
+			"<mark>Gyroscope</mark> " + markStart + " drift"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := snippetOfHeadline(t, database, row.title, row.headline); got != row.want {
+				t.Errorf("the snippet of %q, sharing what %q marks, = %q, want %q", row.title, row.headline, got, row.want)
+			}
+		})
+	}
+}
+
+// A candidate's snippet marks a word at its own place after a word over 2,047 bytes that starts
+// with its letters. The default parser reads a run of CJK letters as one word, so a title of 700
+// such letters holds a word of 2,100 bytes, and a title of 1,000 characters can hold it. Each
+// row's headline is as ts_headline wrote the row's own title, searched for its marked word, the
+// long word left out: "Notes " + 語×700 + " 語学 drift", searched for 語学, as "Notes  " + start +
+// "語学" + stop + " drift" (measured on the pod's PostgreSQL 18).
+func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	word := strings.Repeat("語", 700)
+	m := func(text string) string { return markStart + text + markEnd }
+	for _, row := range []struct{ name, title, headline, want string }{
+		{"the marked word starts as the left-out word does", "Notes " + word + " 語学 drift",
+			"Notes  " + m("語学") + " drift", "Notes " + word + " <mark>語学</mark> drift"},
+		{"the marked word is the left-out word's letter", "Notes " + word + " 語 drift",
+			"Notes  " + m("語") + " drift", "Notes " + word + " <mark>語</mark> drift"},
+		{"the marked word starts otherwise", "Notes " + word + " drift 語学",
+			"Notes  " + m("drift") + " 語学", "Notes " + word + " <mark>drift</mark> 語学"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := snippetOfHeadline(t, database, row.title, row.headline); got != row.want {
+				t.Errorf("the snippet of %q…, sharing what %q marks, = %q…, want %q…", row.title[:12], row.headline,
+					strings.Replace(got, word, "<語×700>", 1), strings.Replace(row.want, word, "<語×700>", 1))
+			}
+		})
+	}
+}
+
+// A candidate's snippet keeps every mark of a title where a tag over 2,047 bytes is followed by
+// another tag. Under HighlightAll ts_headline writes "Astrolabe drifts " + a tag over 2,047 bytes
+// + " <b>x</b> after reseat" with the long tag left out and the short one kept as written, so the
+// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18).
+func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	long := `<img alt="` + strings.Repeat("語", 690) + `">`
+	m := func(text string) string { return markStart + text + markEnd }
+	head := m("Astrolabe") + " " + m("drifts") + "  "
+	want := "<mark>Astrolabe</mark> <mark>drifts</mark> " + html.EscapeString(long) + " "
+	for _, row := range []struct{ name, after, headline, want string }{
+		{"a bold pair after it", " <b>x</b> after reseat", head + "<b>" + m("x") + "</b> after " + m("reseat"),
+			want + "&lt;b&gt;<mark>x</mark>&lt;/b&gt; after <mark>reseat</mark>"},
+		{"a tag of the same name after it", " <img src=x> reseat", head + "<img src=x> " + m("reseat"),
+			want + "&lt;img src=x&gt; <mark>reseat</mark>"},
+		{"an HTML comment after it", " <!-- c --> after reseat", head + "<!-- c --> after " + m("reseat"),
+			want + "&lt;!-- c --&gt; after <mark>reseat</mark>"},
+		{"no tag after it", " after reseat", head + "after " + m("reseat"), want + "after <mark>reseat</mark>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			title := "Astrolabe drifts " + long + row.after
+			if got := snippetOfHeadline(t, database, title, row.headline); got != row.want {
+				short := func(text string) string {
+					return strings.Replace(text, html.EscapeString(long), "<long tag>", 1)
+				}
+				t.Errorf("the snippet of %q = %q, want %q", strings.Replace(title, long, "<long tag>", 1), short(got), short(row.want))
+			}
+		})
+	}
+}
+
+func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
+	// Settle the spec before PATCH so the close does not compete with a scheduled settlement.
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
@@ -182,6 +376,7 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -214,6 +409,7 @@ func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateCreatesATextSharingOnlyCommonWords(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -233,6 +429,7 @@ func TestCreateIssueDuplicateCreatesATextSharingOnlyCommonWords(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateForcePassesTheGate(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -250,6 +447,7 @@ func TestCreateIssueDuplicateForcePassesTheGate(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -270,6 +468,7 @@ func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateCreatesATitleThatNamesAnotherIssue(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -310,6 +509,7 @@ func TestCreateIssueDuplicateCreatesATitleThatNamesAnotherIssue(t *testing.T) {
 }
 
 func TestCreateIssueDuplicateRefusesACopyWhoseTitleNamesTheCandidate(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -330,6 +530,7 @@ func TestCreateIssueDuplicateRefusesACopyWhoseTitleNamesTheCandidate(t *testing.
 }
 
 func TestCreateIssueDuplicateRefusesAKeyedCopyOfATitleThatNamesNoIssue(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
@@ -350,25 +551,23 @@ func TestCreateIssueDuplicateRefusesAKeyedCopyOfATitleThatNamesNoIssue(t *testin
 }
 
 func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	handler, database := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// More issues from one template than the gate answers, each newer than the one the copy
-	// copies and each scoring as high against it: a rule applied after the statement's limit
-	// would read only the newer five, leave them all out, and let the copy through.
+	// Each newer title-only issue scores as high as the original. Filtering those
+	// issues after the limit would leave no room for the original in the answer.
+	const title = "Review TEST-12 against its verification.md before deployment"
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Review TEST-12 against its verification.md",
-		"spec": duplicateSpecAstrolabe,
+		"project": "TEST", "title": title,
 	}))
-	for reviewed := 13; reviewed < 13+duplicateCandidateLimit; reviewed++ {
-		requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-			"project": "TEST", "title": fmt.Sprintf("Review TEST-%d against its verification.md", reviewed),
-			"spec": duplicateSpecAstrolabe,
-		}))
+	titles := make([]string, duplicateCandidateLimit)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("Review TEST-%d against its verification.md before deployment", 13+i)
 	}
+	seedRelatedTitles(t, database, "TEST", titles)
 	body := requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Review TEST-12 against its verification.md",
-		"spec": duplicateSpecAstrolabe,
+		"project": "TEST", "title": title,
 	}))
 	if len(body.Candidates) != 1 || body.Candidates[0].Key != original.Key {
 		t.Fatalf("candidates = %#v, want only %s", body.Candidates, original.Key)
@@ -376,6 +575,7 @@ func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testin
 }
 
 func TestCreateIssueDuplicateScopesTheGateToTheProjectAndSkipsExternal(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 	createDuplicateTestProject(t, handler, "OTHER")
@@ -391,14 +591,8 @@ func TestCreateIssueDuplicateScopesTheGateToTheProjectAndSkipsExternal(t *testin
 	if other.Key != "OTHER-1" {
 		t.Fatalf("cross-project issue key = %q, want OTHER-1", other.Key)
 	}
-	mapping := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/repo-projects/owner/repo", map[string]string{
-		"project": "TEST",
-	}, "alice")
-	if mapping.Code != http.StatusOK {
-		t.Fatalf("map external repository: status=%d body=%s", mapping.Code, mapping.Body.String())
-	}
 	external := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"external": "owner/repo#41", "title": "Astrolabe calibration drifts after a reseat",
+		"external": "owner/repo#41", "project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
 	if external.Key != "TEST-2" {
@@ -407,6 +601,7 @@ func TestCreateIssueDuplicateScopesTheGateToTheProjectAndSkipsExternal(t *testin
 }
 
 func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "ORDER")
 
@@ -461,18 +656,16 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 // which is this case and that pair, and a title differing in one meaning word does not, which is
 // TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord.
 func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T) {
+	t.Parallel()
 	handler, database := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "COMMON")
 	// Twelve issues holding the three words of the title below, so each word's document
 	// frequency passes relatedCommonFloor and the picker drops it as a common word.
-	for index := range 12 {
-		requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-			"project": "COMMON",
-			"title":   fmt.Sprintf("Astrolabe reseat note %s", string(rune('a'+index))),
-			"spec":    "The astrolabe is reseated and its gimbal recalibrated.",
-			"force":   true,
-		}))
+	titles := make([]string, 12)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("Astrolabe gimbal reseat note %d", i)
 	}
+	seedRelatedTitles(t, database, "COMMON", titles)
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "COMMON", "title": "Astrolabe gimbal reseated", "force": true,
 	}))
@@ -504,6 +697,7 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 // These two titles are the seed of packages/dispatch/e2e/agent-name.e2e.ts, whose ten browser
 // tests fail at this head with `POST /api/v1/issues failed: 409` on the second create.
 func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "AGT")
 
@@ -524,6 +718,7 @@ func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *
 // `1.` `1.` holds no `2` where the row it copies holds one, and the exact copy R2 refuses was
 // created.
 func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.T) {
+	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "LIST")
 
@@ -547,75 +742,50 @@ func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.
 	}
 }
 
-// gateBoundStandIn is a near-copy read that never answers on its own (server.beforeDuplicateRead):
-// it blocks until the context the gate gives it ends, and records the deadline that context
-// carried, when the read began and why it ended, so a case can tell what ended it. wait is the
-// case's own bound on the block, so a gate whose bound is gone fails the case by name rather
-// than holding it to the test binary's deadline.
+// gateBoundStandIn reports the gate's context and lets only that context end the read.
 type gateBoundStandIn struct {
-	wait time.Duration
-
-	mu       sync.Mutex
-	began    time.Time
-	deadline time.Time
-	bounded  bool
-	ended    error
+	began chan context.Context
 }
 
-func (s *gateBoundStandIn) read(ctx context.Context) error {
-	deadline, bounded := ctx.Deadline()
-	began := time.Now()
-	ended := errors.New("the near-copy read's context carries no deadline")
-	if bounded {
-		select {
-		case <-ctx.Done():
-			ended = ctx.Err()
-		case <-time.After(s.wait):
-			ended = fmt.Errorf("the near-copy read's context did not end within %s", s.wait)
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.began, s.deadline, s.bounded, s.ended = began, deadline, bounded, ended
-	return ended
+func (s gateBoundStandIn) read(ctx context.Context) error {
+	s.began <- ctx
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // The gate's bound, production's duplicateGateTimeout, is what ends a read that does not answer.
 // A read held until its context ends (gateBoundStandIn) is ended by that bound: the create of an
 // exact copy of an open issue goes in rather than being refused, is told that no near-copy check
-// was made in that time, and the server logs the bound it ran out of. This case runs under
-// production's bound, which every other case of the gate replaces with one of its own
-// (newDuplicateTestHandler), and nothing in it waits on the machine's speed: the read never
-// answers, however fast the machine is.
+// was made in that time, and the server logs the bound it ran out of. The test moves the
+// server's clock once the read has begun and the production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	fake := clocktest.New(fakeClockEpoch)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe,
 	}))
-	standIn := &gateBoundStandIn{wait: nearCopyVerdictBound(t)}
+	standIn := gateBoundStandIn{began: make(chan context.Context, 1)}
 	served.beforeDuplicateRead = standIn.read
 	logs := captureLogs(t)
 
-	asked := time.Now()
-	response := createIssueRequest(t, handler, map[string]any{
+	bound := fake.Now().Add(duplicateGateTimeout)
+	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe,
 	})
+	gateCtx := testwait.Receive(t, "the gate's read to begin", standIn.began)
+	// A fake deadline context reports its parent's deadline. Read the actual arm on the
+	// fake, which has held the request's start moment since before the create began.
+	fake.AwaitArmedAt(t, "the gate's production bound", bound)
+	if err := gateCtx.Err(); err != nil {
+		t.Fatalf("the gate's read ended before its bound: %v", err)
+	}
+	fake.Set(bound)
+	response := testwait.Receive(t, "the create's answer after the gate's bound", answered)
 	created := requireCreatedIssue(t, response)
-	standIn.mu.Lock()
-	began, deadline, bounded, ended := standIn.began, standIn.deadline, standIn.bounded, standIn.ended
-	standIn.mu.Unlock()
-	if !bounded {
-		t.Fatalf("the gate's read ran under no bound: %v", ended)
-	}
-	// The bound starts inside the request, before the read: its deadline is no sooner than
-	// duplicateGateTimeout after the request was sent, and no later than that after the read began.
-	if deadline.Before(asked.Add(duplicateGateTimeout)) || deadline.After(began.Add(duplicateGateTimeout)) {
-		t.Fatalf("the gate's read had until %s after the request was sent and %s after it began, want %s from a moment between",
-			deadline.Sub(asked), deadline.Sub(began), duplicateGateTimeout)
-	}
-	if !errors.Is(ended, context.DeadlineExceeded) {
+	if ended := gateCtx.Err(); !errors.Is(ended, context.DeadlineExceeded) {
 		t.Fatalf("the gate's read ended with %v, want its bound's %v", ended, context.DeadlineExceeded)
 	}
 	if check, want := createdSuggestions(t, response).NearCopyCheck, nearCopyCheckNotMade(duplicateGateTimeout); check != want {

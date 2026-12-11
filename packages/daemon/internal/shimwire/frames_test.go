@@ -54,10 +54,10 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{
 			// Oh My Pi's refusal of a prompt sent while a turn streams: its error response carries
 			// `code` at the top level, right after `error`, and the member survives the round
-			// trip (Response.Code).
+			// trip (Response.Code). The code is what the daemon decides on (CodeSessionBusy).
 			"busy refusal response",
 			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
-			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: "session_busy"},
+			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: CodeSessionBusy},
 		},
 		{
 			"get_state response",
@@ -71,28 +71,35 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"get_state", `{"type":"get_state","id":"r3"}`, GetState{ID: "r3"}},
 		{
-			// The compaction the daemon asks Oh My Pi for. Its instructions are what make the
-			// summary text rather than snapcompact's images (Compact).
-			"compact",
-			`{"type":"compact","id":"r9","customInstructions":"Write the summary as text."}`,
-			Compact{ID: "r9", CustomInstructions: "Write the summary as text."},
+			// The handoff the daemon asks Oh My Pi for where it once asked for a compaction. Its
+			// instructions are what keep the reviewer's entry in the document (Handoff).
+			"handoff",
+			`{"type":"handoff","id":"r9","customInstructions":"Write the summary as text."}`,
+			Handoff{ID: "r9", CustomInstructions: "Write the summary as text."},
 		},
 		{
-			"compact response",
-			`{"type":"response","id":"r9","command":"compact","success":true,"data":{"summary":"what the turn did"}}`,
+			// What Oh My Pi answers a handoff it committed: its RPC writes the result's one
+			// member, which a handoff the daemon asked for leaves out.
+			"handoff response",
+			`{"type":"response","id":"r9","command":"handoff","success":true,"data":{}}`,
 			Response{
 				ID:      "r9",
-				Command: TypeCompact,
+				Command: TypeHandoff,
 				Success: true,
-				Data:    json.RawMessage(`{"summary":"what the turn did"}`),
+				Data:    json.RawMessage(`{}`),
 			},
 		},
 		{
-			// What Oh My Pi answers a compaction it skipped: its ManualCompactionNoOpError
-			// reaches the daemon as this refusal, in those words.
-			"skipped compact response",
-			`{"type":"response","id":"r9","command":"compact","success":false,"error":"Nothing to compact (session too small)"}`,
-			Response{ID: "r9", Command: TypeCompact, Success: false, Error: "Nothing to compact (session too small)"},
+			// What Oh My Pi answers a handoff that made no document: success, and no result.
+			"handoff response with no handoff",
+			`{"type":"response","id":"r9","command":"handoff","success":true,"data":null}`,
+			Response{ID: "r9", Command: TypeHandoff, Success: true, Data: json.RawMessage(`null`)},
+		},
+		{
+			// What Oh My Pi answers a handoff asked for while a turn runs, in those words.
+			"refused handoff response",
+			`{"type":"response","id":"r9","command":"handoff","success":false,"error":"Cannot hand off while a response is in progress"}`,
+			Response{ID: "r9", Command: TypeHandoff, Success: false, Error: "Cannot hand off while a response is in progress"},
 		},
 		{"agent_start", `{"type":"agent_start"}`, AgentStart{}},
 		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
@@ -127,11 +134,11 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{
 			// The prompt_result of a prompt Oh My Pi refused because the agent was busy: its
 			// error carries Oh My Pi's class of the failure, which survives the round trip
-			// (PromptError.Code).
+			// (PromptError.Code) and is what the daemon decides on (CodeSessionBusy).
 			"prompt_result of a prompt refused because the agent was busy",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":false,` +
 				`"error":{"message":"` + agentBusyMessage + `","retryable":false,"code":"session_busy"}}`,
-			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: "session_busy"}},
+			PromptResult{ID: "d1.XYZ", AgentInvoked: false, Error: &PromptError{Message: agentBusyMessage, Code: CodeSessionBusy}},
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
@@ -148,6 +155,21 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			"failed adopt-working-copy-result",
 			`{"type":"adopt-working-copy-result","id":"r4","ok":false,"error":"no workspace"}`,
 			AdoptWorkingCopyResult{ID: "r4", OK: false, Error: "no workspace"},
+		},
+		{
+			"start-at-branch",
+			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
+			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
+		},
+		{
+			"start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":true,"moved":true,"from":"` + strings.Repeat("a", 40) + `","at":"` + strings.Repeat("b", 40) + `","behindBase":true}`,
+			StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true},
+		},
+		{
+			"failed start-at-branch-result",
+			`{"type":"start-at-branch-result","id":"s1","ok":false,"error":"Bookmark legion/ACME-1 is conflicted.","moved":false,"behindBase":false}`,
+			StartAtBranchResult{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
 		},
 		{
 			"rpc_chunk",
@@ -349,6 +371,33 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 			}},
 		},
 		{
+			// OpenAI's cyber-policy refusal, relayed by a gateway as a 503: the status alone reads
+			// as "not now", and only the code says that sending it again is refused again. Oh My
+			// Pi's promptError builds the object in this order: it marks the failure not
+			// retryable and adds the code, then adds the status last; `#report` writes the error
+			// after `sessionSettled` (packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts at
+			// the pinned tag). Synthetic refusal text, as Oh My Pi's own test of it uses.
+			"a turn OpenAI refused for cyber policy, relayed as a 503",
+			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
+				`"error":{"message":"503 cyber_policy: This content was flagged for possible cybersecurity risk.","provider":"openai","model":"gpt-5.5","retryable":false,"code":"cyber_policy","httpStatus":503}}`,
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+				Message: "503 cyber_policy: This content was flagged for possible cybersecurity risk.", Provider: "openai",
+				Model: "gpt-5.5", HTTPStatus: 503, Code: "cyber_policy",
+			}},
+		},
+		{
+			// A request Oh My Pi's cost gate refused once the session reached `session.maxCost`:
+			// no request went out, so the error names no provider, model or status, only the code
+			// (`#costCapOutcome` there).
+			"a turn the session's cost cap stopped",
+			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true,"status":"error","sessionSettled":true,` +
+				`"error":{"message":"Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.","retryable":false,"code":"cost_cap"}}`,
+			PromptResult{ID: "d1.XYZ", AgentInvoked: true, Error: &PromptError{
+				Message: "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent.",
+				Code:    "cost_cap",
+			}},
+		},
+		{
 			// `id` is optional in the schema, and a result that names no request names no
 			// delivery either; it still decodes, and the daemon drops it downstream.
 			"a result of no request of the daemon's",
@@ -373,9 +422,8 @@ func TestAPromptResultDecodesTheBinarysOwnLineWhole(t *testing.T) {
 				t.Fatalf("Reason() = %q, want %q", result.Reason(), reason)
 			}
 			// Each member of the error object by itself: the daemon decides what a failed turn
-			// means from four of the members beside the message, so one dropped here is a
-			// failure it reads as something else; code, which nothing reads, is kept so the
-			// frame survives whole.
+			// means from the members beside the message, the status and the code among them, so
+			// one dropped here is a failure it reads as something else.
 			if want := tc.want.Error; want != nil {
 				got := result.Error
 				if got == nil {
@@ -515,17 +563,17 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
-	// A compaction with no instructions is the one Oh My Pi would answer with snapcompact's
-	// images, which a resumed worker needs a vision model to read, so the daemon never sends it.
-	if err := (Compact{ID: "r9", CustomInstructions: "Write the summary as text."}).Validate(); err != nil {
-		t.Fatalf("Compact.Validate: %v", err)
+	// A handoff with no instructions writes a document that need not keep the reviewer's entry,
+	// so the daemon never sends it.
+	if err := (Handoff{ID: "r9", CustomInstructions: "Write the summary as text."}).Validate(); err != nil {
+		t.Fatalf("Handoff.Validate: %v", err)
 	}
 	for _, tc := range []struct {
 		name  string
-		frame Compact
+		frame Handoff
 	}{
-		{"no id", Compact{CustomInstructions: "Write the summary as text."}},
-		{"no instructions", Compact{ID: "r9"}},
+		{"no id", Handoff{CustomInstructions: "Write the summary as text."}},
+		{"no instructions", Handoff{ID: "r9"}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
@@ -547,6 +595,89 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
+	}
+}
+
+// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
+func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
+	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
+	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
+		frame.Branch = branch
+		if err := frame.Validate(); err != nil {
+			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
+		}
+	}
+	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
+		frame.Branch = branch
+		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
+		}
+	}
+}
+
+// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
+// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
+// daemon reads each as a commit id and nothing else (runtime.StartedAt).
+func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	for _, good := range []StartAtBranch{
+		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranch
+	}{
+		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
+		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
+		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+	for _, good := range []StartAtBranchResult{
+		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
+		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		frame StartAtBranchResult
+	}{
+		{"no id", StartAtBranchResult{OK: true, From: commit, At: commit}},
+		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
+		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
+		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+}
+
+// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
+// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
+// has. releaseBefore is that release's line: its four members, in their order.
+func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
+	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
+	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(line) != releaseBefore {
+		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
 	}
 }
 
@@ -623,6 +754,53 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+// A start that names the credential its role's gh files must hold names how long the launcher may
+// wait for them (waitMs): the daemon gives up on the start at a deadline of its own, and a wait
+// with no bound would hold the role's launcher past it for good. A credential with no bound, or a
+// bound of no time, is refused; the same credential with a bound validates, as a start naming no
+// credential does.
+func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming no credential was refused: %v", err)
+	}
+	bounded := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &bounded
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming a credential with a bound of %d ms was refused: %v", bounded.WaitMs, err)
+	}
+	for _, wait := range []int{0, -1} {
+		unbounded := bounded
+		unbounded.WaitMs = wait
+		start.GitHubCredential = &unbounded
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "waitMs") {
+			t.Errorf("a start naming a credential with waitMs %d validated as %v, want ErrMalformedFrame naming waitMs", wait, err)
+		}
+	}
+}
+
+// A start that names the credential its role's gh files must hold names the default owner's
+// hosts.yml under the role's gh directory (hostsFile), which Validate refuses before the launcher
+// makes anything of the start: a path that is empty, absolute, climbs out of that directory or is
+// not in its clean form, and one whose last element is another file than hosts.yml, which the
+// launcher's read would not read. The owner's hosts.yml validates.
+func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &named
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming the owner's hosts.yml %q was refused: %v", named.HostsFile, err)
+	}
+	for _, hostsFile := range []string{"", "/etc/gh/acme/hosts.yml", "../hosts.yml", "acme/../../hosts.yml", "acme/config.yml", "acme/hosts.yml/", "./acme/hosts.yml", "acme//hosts.yml"} {
+		misplaced := named
+		misplaced.HostsFile = hostsFile
+		start.GitHubCredential = &misplaced
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "hostsFile") {
+			t.Errorf("a start naming the hostsFile %q validated as %v, want ErrMalformedFrame naming hostsFile", hostsFile, err)
+		}
 	}
 }
 
@@ -845,15 +1023,20 @@ func TestMemoryGuardTheAcknowledgementBytesDecode(t *testing.T) {
 }
 
 // Each number of the settings is refused one below its minimum and one above its maximum, by a
-// refusal that names the member and its range, and taken at either bound. The defaults are inside
-// every range.
+// refusal that names the member and its range, and taken at either bound. The defaults, the
+// controller pod's act share and wait among them, are inside every range.
 func TestMemoryGuardSettingsValidateRefusesEachSideOfEachBound(t *testing.T) {
 	defaults := LauncherMemoryGuard{
-		ActPercent: MemoryGuardActDefault, FloorPercent: MemoryGuardFloorDefault,
+		ActPercent: MemoryGuardIssueActDefault, FloorPercent: MemoryGuardFloorDefault,
 		WaitSeconds: MemoryGuardWaitDefault, IntervalMilliseconds: MemoryGuardIntervalDefault,
 	}
 	if err := defaults.Validate(); err != nil {
 		t.Fatalf("the defaults are refused: %v", err)
+	}
+	controller := defaults
+	controller.ActPercent, controller.WaitSeconds = MemoryGuardControllerActDefault, MemoryGuardControllerWaitDefault
+	if err := controller.Validate(); err != nil {
+		t.Fatalf("the controller pod's defaults are refused: %v", err)
 	}
 	for _, tc := range []struct {
 		member string
@@ -1038,26 +1221,167 @@ func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	}
 }
 
-// A cause other than the three MemoryKillCause values is one no note says, and the frame's own
-// rule refuses it, naming the cause; the three it knows are taken.
+// A cause other than the four MemoryKillCause values is one no note says, and the frame's own
+// rule refuses it, naming the cause; the four it knows are taken.
 func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
-	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
+	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
 		k := memoryKill()
 		k.Cause = cause
 		if err := k.Validate(); err != nil {
 			t.Fatalf("cause %q is refused: %v", cause, err)
 		}
 	}
-	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected "} {
+	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected ",
+		"agent", "Guard-agent", "guard-agent ", "guard_agent"} {
 		t.Run(string(cause), func(t *testing.T) {
 			k := memoryKill()
 			k.Cause = cause
 			err := k.Validate()
-			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"kernel\", \"kernel-protected\" or none", cause)
+			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"guard-agent\", \"kernel\", \"kernel-protected\" or none", cause)
 			if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Validate = %v, want ErrMalformedFrame naming %q", err, want)
 			}
 		})
+	}
+}
+
+// guardAgentKillLine is a launcher's report of a role's agent its memory guard ended, as it crosses
+// the wire: the guard's report with the cause last.
+const guardAgentKillLine = `{"type":"launcher_memory_kill","guard":"3f2a9c1d5e7b8a60","sequence":1,"pid":4242,"executable":"python3",` +
+	`"sizeBytes":1048576000,"readingBytes":3774873600,"counterBytes":4089446400,"limitBytes":4294967296,"at":"2026-11-14T03:00:00Z","cause":"guard-agent"}`
+
+// The report of a role's agent that the guard ended carries a cause of its own, guard-agent, which
+// the frame's own rule takes, and it crosses the wire whole, through the writer and the reader a
+// launcher and the daemon speak, with that cause.
+func TestMemoryKillValidateTakesTheGuardAgentCause(t *testing.T) {
+	kill := memoryKill()
+	kill.Cause = MemoryKillCauseGuardAgent
+	if err := kill.Validate(); err != nil {
+		t.Fatalf("Validate of a guard-agent report = %v, want nil", err)
+	}
+	var wire bytes.Buffer
+	if err := NewWriter(&wire).WriteFrame(kill); err != nil {
+		t.Fatal(err)
+	}
+	if wire.String() != guardAgentKillLine+"\n" {
+		t.Fatalf("the writer wrote %s, want %s", wire.String(), guardAgentKillLine)
+	}
+	line, err := NewReader(&wire).ReadLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(line)
+	if err != nil {
+		t.Fatalf("Decode(%s): %v", line, err)
+	}
+	if !reflect.DeepEqual(decoded, kill) {
+		t.Fatalf("Decode(%s) = %#v, want %#v", line, decoded, kill)
+	}
+	if err := decoded.(LauncherMemoryKill).Validate(); err != nil {
+		t.Fatalf("the decoded guard-agent report does not validate: %v", err)
+	}
+}
+
+// An acknowledgement carries agentKills, the daemon's word that it reads a guard-agent report,
+// after every member before it; one whose AgentKills is false carries no such member, so it is
+// byte for byte the acknowledgement a daemon built before the member writes, and such an
+// acknowledgement, with settings and kernelKills or with neither, decodes with AgentKills false.
+func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T) {
+	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
+	const withAgentKills = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true,"agentKills":true}`
+	const without = `{"type":"launcher_hello_ack","memoryGuard":{"actPercent":75,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true}`
+	for _, tc := range []struct {
+		ack  LauncherHelloAck
+		line string
+	}{
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true, AgentKills: true}, withAgentKills},
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true}, without},
+		{LauncherHelloAck{AgentKills: true}, `{"type":"launcher_hello_ack","agentKills":true}`},
+		{LauncherHelloAck{}, `{"type":"launcher_hello_ack"}`},
+	} {
+		line, err := json.Marshal(tc.ack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.ack, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.ack) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.ack)
+		}
+	}
+}
+
+// A launcher's hello carries actsAfterGiveUp, its word that its guard acts again after it gave a
+// rise up, after every member before it; one whose ActsAfterGiveUp is false carries no such member,
+// so it is byte for byte the hello a launcher built before the member writes, and such a hello
+// decodes with ActsAfterGiveUp false.
+func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing.T) {
+	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
+	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
+	earlier := bare
+	earlier.ResumesBySession, earlier.ReadsWorkspace, earlier.CredentialWait = true, true, true
+	this := earlier
+	this.ActsAfterGiveUp = true
+	for _, tc := range []struct {
+		hello LauncherHello
+		line  string
+	}{
+		{this, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true}`},
+		{earlier, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`},
+		{bare, opening + `}`},
+	} {
+		line, err := json.Marshal(tc.hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.hello, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.hello) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.hello)
+		}
+	}
+}
+
+// olderLauncherHelloAck is the acknowledgement as a launcher built before agentKills models it:
+// every member but agentKills.
+type olderLauncherHelloAck struct {
+	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
+	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
+	KernelKills bool                 `json:"kernelKills,omitempty"`
+}
+
+func (olderLauncherHelloAck) FrameType() string { return TypeLauncherHelloAck }
+
+// The releases meet: a launcher built before agentKills decodes an acknowledgement that carries it
+// through the decode it has always run (decodeInto, which Decode calls for every modelled frame and
+// which refuses no member it does not know), reads every member it knows and ignores agentKills,
+// so a daemon of this release answers an older launcher as it answered it before.
+func TestAnOlderLaunchersAckDecodesAnAckWithAgentKills(t *testing.T) {
+	settings := &LauncherMemoryGuard{ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
+	trim := &LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
+	line, err := json.Marshal(LauncherHelloAck{MemoryGuard: settings, VolumeTrim: trim, KernelKills: true, AgentKills: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(line, []byte(`"agentKills":true`)) {
+		t.Fatalf("the acknowledgement encodes as %s, want it to carry agentKills", line)
+	}
+	decoded, err := decodeInto[olderLauncherHelloAck](line)
+	if err != nil {
+		t.Fatalf("an older launcher's decode of %s: %v", line, err)
+	}
+	if want := (olderLauncherHelloAck{MemoryGuard: settings, VolumeTrim: trim, KernelKills: true}); !reflect.DeepEqual(decoded, want) {
+		t.Fatalf("an older launcher decodes %s as %#v, want %#v", line, decoded, want)
 	}
 }
 

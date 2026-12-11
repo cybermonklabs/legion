@@ -4,8 +4,8 @@
 # The secrets broker's demo rig: every surface the broker's screenshots and walkthrough show,
 # running on one machine on example data. It starts
 #
-#   - the broker (packages/envoy/cmd/cipherd) on its fake secrets file (internal/cipher/secrets'
-#     development stand-in for Secrets Manager), holding one secret, DEMO_API_KEY, owned by
+#   - the broker (packages/envoy/cmd/cipherd) on the memory store (BROKER_SECRETS_STORE=memory, the
+#     development store, read from a JSON file), holding one secret, DEMO_API_KEY, owned by
 #     alice@example.com at the human tier, whose value is made up, in a database of its own beside
 #     DATABASE_URL's, created and dropped by this run, trusting the ServiceAccount tokens of
 #     packages/envoy/cmd/dev-oidc-issuer, the local stand-in for a cluster's issuer, which keeps
@@ -52,7 +52,7 @@ unset DISPATCH_E2E_PORT FAKE_ENVOY_PORT FAKE_GITHUB_PORT FAKE_BROKER_PORT
 
 # local_database URL succeeds when every host the postgres:// URL names is this machine: a unix
 # socket directory, localhost, 127.0.0.0/8 or ::1, the hosts Dispatch's dev sign-in accepts
-# (packages/envoy/cmd/dispatch/main.go, loopbackDatabase). The hosts are the authority's, or the
+# (packages/envoy/cmd/dispatch/boot_config_features.go, loopbackDatabase). The hosts are the authority's, or the
 # host query parameter's, which overrides them for libpq and pgx alike; none at all is the default
 # socket. Another form, and a hostaddr or service parameter, are refused. libpq percent-decodes a
 # query parameter's key as well as its value, so each is decoded before it is matched.
@@ -105,8 +105,6 @@ for tool in go bun python3 psql curl openssl sudo unshare setpriv; do
 done
 sudo -n true 2>/dev/null || { echo "rig: the agent machine's helper needs passwordless sudo" >&2; exit 1; }
 
-# scripts/e2e/lib/rig.sh's bounded waits, held ports and process start and stop: each service
-# logs to $work/logs/<name>.log.
 work="$(mktemp -d /tmp/legion-docs-broker.XXXXXX)"
 evidence=$work
 timeout_hook=
@@ -127,8 +125,6 @@ fail() {
 . "$root/packages/envoy/scripts/lib/exec-env.sh"
 mkdir -p "$work/logs" "$work/bin" "$work/agent"
 
-# What cleanup stops: the pids start_process sets (<name>_pid), Dispatch's port keeper among them,
-# and the helper's own, and the broker's database.
 broker_pid='' issuer_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' helper_pid='' dispatch_keeper_pid=''
 broker_database='' admin_url='' dispatch_port='' fake_envoy_port='' fake_github_port=''
 cleanup() {
@@ -160,8 +156,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# --- Binaries: the broker and its local token issuer, and the client and host helper the agent
-# machine runs. ---------------------------------------------------------------------------------
 note "building the broker, dev-oidc-issuer, agent-secrets and agent-secrets-helper"
 (cd "$root/packages/envoy" && CGO_ENABLED=0 go build -o "$work/bin/" ./cmd/dev-oidc-issuer &&
   CGO_ENABLED=0 go build -o "$work/bin/broker" ./cmd/cipherd &&
@@ -182,12 +176,11 @@ broker_database=$run_database
 # --- The broker, on a made-up secret of the operator's at the human tier, so the operator approves
 # every request for it, and a grant lasts until its session ends. --------------------------------
 secrets_prefix="example/agent-secrets/"
-secrets_key="arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-cat >"$work/fake-secrets.json" <<EOF
-{"secrets": [{"name": "${secrets_prefix}demo-api-key", "kms_key_id": "${secrets_key}",
+cat >"$work/memory-secrets.json" <<EOF
+{"secrets": [{"name": "${secrets_prefix}demo-api-key",
   "tags": {"owner": "${OPERATOR}", "tier": "human"}, "value": "demo-key-not-a-real-secret-7f3a"}]}
 EOF
-chmod 600 "$work/fake-secrets.json"
+chmod 600 "$work/memory-secrets.json"
 # Dispatch calls the broker as its own ServiceAccount, whose token dev-oidc-issuer keeps in a file
 # Dispatch's server reads, never an argv; the broker lists that account as the caller "dispatch".
 # The issuer writes the file before it logs its URL, the issuer the broker discovers at boot.
@@ -195,9 +188,10 @@ chmod 600 "$work/fake-secrets.json"
 # The same issuer is the provider the broker signs a person in at (BROKER_SIGNIN_*, required):
 # --code-flow serves the broker's own client, whose secret this run generates under umask 077 so
 # no one else can read it even for a moment and neither process takes it on a command line, and
-# --sign-in-as signs every authorization in as the operator with no page to fill in. The issuer
-# takes no domain: it puts a person's own email domain in their hd claim, so the domain the
-# broker holds them to is the operator's.
+# whose one callback is the approval page's on loopback, which the issuer takes at the port the
+# broker binds below; --sign-in-as signs every authorization in as the operator with no page to
+# fill in. The issuer takes no domain: it puts a person's own email domain in their hd claim, so
+# the domain the broker holds them to is the operator's.
 dispatch_account="system:serviceaccount:example-ns:example-dispatch"
 broker_audience="legion-broker-pod"
 signin_client="docs-broker"
@@ -207,7 +201,7 @@ signin_domain="${OPERATOR#*@}"
 note "starting dev-oidc-issuer"
 start_process issuer "$work/bin/dev-oidc-issuer" \
   --token "$broker_audience=$dispatch_account=$work/dispatch-account-token" \
-  --code-flow "$signin_client=$signin_secret_file" \
+  --code-flow "$signin_client=$signin_secret_file=http://127.0.0.1/signin/callback" \
   --sign-in-as "$OPERATOR"
 await_start issuer "$issuer_pid" 60 "dev-oidc-issuer to report its URL" \
   grep -q 'issuer listening url=' "$work/logs/issuer.log"
@@ -229,8 +223,8 @@ start_process broker exec_with_env PATH="$PATH" \
   BROKER_K8S_OIDC_AUDIENCE="$broker_audience" \
   BROKER_API_ACCOUNTS="dispatch=$dispatch_account" \
   BROKER_SECRETS_PREFIX="$secrets_prefix" \
-  BROKER_SECRETS_KMS_KEY_ARN="$secrets_key" \
-  BROKER_FAKE_SECRETS_FILE="$work/fake-secrets.json" \
+  BROKER_SECRETS_STORE=memory \
+  BROKER_MEMORY_SECRETS_FILE="$work/memory-secrets.json" \
   BROKER_SIGNIN_ISSUER="$issuer_url" \
   BROKER_SIGNIN_CLIENT_ID="$signin_client" \
   BROKER_SIGNIN_CLIENT_SECRET_FILE="$signin_secret_file" \
@@ -284,7 +278,6 @@ cp "$SCRIPT_DIR/agent/bashrc" "$home/.bashrc"
 touch "$home/.hushlogin"
 cp -r "$SCRIPT_DIR/agent/demo" "$home/demo"
 note "starting the agent machine $AGENT_HOST"
-# The helper writes its own pid and start (record_pid_sh, lib/process-tree.sh) before it runs.
 # shellcheck disable=SC2016,SC2154 # the inner sh expands its own positional parameters; record_pid_sh is lib/process-tree.sh's
 start_process agent sudo -n unshare --uts --fork -- env -i PATH="$work/bin:/usr/bin:/bin" \
   AGENT_SECRETS_URL="$broker_url" \

@@ -1,17 +1,14 @@
 package cistore_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -27,26 +24,15 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	store, err := cistore.Open(t.Context(), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
-	if err != nil {
-		t.Fatalf("open cistore: %v", err)
-	}
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ready); err != nil {
-		t.Fatalf("cache ready: %v", err)
-	}
-	kv, err := client.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the CI bucket: %v", err)
-	}
+	store := openListener(t, client.Conn)
+	kv := ciBucket(t, client.Conn)
 
 	const (
 		secret = "s"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
 	key := cistore.Key("example-org", "example-repo", "42", sha)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store)
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	post := func(event, delivery, body string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
@@ -63,14 +49,14 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		return fmt.Sprintf(`{
 			"action": %q,
 			"check_suite": {"id": 9200, "status": %q, "conclusion": %q, "updated_at": "2026-11-22T03:00:00Z",
-				"latest_check_runs_count": 0, "head_sha": %q, "app": {"id": 5789269}, "pull_requests": [{"number": 42}]},
+				"latest_check_runs_count": 0, "head_sha": %q, "app": {"id": 15368}, "pull_requests": [{"number": 42}]},
 			"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 		}`, action, status, conclusion, sha)
 	}
 	// stored is the record's revision and the suite 9200 it holds, nil for none.
 	stored := func() (uint64, map[string]any) {
 		t.Helper()
-		entry, err := kv.Get(key)
+		entry, err := kv.Get(testnats.Context(t), key)
 		if err != nil {
 			t.Fatalf("read the record: %v", err)
 		}
@@ -100,7 +86,7 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 		}
 	}
 	post("check_suite", "d-completed", suite("completed", "completed", "success"))
-	if revision, held := stored(); revision == before || held["status"] != "completed" || held["app_id"] != "5789269" {
+	if revision, held := stored(); revision == before || held["status"] != "completed" || held["app_id"] != "15368" {
 		t.Fatalf("after a completed delivery the record is at revision %d holding suite 9200 as %v, want a new revision holding it completed", revision, held)
 	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -21,9 +22,7 @@ const stepRecordsRelease = "the roll forward of the release that records each st
 // migration's way back (migrations.WayBack) from the embedded migration, which is that file's
 // bytes as the binary ships them; what names the release a failure to read it is about. A header
 // with no way back stops the test by name: a block this cannot find is a block it would pass
-// while running nothing. docs/kubernetes.md carries each of these blocks too, and for every block
-// but the one migrations.WayBack names as held by no textcheck, internal/textcheck holds the two
-// texts equal, so the block an operator runs is the one these tests run.
+// while running nothing.
 func wayBackOf(t *testing.T, version int, what string) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -33,11 +32,74 @@ func wayBackOf(t *testing.T, version int, what string) string {
 	return block
 }
 
-// rowsAsText is each row query answers on store, as text, in the query's order: what a test holds
-// a table to before and after a statement that must leave it as it was.
-func rowsAsText(t *testing.T, store *Store, query string) []string {
+// droppedColumn is a table column a way back removes: the table it belonged to and its name.
+type droppedColumn struct {
+	table, column string
+}
+
+// checkWayBackTakesKeyOff holds store to the way back of version, named by release: it queues a
+// supervise start (start) and a notice that both carry key, runs the way back, and checks that the
+// way back strips key from the start and keeps every other key, leaves the notice's key since its
+// update touches supervise rows alone, drops each column, and deletes the version row. The stripped
+// start still decodes under DecodeOutboxPayload; the key-set equality is what shows its keys are
+// among those the release before, which decodes strictly, knows.
+func checkWayBackTakesKeyOff(t *testing.T, store *Store, version int, release, key, start string, columns []droppedColumn) {
 	t.Helper()
-	rows, err := store.Pool().Query(t.Context(), query)
+	ctx := context.Background()
+	notice := `{"kind":"task-stopped","role":"implementer","` + key + `":true}`
+	var startID, noticeID int64
+	for _, row := range []struct {
+		kind, payload string
+		id            *int64
+	}{{"supervise", start, &startID}, {"notice", notice, &noticeID}} {
+		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, row.kind, row.payload).Scan(row.id); err != nil {
+			t.Fatalf("queue the %s row: %v", row.kind, err)
+		}
+	}
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, release)); err != nil {
+		t.Fatalf("run the way back: %v", err)
+	}
+
+	for _, c := range columns {
+		if got := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = $1 and column_name = $2`, c.table, c.column); len(got) != 0 {
+			t.Fatalf("the columns of %s after the way back hold %v, want no %s", c.table, got, c.column)
+		}
+	}
+
+	var payload []byte
+	if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startID).Scan(&payload); err != nil {
+		t.Fatalf("read the start after the way back: %v", err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(start), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, key)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("the start after the way back = %v, want %v: %s taken off and every other key kept", after, before, key)
+	}
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{ID: startID, Kind: record.OutboxKind("supervise"), Payload: payload}); err != nil {
+		t.Fatalf("decode the start after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select jsonb_exists(payload, $2)::text from outbox where id = $1`, noticeID, key); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, version); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
+	}
+}
+
+// rowsAsText is each row query answers on store, with args bound to its parameters, as text, in the
+// query's order: what a test holds a table to before and after a statement that must leave it as it
+// was.
+func rowsAsText(t *testing.T, store *Store, query string, args ...any) []string {
+	t.Helper()
+	rows, err := store.Pool().Query(t.Context(), query, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
@@ -87,18 +149,20 @@ func (s rollBackStore) issue(key, tree, phase, heldFrom string, generation int) 
 }
 
 // entry raises the entry of role on key, as each start that hands a phase worker its work does
-// (workflow's enter), every release's.
+// (workflow's enter), every release's: on the one row of the role, which an issue with no plan
+// rows has under either key of phases, so the same statement writes before the way back, under
+// the key of a phases row by its step, and after it, under the key (issue, role).
 func (s rollBackStore) entry(key, role string) {
 	s.t.Helper()
-	s.exec(fmt.Sprintf(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, entry)
-		values ('%s', '%s', '', '', 0, '', 0, 1)
-		on conflict (issue, role) do update set entry = phases.entry + 1`, key, role))
+	s.exec(fmt.Sprintf(`with raised as (update phases set entry = entry + 1 where issue = '%[1]s' and role = '%[2]s' returning 1)
+		insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, entry)
+		select '%[1]s', '%[2]s', '', '', 0, '', 0, 1 where not exists (select 1 from raised)`, key, role))
 }
 
 // pullRequest is key's pull request, #number, in state.
 func (s rollBackStore) pullRequest(key string, number int, state record.PullRequestState) {
 	s.t.Helper()
-	if err := pgx.BeginFunc(s.t.Context(), s.store.Pool(), func(tx pgx.Tx) error {
+	if err := Transact(s.t.Context(), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(s.t.Context(), tx, record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: number,
 			Branch: "legion/" + key, HeadSHA: "head-" + key, State: state, MergeState: record.MergeStateClean, Failing: []string{}})
 	}); err != nil {
@@ -107,7 +171,7 @@ func (s rollBackStore) pullRequest(key string, number int, state record.PullRequ
 }
 
 // stepRole and stepType are the role and the type of the record of each place (workflow's
-// stepOf); a retro's and a merge's type is "".
+// stepOfWalk); a retro's and a merge's type is "".
 var (
 	stepRole = map[string]string{"step 1": "planner", "step 2": "implementer", "step 3": "tester", "step 4": "reviewer",
 		"step 5": "acceptance", "retro 0": "implementer", "merge 0": "merger"}
@@ -137,17 +201,31 @@ func (s rollBackStore) recordID(place string) string {
 	return id
 }
 
-// wayBack runs the way back an operator runs with the daemon stopped.
+// wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
+// that keys a phases row by its step runs that migration's way back before this one
+// (the last paragraph of its header), and after the way back of each migration
+// above it that the store recorded, since a rollback undoes the newest migration first. It writes
+// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
+// unique index of the newer key answers it. Each migration above the key by step is recorded here
+// too, and wayBack leaves its way back out, since the two ways back here, the roll forward and
+// each test of rollBackStore read only issues, phases, step_starts, step_starts_rollback and the
+// outbox's step records, and the roll forward applies only the two migrations these ways back
+// re-arm (rollForward). Of the ways back left out, the tree run's (20261204000400_tree_run) writes
+// back a function the two here read, step_run_witness, as 20261117004117_step_starts wrote it:
+// left out, the witness the step records' way back keeps and the one the roll forward reads are
+// both the tree run's step_run_witness.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the roll forward the way back re-armed.
+// rollForward is the newer image's Migrate, which applies the two migrations the way back
+// re-armed: the roll forward and the key of a phases row by its step.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 1 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 2 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the two the way back re-armed", applied, err)
 	}
 }
 
@@ -232,6 +310,7 @@ func (s rollBackStore) assertRollForwardEnd(place string, end record.StepRecord,
 // second run of the way back, before any roll forward, keeps the witness and the moment of the
 // first, which the earlier release has moved since.
 func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := newRollBackStore(t)
 	s.issue("LEGION-201", "LEGION-201", "testing", "", 1)
@@ -271,10 +350,13 @@ func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.
 	s.exec(`update issues set phase = 'testing' where key = 'LEGION-203'`)
 	s.entry("LEGION-203", "tester")
 	s.wayBack()
-	s.exec(`update issues set generation = 2 where key = 'LEGION-210'`)
+	// A re-admission raises the tree's run beside the generation on the schema this test migrates
+	// to (tree_generation, which step_run_witness's root_generation reads), as a rerun of the whole
+	// tree writes it (record.Postgres.ClearTreeGeneration).
+	s.exec(`update issues set generation = 2, tree_generation = 2 where key = 'LEGION-210'`)
 	s.exec(`update issues set linger_until = now() + interval '1 hour' where key = 'LEGION-220'`)
 	s.exec(`update issues set phase = 'testing', held_from = null where key = 'LEGION-230'`)
-	s.exec(`update issues set generation = 2 where key = 'LEGION-240'`)
+	s.exec(`update issues set generation = 2, tree_generation = 2 where key = 'LEGION-240'`)
 
 	s.rollForward()
 	runs := s.starts()
@@ -324,6 +406,7 @@ func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.
 // the promotion started the merger again, the run the row held is over, and its record gets its
 // end.
 func TestTheRollForwardKeepsAMembersMergeOpenUntilItsMergerStartsAgain(t *testing.T) {
+	t.Parallel()
 	s := newRollBackStore(t)
 	for _, tree := range []struct {
 		root, member, held string
@@ -345,7 +428,7 @@ func TestTheRollForwardKeepsAMembersMergeOpenUntilItsMergerStartsAgain(t *testin
 	}
 	// The earlier release re-admits each root; the promotion of LEGION-260's tree starts
 	// LEGION-261's merger again.
-	s.exec(`update issues set generation = 2, linger_until = null, phase = 'admitted' where key in ('LEGION-250', 'LEGION-260', 'LEGION-270')`)
+	s.exec(`update issues set generation = 2, tree_generation = 2, linger_until = null, phase = 'admitted' where key in ('LEGION-250', 'LEGION-260', 'LEGION-270')`)
 	s.entry("LEGION-261", "merger")
 	s.rollForward()
 
@@ -378,6 +461,7 @@ func TestTheRollForwardKeepsAMembersMergeOpenUntilItsMergerStartsAgain(t *testin
 // merge it may have reached since read uncounted, and so does every place an architect's move
 // back may have run again.
 func TestTheRollForwardUncountsOnlyThePlacesTheEarlierReleaseMayHaveStarted(t *testing.T) {
+	t.Parallel()
 	s := newRollBackStore(t)
 	for _, key := range []string{"LEGION-280", "LEGION-281", "LEGION-282"} {
 		s.issue(key, key, "accepting", "", 1)
@@ -385,7 +469,8 @@ func TestTheRollForwardUncountsOnlyThePlacesTheEarlierReleaseMayHaveStarted(t *t
 		s.row(key, "step", 4, "ended")
 		s.row(key, "step", 5, "open")
 	}
-	// LEGION-281 ran its retro and its merge once before, and a conflict sent it back.
+	// LEGION-281 ran its retro and its merge once before, and a move back brought it to
+	// accepting again.
 	s.row("LEGION-281", "retro", 0, "ended")
 	s.row("LEGION-281", "merge", 0, "ended")
 	s.wayBack()
@@ -440,6 +525,7 @@ func TestTheRollForwardUncountsOnlyThePlacesTheEarlierReleaseMayHaveStarted(t *t
 // pull request is open, which the close leaves open for its merge. A second rollback and roll
 // forward write no second end.
 func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
+	t.Parallel()
 	s := newRollBackStore(t)
 	// lingerAt is where a tree's linger stands: due, its deadline passed and no close applied;
 	// running, its deadline not passed; closedEarlier, its close applied by the earlier release
@@ -540,13 +626,14 @@ func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 }
 
 // A rollback to a release before 20261111225552_phase_entry drops the phase entries
-// (docs/kubernetes.md, the phase entry's block: the eleven statements of the rollback to contract
-// 87), and that migration numbers them again at the roll forward, from 1, so an entry then is no
+// (the way back in the header of 20261111225552_phase_entry.up.sql), and that migration numbers
+// them again at the roll forward, from 1, so an entry then is no
 // count of the starts the earlier release made. The roll forward reads no such entry: a running
 // step of an issue the earlier release did not move stands open, and where the issue or its root
 // moved, every place of it reads as one that release may have started again, as it reads where no
 // entry says otherwise.
 func TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain(t *testing.T) {
+	t.Parallel()
 	s := newRollBackStore(t)
 	s.issue("LEGION-361", "LEGION-361", "testing", "", 1)
 	s.entry("LEGION-361", "tester")
@@ -579,6 +666,7 @@ func TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain(t *testi
 // schema row it deletes is the roll forward's. Run twice, as a second rollback would before any roll
 // forward, it leaves the same store.
 func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {

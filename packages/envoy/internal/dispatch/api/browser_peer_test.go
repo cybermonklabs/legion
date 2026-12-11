@@ -3,22 +3,26 @@ package api
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // servedSockets lets a test wait until the document server is done with one of its
@@ -70,7 +74,7 @@ func connectBrowserPeer(t *testing.T, documentService *docs.Service, artifactID 
 	t.Helper()
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(documentService.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	peer := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID, sockets: sockets,
 		headers: http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID: artifactID, doc: crdt.New(),
@@ -100,42 +104,53 @@ func (p *syncedPeer) connection() *docstest.Peer {
 
 // barrier returns once the room holds everything the peer sent and has answered a request sent
 // now. It drops the answers already queued, then asks for the room's whole state until an answer
-// holds the peer's document. The room answers one connection in order, and each answer is applied
-// to the peer before barrier sees it, so the peer then holds everything the room sent before that
-// answer. The document check covers a sync step 2 that was already on its way when barrier
-// drained: another peer's that the room relays can arrive after the request and predate an update
-// this peer sent just before it.
+// holds the peer's document. An answer is a run of frames - the room cuts its state into updates
+// that each integrate on their own and ends the run with a sync step 2 - so it is the run
+// assembled, and no one frame of it, that is asked whether the room holds the peer's document.
+// The room answers one connection in order, and each answer is applied to the peer before barrier
+// sees it, so the peer then holds everything the room sent before that answer. The document check
+// covers an answer that was already on its way when barrier drained: another peer's update that
+// the room relays can arrive after the request and predate an update this peer sent just before
+// it. Its one bound is the test binary's deadline (testwait.Until).
 func (p *syncedPeer) barrier(t *testing.T) {
 	t.Helper()
 	conn := p.connection()
 	for len(conn.Answers) > 0 {
 		<-conn.Answers
 	}
-	deadline := time.After(5 * time.Second)
-	for {
-		if err := conn.AskForDocument(); err != nil {
-			t.Fatalf("send browser peer sync step 1: %v", err)
+	// asking is whether a request is still to be sent: at first, and again after each answer that
+	// does not hold the peer's document. stale counts those answers, which the failure prints.
+	asking, stale := true, 0
+	testwait.Until(t, "the room to answer with a state holding everything the browser peer sent (answers that did not)", func() (int, bool) {
+		if asking {
+			if err := conn.AskForDocument(); err != nil {
+				t.Fatalf("send browser peer sync step 1: %v", err)
+			}
+			asking = false
 		}
 		select {
-		case state := <-conn.Answers:
-			if p.roomHolds(t, state) {
-				return
+		case answer := <-conn.Answers:
+			if p.roomHolds(t, answer) {
+				return stale, true
 			}
+			stale++
+			asking = true
 		case <-conn.Ended:
 			t.Fatal("browser peer connection closed before the room answered its sync")
-		case <-deadline:
-			t.Fatal("the room never answered with a state holding everything the browser peer sent")
+		default:
 		}
-	}
+		return stale, false
+	})
 }
 
-// roomHolds reports whether state, the content of a sync step 2, holds everything in the peer's
-// document: applying the peer's document on top of it changes nothing.
-func (p *syncedPeer) roomHolds(t *testing.T, state []byte) bool {
+// roomHolds reports whether the state answer carried, its frames applied in order as a browser
+// applies them, holds everything in the peer's document: applying the peer's document on top of
+// it changes nothing.
+func (p *syncedPeer) roomHolds(t *testing.T, answer [][]byte) bool {
 	t.Helper()
-	room := crdt.New()
-	if err := crdt.ApplyUpdateV1(room, state, nil); err != nil {
-		t.Fatalf("decode the room's sync step 2: %v", err)
+	room, err := docspeer.AnswerDoc(answer)
+	if err != nil {
+		t.Fatalf("decode the room's answer: %v", err)
 	}
 	before := crdt.EncodeStateAsUpdateV1(room, nil)
 	if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(p.doc, nil), nil); err != nil {
@@ -155,17 +170,18 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 
 // closeAndWait closes the peer's connection and returns once the document server has let it go,
 // which is after the room's eviction and last-peer settlement when the peer was the room's last.
+// The departure settles only while the settlement timer is still armed (settleLastPeer): a timer
+// that fired first settles on a goroutine of its own, which closeAndWait does not wait for. A test
+// that reads what the departure stores gives the document service a settle delay that cannot pass
+// first (browserDocumentService).
+// Its one bound is the test binary's deadline (testwait.Receive).
 func (p *syncedPeer) closeAndWait(t *testing.T) {
 	t.Helper()
 	p.mu.Lock()
 	socketID := p.socketID
 	p.mu.Unlock()
 	p.close()
-	select {
-	case <-p.sockets.done(socketID):
-	case <-time.After(30 * time.Second):
-		t.Fatal("the document server did not let go of the browser peer's closed connection")
-	}
+	testwait.Receive(t, "the document server to let go of the browser peer's closed connection", p.sockets.done(socketID))
 }
 
 func (p *syncedPeer) close() {
@@ -197,7 +213,7 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 	t.Helper()
 	fragment := p.doc.GetXmlFragment("prosemirror")
 	var changeErr error
-	update := docstest.Transact(p.doc, func(txn *crdt.Transaction) {
+	update := docspeer.Transact(p.doc, func(txn *crdt.Transaction) {
 		changeErr = change(txn, fragment)
 	})
 	if changeErr != nil || update == nil {
@@ -231,6 +247,41 @@ func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
 		runs[len(runs)-1].Text += text
 		return nil
 	})
+}
+
+// replaceTextAsABrowserDoes can leave a stale unreadable block, unlike doc-edit.
+// The connected peer stays open until the test ends.
+func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) {
+	t.Helper()
+	peer := connectBrowserPeer(t, documentService, artifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		if !replaceInTextRun(tree, find, with) {
+			return fmt.Errorf("no text run of the browser peer's document holds %q", find)
+		}
+		return nil
+	})
+	peer.barrier(t)
+}
+
+func replaceInTextRun(node *pmdoc.Node, find, with string) bool {
+	for index, child := range node.Children {
+		if child.Type != "text" {
+			if replaceInTextRun(child, find, with) {
+				return true
+			}
+			continue
+		}
+		before, after, found := strings.Cut(child.Text, find)
+		if !found {
+			continue
+		}
+		if child.Text = before + with + after; child.Text == "" {
+			node.Children = slices.Delete(node.Children, index, index+1)
+		}
+		return true
+	}
+	return false
 }
 
 // assertProjection checks the peer's copy of markID's margin projection against want.

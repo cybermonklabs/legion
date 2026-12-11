@@ -1,13 +1,6 @@
-# packages/envoy/scripts/lib/legacy-subjects-gate-forms.jq
-#
-# The names legacy-subjects-gate.sh judges, as a jq module its judgement (legacy-subjects-gate-
-# judge.jq) includes and its test calls row by row (legacy-subjects-gate.test.sh).
-
 # hex2 is a byte, 0 to 255, as two lowercase hex digits.
 def hex2: [(. / 16 | floor), (. % 16)] | map(. as $n | "0123456789abcdef"[$n:$n + 1]) | add;
 
-# masked_userinfo is a URL's userinfo, the text between its scheme's // and its host's @, as a line
-# prints it: a user and password as user:***, a token alone as ***.
 def masked_userinfo: if contains(":") then (split(":")[0]) + ":***" else "***" end;
 
 # printable is a text read from outside the gate with each control character written as \x<hh>,
@@ -42,10 +35,6 @@ def issue_filter_matches($lead):
 # `*`. A `>` hears both forms of every family below it, and reaches no family here.
 def family_token($name): . == $name or . == "*";
 
-# issue_family_rest is the tokens after the issue family's own three of a filter that reaches the
-# family, or null: each of its first three tokens is the family's (`notifications`, `dispatch`,
-# `issue`) or `*`, so notifications.dispatch.*.*.comment.created reaches it as surely as
-# notifications.dispatch.issue.*.comment.created does.
 def issue_family_rest:
   split(".") as $t
   | if ($t | length) >= 3 and ($t[0] | family_token("notifications")) and ($t[1] | family_token("dispatch"))
@@ -123,8 +112,6 @@ def role_project:
 # The slot is the one of the family the filter is old in (issue_old, agent_role_old, kept_old).
 # Null for a filter old in no family.
 def twin_slot:
-  # role_owner is a role token's one project: a Legion role's own, and none (null) for a free-form
-  # role or a wildcard.
   def role_owner: if . == "*" or . == ">" then null else role_project | if . == "_" then null else . end end;
   split(".") as $t
   | if startswith("notifications.envoy.exceptions.") then
@@ -153,3 +140,18 @@ def has_twin($filters):
       | ($b | length) == ($a | length) + 1
         and $b[:$s.at] == $a[:$s.at] and $b[$s.at + 1:] == $a[$s.at:]
         and ($b[$s.at] == "*" or ($s.project != null and $b[$s.at] == $s.project)));
+
+# build_token is the build a NATS connection's name ends with, its last space-separated token, or
+# the token before a last `privacy-required` (natsgrant.PrivacyRequiredSuffix, which a listener in
+# required privacy mode keeps last, its build before it: internal/bus's connectionName), or null
+# when it names none: `legion@<commit>` for a build of this repository's commit (a Go binary
+# stamped with buildversion's commit, or a client plugin carrying the build-commit stamp its image
+# writes beside its bundle), or `<package>@<version>` for a released client plugin, judged by the
+# commit of its release tag. Every Envoy client appends its build to its connection name
+# (internal/bus, the daemon's natsauth, @legion/envoy-client's clientConnectionName).
+def build_token:
+  if type != "string" then null
+  else split(" ") as $w
+    | (if ($w | length) > 1 and $w[-1] == "privacy-required" then $w[-2] else $w[-1] // "" end) as $t
+    | if ($t | test("^legion@[0-9a-f]{40}$")) or ($t | test("^@sjawhar/(pi-envoy|claude-envoy|codex-envoy)@[0-9]+\\.[0-9]+\\.[0-9]+$")) then $t else null end
+  end;

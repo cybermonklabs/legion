@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -30,6 +31,7 @@ import (
 // Kubernetes, whose pods provision their own, the record takes GitHub's spelling. The default
 // branch is GitHub's either way.
 func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		clone bool
@@ -64,7 +66,7 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 			github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@release/v7.1"})
 			w := &workflowRuntime{pool: pool, records: records, defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 			client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
-			if _, _, err := backfillRepositories(ctx, pool, records, client, "LEGION", state, w.defaultBranches, ghrepo.Renames{}, quietLogger()); err != nil {
+			if _, err := backfillRepositories(ctx, pool, records, client, "LEGION", state, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
 				t.Fatal(err)
 			}
 			repo, branch, err := w.issueRepository(ctx, "LEGION-301")
@@ -100,7 +102,7 @@ func leftAs(key, repo, cause string) string {
 func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client dispatch.Client, state string, named *defaultBranches, renames ghrepo.Renames) (bool, string) {
 	t.Helper()
 	var logs bytes.Buffer
-	_, left, err := backfillRepositories(context.Background(), pool, records, client, "LEGION", state, named, renames, slog.New(slog.NewTextHandler(&logs, nil)))
+	left, err := backfillRepositories(context.Background(), pool, records, client, "LEGION", state, named, renames, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatalf("backfill = %v, want no error: one record's repository never stops the boot", err)
 	}
@@ -109,8 +111,9 @@ func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client
 
 // Two shared clones that spell one repository in two ways leave the backfill no spelling to keep,
 // so it leaves the record as it is and says why, naming both, rather than move an issue's
-// workspace onto either by guess; the boot goes on (INFRA-4401 D11).
+// workspace onto either by guess; the boot goes on.
 func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -147,9 +150,9 @@ func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 // that pull request is on it, in any case: one on another repository (the issue's own repository
 // or an ancestor's, set in Dispatch since, outranking the project's default) leaves the record as
 // it is and says why, naming the issue, both repositories and the fix, since a record on the wrong
-// repository would create branches there and disarm a stranger's pull request; the boot goes on
-// (INFRA-4401 D11).
+// repository would create branches there and disarm a stranger's pull request; the boot goes on.
 func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main"})
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "acme/widgets"}}}
@@ -164,7 +167,7 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 				t.Fatal(err)
 			}
 			records := record.NewStore()
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-1", Repo: tc.prRepo, Number: 7, Branch: "legion/LEGION-1",
 					HeadSHA: "head", State: record.PullRequestOpen})
 			}); err != nil {
@@ -197,46 +200,82 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 // workspace a tmux daemon provisioned, which names the repository the issue works in. The fill
 // leaves a record whose resolution is elsewhere as it is and says why, naming the workspace and
 // the fix, rather than provision the issue anew in another repository and strand its unpushed
-// work; a workspace under the resolved repository, in any case, fills. The boot goes on
-// (INFRA-4401 D11).
+// work; a workspace under the resolved repository, in any case, fills, and so does a state
+// directory with no workspaces directory. Another issue's workspace, whose key starts with this
+// one's, is not this issue's. The boot goes on.
 func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main"})
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "acme/widgets"}}}
-	for _, tc := range []struct{ name, workspaceIn, want string }{
-		{"in another repository", "zeta/tools", "Dispatch resolves it to acme/widgets, but its workspace %s is in zeta/tools: set the issue's repository in Dispatch to zeta/tools (dispatch issue-update --issue LEGION-1 --repo zeta/tools)"},
-		{"in the resolved repository in another case", "ACME/Widgets", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
+	for _, rootCase := range literalRootCases {
+		t.Run(rootCase.name, func(t *testing.T) {
+			for _, tc := range []struct{ name, workspaceIn, want string }{
+				{"in another repository", "zeta/tools", "Dispatch resolves it to acme/widgets, but its workspace %s is in zeta/tools: set the issue's repository in Dispatch to zeta/tools (dispatch issue-update --issue LEGION-1 --repo zeta/tools)"},
+				{"in the resolved repository in another case", "ACME/Widgets", ""},
+				{"with no workspaces directory", "", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					pool := isolatedOutboxPool(t)
+					if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
 				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, '', '')`); err != nil {
-				t.Fatal(err)
-			}
-			state := t.TempDir()
-			location, err := workspace.Location(state, ghrepo.MustParse(tc.workspaceIn), "LEGION-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(location.Dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			records := record.NewStore()
-			w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
-			left, logged := backfillLogged(t, pool, records, client, state,
-				newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), ghrepo.Renames{})
-			got := recordedIssue(t, w, "LEGION-1")
-			if tc.want != "" {
-				if want := leftAs("LEGION-1", "acme/widgets", fmt.Sprintf(tc.want, location.Dir)); !left || !strings.Contains(logged, want) {
-					t.Fatalf("backfill left %t, logging:\n%s\nwant the record left, logged as %s", left, logged, want)
-				}
-				if got.Repo != "" {
-					t.Fatalf("LEGION-1 = %s after the backfill left it, want it unfilled", got.Repo)
-				}
-				return
-			}
-			if left || got.Repo != "acme/widgets" {
-				t.Fatalf("backfill left %t, LEGION-1 = %s; want it filled with acme/widgets", left, got.Repo)
+						t.Fatal(err)
+					}
+					parent := t.TempDir()
+					state := filepath.Join(parent, rootCase.root)
+					if rootCase.sibling != "" {
+						other := "zeta/tools"
+						if tc.workspaceIn == other {
+							other = "acme/widgets"
+						}
+						decoy, err := workspace.Location(filepath.Join(parent, rootCase.sibling), ghrepo.MustParse(other), "LEGION-1")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.MkdirAll(decoy.Dir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var location workspace.Workspace
+					if tc.workspaceIn != "" {
+						var err error
+						location, err = workspace.Location(state, ghrepo.MustParse(tc.workspaceIn), "LEGION-1")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.MkdirAll(location.Dir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						// Another issue's workspace, in a repository other than the resolved one, whose
+						// name starts with this issue's: it is not this issue's workspace.
+						another, err := workspace.Location(state, ghrepo.MustParse("zeta/tools"), "LEGION-10")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.MkdirAll(another.Dir, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err := os.Lstat(filepath.Join(state, "workspaces")); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("the state's workspaces directory: %v, want it missing", err)
+					}
+					records := record.NewStore()
+					w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
+					left, logged := backfillLogged(t, pool, records, client, state,
+						newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), ghrepo.Renames{})
+					got := recordedIssue(t, w, "LEGION-1")
+					if tc.want != "" {
+						if want := leftAs("LEGION-1", "acme/widgets", fmt.Sprintf(tc.want, location.Dir)); !left || !strings.Contains(logged, want) {
+							t.Fatalf("backfill left %t, logging:\n%s\nwant the record left, logged as %s", left, logged, want)
+						}
+						if got.Repo != "" {
+							t.Fatalf("LEGION-1 = %s after the backfill left it, want it unfilled", got.Repo)
+						}
+						return
+					}
+					if left || got.Repo != "acme/widgets" {
+						t.Fatalf("backfill left %t, LEGION-1 = %s; want it filled with acme/widgets", left, got.Repo)
+					}
+				})
 			}
 		})
 	}
@@ -247,8 +286,9 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 // new name; a shared clone under the old name, which the workspace would keep, leaves the record
 // as it is, the log naming what fixes it; and a record already on the old name with no GitHub
 // spelling, which no later boot can rename, is left as it is, the log naming why. Neither stops
-// the boot (INFRA-4401 D11).
+// the boot.
 func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	github := newNamedGitHub(t, map[string]string{"acme/old": "301 acme/new", "acme/new": "acme/new@main"})
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "acme/old"}}}
@@ -342,6 +382,7 @@ func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owne
 // with no GitHub spelling. The repository is then heard under both names, so the events GitHub
 // publishes under the name it moved to reach the record all the same.
 func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "301 cybermonklabs/legion", "cybermonklabs/legion": "cybermonklabs/legion@main"})
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "sjawhar/legion"}}}
@@ -361,7 +402,7 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 			defaultBranches: newDefaultBranches(servedOwnerTokens{owner: "cybermonklabs"}, repos, github.url, defaultBranchTTL, time.Now)}, t.TempDir()
 	}
 	backfill := func(w *workflowRuntime, state string) error {
-		_, _, err := backfillRepositories(ctx, w.pool, w.records, client, "LEGION", state, w.defaultBranches, transferredLegion, quietLogger())
+		_, err := backfillRepositories(ctx, w.pool, w.records, client, "LEGION", state, w.defaultBranches, transferredLegion, productionRepositoryReads(), quietLogger())
 		return err
 	}
 

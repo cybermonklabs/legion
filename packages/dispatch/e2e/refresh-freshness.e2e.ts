@@ -1,3 +1,4 @@
+/** @stack real writes after load must reach the open page within 2 s */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -17,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -83,10 +85,11 @@ test("document panel: a new comment citing a project document shows in its open 
     const page = await alice.newPage();
     await openLive(page, `/projects/CORE/documents/${doc.artifact.slug}`);
     const panel = page.getByRole("region", { name: "Referenced by" });
-    await expect(panel).toContainText(`First cite of ${reference}.`);
+    // The excerpt reads the bare address as the document's current name.
+    await expect(panel).toContainText(`First cite of ${doc.artifact.name}.`);
 
     await createComment(issue.key, { body: `Second cite of ${reference}.` }, bob);
-    await expect(panel).toContainText(`Second cite of ${reference}.`, live);
+    await expect(panel).toContainText(`Second cite of ${doc.artifact.name}.`, live);
   } finally {
     await alice.close();
   }
@@ -108,12 +111,10 @@ test("reference: a title written while the reference's read is in flight shows a
     await page.clock.install();
     await openLive(page, `/issues/${holder.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // INFRA-869's R4: "A `dispatch://` reference reads as its target's title ... an issue as
-    // its key and title", so the link reads the key and the title where it read the title
-    // alone before. What this test holds - a title written while the read is in flight shows
-    // once the page is left and returned to - is unchanged.
+    // An issue reference draws its status mark and its key, its title in its accessible name, so
+    // the title a read brings is read through that name.
     await expect(
-      turns.getByRole("link", { exact: true, name: `${target.key} Target v1` })
+      turns.getByRole("link", { exact: true, name: issueReferenceName(target) })
     ).toBeVisible();
     // Past the first read's `MIN_REFETCH_INTERVAL_MS`, so the refresh v2 owes is fetched at once.
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 200);
@@ -136,7 +137,10 @@ test("reference: a title written while the reference's read is in flight shows a
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/issues/${holder.key}/conversation`));
     await expect(
-      turns.getByRole("link", { exact: true, name: `${target.key} Target v3` })
+      turns.getByRole("link", {
+        exact: true,
+        name: issueReferenceName({ ...target, title: "Target v3" }),
+      })
     ).toBeVisible(live);
   } finally {
     await alice.close();
@@ -213,8 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-// @pr: A two-context race: alice's snooze in her other tab moves the row to Later here within 2 s.
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s @pr", async ({
+test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

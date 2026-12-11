@@ -9,7 +9,7 @@
 // packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
 // database of its own on LEGION_TEST_PG_DSN's server, with NATS off and the agent token the daemon
 // and the CLI present; it stops it and starts it again on the same database and port for A10. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonWithin),
+// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
 // booted with dispatch_url at that server, so every Dispatch read and write it makes - the issue
 // list, its status writes and messages, and the read of the record a completion names - goes to
 // the real routes. The worker side is the real `dispatch` CLI
@@ -23,10 +23,10 @@
 // What is stood in for lies outside the records. The broker is a native nats-server the script
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
-// one open pull request of the branch that completes rounds here, and nothing else). The Apps'
-// tokens are workflowTokenRecorder's placeholders, Envoy's listener is the package's
-// noticeListener, and no
-// agent runs: each claim is launched by the package's fake runtime, which provisions its workspace
+// one open pull request of the branch that completes rounds here at the head its implementer last
+// pushed, and nothing else). The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
+// listener is the package's noticeListener, and no agent runs: each claim is launched by the
+// package's fake runtime, which provisions its workspace
 // in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
 // (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
 // relaunches are seeded through the store, as every daemon test seeds its fixture; every
@@ -46,6 +46,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,8 +63,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -92,15 +95,19 @@ type handoffRecordsLive struct {
 	// `completion head` step's, on Dispatch alone too: the records of the first name a head, the
 	// records of the second name none.
 	a6, a3, a7, renew, a10, headNamed, headNone string
-	// claimants is each registered claim, by token.
+	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
 	claimants map[claim.Token]*handoffClaimant
 	// a10Existing is the record the A10 completion names while Dispatch is stopped.
 	a10Existing handoffWritten
+	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
+	// pushed: the daemon refuses an implementer's completion at any other commit.
+	renewHead handoffRecordsHead
 }
 
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs last, since it stops Dispatch under the daemon.
 func TestHandoffRecordsLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -156,7 +163,7 @@ func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsL
 	}
 	r.cfg.DispatchURL = r.dispatch.base
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/settings/repo-projects/"+liveRepo, map[string]any{"project": r.cfg.Project, "default": true}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	return r
 }
 
@@ -166,7 +173,7 @@ func (r *handoffRecordsLive) boot() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github
-	r.d = startDaemonWithin(r.t, r.cfg, o, r.log(), 2*time.Minute)
+	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s; daemon at dispatch_url %s",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
@@ -212,8 +219,10 @@ func (r *handoffRecordsLive) seed() {
 		t.Fatal(err)
 	}
 	// The implementer's completion of implementing reads GitHub for the open pull request on its
-	// branch, so GitHub lists the one the record holds for the issue that completes rounds here.
-	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2)
+	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
+	// the head the record holds until its implementer pushes a round.
+	r.renewHead.pushed("head-" + r.renew)
+	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
 		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: int(number) + 1, head: "head-" + r.a7},
@@ -241,7 +250,7 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	if err := r.st.Tx(ctx, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range issues {
 			listed := r.dispatch.issue(s.key)
 			if err := r.records.PutIssue(ctx, tx, record.Issue{
@@ -388,7 +397,7 @@ func (r *handoffRecordsLive) a3Accepted() {
 // handoffs moved to Dispatch, is refused at the tester's completion 403
 // HANDOFF_SESSION_MISMATCH; the tester reads it with `dispatch handoff-read`, writes it again
 // under its own session, and completes; and the reviewer the pass starts is told that record in
-// its task, the version its command reads.
+// its task, the version its command reads, with the command that reads the phase's newest version.
 func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
@@ -441,9 +450,16 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
 	task := reviewer.awaitPrompt()
-	want := handoffLine(r.a7, "test", rewritten.version)
-	if !strings.Contains(task.Message, want) {
-		t.Fatalf("the reviewer was prompted %q, want it to name %q", task.Message, want)
+	// The prompt names the record as an agent reads it: the command that reads the version the
+	// daemon accepted (handoffLine), the same command with no --version, which reads the newest, and
+	// that a newer version is a correction. internal/workflow holds the line's words
+	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads what it names.
+	read := fmt.Sprintf("dispatch handoff-read --issue %s --phase test", r.a7)
+	pinned := handoffLine(r.a7, "test", rewritten.version)
+	newest := slices.ContainsFunc(strings.Split(task.Message, read)[1:], func(rest string) bool { return !strings.HasPrefix(rest, " --version") })
+	if !strings.Contains(task.Message, pinned) || !newest || !strings.Contains(task.Message, "correction") {
+		t.Fatalf("the reviewer was prompted %q, want it to name %q, %q with no --version, and a newer version as a correction",
+			task.Message, pinned, read)
 	}
 	r.note("the reviewer's shim was prompted: %q", task.Message)
 	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
@@ -462,6 +478,7 @@ func (r *handoffRecordsLive) notNew() {
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	first := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 1"))
 	r.note("handoff-write as %s: %s", implementer.session, first.line)
+	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, HandoffID: first.id, HandoffVersion: first.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-1 completion = %d %+v, want 200", status, failure)
@@ -498,6 +515,7 @@ func (r *handoffRecordsLive) notNew() {
 
 	second := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 2"))
 	r.note("handoff-write as %s: %s", implementer.session, second.line)
+	r.renewHead.pushed("round-2-" + r.renew)
 	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, HandoffID: second.id, HandoffVersion: second.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-2 completion naming its new record = %d %+v, want 200", status, failure)
@@ -731,12 +749,11 @@ func (r *handoffRecordsLive) bun(session string, extra []string, program string,
 	return cliShell{t: r.t, dir: r.cliHome, session: session, base: r.dispatch.base, token: r.dispatch.token}.bun(extra, program, args...)
 }
 
-// liveCLICheckout is the checkout whose packages/envoy-client holds the dispatch CLI a live proof
-// runs under bun, and whose packages/envoy its driver builds Dispatch from. testbuild.RootEnv
-// names it, and the proof's script exports it, because the driver binary runs from the caller's
-// directory, not the package's. Unset (a plain `go test -tags e2e`, which runs in the package
-// directory), the checkout is four directories up. It fails the test when bun is not on PATH.
-func liveCLICheckout(t *testing.T) string {
+// liveCheckout is the checkout a live proof's script runs from, whose packages/envoy its driver
+// builds Dispatch from. testbuild.RootEnv names it, and the proof's script exports it, because the
+// driver binary runs from the caller's directory, not the package's. Unset (a plain `go test -tags
+// e2e`, which runs in the package directory), the checkout is four directories up.
+func liveCheckout(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
@@ -746,6 +763,14 @@ func liveCLICheckout(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return root
+}
+
+// liveCLICheckout is liveCheckout for a live proof that also runs the dispatch CLI of the
+// checkout's packages/envoy-client under bun. It fails the test when bun is not on PATH.
+func liveCLICheckout(t *testing.T) string {
+	t.Helper()
+	root := liveCheckout(t)
 	if _, err := exec.LookPath("bun"); err != nil {
 		t.Fatalf("bun is not on PATH, and the dispatch CLI runs under it: %v", err)
 	}
@@ -897,41 +922,70 @@ func digest(b []byte) string {
 // boot token, the session registered and ready, and a reader that answers what the daemon asks of
 // the shim and hands each prompt to the step, starting its turn as the agent would.
 type handoffClaimant struct {
-	r       *handoffRecordsLive
-	token   claim.Token
-	issue   string
-	session string
-	secret  string
-	sh      *shim
-	mu      sync.Mutex
-	turn    bool
-	prompts chan shimwire.Prompt
+	r          *handoffRecordsLive
+	token      claim.Token
+	issue      string
+	session    string
+	generation uint64
+	secret     string
+	sh         *shim
+	mu         sync.Mutex
+	turnSince  time.Time
+	prompts    chan shimwire.Prompt
 }
 
 // claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
 func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *handoffClaimant {
-	t := r.t
-	t.Helper()
-	token := r.token(issue, role)
-	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-				return true
+	r.t.Helper()
+	launch := r.awaitClaimantLaunch(r.token(issue, role), 0)
+	return r.registerClaimant(launch, session)
+}
+
+// relaunchClaimant waits for a newer launch, closes the old pane's stream, and registers the
+// new pane on the same session.
+func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
+	r.t.Helper()
+	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
+	// The fake runtime records the replacement but does not close the old pane's connection.
+	_ = previous.sh.conn.Close()
+	testwait.Eventually(r.t, "the old shim of "+string(previous.token)+" to disconnect", func() bool {
+		return !r.built.connected(previous.token)
+	})
+	return r.registerClaimant(launch, previous.session)
+}
+
+// awaitClaimantLaunch waits for the fake runtime to record a launch of token whose generation is
+// greater than after, and answers the latest such launch.
+func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64) runtime.SpawnSpec {
+	r.t.Helper()
+	return testwait.Until(r.t, fmt.Sprintf("a launch of %s after generation %d", token, after), func() (runtime.SpawnSpec, bool) {
+		for _, call := range slices.Backward(launchesSince(r.rt, token, 0)) {
+			if call.Spec.Generation > after {
+				return call.Spec, true
 			}
 		}
-		return false
+		return runtime.SpawnSpec{}, false
 	})
-	launch := lastLaunch(t, r.rt, token)
+}
+
+// registerClaimant starts the launch's shim, registers its session, and reports ready.
+func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session string) *handoffClaimant {
+	t := r.t
+	t.Helper()
+	token := launch.Claim
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &handoffClaimant{r: r, token: token, issue: issue, session: session, sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	c := &handoffClaimant{
+		r: r, token: token, issue: launch.Issue, session: session, generation: launch.Generation,
+		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
+	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)
@@ -948,7 +1002,7 @@ func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *h
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
 	r.claimants[token] = c
-	r.note("%s's %s is registered and ready as session %s", issue, role, session)
+	r.note("%s's %s is registered and ready as session %s", launch.Issue, launch.Role, session)
 	return c
 }
 
@@ -973,14 +1027,14 @@ func (c *handoffClaimant) serve() {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn
+			streaming := !c.turnSince.IsZero()
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
-			c.turn = true
+			c.turnSince = time.Now()
 			c.mu.Unlock()
 			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
 			select {
@@ -1001,15 +1055,28 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn ends the turn the last prompt started, when one is running, as the agent's turn ends.
+// endTurn waits for the daemon to record the turn's start before posting its report. It logs
+// a refused report and still sends agent_end because the plugin reports activity on a
+// best-effort basis.
 func (c *handoffClaimant) endTurn() {
+	c.r.t.Helper()
 	c.mu.Lock()
-	running := c.turn
-	c.turn = false
+	since := c.turnSince
 	c.mu.Unlock()
-	if running {
-		c.send(shimwire.AgentEnd{})
+	if since.IsZero() {
+		return
 	}
+	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	testwait.WithinPolling(c.r.t, bound, testwait.Poll, "the daemon to record the start of "+string(c.token)+"'s turn", func() bool {
+		return c.r.turnStartRecorded(c.token, since)
+	})
+	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		c.r.t.Logf("the turn-end report of %s was not sent: %v", c.token, err)
+	}
+	c.mu.Lock()
+	c.turnSince = time.Time{}
+	c.mu.Unlock()
+	c.send(shimwire.AgentEnd{})
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
@@ -1046,10 +1113,12 @@ func holdsAll(text string, parts []string) bool {
 	return true
 }
 
-// handoffLine is the part of a task that names the handoff of word on key at version (workflow's
-// task).
+// handoffLine is the part of a task's handoff line that names the handoff of word on key at
+// version: the command that reads the version the daemon accepted (workflow's task). It is that
+// command and not the line's words, which internal/workflow holds
+// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so a proof reads what a task names.
 func handoffLine(key, word string, version int) string {
-	return fmt.Sprintf("Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", word, version, key, word, version)
+	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
 }
 
 // complete posts a completion for this claim with a grant minted for it now, as the `legion`
@@ -1092,12 +1161,7 @@ func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
 	options := scratchDispatchOptions{root: root}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		file, err := os.OpenFile(filepath.Join(filepath.Dir(daemonLog), "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			t.Fatalf("open Dispatch's log: %v", err)
-		}
-		t.Cleanup(func() { file.Close() })
-		options.log = file
+		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 }
@@ -1217,9 +1281,9 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 
 // handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of branch are the one numbered
-// number, which the implementer's completion of implementing reads before it moves its issue on.
-// Every other route is a 404: nothing else of GitHub is read here.
-func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string {
+// number, at the head head holds, which the implementer's completion of implementing reads before
+// it moves its issue on. Every other route is a 404: nothing else of GitHub is read here.
+func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -1227,10 +1291,34 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string 
 		case r.Method == http.MethodGet && isRepository && len(parts) == 2:
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
-			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":"head-child"},"base":{"ref":"main"},"updated_at":"2026-10-28T00:00:00Z"}]`, number, branch)
+			repo := parts[0] + "/" + parts[1]
+			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
+				number, branch, head.at(), repo, repo)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
+}
+
+// handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
+// pushed to its branch (pushed), read by the stand-in's answer while the daemon serves (at).
+type handoffRecordsHead struct {
+	mu  sync.Mutex
+	sha string
+}
+
+// pushed is the implementer's push of sha to the pull request's branch, which GitHub then shows
+// the pull request at.
+func (h *handoffRecordsHead) pushed(sha string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sha = sha
+}
+
+// at is the head GitHub shows the pull request at now.
+func (h *handoffRecordsHead) at() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sha
 }

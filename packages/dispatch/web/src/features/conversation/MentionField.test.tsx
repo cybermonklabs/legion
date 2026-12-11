@@ -1,0 +1,460 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
+import {
+  architectureTree,
+  issueCollaborators,
+  plannerAgent,
+  searchResponse,
+} from "../../__tests__/search-fixture";
+import { api } from "../../api/client";
+import { pageComposer } from "../../theme/classes";
+import * as readersPlace from "../doc/readers-place";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { MentionField, type MentionFieldHandle } from "./MentionField";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** Every key the field's own listener may take, and what the host saw of it. */
+interface HostKeys {
+  readonly fromField: string[];
+  readonly fromWindow: string[];
+}
+
+function Host({
+  inline,
+  keys,
+  writing,
+}: {
+  inline: boolean;
+  keys: HostKeys;
+  writing: DispatchWritingBoxRow;
+}): ReactNode {
+  const [body, setBody] = useState("");
+  return (
+    <MentionField
+      body={body}
+      inline={inline}
+      issueKey="CORE-1"
+      label="Comment"
+      onChange={(change) => setBody(change.body)}
+      onKeyDown={(event) => keys.fromField.push(event.key)}
+      writing={writing}
+    />
+  );
+}
+
+function renderField(
+  writing = dispatchWritingBox("conversation-composer", "comment"),
+  inline = false
+) {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
+  const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    // The issue has a person on it, whom the picker's People rows are read from.
+    issueCollaborators({
+      people: [{ kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] }],
+    })
+  );
+  const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
+  const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
+  const keys: HostKeys = { fromField: [], fromWindow: [] };
+  const windowKeys = (event: KeyboardEvent) => keys.fromWindow.push(event.key);
+  window.addEventListener("keydown", windowKeys);
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+          })
+        }
+      >
+        <Host inline={inline} keys={keys} writing={writing} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    keys,
+    restore: () => {
+      window.removeEventListener("keydown", windowKeys);
+      search.mockRestore();
+      getArchitecture.mockRestore();
+      getIssueCollaborators.mockRestore();
+      listAgents.mockRestore();
+      listUsers.mockRestore();
+      view.unmount();
+    },
+  };
+}
+
+/** The planner session's row: the session's name is drawn in its role's row too, as the role's
+ *  holder, so the row is found by its accessible name, which leads with the session's. */
+const PLANNER_ROW = { name: /^Planner\b/ } as const;
+
+// The keys an open picker owns never reach the host, whatever the host binds them to: the
+// Inbox's hotkeys are on the window, an ask option's Enter is on the box itself.
+test("an open picker takes the arrows, Enter, Tab and Escape ahead of the host", async () => {
+  const user = userEvent.setup();
+  const { keys, restore } = renderField();
+
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("@");
+    await screen.findByRole("option", PLANNER_ROW);
+    keys.fromField.length = 0;
+    keys.fromWindow.length = 0;
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{Escape}");
+    expect(keys.fromField).toEqual([]);
+    expect(keys.fromWindow).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+// A key of an input method's composition is the input method's, open picker or not: the Enter
+// that confirms a word takes no row, and the Escape that cancels it closes no list. Safari ends
+// the composition before the Enter that confirms it, which carries the IME's key code 229 alone.
+test("an open picker leaves a composition's Enter and Escape to the host", async () => {
+  const user = userEvent.setup();
+  const { keys, restore } = renderField();
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("@");
+    await screen.findByRole("option", PLANNER_ROW);
+    keys.fromField.length = 0;
+    keys.fromWindow.length = 0;
+    pressInputMethodKey(field, "Enter", COMPOSING);
+    pressInputMethodKey(field, "Escape", COMPOSING);
+    pressInputMethodKey(field, "Enter", KEY_CODE_229);
+    expect(field.value).toBe("@");
+    expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
+    expect(keys.fromField).toEqual(["Enter", "Escape", "Enter"]);
+    expect(keys.fromWindow).toEqual(["Enter", "Escape", "Enter"]);
+  } finally {
+    restore();
+  }
+});
+
+test("a closed picker leaves every key to the host", async () => {
+  const user = userEvent.setup();
+  const { keys, restore } = renderField();
+
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("hello");
+    keys.fromField.length = 0;
+    keys.fromWindow.length = 0;
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}{Escape}");
+    expect(keys.fromField).toEqual(["ArrowDown", "ArrowUp", "Enter", "Escape"]);
+    expect(keys.fromWindow).toEqual(["ArrowDown", "ArrowUp", "Enter", "Escape"]);
+  } finally {
+    restore();
+  }
+});
+
+// Enter takes the row the arrows are on, and the pick replaces the trigger alone: the text
+// around the caret is the reader's and stays.
+test("Enter takes the highlighted row into the draft at the caret", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField();
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("ask @");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
+    await waitFor(() =>
+      expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
+    );
+  } finally {
+    restore();
+  }
+});
+
+// A box in the middle of a sentence: the pick lands where the trigger was and leaves the rest.
+test("a pick replaces the trigger and leaves the text after the caret", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField(dispatchWritingBox("decisions-change", "comment"));
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("tail");
+    field.setSelectionRange(0, 0);
+    await user.paste("@");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
+    await waitFor(() =>
+      expect(field.value).toBe("[@Planner](dispatch://agent/planner-session)tail")
+    );
+  } finally {
+    restore();
+  }
+});
+
+// A door never opens in a written link's words: a pick there would write a link inside a link.
+// The caret moved back into a mention's words opens no list, and Enter keeps its ordinary
+// meaning: the host is handed it, and the box types its line break.
+test("the caret inside a written mention opens no list, and Enter is the host's", async () => {
+  const user = userEvent.setup();
+  const { keys, restore } = renderField();
+  const mention = "[@Planner](dispatch://agent/planner-session)";
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste(mention);
+    // Back through the address and into the words: `[@Plan|ner](…)`.
+    await user.keyboard("{ArrowLeft}".repeat(mention.length - "[@Plan".length));
+    expect(field.selectionStart).toBe("[@Plan".length);
+    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+
+    keys.fromField.length = 0;
+    await user.keyboard("{Enter}");
+    expect(keys.fromField).toEqual(["Enter"]);
+    await waitFor(() => expect(field.value).toBe("[@Plan\nner](dispatch://agent/planner-session)"));
+  } finally {
+    restore();
+  }
+});
+
+// A door opens in a link's address on a trigger typed there, and its pick writes the address
+// alone: the link around it already has its words, so a party is no mention there.
+test("a door opens in a link's address, and a party picked there is its bare address", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField();
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("[the plan](@");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
+  } finally {
+    restore();
+  }
+});
+
+test("a growing inline field re-places an unchanged active option but same-height edits do not", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", {
+      configurable: true,
+      get: () => (field.value.length > 30 ? 78 : 26),
+    });
+    await user.click(field);
+    await user.keyboard("@pl");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    expect(active).toHaveTextContent("Planner");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    await user.keyboard("a");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+
+    // Replace the draft in one input, leaving the open door's query and every row unchanged.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste(`${"Already written words. ".repeat(4)}@pla`);
+    expect(field.style.height).toBe("78px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field).toHaveAttribute("aria-activedescendant", active.id);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(field.style.height).toBe("78px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    host.restore();
+    placed.mockRestore();
+  }
+});
+
+test("a same-height paste that adds or removes a party link re-places the active option once", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 26 });
+    await user.click(field);
+    await user.keyboard("@pla");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    // The chip row appears between the field and the list; the query, rows and height stay.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("[@Planner](dispatch://agent/planner-session) @pla");
+    expect(screen.getByRole("list", { name: "Mention targets" })).toBeInTheDocument();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+
+    // Removing the only link takes the chip row away, which moves the list back up.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("@plan");
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+  } finally {
+    host.restore();
+    placed.mockRestore();
+  }
+});
+
+/** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
+ *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
+ *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
+function renderLookLine(body = "") {
+  let width = 300;
+  const readAtHeights: string[] = [];
+  const size = (handle: MentionFieldHandle | null) => {
+    const node = handle?.textarea();
+    if (node === undefined || node === null) return;
+    Object.defineProperties(node, {
+      clientHeight: {
+        configurable: true,
+        get: () => Math.max(26, Number.parseFloat(node.style.height) || 0),
+      },
+      clientWidth: { configurable: true, get: () => width },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(node.style.height);
+          const columns = Math.max(1, Math.floor(width / 10));
+          const lines = node.value
+            .split("\n")
+            .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / columns)), 0);
+          return Math.max(26 * lines, node.clientHeight);
+        },
+      },
+    });
+  };
+  const line = (text: string) => (
+    <MemoryRouter>
+      <MentionField
+        body={text}
+        fieldRef={size}
+        label="Comment"
+        look={pageComposer.field}
+        onChange={() => undefined}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
+      />
+    </MemoryRouter>
+  );
+  const view = renderWithQueries(line(body));
+  return {
+    field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
+    readAtHeights,
+    rerender: (text: string) => view.rerender(line(text)),
+    setWidth: (next: number) => {
+      width = next;
+    },
+    unmount: view.unmount,
+  };
+}
+
+test("a look line that still fits its minimum height is not reset while typing", () => {
+  const line = renderLookLine();
+  try {
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    line.rerender("a");
+    line.rerender("ab");
+    line.rerender("a");
+    expect(line.field.style.height).toBe("26px");
+    expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line grows up to 150px and shrinks after deletions and host writes", () => {
+  const line = renderLookLine("x".repeat(120));
+  try {
+    expect(line.field.style.height).toBe("104px");
+    line.rerender("x".repeat(300));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(60));
+    expect(line.field.style.height).toBe("52px");
+
+    // Equal-length replacement can remove line breaks, so length alone cannot decide a shrink.
+    line.rerender("x\n".repeat(15));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(30));
+    expect(line.field.style.height).toBe("26px");
+    line.rerender("");
+    expect(line.field.style.height).toBe("26px");
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line refits after width changes but ignores height-only observations", () => {
+  const sizes = installResizeObserver();
+  const line = renderLookLine("x".repeat(60));
+  try {
+    expect(line.field.style.height).toBe("52px");
+    line.setWidth(100);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("150px");
+
+    line.setWidth(600);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    sizes.resize(line.field);
+    expect(line.readAtHeights).toEqual([]);
+
+    line.rerender("x".repeat(61));
+    expect(line.field.style.height).toBe("52px");
+  } finally {
+    line.unmount();
+    sizes.restore();
+  }
+});

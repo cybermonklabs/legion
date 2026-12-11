@@ -17,9 +17,10 @@ import (
 )
 
 // A root's close lingers its tree and stops each member's step there, but not the merge of a member
-// that awaits it: that merge lands later, and its close in the lingering tree ends the open record
-// passed, the one end it gets.
+// that awaits it: that merge lands later, and its move into verifying in the lingering tree ends the
+// open record passed, the one end it gets.
 func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	stepRoot(t, pool, phase.Reviewing)
 	engine := stepEngine(nil)
@@ -42,7 +43,12 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.closeMergedTelling(ctx, tx, member, pr)
+		s, err := firstScope(ctx, tx, engine, member)
+		if err != nil {
+			return err
+		}
+		_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+		return err
 	})
 	var ends []record.StepRecord
 	for _, w := range stepWrites(t, pool, "LEGION-209") {
@@ -57,14 +63,15 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 	if !ends[0].EndedAt.Equal(stepClock) || ends[0].Agent != treeRoleToken(t, "LEGION-209", claim.RoleMerger) {
 		t.Fatalf("the merge's end = %+v, want it ended at the merge's %s by the merger", ends[0], stepClock)
 	}
-	if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-		t.Fatalf("LEGION-209 stands at %s, want done", got)
+	if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+		t.Fatalf("LEGION-209 stands at %s, want verifying: its close waits for its checks", got)
 	}
 }
 
 // A merge event closes a held merging phase too, both in a live tree and after its root parks.
 // Calling closeMerged directly would miss the event handler's choice of which phases it closes.
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
+	t.Parallel()
 	for _, lingering := range []bool{false, true} {
 		name := "live tree"
 		if lingering {
@@ -87,8 +94,8 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 				t.Fatalf("held merge writes = %+v, want the retro's end, the merge's start and its matching end", writes)
 			}
 			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
-			if got := issueAt(t, pool, "LEGION-209"); got != phase.Done {
-				t.Fatalf("merged held child stands at %s, want done", got)
+			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
+				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}
@@ -102,6 +109,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 // stopped, once. A member handed over keeps its merge open for its readmit to end, whatever its
 // pull request does.
 func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
+	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
 	closed := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"}
 	for _, tc := range []struct {
@@ -186,8 +194,8 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 				t.Fatalf("ends of LEGION-209's merge after the close = %+v, want exactly one", ends)
 			}
 			assertEnd(t, ends[0], "merge", 0, 3, tc.wantAfter, nil)
-			if got := issueAt(t, pool, "LEGION-209"); tc.wantAfter == "passed" && got != phase.Done {
-				t.Fatalf("LEGION-209 merged after its tree's close stands at %s, want done", got)
+			if got := issueAt(t, pool, "LEGION-209"); tc.wantAfter == "passed" && got != phase.Verifying {
+				t.Fatalf("LEGION-209 merged after its tree's close stands at %s, want verifying: its close waits for its checks", got)
 			}
 		})
 	}
@@ -196,6 +204,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 // A root's close stops every member's running step, each keyed on the phase that member stands in,
 // and the root's own.
 func TestALingeringRootEndsEachMembersStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	stepRoot(t, pool, phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Testing, nil)
@@ -218,6 +227,7 @@ func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 // A held issue's step runs through its hold, so the issue's leave ends the step of the phase the
 // hold is from.
 func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Held)
 	root.Hold = &record.Hold{From: phase.Testing}
@@ -233,6 +243,7 @@ func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 
 // A person's move of a running issue out of the workflow stops its step, once.
 func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	stepRoot(t, pool, phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
@@ -250,6 +261,7 @@ func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 // phase, as a root taken back with its run does while it waits for its slot. The same departure of
 // a tree the workflow holds stops each one's step (leave, beginLinger).
 func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		operator bool
@@ -290,6 +302,7 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 // A child set back to todo opens its next run; the step of the run it leaves is stopped, and the
 // new run, at admitted, runs none yet.
 func TestAReenteredChildEndsItsOldRun(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	stepRoot(t, pool, phase.Implementing)
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
@@ -311,6 +324,7 @@ func TestAReenteredChildEndsItsOldRun(t *testing.T) {
 // An adopted member takes its next generation in the tree it joins; the step of the run it leaves
 // is stopped.
 func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Implementing)
 	member := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",

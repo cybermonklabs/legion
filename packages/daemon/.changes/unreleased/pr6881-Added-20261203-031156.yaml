@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  The memory guard of a gVisor pod writes a `launcher: memory guard: processes` line after each
+  scan of all the pod's processes: at each scan of the hour, at the first reading of each stay at
+  or above the start of its band and then at most once in 10 seconds, after the first kill of a
+  rise, and after each `stopped for this rise` line it writes. The line gives the reading and the
+  limit at the scan's start; names in a JSON array, the largest first and at most 64, the scan's
+  largest process and each other of 16 MiB or more, with its pid, its role (`null` for no role),
+  its size and its executable; and gives the count and the sum of the rest, each role's count and
+  sum, and how many scans of the hour and of the band a running scan left out. It holds no
+  argument, and no scan delays a reading or a kill. The guest memory watch of a microVM pod writes
+  the same line, `launcher: guest memory: processes`, beside each hour line and after each process
+  its kernel kills, each process sized by the `RssAnon` and `RssShmem` of its status.
+
+  Where an issue pod's guard would give a rise up, because what it may end holds less than its
+  floor or because the wait after a kill passed while the memory went on rising, it now ends the
+  role's own Oh My Pi process that grew the most since the stay's first scan, by the floor or more,
+  one at a reading, its `ended` line naming `rule=agent`. Its report carries the new cause
+  `guard-agent`, which the launcher sends only on a connection whose acknowledgement carries the
+  new `agentKills`; the daemon sets that on every issue pod launcher's answer and on no controller
+  pod's (daemon API contract entry 20261203014205). The daemon tells that role why its agent
+  stopped, and the role starts again in its own session with the task its turn was running. A
+  launcher that meets an earlier daemon ends no agent, and an earlier launcher ignores
+  `agentKills`. Once it has given a rise up, an issue pod's guard also acts again at each reading
+  1% of the limit or more above the lowest since: by its order of ends where what it may end holds
+  the floor, else the process that grew the most since the give-up by 1% of the limit or more
+  (`rule=since-stop`), else such a grown agent, and otherwise it gives the rise up again. The
+  controller pod's guard keeps its rules. docs/kubernetes.md, "The memory guard in an issue pod",
+  gives each field of the lines and each rule.
+time: 2026-12-03T03:11:56Z
+custom:
+    Issue: pr6881

@@ -38,8 +38,6 @@ legion=$(command -v legion) || fail "no legion on PATH; build it first (docs/sit
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/legion-cli-reference.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 
-# help runs `legion <args…>` as nothing but a help reader and prints what it wrote, both streams.
-# It must exit 0, and when its last argument is --help, print the usage of the command before it.
 help() {
   local code=0 output path
   output=$(env -i PATH="$PATH" HOME="$scratch" LANG=C.UTF-8 timeout 30 "$legion" "$@" </dev/null 2>&1) || code=$?
@@ -52,7 +50,6 @@ help() {
   printf '%s\n' "$output"
 }
 
-# under prints the lines of <text> under the line <heading>, up to the first blank line.
 under() {
   local heading=$1 text=$2 line found=0
   while IFS= read -r line; do
@@ -65,8 +62,6 @@ under() {
   done <<<"$text"
 }
 
-# usage says whether <help> holds a usage line of <path>: a line under `Usage:` that is <path>
-# alone or <path> and more words.
 usage() {
   local path=$1 line
   while IFS= read -r line; do
@@ -77,14 +72,11 @@ usage() {
   return 1
 }
 
-# commands prints, one per line and tab-separated, the name and summary of each command <help>
-# lists under "Available Commands:", leaving out cobra's own help and completion. Its caller
-# captures what it prints (`listing=$(commands …)`), so a line it cannot read stops the build.
 commands() {
   local line
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    [[ $line =~ ^\ \ ([a-z][a-z-]*)\ +(.*)$ ]] || fail "unexpected line in a command list: $line"
+    [[ $line =~ ^\ \ ([a-z][a-z0-9-]*)\ +(.*)$ ]] || fail "unexpected line in a command list: $line"
     case ${BASH_REMATCH[1]} in
     help | completion) continue ;;
     esac

@@ -1,0 +1,78 @@
+name: CI caches (changes job)
+
+# Fills, on every push to main, the cache entry ci.yaml's changes job restores: changes-git, this
+# commit's `.git` one commit deep, which the job's checkout fetches only its own commit's additions
+# to. A workflow of its own, beside ci-caches.yaml, so that each commit's entry lands about 40 s
+# after a runner picks the fill up: ci-caches.yaml runs one at a time and a newer push replaces its
+# waiting run, so an entry there would wait for the Go and Bazel fills of the push before it and a
+# replaced commit would never get one. Rule 14 of check-workflow-files.sh holds this file's save to
+# ci.yaml's restore as it holds ci-caches.yaml's.
+# why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One run per commit, each in a group of its own, and none cancelled: a cancelled run saves
+# nothing, and the entry is keyed on its commit, so a later commit's run fills nothing for it. A
+# dispatch of a commit that a push's run is filling waits for that run.
+concurrency:
+  group: ci-caches-changes-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # On ubuntu-24.04-arm, the changes job's runner: the key carries the architecture. changes-git is
+  # kept under refs/ci-cache/main, a ref actions/checkout leaves, so the reader's fetch offers this
+  # commit and is sent only what its own adds.
+  fill:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    outputs:
+      changes-git: ${{ steps.saved.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git update-ref refs/ci-cache/main HEAD
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git
+          key: changes-git-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+      - id: saved
+        env:
+          KEY: changes-git-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
+
+  # The changes-git entries of this ref created before the one the fill saved, deleted once it has
+  # saved, so one 96 MB entry stays. Runs of two commits can overlap here, so the entry that stays is
+  # the one saved last, whichever commit it is: the one the changes job's restore picks, as it takes
+  # the newest entry by prefix. A job of its own, so the token that may delete caches is in no job
+  # that builds code; it runs when the fill failed after its save too.
+  # why: .github/ci-notes/ci-caches.md#which-changes-git-entry-stays
+  superseded:
+    needs: fill
+    if: ${{ !cancelled() && needs.fill.outputs.changes-git != '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's changes-git entries created before the new one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ needs.fill.outputs.changes-git }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh commit changes-git

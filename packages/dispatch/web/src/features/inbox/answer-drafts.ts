@@ -12,6 +12,10 @@ import { createDraftStore } from "./draft-store";
  * their text under it - until they select another row (`pane-selection.ts`, `paneAsk`;
  * `AskCard.tsx`, `unsentAnswer`). An answer the server records drops the draft, since it is no
  * longer unsent.
+ *
+ * The draft is the text, a mention the reader picked in it included: a mention is a reference
+ * written in the text (`features/conversation/MentionField.tsx`), so a box that closes and opens
+ * again holds it, and so does the page a reload draws.
  */
 const store = createDraftStore("answer");
 
@@ -25,6 +29,12 @@ export const useAnswerDraft = store.useDraft;
 /** Writes an ask's draft by the ask's id, from outside every field for it: what a press of that
  *  ask's form addresses once a host draws the form for another ask (`useAskAnswerForm`). */
 export const setAnswerDraft = store.set;
+
+/** Drops an ask's draft once a write of its words lands, only while its text is still the text
+ *  sent: words the reader typed into the box since stay theirs (`clearReplyDraft`). */
+export function clearAnswerDraft(askId: string, sent: string): void {
+  if (store.read(askId).trim() === sent.trim()) store.set(askId, "");
+}
 
 /** Who is signed in now: another person's sign-in forgets every answer draft, since each is the
  *  person's who typed it (`DraftStore.signedIn`). */

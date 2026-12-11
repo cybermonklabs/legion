@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func createArtifactIssue(t *testing.T, handler http.Handler) model.Issue {
@@ -43,6 +44,7 @@ func createArtifactIssue(t *testing.T, handler http.Handler) model.Issue {
 }
 
 func TestUploadArtifactJSONCreatesDocumentVersionOne(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 
@@ -70,6 +72,7 @@ func TestUploadArtifactJSONCreatesDocumentVersionOne(t *testing.T) {
 }
 
 func TestUploadArtifactRejectsPrimaryFlag(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -116,6 +119,7 @@ func TestUploadArtifactRejectsPrimaryFlag(t *testing.T) {
 // A JSON upload ignores a member the route does not declare, as a newer build's client may send
 // one while a release rolls out. `primary` above is still declared, so it is still refused.
 func TestUploadArtifactJSONIgnoresAMemberItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 
@@ -139,6 +143,7 @@ func TestUploadArtifactJSONIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 }
 
 func TestPrimaryRoutesAreGone(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 
@@ -153,6 +158,7 @@ func TestPrimaryRoutesAreGone(t *testing.T) {
 	}
 }
 func TestUploadArtifactJSONCreatesNextVersion(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -191,6 +197,7 @@ func TestUploadArtifactJSONCreatesNextVersion(t *testing.T) {
 // document that already exists it is refused: it would store a version holding nothing over the
 // text that document has. Blank is blank whatever its spaces.
 func TestUploadArtifactJSONRejectsBlankContent(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	owner := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -217,6 +224,7 @@ func TestUploadArtifactJSONRejectsBlankContent(t *testing.T) {
 }
 
 func TestUploadArtifactJSONReturnsCanonicalMarkdown(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -241,6 +249,7 @@ func TestUploadArtifactJSONReturnsCanonicalMarkdown(t *testing.T) {
 }
 
 func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -252,6 +261,7 @@ func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {
 }
 
 func TestUploadArtifactRejectsFileAndContent(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -262,6 +272,7 @@ func TestUploadArtifactRejectsFileAndContent(t *testing.T) {
 	}
 }
 func TestUploadArtifactMultipartTrimsNameBeforeMIMEInference(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -290,6 +301,7 @@ func pngBytes(body string) []byte {
 // bytes are; anything else, an SVG for one, is a file under the type its client declared. The
 // rule is the same on an issue and in an agent's conversation.
 func TestAnUploadIsAPictureOnlyWhenItsBytesAreOne(t *testing.T) {
+	t.Parallel()
 	memory := filestest.NewMemory()
 	handler, _, _ := newTestServer(t, testServerOptions{files: memory})
 	issue := fileIssue(t, handler)
@@ -331,6 +343,7 @@ func TestAnUploadIsAPictureOnlyWhenItsBytesAreOne(t *testing.T) {
 }
 
 func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -345,6 +358,7 @@ func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
 // (maxJSONRequestBytes), and three times the largest document ever stored; a binary artifact keeps
 // 25 MiB (LEGION-465, D6).
 func TestUploadRefusesAMarkdownDocumentOverOneMiB(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	over := []byte(strings.Repeat("word ", (maxDocumentMarkdownBytes/5)+1))
@@ -362,6 +376,7 @@ func TestUploadRefusesAMarkdownDocumentOverOneMiB(t *testing.T) {
 // character, is the caller's malformed input: 400 with the parser's reason. Only a body past the
 // upload's size limit is 413.
 func TestUploadRefusesAMalformedMultipartBodyAsBadInput(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	send := func(contentType string, body []byte) *httptest.ResponseRecorder {
@@ -388,6 +403,7 @@ func TestUploadRefusesAMalformedMultipartBodyAsBadInput(t *testing.T) {
 // that file, the failure is the server's, not the caller's: 500, logged, never a 400 that tells the
 // caller its upload was malformed.
 func TestAnUploadTheServerCannotSpoolIsItsOwnFailure(t *testing.T) {
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv).
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
@@ -403,12 +419,13 @@ func TestAnUploadTheServerCannotSpoolIsItsOwnFailure(t *testing.T) {
 // until the pod's ephemeral storage ran out and the kubelet evicted it. The upload removes the
 // files itself, whether it stores the file or refuses the request after parsing it.
 func TestAnUploadLeavesNoSpooledFileBehind(t *testing.T) {
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv).
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	spool := t.TempDir()
 	t.Setenv("TMPDIR", spool)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	for _, row := range []struct {
 		name   string
 		fields map[string]string
@@ -453,6 +470,7 @@ func TestAnUploadLeavesNoSpooledFileBehind(t *testing.T) {
 }
 
 func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	otherIssueResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -547,6 +565,7 @@ func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
 }
 
 func TestDocumentRoutesResolveUnambiguousFilenameAliases(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	projectDocument := createProjectDocument(t, handler, "TEST", "runbook.md", "# Runbook\n")
@@ -563,6 +582,7 @@ func TestDocumentRoutesResolveUnambiguousFilenameAliases(t *testing.T) {
 }
 
 func TestMissingIssueDocumentRouteListsItsSlugsAndNames(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -588,6 +608,7 @@ func TestMissingIssueDocumentRouteListsItsSlugsAndNames(t *testing.T) {
 // reference come first, the newest fill the rest, and the hint says how many the owner holds and
 // which route lists them all.
 func TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	names := []string{"prediction-P1.md"}
@@ -646,6 +667,7 @@ func TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest(t *testing.T
 // how much longer it is, so an old short match is not lost behind newer long ones, and only ASCII
 // letters fold, so İ is not i in either ranker.
 func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
+	t.Parallel()
 	documents := func(names ...string) []model.Artifact {
 		var out []model.Artifact
 		for _, name := range names {
@@ -691,6 +713,7 @@ func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 }
 
 func TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createArtifactIssue(t, handler)
 	issueDocument := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -739,6 +762,7 @@ func TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices(t *testing.T) {
 // one by its slug and one by its name, and a removal takes only a document that holds nothing
 // (removeArtifact), so once either held writing the two would stand for good.
 func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	type answer struct {
@@ -823,6 +847,7 @@ func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 // version, and is refused naming the artifact, rather than stored as a second artifact the slug
 // would also name.
 func TestAnUploadNamedAfterAnArtifactsSlugOfAnotherKindIsRefused(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -851,6 +876,7 @@ func TestAnUploadNamedAfterAnArtifactsSlugOfAnotherKindIsRefused(t *testing.T) {
 // object is written before the upload's transaction opens, and an object no version names is one
 // nothing ever deletes.
 func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
+	t.Parallel()
 	issueUploads := func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" }
 	for _, test := range []struct {
 		name    string
@@ -931,6 +957,7 @@ func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 // already holding the name is a replacement, which names no token here and is taken unchecked
 // (INFRA-4980).
 func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *testing.T) {
+	t.Parallel()
 	for _, owner := range []string{"issue", "project"} {
 		t.Run(owner, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{})
@@ -985,10 +1012,11 @@ type unrecordedPeople struct{ auth.PeopleStore }
 func (unrecordedPeople) Record(context.Context, string) error { return nil }
 
 func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	Register(mux, t.Context(), Deps{
 		Store:    &store.Store{},
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
+		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	})
 
 	for _, route := range []struct {
@@ -1029,14 +1057,18 @@ func sendBigUpload(t *testing.T, handler http.Handler, issueKey, key string) sen
 // sendUpload posts file to the issue as big.bin, as sendBigUpload posts its 4 MiB.
 func sendUpload(t *testing.T, handler http.Handler, issueKey, key string, file []byte) sentUpload {
 	t.Helper()
-	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin",
-		"application/octet-stream", file)
+	return sendNamedUpload(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", key, "big.bin", "application/octet-stream", file)
+}
+
+func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, contentType string, file []byte) sentUpload {
+	t.Helper()
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, contentType, file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	size := int64(body.Len())
 	sent := &countingBody{Reader: body}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", sent)
+	request := httptest.NewRequest(http.MethodPost, path, sent)
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	if key != "" {
@@ -1094,6 +1126,8 @@ func issueArtifactCount(t *testing.T, database *store.Store, issueKey string) in
 // connection and discarded before the refusal (drainBeforeAnswer). Nothing is stored and no key is
 // claimed.
 func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
+	// unspooled).
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	closeArtifactIssue(t, handler, issue.Key)
@@ -1120,6 +1154,7 @@ func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
 // stored, so the closed-issue refusal must not answer it. The key holds the answer, and the keyed
 // layer replays it; the file is stored once.
 func TestARepeatOfAnUploadThatLandedReplaysItsAnswerAfterTheIssueCloses(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	before := issueArtifactCount(t, database, issue.Key)
@@ -1136,6 +1171,90 @@ func TestARepeatOfAnUploadThatLandedReplaysItsAnswerAfterTheIssueCloses(t *testi
 	}
 	if count := issueArtifactCount(t, database, issue.Key); count != before+1 {
 		t.Fatalf("the issue holds %d artifacts (%d before the upload), want the one upload added", count, before)
+	}
+}
+
+func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *testing.T) {
+	t.Parallel()
+	memory := filestest.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{files: memory})
+	issue := createArtifactIssue(t, handler)
+	issuePath := "/issues/" + issue.Key + "/artifacts"
+	projectPath := "/projects/TEST/artifacts"
+	agentPath := "/agents/" + agentSession + "/artifacts"
+	image := pngBytes("first upload")
+	for _, row := range []struct {
+		name, api, path, filename, mime string
+		content                         []byte
+	}{
+		{"v1 issue PNG", "/api/v1", issuePath, "v1.png", "image/png", image},
+		{"v1 project PNG", "/api/v1", projectPath, "v1.png", "image/png", image},
+		{"v1 agent PNG", "/api/v1", agentPath, "v1.png", "image/png", image},
+		{"v2 issue PNG", "/api/v2", issuePath, "v2.png", "image/png", image},
+		{"v2 project PNG", "/api/v2", projectPath, "v2.png", "image/png", image},
+		{"v2 agent PNG", "/api/v2", agentPath, "v2.png", "image/png", image},
+		{"v1 issue PDF", "/api/v1", issuePath, "report.pdf", "application/pdf", []byte("%PDF-1.7\n")},
+		{"v1 issue Markdown", "/api/v1", issuePath, "report.md", "text/markdown", []byte("# Report\n")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			key := strings.ReplaceAll(row.name, " ", "-")
+			path := row.api + row.path
+			first := sendNamedUpload(t, handler, path, key, row.filename, row.mime, row.content)
+			if first.Code != http.StatusCreated {
+				t.Fatalf("the first upload: status=%d body=%s", first.Code, first.Body.String())
+			}
+			landed := decodeBody[artifactUploadResponse](t, first.ResponseRecorder)
+			if landed.Artifact.ID == "" || landed.Artifact.Slug == "" || landed.Version.Number != 1 {
+				t.Fatalf("the first upload: artifact id=%q slug=%q version=%d, want a new artifact at version 1",
+					landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
+			}
+			if tag, err := database.Pool.Exec(t.Context(), `
+				update request_keys set `+unansweredUploadKey+`, leased_at = null
+				where idempotency_key = $1 and committed_at is not null
+			`, key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("rewrite the committed key's row: rows=%d err=%v", tag.RowsAffected(), err)
+			}
+
+			t.Run("lost answer", func(t *testing.T) {
+				repeat := sendNamedUpload(t, handler, path, key, row.filename, row.mime, row.content)
+				requireReplayedUpload(t, landed, repeat)
+			})
+			t.Run("different body", func(t *testing.T) {
+				other := pngBytes("different upload")
+				repeat := sendNamedUpload(t, handler, path, key, row.filename, "image/png", other)
+				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+					t.Fatalf("another file under the same key: status=%d body=%s, want 422 %s",
+						repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyReused)
+				}
+				if memory.MIME(files.SHA256(other)) != "" {
+					t.Fatal("the file store holds the refused upload")
+				}
+			})
+
+			if versions := documentVersions(t, handler, landed.Artifact.ID); len(versions) != 1 || versions[0].Number != landed.Version.Number {
+				t.Fatalf("stored versions = %+v, want only version %d", versions, landed.Version.Number)
+			}
+			download := fmt.Sprintf("/api/v1%s/%s/versions/%d?download=true", row.path, landed.Artifact.Slug, landed.Version.Number)
+			read := dispatchRequest(t, handler, http.MethodGet, download, nil, "alice")
+			if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), row.content) {
+				t.Fatalf("read %s: status=%d body=%q, want 200 with the first upload's bytes %q", download, read.Code, read.Body.Bytes(), row.content)
+			}
+		})
+	}
+}
+
+const unansweredUploadKey = `status = null, headers = null, response = null`
+
+func requireReplayedUpload(t *testing.T, landed artifactUploadResponse, repeat sentUpload) {
+	t.Helper()
+	if repeat.Code != http.StatusCreated || !replayed(repeat.ResponseRecorder) || !repeat.readWhole {
+		t.Fatalf("the repeat: status=%d replayed=%v read whole=%v body=%s, want 201 replayed with its body read to the end",
+			repeat.Code, replayed(repeat.ResponseRecorder), repeat.readWhole, repeat.Body.String())
+	}
+	got := decodeBody[artifactUploadResponse](t, repeat.ResponseRecorder)
+	if got.Artifact.ID != landed.Artifact.ID || got.Artifact.Slug != landed.Artifact.Slug || got.Version.Number != landed.Version.Number {
+		t.Fatalf("the repeat: artifact id=%q slug=%q version=%d, want id=%q slug=%q version=%d",
+			got.Artifact.ID, got.Artifact.Slug, got.Version.Number, landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
 	}
 }
 
@@ -1161,6 +1280,8 @@ func (s *heldFileStore) Put(ctx context.Context, sha, mime string, body []byte) 
 // given that answer. Here the first request reaches the issue after the close, so its answer, and
 // the repeat's, is its own 409 ISSUE_CLOSED.
 func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *testing.T) {
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
+	// unspooled).
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
 	handler, database, _ := newTestServer(t, testServerOptions{files: held})
 	release, releaseOnce := heldUntilReleased(t)
@@ -1169,11 +1290,7 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	before := issueArtifactCount(t, database, issue.Key)
 	answered := make(chan sentUpload, 1)
 	go func() { answered <- sendBigUpload(t, handler, issue.Key, "running-upload") }()
-	select {
-	case <-held.reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first upload never reached the file store")
-	}
+	testwait.Receive(t, "the first upload to reach the file store", held.reached)
 	closeArtifactIssue(t, handler, issue.Key)
 
 	// The first upload has parsed its spooled body already: it reaches nothing more of the
@@ -1188,12 +1305,7 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	})
 
 	releaseOnce()
-	var first sentUpload
-	select {
-	case first = <-answered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first upload never answered once released")
-	}
+	first := testwait.Receive(t, "the first upload's answer once released", answered)
 	if code, _ := refusalOf(t, first.ResponseRecorder); first.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 		t.Fatalf("the first upload, which reached its issue after the close: status=%d body=%s, want 409 ISSUE_CLOSED",
 			first.Code, first.Body.String())
@@ -1213,12 +1325,12 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 // (TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled), one past its window, and one whose
 // holder died with nothing committed, which the next attempt takes over. Every key the keyed layer
 // answers itself is answered by it, whatever the issue's state: a first request that committed its
-// upload and is still running is KEY_IN_FLIGHT, unspooled, and one that committed and died before
-// its answer was kept is KEY_COMMITTED, once the layer has read the repeat's digest. Each case
-// lands an upload, closes the issue, and rewrites the key's row into the state it names; the stored
-// artifact is beside the point, since a repeat reads only the row.
+// upload and is still running is KEY_IN_FLIGHT, unspooled; if it died before its answer was
+// kept, the layer replays the stored version once it has read the repeat's digest. Each case
+// lands an upload, closes the issue, and rewrites the key's row into the state it names.
 func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
-	unanswered := `status = null, headers = null, response = null`
+	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
+	// unspooled).
 	for _, state := range []struct {
 		name      string
 		set       string
@@ -1226,9 +1338,9 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 		code      string
 		unspooled bool
 	}{
-		{name: "in flight, its upload committed", set: unanswered + `, leased_at = now()`, code: contracts.IdempotencyKeyInFlight, unspooled: true},
-		{name: "lapsed after committing its upload", set: unanswered + `, leased_at = null`, code: contracts.IdempotencyKeyCommitted},
-		{name: "abandoned with nothing committed", set: unanswered + `, leased_at = null, committed_at = null`, code: "ISSUE_CLOSED", unspooled: true},
+		{name: "in flight, its upload committed", set: unansweredUploadKey + `, leased_at = now()`, code: contracts.IdempotencyKeyInFlight, unspooled: true},
+		{name: "lapsed after committing its upload", set: unansweredUploadKey + `, leased_at = null`},
+		{name: "abandoned with nothing committed", set: unansweredUploadKey + `, leased_at = null, committed_at = null, recovery = null`, code: "ISSUE_CLOSED", unspooled: true},
 		{
 			name: "past its window", set: `created_at = now() - make_interval(secs => $1) - interval '1 minute'`,
 			args: []any{contracts.IdempotencyKeyTTL.Seconds()}, code: "ISSUE_CLOSED", unspooled: true,
@@ -1237,7 +1349,8 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 		t.Run(state.name, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 			issue := createArtifactIssue(t, handler)
-			if landed := sendBigUpload(t, handler, issue.Key, "an-upload"); landed.Code != http.StatusCreated {
+			landed := sendBigUpload(t, handler, issue.Key, "an-upload")
+			if landed.Code != http.StatusCreated {
 				t.Fatalf("the first upload: status=%d body=%s", landed.Code, landed.Body.String())
 			}
 			closeArtifactIssue(t, handler, issue.Key)
@@ -1247,6 +1360,10 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 			}
 			send := func() {
 				repeat := sendBigUpload(t, handler, issue.Key, "an-upload")
+				if state.code == "" {
+					requireReplayedUpload(t, decodeBody[artifactUploadResponse](t, landed.ResponseRecorder), repeat)
+					return
+				}
 				if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != state.code || !repeat.readWhole {
 					t.Fatalf("the repeat: status=%d body=%s read whole=%v, want 409 %s, its body read to the end",
 						repeat.Code, repeat.Body.String(), repeat.readWhole, state.code)

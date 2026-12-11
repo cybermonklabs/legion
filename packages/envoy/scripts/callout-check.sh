@@ -21,7 +21,9 @@
 #      has read that connection's close can be routed to the dead replica and is refused at the
 #      hub's authorization timeout (measured), so the check opens the first session only once the
 #      hub lists one envoy-broker-callout connection fewer (both replicas carry that name), inside
-#      the first session's 2 s.
+#      the first session's 2 s. It reads the hub's connection list every CALLOUT_CHECK_POLL_SECONDS
+#      (default 0.02; 0 reads again at once) until it lists one fewer or 2 s have passed since the
+#      kill.
 #
 # Each probe is cmd/natsprobe, run with only the variables it needs: as a session, it trades the
 # pod's exchange token for a broker access token under the session the stack registered the pod
@@ -48,6 +50,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/callout-check.XXXXXX")"
 STACK_PID=""
 FOREIGN_PID=""
@@ -90,7 +94,7 @@ if [ "${DEV_STACK_CALLOUT:-}" != 1 ]; then
   STACK_PID=$!
   ready=false
   for _ in $(seq 1 600); do
-    if grep -q '^dev-stack: ready\.' "$stack_log" 2>/dev/null; then
+    if rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}"; then
       ready=true
       break
     fi
@@ -102,16 +106,12 @@ if [ "${DEV_STACK_CALLOUT:-}" != 1 ]; then
     echo "callout-check: the stack never came up" >&2
     exit 2
   fi
-  # The banner's exports, read as values: each `  export NAME=value` line, a quoted value unquoted.
-  while IFS= read -r line; do
-    name="${line#  export }"
-    value="${name#*=}"
-    name="${name%%=*}"
-    value="${value#\"}"
-    value="${value%\"}"
-    [ "$name" = PATH ] && value="${value%%:*}:$PATH"
-    printf -v "$name" '%s' "$value"
-  done < <(sed -n 's/^\(  export [A-Z_0-9]*=.*\)$/\1/p' "$stack_log")
+  # The banner's exports, from its own block of the log alone (lib/rig-banner.sh): the log holds the
+  # stack's processes' output too, and a line there that looks like an export runs nothing; a log
+  # that holds the banner's first line twice is refused, by name, and read not at all. Each value
+  # is decoded without eval, undoing the printf %q escapes dev-stack.sh prints on paths.
+  # scripts/e2e/nats-callout-sessions.sh reads the banner the same way.
+  rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || exit 2
 fi
 for required in AGENT_SECRETS_URL NATS_URLS DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_EXCHANGE_SESSION \
   DEV_STACK_BROKER_PIDS DEV_STACK_NATS_MONITOR_URL; do
@@ -263,13 +263,14 @@ else
 fi
 
 # callout_connections prints how many connections the hub's connection list names as the auth
-# service's (natscallout's connectionName), or nothing when the list cannot be read inside 2 s.
+# service's (natscallout's connectionName, with the broker's build after it, internal/bus's
+# connectionName, when the binary names one), or nothing when the list cannot be read inside 2 s.
 # nats-server marks a connection closed, and so routes nothing more to its subscriptions
 # (client.go, deliverMsg), before it takes the connection off that list (closeConnection,
 # removeClient).
 callout_connections() {
   curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?limit=1024" 2>/dev/null |
-    jq -r '[.connections[]? | select(.name == "envoy-broker-callout")] | length' 2>/dev/null || true
+    jq -r '[.connections[]? | select((.name // "") | . == "envoy-broker-callout" or startswith("envoy-broker-callout "))] | length' 2>/dev/null || true
 }
 
 # 6. One of the two brokers killed, then three new sessions, each admitted within 2 s: the first
@@ -301,7 +302,7 @@ else
         fi
       fi
       [ "$waited" -ge 2000 ] && break
-      sleep 0.02
+      [ "${CALLOUT_CHECK_POLL_SECONDS:-0.02}" = 0 ] || sleep "${CALLOUT_CHECK_POLL_SECONDS:-0.02}"
     done
     # A list that could not be read at all after the kill says nothing; one read that still named
     # both connections says the hub kept the killed broker, whatever the reads after it answered.

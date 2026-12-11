@@ -26,7 +26,7 @@ func TestGitHubHandlerRecordsNoCheckSuiteRequest(t *testing.T) {
 				"action": %q,
 				"check_suite": {"id": 9200, "status": %q, "conclusion": %q, "updated_at": "2026-11-22T03:00:00Z",
 					"latest_check_runs_count": 0, "head_sha": "abcdef1234567890abcdef1234567890abcdef12",
-					"app": {"id": 5789269}, "pull_requests": [{"number": 42}]},
+					"app": {"id": 15368}, "pull_requests": [{"number": 42}]},
 				"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 			}`, tc.action, tc.status, tc.conclusion)
 			pub := &mockPublisher{}
@@ -36,7 +36,7 @@ func TestGitHubHandlerRecordsNoCheckSuiteRequest(t *testing.T) {
 			req.Header.Set("X-GitHub-Event", "check_suite")
 			req.Header.Set("X-Hub-Signature-256", githubSign("s", []byte(body)))
 			rr := httptest.NewRecorder()
-			GitHubHandler("s", "@legion", "", pub, rec).ServeHTTP(rr, req)
+			GitHubHandler("s", "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil)).ServeHTTP(rr, req)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 			}

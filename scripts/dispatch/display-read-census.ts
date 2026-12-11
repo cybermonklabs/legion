@@ -11,8 +11,9 @@
 // stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md:
 // a version is read with `GET /api/v1/artifacts/{id}/versions/{n}`, never `/text`, which renders
 // the live tree again; each project's issues come from one unpaged `GET /api/v1/issues?project=`,
-// because offset paging repeats and skips issues while others write; a network failure or a 5xx
-// is retried; the corpus lives under $TMPDIR and is never committed.
+// because offset paging repeats and skips issues while others write; a network failure or an
+// outage (`outage`: a 5xx, a 408 or a 429) is retried; the corpus lives under $TMPDIR and is never
+// committed.
 //
 // ## The two readers
 //
@@ -70,6 +71,9 @@
 // The corpus doubles as the resume file: each unit of work (one list, one version) is appended as
 // one JSONL line as it lands, and a pass that dies after an hour skips every unit already in it.
 // INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
+//
+// A version the route answers as an attachment (`isAttachment`) adds no text, and is never decoded
+// as JSON. Which recorded version units a run reads again is `unverifiedVersion`'s rule.
 import {
   appendFileSync,
   closeSync,
@@ -83,6 +87,7 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { isAttachment, outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import {
@@ -100,7 +105,7 @@ const GO_PACKAGE = "./internal/dispatch/pmdoc";
 const DEFAULT_RATE = 5;
 /** Requests in flight at once: enough to keep the rate up over a slow answer, no more. */
 const IN_FLIGHT = 8;
-/** A network failure or a 5xx is tried this many times before the unit is recorded as failed. */
+/** A network failure or an outage is tried this many times before the unit is recorded as failed. */
 const ATTEMPTS = 5;
 /** The shortest stored paragraph `--check-no-stored-text` judges, in normalised characters: a
  * shorter one ("Done.", "Approve") says nothing about where a file's words came from. */
@@ -149,7 +154,6 @@ export interface StoredText {
   readonly markdown: string;
 }
 
-/** One version of one document, named by a list the census already read. */
 interface VersionRef {
   readonly artifact: string;
   readonly number: number;
@@ -163,6 +167,10 @@ interface UnitRecord {
   readonly issues?: readonly string[];
   /** The versions a document list named. */
   readonly versions?: readonly VersionRef[];
+  /** How the version route served a version unit's version: `markdown`, its JSON, or `file`, an
+   * attachment, which holds no text. A version unit whose read failed has neither, and its
+   * `error` says why. */
+  readonly served?: "markdown" | "file";
   /** Why the unit holds nothing, for a unit the server would not answer. */
   readonly error?: string;
   /** Requests the unit spent, failed attempts included. */
@@ -173,7 +181,6 @@ interface UnitRecord {
   readonly ms: number;
 }
 
-/** A ProseMirror node, as both readers write one. */
 export interface PmNode {
   readonly type: string;
   readonly text?: string;
@@ -194,31 +201,26 @@ export interface TextReading {
   readonly go: PmNode | null;
   /** The browser's reading, from the engine the text's group takes. */
   readonly browser: PmNode | null;
-  /** The engine's own throw, when it threw. */
   readonly browserError?: string;
 }
 
-/** One stored text, where it is stored and the class the census puts it in. */
 export interface ClassedText {
   readonly id: string;
   readonly group: Group;
   readonly class: TextClass;
 }
 
-/** One class's count, and how it splits by group. */
 export interface ClassCount {
   readonly class: TextClass;
   readonly texts: number;
   readonly groups: Readonly<Partial<Record<Group, number>>>;
 }
 
-/** Every number one run counts, as both output modes print them. */
 export interface CensusReport {
   readonly texts: number;
   readonly requests: number;
   /** Wall-clock seconds spent reading production, over every pass the corpus holds. */
   readonly readSeconds: number;
-  /** Wall-clock seconds spent running the two readers and classing what they read. */
   readonly classSeconds: number;
   readonly failedUnits: number;
   readonly classes: readonly ClassCount[];
@@ -239,8 +241,6 @@ interface RunOptions {
   readonly rate: number;
   readonly checkFiles: readonly string[];
 }
-
-// --- the stored texts of one answer -------------------------------------------------------
 
 /** A text the census reads, left out when it is empty: an empty text has no tree to compare. */
 function text(id: string, group: Group, markdown: unknown): StoredText[] {
@@ -267,8 +267,8 @@ interface ApiAsk {
 
 interface ApiArtifact {
   readonly id: string;
-  /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses, and
-   * its version route answers those bytes rather than JSON. */
+  /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses. A `doc`
+   * can hold versions that are a file's bytes too (`StoredFileError`). */
   readonly kind?: string;
   readonly versions?: readonly { number: number }[] | null;
   readonly approval?: { reason?: string | null } | null;
@@ -353,8 +353,8 @@ export class Rate {
   }
 }
 
-/** A 5xx or a network failure is the server's weather and is retried; a 4xx is this run's own
- * answer and is recorded as the unit's error. */
+/** An outage (`outage`: a 5xx, a 408 or a 429) or a network failure is the server's weather and is
+ * retried; any other refusal is this run's own answer and is recorded as the unit's error. */
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -364,13 +364,16 @@ class HttpError extends Error {
   }
 }
 
+/** A 2xx that is an attachment (`isAttachment`): never decoded, and thrown at once, as every other
+ * refusal is. */
+class StoredFileError extends HttpError {}
+
 /** What one unit spends. Each unit counts its own requests: one counter shared by the eight
  * units in flight would attribute to each of them every request the others made while it ran. */
 interface Spend {
   requests: number;
 }
 
-/** One read of Dispatch, as JSON: a 5xx or a failed connection tried again, a 4xx answered. */
 export async function get<T>(
   config: DispatchConfig,
   path: string,
@@ -391,9 +394,18 @@ export async function get<T>(
         headers: await config.credential.headers("GET", url, undefined, deadline),
         signal: deadline,
       });
-      if (response.ok) return (await response.json()) as T;
+      if (response.ok) {
+        if (!isAttachment(response.headers)) return (await response.json()) as T;
+        await response.body?.cancel();
+        throw new StoredFileError(
+          response.status,
+          `${response.status} a stored file's bytes (Content-Disposition: attachment), not JSON`
+        );
+      }
       const body = (await response.text()).slice(0, 200);
-      if (response.status < 500) throw new HttpError(response.status, `${response.status} ${body}`);
+      if (!outage(response.status)) {
+        throw new HttpError(response.status, `${response.status} ${body}`);
+      }
       last = `${response.status} ${body}`;
     } catch (error) {
       if (error instanceof HttpError) throw error;
@@ -527,23 +539,25 @@ function issueUnits(key: string): Unit[] {
 }
 
 function versionUnit(version: VersionRef): Unit {
+  const unit = `version/${version.artifact}/${version.number}`;
   return {
-    unit: `version/${version.artifact}/${version.number}`,
+    unit,
     async read(config, rate, spend) {
-      // /versions/{n} is the stored markdown; /text renders the live tree again (INFRA-172).
-      const read = await get<{ markdown?: string }>(
-        config,
-        `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
-        rate,
-        spend
-      );
-      return {
-        texts: text(
-          `version/${version.artifact}/${version.number}`,
-          "document-version",
-          read.markdown
-        ),
-      };
+      try {
+        // /versions/{n} is the stored markdown; /text renders the live tree again.
+        const read = await get<{ markdown?: string }>(
+          config,
+          `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
+          rate,
+          spend
+        );
+        return { texts: text(unit, "document-version", read.markdown), served: "markdown" };
+      } catch (error) {
+        // An attachment holds no document text: nothing read, as a project with no architecture
+        // source is.
+        if (error instanceof StoredFileError) return { texts: [], served: "file" };
+        throw error;
+      }
     },
   };
 }
@@ -586,10 +600,23 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
-/** Every stored text of a corpus file, in the order it was read, each text once. */
+/**
+ * Whether a corpus line is a version unit with a text and no `served`. Its text may be a stored
+ * file's bytes, since a file can spell a document version's JSON, and the text itself tells
+ * nothing either way. Such a unit is not done, so a run that fetches reads it again, and no run
+ * reads the corpus's texts while one has no later record (`refuseUnverified`). A version unit with
+ * no text and no `served` stays: it holds nothing false.
+ */
+function unverifiedVersion(line: UnitRecord): boolean {
+  return line.unit.startsWith("version/") && line.served === undefined && line.texts.length > 0;
+}
+
+/** Every text of the corpus, the first one of each id, but those of a line `unverifiedVersion`
+ * holds. */
 export function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
   for (const unit of jsonLines<UnitRecord>(path)) {
+    if (unverifiedVersion(unit)) continue;
     for (const stored of unit.texts) {
       if (seen.has(stored.id)) continue;
       seen.add(stored.id);
@@ -601,12 +628,19 @@ export function* storedTexts(path: string): Generator<StoredText> {
 /** The corpus file, which is the resume file: one unit a line, appended as it lands. */
 class Corpus {
   readonly done = new Map<string, UnitSummary>();
+  /** The version units whose last record `unverifiedVersion` holds. */
+  readonly unverified = new Set<string>();
 
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
     try {
       for (const line of jsonLines<UnitRecord>(path)) {
         const { texts: _texts, ...summary } = line;
+        if (unverifiedVersion(line)) {
+          this.unverified.add(summary.unit);
+          continue;
+        }
+        this.unverified.delete(summary.unit);
         this.done.set(summary.unit, summary);
       }
     } catch (error) {
@@ -617,9 +651,22 @@ class Corpus {
 
   record(unit: UnitRecord): void {
     const { texts: _texts, ...summary } = unit;
+    this.unverified.delete(summary.unit);
     this.done.set(summary.unit, summary);
     appendFileSync(this.path, `${JSON.stringify(unit)}\n`);
   }
+}
+
+/** Refuses a corpus that `Corpus.unverified` holds a unit of, before any text of it is read. */
+function refuseUnverified(corpus: Corpus): void {
+  const count = corpus.unverified.size;
+  if (count === 0) return;
+  throw new Error(
+    `${corpus.path} holds ${count} document version${count === 1 ? "" : "s"} with a text and ` +
+      "no `served`, whose text may be the bytes of a stored file, so no run reads the texts of " +
+      "this corpus. Run the census without --no-fetch to read those versions again: the corpus " +
+      "keeps every other unit."
+  );
 }
 
 /** Runs every unit not already in the corpus, `IN_FLIGHT` at a time at the run's rate. */
@@ -745,8 +792,6 @@ async function readCorpus(
 
 const BLOCK_ID = "blockId";
 
-/** An attribute set with the block id and every null dropped, keys in order; undefined where
- * nothing is left, so a node carrying only a block id compares as one carrying none. */
 function canonicalAttrs(
   attrs: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
@@ -889,14 +934,12 @@ interface TextPlace {
   readonly group: Group;
 }
 
-/** Every text of a corpus, in order, by id and group alone. */
 function textPlaces(corpus: string): TextPlace[] {
   const places: TextPlace[] = [];
   for (const stored of storedTexts(corpus)) places.push({ id: stored.id, group: stored.group });
   return places;
 }
 
-/** One shard of a batch: where its three readings are written, and the texts they follow. */
 interface Shard {
   readonly dir: string;
   readonly places: TextPlace[];
@@ -1087,7 +1130,6 @@ export async function classifyCorpus(corpus: string, work: string): Promise<Clas
   }
   return places.map((place) => ({
     ...place,
-    // Every text is either in the verdicts already or in a shard just classed.
     class: verdicts.get(place.id) as TextClass,
   }));
 }
@@ -1150,8 +1192,6 @@ function printReport(report: CensusReport): void {
   console.log("Texts in a class that must be empty");
   console.table(report.defects);
 }
-
-// --- the guard: no stored text in the repository -------------------------------------------------
 
 /** A paragraph as the guard compares it: every run of whitespace one space, the ends trimmed. A
  * file that re-wrapped a stored paragraph still holds it. */
@@ -1282,8 +1322,8 @@ function parseArguments(argv: readonly string[]): RunOptions {
   };
 }
 
-function dispatchConfig(): DispatchConfig {
-  const { dispatch: resolution, warnings } = sessionDispatchSettings(
+async function dispatchConfig(): Promise<DispatchConfig> {
+  const { dispatch: resolution, warnings } = await sessionDispatchSettings(
     sessionConfigFile("command", process.env),
     process.env,
     { cwd: process.cwd() }
@@ -1304,10 +1344,11 @@ async function main(options: RunOptions): Promise<number> {
   mkdirSync(options.work, { recursive: true });
   const corpus = new Corpus(options.corpus);
   if (options.checkFiles.length > 0) {
+    refuseUnverified(corpus);
     return checkNoStoredText(options.checkFiles, options.corpus);
   }
   if (options.fetch) {
-    const config = dispatchConfig();
+    const config = await dispatchConfig();
     const rate = new Rate(options.rate);
     const projects =
       options.projects.length > 0
@@ -1326,6 +1367,7 @@ async function main(options: RunOptions): Promise<number> {
     );
     return 0;
   }
+  refuseUnverified(corpus);
   const started = Date.now();
   const classed = await classifyCorpus(options.corpus, options.work);
   const report = censusReport(classed, [...corpus.done.values()], (Date.now() - started) / 1000);

@@ -5,14 +5,15 @@
 // forward.
 //
 // The numbers are one arrangement, not six independent settings: three refresh intervals plus one
-// whole listener call - SESSION_HEARTBEAT_MS * 3 plus LISTENER_CALL_ATTEMPTS * timeout +
-// (LISTENER_CALL_ATTEMPTS - 1) * retryDelay, which is 10,250 ms - must fall strictly short of
-// SESSION_LIVE_WINDOW_MS: 3 * 90,000 + 10,250 = 280,250 ms inside 300,000 ms. A session that stops
+// whole listener call (`THIRD_REFRESH_DONE_MS`, below, computed from them) must fall strictly
+// short of SESSION_LIVE_WINDOW_MS, which `src/envoy-session.test.ts` holds. A session that stops
 // reading live unless it is refreshed is refreshed at under a third of its live window, so two
 // whole refreshes may fail and the third still saves it; and that third refresh must COMPLETE, not
 // merely be posted, before the window closes. At equality it has not yet paid for its round trip,
 // and `setInterval` only ever fires late, so equality really buys one failed refresh, not two.
-// Change one of these numbers and check the sum again.
+//
+// The file also holds the words that open the listener's answer to a request its message bus did
+// not answer, which the listener writes and envoy-client reads.
 
 /**
  * The interval at which an Oh My Pi pane's pi-envoy plugin refreshes its Envoy listener
@@ -36,14 +37,13 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
 /**
- * How long a session's role claim may go unrefreshed before a reader treats the process that
- * wrote it as gone. At `SESSION_HEARTBEAT_MS` this allows three missed heartbeats before a reader
- * assumes the holder is gone. The Legion daemon reads it to time the last copy of a notice the
- * listener could not forward (`noticeReholdDelays`, `packages/daemon/internal/daemon`). No role
- * resolution weighs it: a holder is judged by how long ago its registration was written, and a
- * session route's own write weighs no claim's freshness, since the route follows whichever process
- * heartbeated last. Generated into Go as `contracts.SessionClaimStale`, which the listener's
- * `session.ClaimStaleAfter` is, so the listener's window and the daemon's copy are one number.
+ * The claim-staleness duration the Legion daemon reads through `sessiontiming.ClaimStale` for
+ * `noticeReholdDelays` (`packages/daemon/internal/daemon`), which times the last copy of a notice
+ * the listener could not forward. It allows three missed heartbeats at `SESSION_HEARTBEAT_MS`.
+ * No role resolution weighs it: a holder is judged by how long ago its registration was written,
+ * using the registry's live/gone windows. A session route's own write weighs no claim's freshness,
+ * since the route follows whichever process heartbeated last. Generated into Go as
+ * `contracts.SessionClaimStale`.
  */
 export const SESSION_CLAIM_STALE_MS = 300_000;
 
@@ -70,3 +70,30 @@ export const LISTENER_CALL_RETRY_DELAY_MS = 250;
  * wherever it is checked against `SESSION_LIVE_WINDOW_MS`.
  */
 export const LISTENER_CALL_ATTEMPTS = 2;
+
+/**
+ * The most one whole envoy-client call to the listener takes: each attempt's
+ * `LISTENER_CALL_TIMEOUT_MS` and the `LISTENER_CALL_RETRY_DELAY_MS` between two of them.
+ */
+export const LISTENER_CALL_BUDGET_MS =
+  LISTENER_CALL_ATTEMPTS * LISTENER_CALL_TIMEOUT_MS +
+  (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
+
+/**
+ * The latest a session's third refresh completes after its last registration: three
+ * `SESSION_HEARTBEAT_MS` and one whole call. It falls strictly short of `SESSION_LIVE_WINDOW_MS`,
+ * so two whole refreshes may fail and the third still keeps the session live.
+ */
+export const THIRD_REFRESH_DONE_MS = 3 * SESSION_HEARTBEAT_MS + LISTENER_CALL_BUDGET_MS;
+
+/**
+ * The words that open the error of every 503 the Envoy listener answers when its message bus did
+ * not answer a request: `{"error":"envoy: the message bus did not answer: <reason>"}` with
+ * `Retry-After: 1` (`writeBusUnavailable`, `packages/envoy/cmd/listener/api.go`). The reason names
+ * the call the bus did not answer. envoy-client's `isBusUnanswered` reads this prefix to tell that
+ * answer from the starting gate's 503 and from every other failure, and the pi-envoy and
+ * claude-envoy warnings for that outage are given only where it reads true. Generated into Go as
+ * `contracts.BusUnansweredPrefix`, which is the listener's `busUnansweredPrefix`, so the listener
+ * writes and a client reads one literal.
+ */
+export const BUS_UNANSWERED_PREFIX = "envoy: the message bus did not answer";

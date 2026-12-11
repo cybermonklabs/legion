@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -293,7 +294,7 @@ func recallOldQuery(text string) string {
 // recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7):
 // nothing for a text with no word or a query of stopwords alone, else search's own keyword query
 // (searchQuery), here with no time limit.
-func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]model.SearchResult, error) {
+func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
 		return nil, nil
@@ -305,7 +306,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runFusedSearchQuery(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth})
+	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -317,7 +318,7 @@ func recallPick(ctx context.Context, srv *server, project, text, title, exclude 
 // recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
 // terms, leaving nothing out, since the rank of every item is what is measured; nothing when no
 // term was picked.
-func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]model.SearchResult, error) {
+func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
@@ -327,7 +328,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 
 // recallRank is the 1-based position of the target's first item (the issue, its spec or anything
 // else it owns) among the search's results, before any post-processing, or 0.
-func recallRank(results []model.SearchResult, target string) int {
+func recallRank(results []displaymodel.SearchResult, target string) int {
 	for index, result := range results {
 		if ownedByIssue(result, target) {
 			return index + 1
@@ -351,7 +352,7 @@ func (item recallItem) String() string { return item.owner + "(" + item.kind + "
 // through the check's own post-processing (fillRelatedItems): the query's own items left out,
 // one item per owner, open issues first, then other items on open owners, then everything a
 // done issue owns, and the best three of those.
-func recallListed(ctx context.Context, srv *server, project, query string, results []model.SearchResult) []recallItem {
+func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
 	suggestions := &model.Suggestions{}
 	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
@@ -380,6 +381,7 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 // replayed and printed; the pairs with a done target are counted apart.
 // DISPATCH_RECALL_REQUIRE_NO_LOSS=1 fails it if the check lists fewer targets than the old query.
 func TestRelatedRecallOnDuplicates(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
 	if path == "" {
 		t.Skip("DISPATCH_RECALL_CORPUS must name a file scripts/related-recall.sh wrote")
@@ -409,7 +411,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pick terms for %s: %v", pair.Query, err)
 		}
-		searches := make([][]model.SearchResult, len(rankings))
+		searches := make([][]displaymodel.SearchResult, len(rankings))
 		if searches[0], err = recallOldSearch(ctx, srv, corpus.project, text); err != nil {
 			t.Fatalf("old query for %s: %v", pair.Query, err)
 		}
@@ -488,6 +490,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 // corpus's words: p50, p95 and max over 20 runs each, after one untimed run. It also times five
 // more refreshes of the project's term statistics.
 func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
 	if path == "" {
 		t.Skip("DISPATCH_RECALL_CORPUS must name a file scripts/related-recall.sh wrote")
@@ -550,7 +553,7 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 		{timed + "'s title and spec", issue.Title + "\n" + issue.Spec, issue.Title, timed},
 		{"a 10,000-word spec", long.String(), title, corpus.project + "-0"},
 	} {
-		stageOne := func() ([]model.SearchResult, relatedTerms, error) {
+		stageOne := func() ([]displaymodel.SearchResult, relatedTerms, error) {
 			picked, err := recallPick(ctx, srv, corpus.project, run.text, run.title, run.exclude)
 			if err != nil {
 				return nil, picked, err

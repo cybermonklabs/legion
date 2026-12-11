@@ -12,7 +12,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
@@ -57,7 +56,7 @@ func addSessionsInput(flags *pflag.FlagSet) sessionsInput {
 // open refuses a positional argument or a missing required flag, its own two, as a usage error,
 // then reads the claims list and connects to the session database. code is the command's exit
 // when conn is nil.
-func (in sessionsInput) open(ctx context.Context, args []string, stderr io.Writer) (claims []importedClaim, conn *pgx.Conn, code int) {
+func (in sessionsInput) open(ctx context.Context, args []string, stderr io.Writer) (claims []importedClaim, conn *ompsessions.Conn, code int) {
 	if len(args) != 0 {
 		fmt.Fprintf(stderr, "legion sessions import: unexpected argument %q\n%s\n", args[0], sessionsImportUsage)
 		return nil, nil, 2
@@ -187,7 +186,7 @@ func (e *sessionFileAmbiguityError) Error() string {
 
 // importClaimSession imports c's recorded file, or finds the one file of its
 // retained session id when issue_close has already cleared the resume path.
-func importClaimSession(ctx context.Context, conn *pgx.Conn, c importedClaim, treeVolume string) (importedSession, string, error) {
+func importClaimSession(ctx context.Context, conn *ompsessions.Conn, c importedClaim, treeVolume string) (importedSession, string, error) {
 	if c.SessionFile != "" {
 		outcome, err := importSession(ctx, conn, c.SessionFile, treeVolume)
 		return outcome, c.SessionFile, err
@@ -209,7 +208,9 @@ func importClaimSession(ctx context.Context, conn *pgx.Conn, c importedClaim, tr
 
 // sessionFileForID finds the session a closed claim recorded, under the mounted
 // tree volume or the default legacy volume root. Oh My Pi writes one session
-// file per working-directory folder as `<timestamp>_<session>.jsonl`.
+// file per working-directory folder as `<timestamp>_<session>.jsonl`. An unreadable
+// directory holds no match, and a matching symlink is listed for the import's no-link
+// checks to refuse.
 func sessionFileForID(session, treeVolume string) (string, error) {
 	if !claudelaunch.IsSessionID(session) {
 		return "", fmt.Errorf("recorded session %q is not a UUID", session)
@@ -219,17 +220,17 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 		root = sandbox.TreeRoot
 	}
 	sessions := filepath.Join(root, sandbox.SessionsSubPath)
-	files, err := filepath.Glob(filepath.Join(sessions, "*", "*_"+session+".jsonl"))
-	if err != nil {
-		return "", fmt.Errorf("find recorded session %s: %w", session, err)
-	}
-	for i, file := range files {
-		cleaned := filepath.Clean(file)
-		relative, err := filepath.Rel(sessions, cleaned)
-		if err != nil || !filepath.IsLocal(relative) {
-			return "", fmt.Errorf("found recorded session %s outside %s", session, sessions)
+	suffix := "_" + session + ".jsonl"
+	var files []string
+	folders, _ := os.ReadDir(sessions)
+	for _, folder := range folders {
+		dir := filepath.Join(sessions, folder.Name())
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if name := entry.Name(); strings.HasSuffix(name, suffix) {
+				files = append(files, filepath.Join(dir, name))
+			}
 		}
-		files[i] = cleaned
 	}
 	switch len(files) {
 	case 0:
@@ -243,7 +244,7 @@ func sessionFileForID(session, treeVolume string) (string, error) {
 
 // missingSessions are the claims of the list, every tree's, that record a session the table does
 // not hold: under SQL storage each would fail every launch until it is copied or marked lost.
-func missingSessions(ctx context.Context, conn *pgx.Conn, claims []importedClaim) ([]importedClaim, error) {
+func missingSessions(ctx context.Context, conn *ompsessions.Conn, claims []importedClaim) ([]importedClaim, error) {
 	var missing []importedClaim
 	for _, c := range claims {
 		if c.SessionFile == "" {
@@ -295,7 +296,7 @@ type importedSession struct {
 
 // importSession copies the session recorded at file into the table: read at file itself, or from
 // the tree volume mounted at treeVolume when one is given, with the file's modification time.
-func importSession(ctx context.Context, conn *pgx.Conn, file, treeVolume string) (importedSession, error) {
+func importSession(ctx context.Context, conn *ompsessions.Conn, file, treeVolume string) (importedSession, error) {
 	source, root := file, ""
 	if treeVolume != "" {
 		onVolume, err := sandbox.SessionOnVolume(file, treeVolume)

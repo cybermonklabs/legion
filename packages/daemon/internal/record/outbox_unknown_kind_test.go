@@ -9,10 +9,11 @@ import (
 
 // A row of a kind this binary holds in no lane is one a daemon of another release queued: a newer
 // release's kind left in place across a rollback (docs/kubernetes.md, "Rolling back the release
-// that records each step"), or a newer daemon's row during a rolling restart. This daemon has no
-// executor for it, so the lanes it runs leave it out: an issue with only such a row has no lane,
-// and an issue with such a row beside one of a kind it knows has that kind's lane alone. The
-// outbox's check is dropped here to take the unknown kind, which this release's own check refuses.
+// that records each step"), or one a newer release's daemon queued once it took the project's hold
+// this daemon lost, before this daemon's next check found it. This daemon has no executor for it,
+// so the lanes it runs leave it out: an issue with only such a row has no lane,
+// and an issue with such a row beside one of a kind it knows has that kind's lane alone. The store
+// holds no list of kinds, so it takes the later kind's rows as that release queues them.
 func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
 	st := migratedStore(t)
 	const later = OutboxKind("a_later_releases_kind")
@@ -24,9 +25,6 @@ func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
 		t.Fatalf("LaneOf(supervise) names no lane, so the known row below would prove nothing")
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, err := tx.Exec(t.Context(), `alter table outbox drop constraint outbox_kind_check`); err != nil {
-			t.Fatalf("drop the kind check: %v", err)
-		}
 		for _, row := range []struct {
 			issue string
 			kind  OutboxKind

@@ -16,6 +16,10 @@ import (
 // its pending awareness changes loses the others until each reader's next heartbeat (15 s in
 // y-protocols), and these readers send none.
 func TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess(t *testing.T) {
+	// Not parallel: it holds five readers' cursors to reaching a reader on the other process within
+	// liveWithin's one second, a wall-clock bound load could break; internal/dispatch/docs runs
+	// its counterpart, TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther, alone for
+	// that bound.
 	pair := startPair(t, nil)
 	project := uniqueProjectKey(t, "SIM")
 	pair.a.createProject(t, project, "Simultaneous cursors")
@@ -44,10 +48,6 @@ func TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess(t *testing.T
 		t.Fatalf("carol on A did not see all five readers on A within %v: %v", liveWithin, err)
 	}
 	if err := bob.WaitForAwareness(liveWithin, all); err != nil {
-		held := []uint64{}
-		for client := range bob.AwarenessStates() {
-			held = append(held, client)
-		}
-		t.Fatalf("five readers on A placed their cursors at once: carol on A saw all five, bob on B holds only %v after %v", held, liveWithin)
+		t.Fatalf("five readers on A placed their cursors at once: carol on A saw all five, bob on B did not: %v", err)
 	}
 }

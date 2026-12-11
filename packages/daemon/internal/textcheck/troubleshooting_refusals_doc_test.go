@@ -12,12 +12,9 @@ import (
 // start` heading - is held to the daemon by cmd/legion's
 // TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces, which drives a fixture
 // per row and holds the row's `It says` text to the refusal `legion config check` prints.
-// That comparison is in two halves, because a test that reads the guide puts the guide in its
-// job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation-only edit would then start the whole daemon Go lane. The product half reads
-// cmd/legion/troubleshooting_refusals_extract.txt, a copy of the heading and its table committed
-// beside it; this half holds that copy to the page. Neither half alone is the guarantee: together
-// they are the one the single test used to give. (INFRA-1413.)
+// The product half reads cmd/legion/troubleshooting_refusals_extract.txt, a copy of the heading
+// and its table committed beside it; this half holds that copy to the page. Neither half alone
+// is the guarantee: together they hold the page's table to the refusals `legion config check` prints.
 //
 // What it proves: the page has the copy's heading as a line of its own, and the section under it,
 // to the next `## ` heading, holds the copy's table as one passage of whole lines and no table

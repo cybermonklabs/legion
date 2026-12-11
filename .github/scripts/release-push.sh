@@ -5,9 +5,10 @@
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `release-section`, `restart` and `push-tag` the publish job's;
-# `tag`, `tagged`, `pair-version` and `handed` serve both;
-# `fold-orphans` and `fold-check` are a pull request's.
+# `release`, `add-asset`, `release-section`, `restart` and `push-tag` the
+# publish job's;
+# `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
+# `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -19,9 +20,12 @@
 #            from the commits since it that touch the <paths> after --, with
 #            every --patch-path passed through. Without such a tag the release
 #            line has not started, which is an error, unless --first-npm names
-#            the npm package whose published version (0.0.0 when npm has none)
-#            stands in for the tag, over the whole history. release-bump.sh's
-#            `empty` (no commit in the paths) and `none` (no version-bumping
+#            the npm package whose published version stands in for the tag,
+#            over the whole history: 0.0.0 when the error code of npm's JSON
+#            answer (`npm view --json`) is E404, that it has no such package,
+#            and an ::error:: when npm fails any other way, or when no jq is
+#            on PATH to read that answer, which npm is then not asked for.
+#            `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
 #            commit: a ::notice and a job-summary line) both give skip=true.
 #            --expect <X.Y.Z> is for a publish job checking what its build job
 #            handed it. When the tags now give another version, or nothing to
@@ -33,6 +37,15 @@
 #            outcome exits 3 or 4. Every log line, notice and error goes to
 #            stderr, so stdout holds the three lines on exit 0 and nothing
 #            otherwise.
+# version-paths: print the <paths> of `version`'s own arguments, the words
+#            after its --, each ended by a NUL, and nothing else. It runs
+#            `version`'s one parse of them, so a word `version` reads as an
+#            option or an option's value is not printed, and what `version`
+#            refuses before it reads a tag is refused here, with the same
+#            ::error:: and exit 2. It reads no repository, tag or npm.
+#            .github/scripts/check-legion-release-paths.sh runs it over
+#            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
+#            as the release's paths.
 # restart:   what a publish job runs when `version --expect` exited 4: see to
 #            it that a run of <workflow-file> on this run's branch
 #            ($GITHUB_REF_NAME, which is main for every publish job) releases
@@ -54,12 +67,12 @@
 #            the command a person runs: each loss means another run published
 #            in between, so a chain that long means something keeps moving the
 #            tags. A commit left to another run loses an image and a version
-#            number of its own, never its change: the header of
-#            .github/workflows/release-envoy-listener.yaml, above its
-#            `concurrency:` block, says why, and is the one copy of that
-#            reasoning. The run started here is a workflow_dispatch, which
-#            that file's workflow-level group keys on its run id, so it is a
-#            group of its own and no newer push replaces it while it waits.
+#            number of its own, never its change:
+#            .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
+#            says why, and is the one copy of that reasoning. The run started
+#            here is a workflow_dispatch, which release-envoy-listener.yaml's
+#            workflow-level group keys on its run id, so it is a group of its
+#            own and no newer push replaces it while it waits.
 # tag:       create the release tag <tag> on $GITHUB_SHA, the commit the
 #            release run started on, which main contains, as the legion-v,
 #            legion-envoy-v and envoy-infra-v tags always named it; pushes
@@ -85,7 +98,9 @@
 #            version is the tag's name, which anyone who can push a tag
 #            chooses, so that tag must be <tag-prefix>X.Y.Z, each field a
 #            number without leading zeros: any other name fails with an
-#            ::error:: on stderr naming it.
+#            ::error:: on stderr naming it. A tag listing git fails to make is
+#            an ::error:: too, never nothing, which `version` would read as no
+#            earlier attempt.
 # pair-version: print the version npm carries for a package in this run:
 #            <released version> when the caller gives one, else the version of
 #            the newest <tag-prefix> tag when that tag's name is
@@ -114,6 +129,24 @@
 #            upload fails, so only a job cancelled or lost mid-upload leaves
 #            one, possibly short of assets. A failed upload leaves the draft
 #            unpublished; either failure fails the step, naming the release.
+# add-asset: put <asset>, one file, on the published GitHub release of <tag>,
+#            in $GITHUB_REPOSITORY, as a new asset named for the file, and
+#            never over an asset the release holds. The release is read
+#            through GitHub's REST route for a tag, which answers a published
+#            release alone: its 404 (a draft, or no release), any other failed
+#            read and an answer whose draft is not false are each an ::error::
+#            and exit 1, with nothing written. The asset then passes the leak
+#            guard, and `gh release upload` runs without --clobber: gh refuses
+#            a name the release holds by its own read of the release, and
+#            GitHub refuses one an asset took after that read (422,
+#            already_exists), so neither replaces an asset. After a failed
+#            upload the release is read again, and when it holds an asset of
+#            that name the command says so and exits 3, for the caller to
+#            compare that asset with <asset>; any other failure exits 1, and a
+#            usage error 2. It creates no release, publishes no draft and
+#            edits nothing. The read and gh's upload are separate requests, so
+#            a release made a draft between them can still get the asset, and
+#            stays a draft.
 # release-section: write one section into the body of the GitHub release of
 #            <tag>, in $GITHUB_REPOSITORY: the <heading> line, a blank line and
 #            the bytes of <content-file>, which is '-' to read the content from
@@ -133,12 +166,12 @@
 #            stand over nothing: either is an ::error:: naming it, with nothing
 #            written. It runs gh, awk, the shell and the leak guard below
 #            alone, as every caller is a job holding a credential.
-# Every GitHub call of `restart`, `release` and `release-section` goes
-#            through gh_wait_reset of gh-read.sh, beside this file, which
-#            waits out a spent API budget within the step's
-#            JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh, the
-#            shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
-#            getconf, reads /proc, and sources nothing. A `release` create
+# Every GitHub call of `restart`, `release`, `add-asset` and
+#            `release-section` goes through gh_wait_reset of gh-read.sh,
+#            beside this file, which waits out a spent API budget within the
+#            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
+#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
+#            and getconf, reads /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -191,12 +224,36 @@
 #            not their names; what the publish job writes into <dir> itself,
 #            such as SHA256SUMS, it writes after this check. Every refusal is an
 #            ::error:: on stderr naming what is wrong, and prints no tag.
+# legion-targets: print the targets .github/go-release-targets.json lists for
+#            legion, one <os>/<arch> a line in the list's order, and nothing
+#            else. Every script and workflow step of this repository that
+#            acts on that list runs it and reads its lines as they are:
+#            release-build-legion.sh, which builds the targets it prints;
+#            check-legion-release-paths.sh, a pull request's release path
+#            check; release.yaml's publish job, which names the archives it
+#            checks after them; and go-release-notices.sh, which writes each
+#            target's notices in lint and in ci-caches.yaml. No other reader
+#            holds a rule of the list: a list this refuses fails lint's notices
+#            step and its release path check, which a change to the list
+#            runs. Each entry must
+#            be two names of lower-case letters and digits on each side of
+#            one /, as every GOOS and GOARCH go knows is: go builds an empty
+#            GOOS or GOARCH for the host's own and refuses a padded one only
+#            when it builds, and a reader that split the list into words
+#            would read either another way. An empty list, an entry of
+#            another shape, named as JSON, a list jq cannot read and a
+#            legion key that is no list are each an ::error:: and exit 1,
+#            with nothing printed, so no caller keeps a rule of its own for
+#            them. It reads the list beside this script, at
+#            ../go-release-targets.json, so the checkout whose copy runs is
+#            the one whose list it reads.
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
 #            sshCommand or extraHeader (names only), what ~/.ssh holds beyond
 #            known_hosts, and whether GIT_SSH_COMMAND, SSH_AUTH_SOCK,
-#            DEPLOY_KEY or the OIDC token variables are set. It is a check
+#            DEPLOY_KEY or the OIDC token variables are set. Configuration or
+#            a ~/.ssh it cannot read fails it, as a credential does. It is a check
 #            over configuration, not a sandbox: dependency code that already
 #            ran in the job could have planted a `git` for this very step, so
 #            the build/publish split is the boundary and this only catches a
@@ -206,7 +263,9 @@
 #            path, sorted, the directories it was given and what to do (remove
 #            the file, or give its package a .changie.yaml and a CHANGELOG.md
 #            and add it to .github/changelog-packages), and exit 1; nothing is
-#            printed and the exit is 0 when HEAD holds no such file. It reads
+#            printed and the exit is 0 when HEAD holds no such file, and a
+#            listing of HEAD's tree git fails to make (no repository, as in a
+#            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
 #            for it. ci.yaml's lint job runs it over
@@ -247,9 +306,12 @@
 #            directory of their own beside a copy of
 #            <package-dir>/.changie.yaml, as HEAD holds both, and the notes
 #            become <notes-file>. A package holding no .changie.yaml at HEAD
-#            is an ::error::, and so is a fragment changie refuses, naming the
+#            is an ::error::, whether or not the release holds a fragment of
+#            it, and so is a fragment changie refuses, naming the
 #            package, the version, each fragment changie refuses on its own
-#            and changie's output.
+#            and changie's output. A git read it makes that fails - the
+#            fragments, the tags, the release's commits, the commit that added
+#            each fragment - is an ::error:: naming it, never an empty answer.
 #            Stdout holds one line on exit 0 and nothing otherwise, as
 #            `version` holds its three: `notes=true` when <notes-file> was
 #            written and is not empty, else `notes=false`, which the caller
@@ -259,6 +321,14 @@
 #            nothing, and fail with one ::error:: naming every fragment
 #            changie refuses, each with what changie said about it; a package
 #            with no fragment renders nothing, and no fragment at all exits 0.
+#            Only a listing git made counts as no fragment: a <package-dir>
+#            whose .changie.yaml HEAD lacks is no package, and one ::error::
+#            names every such directory; a listing git fails to make (no
+#            repository, as in a `git archive` copy) is an ::error:: naming
+#            the package. Either exits 1, so a fragment no read reached never
+#            passes as one that renders. A render that could not run (a read
+#            at HEAD or the directory to render in failing) is an ::error::
+#            naming what failed, never a fragment changie refused.
 #            This is the pull request's check that every fragment renders:
 #            nothing renders a fragment between the merge and the release that
 #            first ships it, and a fragment changie refuses - one of a kind
@@ -268,39 +338,46 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's test job
-#            runs it over .github/changelog-packages, beside the changie its
-#            release-push.test.sh cases need.
+#            and refuses naming it where it is not on PATH. ci.yaml's
+#            tooling-checks job runs it over .github/changelog-packages, with
+#            the changie it installs as the test job does for the
+#            release-push.test.sh cases that need it.
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
 #            a draft, that draft's publish and its upload to a published
-#            release, `release-section`'s edit of a release body, and
-#            `push-tag`'s push of a tag. leak_guard below is the whole of it,
-#            and says what each write is checked over, what a refusal prints
-#            and why it prints no more, and how the engine is pinned, fetched
-#            and stood in for.
+#            release, `add-asset`'s upload, `release-section`'s edit of a
+#            release body, and `push-tag`'s push of a tag. leak_guard below is
+#            the whole of it, and says what each write is checked over, what a
+#            refusal prints and why it prints no more, and how the engine is
+#            pinned, fetched and stood in for.
 set -euo pipefail
+# A function run in a command substitution keeps -e, so a command failing in it
+# fails the assignment, as it would outside one. bash still ignores -e in a
+# function called as a condition (if, &&, ||), so a read there is checked by hand.
+# A listing is read through a pipeline whose last part, the loop that reads it,
+# runs in this shell (lastpipe), and pipefail gives the status of every part, so
+# a read that failed is refused rather than taken for an empty one. A process
+# substitution's status read with `wait "$!"` is not reliable: bash 5.2 answers
+# it with a status that is not the command's (-1) about once in 2,000 reads of
+# a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
+shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
 # leading zero reads as octal).
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
 
-# is_commit_sha <value>: true when <value> is a full commit sha, 40 lower-case
-# hex.
 is_commit_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 
-# quote_all <value>...: the values, each %q-quoted, separated by spaces.
 quote_all() {
   local quoted
   printf -v quoted '%q ' "$@"
   printf '%s' "${quoted% }"
 }
 
-# github_known_hosts: GitHub's SSH host keys, the only ones deploy_key_env accepts.
 github_known_hosts() {
   cat <<'KNOWN_HOSTS'
 github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
@@ -309,15 +386,11 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 KNOWN_HOSTS
 }
 
-# fail_error <message>: fail the command with an ::error:: on stderr naming it.
 fail_error() {
   echo "::error::release-push.sh $command: $1" >&2
   exit 1
 }
 
-# on_exit_remove <dir>: remove <dir> when the script exits, together with every
-# other directory given here, under the one EXIT trap they share (the deploy
-# key's directory and release-section's).
 exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
@@ -340,14 +413,13 @@ leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f247
 # among them, is a 1. So the finding status is a value of its own here, and
 # every other non-zero status is a setup failure rather than a clean scan.
 leak_found=7
-# Filled by the first guarded write: the rule file and the engine this run uses.
 leak_rules=''
 leak_engine=''
 
 # leak_guard <write> [<asset>...] -- <text>...: refuse <write>, and with it the
 # command, unless every <text> and every <asset> passes this repository's own
 # private-name rules, the rule file
-# packages/daemon/internal/leakguard/private-names.toml as this checkout holds
+# .github/private-names.toml as this checkout holds
 # it. That rule file alone is run, and no shared check: this job holds no
 # credential for the private repository that publishes the shared one and needs
 # none, since every refusal of the measured window was of this repository's own
@@ -368,13 +440,12 @@ leak_engine=''
 # file is absent, the rule file does not parse, an asset cannot be listed - says
 # it is one, names what it met, and refuses the write just the same.
 #
-# The engine is fetched once per run, by the first write that needs it, into a
-# directory of its own that the EXIT trap removes. $RELEASE_PUSH_LEAK_ENGINE
-# names a gitleaks binary to run instead of fetching one: that seam is what
-# release-push.test.sh fills with stand-ins of its own, so no case of it reaches
-# the network. Every real run leaves it unset and fetches the pin above.
+# Each invocation verifies the pinned archive and extracts a private copy of the
+# scanner. In GitHub Actions the first successful fetch keeps the verified archive
+# in that job's runner temp directory, so later writes do not need the network.
+# Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
 leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir status=0 index=0
+  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
   local setup="the leak guard could not run, so $write is refused and nothing was written:"
   shift
   while [ $# -gt 0 ]; do
@@ -384,21 +455,37 @@ leak_guard() {
     esac
   done
   if [ -z "$leak_engine" ]; then
-    leak_rules="$(dirname -- "${BASH_SOURCE[0]}")/../../packages/daemon/internal/leakguard/private-names.toml"
+    leak_rules="$(dirname -- "${BASH_SOURCE[0]}")/../private-names.toml"
     [ -f "$leak_rules" ] ||
-      fail_error "$setup the rule file packages/daemon/internal/leakguard/private-names.toml is not in this checkout"
+      fail_error "$setup the rule file .github/private-names.toml is not in this checkout"
     if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
       leak_engine=$RELEASE_PUSH_LEAK_ENGINE
     else
-      dir=$(mktemp -d)
+      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
+        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
+        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
+      else
+        dir=$(mktemp -d)
+      fi
       on_exit_remove "$dir"
-      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
-        --output "$dir/gitleaks.tar.gz" "$leak_engine_url" ||
-        fail_error "$setup $leak_engine_url could not be fetched"
-      printf '%s  %s\n' "$leak_engine_sha256" "$dir/gitleaks.tar.gz" > "$dir/SHA256SUMS"
+      archive=$dir/gitleaks.tar.gz
+      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
+        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+          fail_error "$setup the job's scanner archive could not be read"
+        reused=true
+      else
+        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+          --output "$archive" "$leak_engine_url" ||
+          fail_error "$setup $leak_engine_url could not be fetched"
+      fi
+      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
       sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the fetched archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks ||
+        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
+      if [ -n "$cached" ] && ! "$reused"; then
+        ln -T -- "$archive" "$cached" ||
+          fail_error "$setup the verified scanner archive could not be saved for the job"
+      fi
+      tar -xzf "$archive" -C "$dir" gitleaks ||
         fail_error "$setup the fetched archive holds no gitleaks binary"
       leak_engine=$dir/gitleaks
     fi
@@ -410,7 +497,7 @@ leak_guard() {
         --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
       status=$?
     [ "$status" = 0 ] ||
-      fail_error "$setup gitleaks exited $status over a text no rule matches, so the rule file packages/daemon/internal/leakguard/private-names.toml does not parse, or this gitleaks refused it"
+      fail_error "$setup gitleaks exited $status over a text no rule matches, so the rule file .github/private-names.toml does not parse, or this gitleaks refused it"
   fi
   for asset in "${texts[@]}"; do material+=$asset$'\n'; done
   for asset in "${assets[@]}"; do
@@ -451,17 +538,8 @@ leak_guard() {
   esac
 }
 
-# deploy_key_env's directory, empty until it made one.
 ssh_dir=''
 
-# deploy_key_env: make this process's git reach GitHub over SSH with
-# the deploy key in $DEPLOY_KEY (the header's push-tag paragraph): the key and
-# GitHub's host keys go into a directory only the runner's user can read,
-# removed when the script exits, GIT_SSH_COMMAND points ssh at them and nothing
-# else, and $remote is the repository's SSH URL on GitHub. Before anything is
-# made, an unset or empty $DEPLOY_KEY or $GITHUB_REPOSITORY is an ::error::
-# naming it. A second call returns at once, and the first call's directory
-# serves every caller.
 deploy_key_env() {
   local key known_hosts
   [ -z "$ssh_dir" ] || return 0
@@ -480,8 +558,28 @@ deploy_key_env() {
   remote="git@github.com:$GITHUB_REPOSITORY.git"
 }
 
-# version_gt <a> <b>: true when version <a> is higher than <b> (`sort -V`).
-version_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+# version_gt <a> <b>: true when version <a> is higher than <b>, field by field.
+# Both are X.Y.Z with no leading zeros, which every caller checks with
+# is_plain_version first, so of two fields the longer is the higher, and of two
+# as long the later in text order: any length compares, where bash's arithmetic
+# would overflow past 2^63. No command runs, so no failure reads as "not higher".
+version_gt() {
+  local -a a b
+  local i
+  IFS=. read -ra a <<<"$1"
+  IFS=. read -ra b <<<"$2"
+  for i in 0 1 2; do
+    if [ "${#a[i]}" != "${#b[i]}" ]; then
+      [ "${#a[i]}" -gt "${#b[i]}" ]
+      return
+    fi
+    if [ "${a[i]}" != "${b[i]}" ]; then
+      [[ ${a[i]} > ${b[i]} ]]
+      return
+    fi
+  done
+  return 1
+}
 
 # newest_tag <tag-prefix>: print the newest <tag-prefix> tag, the highest by
 # version order of its whole name, or nothing when there is none. The name is
@@ -495,13 +593,18 @@ newest_tag() {
 # this checkout, or nothing (the header's `tagged` paragraph). A tag that is
 # not <tag-prefix>X.Y.Z fails with an ::error::.
 pushed_tag() {
-  local prefix=$1 head tags candidate shown
-  head=$(git rev-parse HEAD)
+  local prefix=$1 head tags candidate commit shown
+  head=$(git rev-parse HEAD) || fail_error "reading HEAD failed"
   # The prefix's tags on HEAD and its descendants, newest version first. Ref
-  # names hold no whitespace, so the list splits into one tag per word.
-  tags=$(git tag --list "$prefix*" --contains HEAD --sort=-v:refname)
+  # names hold no whitespace, so the list splits into one tag per word. A list
+  # git fails to make is refused: read as no tag, `version` would take this
+  # checkout for one no earlier attempt released.
+  tags=$(git tag --list "$prefix*" --contains HEAD --sort=-v:refname) ||
+    fail_error "listing the $prefix* tags on HEAD failed"
   for candidate in $tags; do
-    if [ "$(git rev-parse "$candidate^{commit}")" = "$head" ]; then
+    commit=$(git rev-parse "$candidate^{commit}") ||
+      fail_error "reading the commit of tag $(quote_all "$candidate") failed"
+    if [ "$commit" = "$head" ]; then
       if ! is_plain_version "${candidate#"$prefix"}"; then
         printf -v shown '%q' "$candidate"
         echo "::error::release-push.sh $command: $shown, the release tag for this checkout, is not ${prefix}X.Y.Z; refusing it" >&2
@@ -513,10 +616,6 @@ pushed_tag() {
   done
 }
 
-# check_built <tar>: refuse <tar> unless it is a build the plugin's release
-# accepts (the header's check-built paragraph), reading only its listing;
-# every refusal is an
-# ::error:: naming the member, and exit 1.
 check_built() {
   local tar_file=$1 shown_tar names listing i member mode shown need dir found
   local -a members modes
@@ -551,7 +650,6 @@ check_built() {
       fail_error "$shown is not dist, legion or a path under them in letters, digits, '.', '_' and '-'"
     fi
     if [[ $mode == -* ]]; then
-      # The owner's, the group's and the others' execute places of the mode.
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
         fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable"
       fi
@@ -575,10 +673,6 @@ check_built() {
   done
 }
 
-# extract_built <tar>: move to the repository's root, check <tar> as
-# check_built does, and replace packages/claude-envoy/dist and
-# packages/claude-envoy/legion with its content (the header's extract-built
-# paragraph). The command goes on from the root.
 extract_built() {
   local tar_file=$1 root shown_tar
   # The tar's path is made absolute before the move to the checkout's root,
@@ -593,10 +687,31 @@ extract_built() {
   tar -xf "$tar_file" -C packages/claude-envoy --no-same-owner || fail_error "extracting $shown_tar into packages/claude-envoy failed"
 }
 
-# check_hand_over <dir> <what> <file>...: refuse a <dir> that does not hold
-# exactly the <file>s, each a regular file, and nothing else at any depth (the
-# header's handed paragraph), with an ::error:: on stderr for each fault; an
-# entry no <file> names is reported as what <what>. Exits 1 on a refusal.
+legion_targets() {
+  local file listed entry
+  local -a entries targets=()
+  file="$(dirname -- "${BASH_SOURCE[0]}")/../go-release-targets.json"
+  # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
+  # one line, and is refused below.
+  if ! listed=$(jq -r '.legion | if type == "array" then .[] | tojson else error("its legion key is no list") end' "$file" 2>&1); then
+    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: could not read the legion targets of $file: $listed" >&2
+    exit 1
+  fi
+  if [ -z "$listed" ]; then
+    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list" >&2
+    exit 1
+  fi
+  mapfile -t entries <<<"$listed"
+  for entry in "${entries[@]}"; do
+    if ! [[ $entry =~ ^\"([a-z0-9]+/[a-z0-9]+)\"$ ]]; then
+      echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" >&2
+      exit 1
+    fi
+    targets+=("${BASH_REMATCH[1]}")
+  done
+  printf '%s\n' "${targets[@]}"
+}
+
 check_hand_over() {
   local dir=$1 what=$2 file entry listed refused=false missing=() irregular=() unlisted=()
   shift 2
@@ -617,18 +732,20 @@ check_hand_over() {
     fi
   done
   # Everything under <dir>, at any depth, sorted so a refusal names it the same
-  # way every time. Read through a process substitution, not a temporary file,
-  # so nothing is left to remove and no EXIT trap is needed; wait gives the
-  # status of find and sort (pipefail holds in the substitution too).
-  while IFS= read -r -d '' entry; do
-    entry=${entry#"$dir"/}
-    listed=false
-    for file in "$@"; do
-      [ "$file" != "$entry" ] || listed=true
-    done
-    "$listed" || unlisted+=("$entry")
-  done < <(find "$dir" -mindepth 1 -print0 | sort -z)
-  wait "$!" || fail_error "listing $(quote_all "$dir") failed"
+  # way every time. Read through a pipeline, not a temporary file, so nothing is
+  # left to remove and no EXIT trap is needed; pipefail gives the status of find
+  # and sort.
+  if ! find "$dir" -mindepth 1 -print0 | sort -z |
+    while IFS= read -r -d '' entry; do
+      entry=${entry#"$dir"/}
+      listed=false
+      for file in "$@"; do
+        [ "$file" != "$entry" ] || listed=true
+      done
+      "$listed" || unlisted+=("$entry")
+    done; then
+    fail_error "listing $(quote_all "$dir") failed"
+  fi
 
   if [ ${#missing[@]} -gt 0 ]; then
     echo "::error::release-push.sh $command: $(quote_all "$dir") lacks $(quote_all "${missing[@]}")" >&2
@@ -659,16 +776,21 @@ check_hand_over() {
 first_added() {
   local path=$1 rev=HEAD commit status from to renamed
   while :; do
-    commit=$(git --literal-pathspecs log -1 --diff-filter=A --format=%H "$rev" -- "$path")
+    commit=$(git --literal-pathspecs log -1 --diff-filter=A --format=%H "$rev" -- "$path") ||
+      fail_error "reading the commit that added $(quote_all "$path") failed"
     renamed=''
-    while IFS= read -r -d '' status; do
-      if [[ $status == R* ]]; then
-        IFS= read -r -d '' from && IFS= read -r -d '' to
-        [[ $to != "$path" ]] || renamed=$from
-      else
-        IFS= read -r -d '' to
-      fi
-    done < <(git diff-tree -r -z -M --root --no-commit-id --name-status "$commit")
+    # pipefail gives git's status: a commit git could not read names no rename.
+    if ! git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
+      while IFS= read -r -d '' status; do
+        if [[ $status == R* ]]; then
+          IFS= read -r -d '' from && IFS= read -r -d '' to
+          [[ $to != "$path" ]] || renamed=$from
+        else
+          IFS= read -r -d '' to
+        fi
+      done; then
+      fail_error "reading what commit $commit changed failed"
+    fi
     [ -n "$renamed" ] || break
     path=$renamed rev=$commit^
   done
@@ -687,8 +809,6 @@ package_dir_re='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
 # digits, '.', '_' and '-' and nothing else.
 tag_prefix_re='^[A-Za-z0-9._-]+$'
 
-# check_package_dirs <package-dir>...: fail unless at least one <package-dir>
-# is given and each is a relative path of letters, digits, '.', '_' and '-'.
 check_package_dirs() {
   local dir
   [ $# -gt 0 ] || fail_error "no package directory given; each is a relative path of letters, digits, '.', '_' and '-'"
@@ -715,18 +835,33 @@ declare -A in_group=()
 # release's build job from walking every tag of the prefix once per fragment,
 # and every fragment a release ever shipped stays under .changes/unreleased/.
 group_commits() {
-  local prefix=$1 version=$2 candidate tag_version commit
+  local prefix=$1 version=$2 tags candidate tag_version commit
   local -a lower=()
   in_group=()
-  for candidate in $(git tag --list "$prefix*"); do
+  # A list git fails to make is refused: read as no tag, the release would
+  # ship every fragment HEAD holds. Ref names hold no whitespace.
+  tags=$(git tag --list "$prefix*") || fail_error "listing the $prefix* tags failed"
+  for candidate in $tags; do
     tag_version=${candidate#"$prefix"}
     is_plain_version "$tag_version" || continue
     version_gt "$version" "$tag_version" || continue
     lower+=("$candidate")
   done
-  while IFS= read -r commit; do
-    in_group[$commit]=1
-  done < <(git rev-list HEAD --not "${lower[@]}")
+  if ! git rev-list HEAD --not "${lower[@]}" | while IFS= read -r commit; do in_group[$commit]=1; done; then
+    fail_error "listing the commits HEAD holds that no lower $prefix tag holds failed"
+  fi
+}
+
+# changie_config_at_head <package-dir>: true when HEAD's tree holds
+# <package-dir>/.changie.yaml, false when it does not. The tree is listed with
+# its status read, and only the entry decides: a listing git fails to make is
+# refused as what failed, never taken for a package with no .changie.yaml, and
+# a blob git cannot read is left to the render, which refuses it by name.
+changie_config_at_head() {
+  local listed
+  listed=$(git ls-tree HEAD -- "$1/.changie.yaml") ||
+    fail_error "reading whether HEAD holds $1/.changie.yaml failed"
+  [ -n "$listed" ]
 }
 
 # fragments_of <package-dir>: set fragments to the changelog fragments of
@@ -740,17 +875,24 @@ fragments_of() {
   local -a unexpected=()
   fragments=()
   # No -r, so a subdirectory is one tree entry, refused below with the rest.
-  while IFS= read -r -d '' entry; do
-    meta=${entry%%$'\t'*} path=${entry#*$'\t'}
-    if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
-      unexpected+=("$path")
-      continue
-    fi
-    [[ $path != *[$'\t\n']* ]] || fail_error "fragment $(quote_all "$path") has a tab or a newline in its name; rename it"
-    fragments+=("$path")
-  done < <(git ls-tree -z HEAD -- "$dir/.changes/unreleased/")
+  # pipefail gives git's status. A listing git could not make, as in a copy of
+  # the tree with no repository, read no fragment: it is refused, never taken
+  # for a package with none.
+  if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
+    while IFS= read -r -d '' entry; do
+      meta=${entry%%$'\t'*} path=${entry#*$'\t'}
+      if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
+        unexpected+=("$path")
+        continue
+      fi
+      [[ $path != *[$'\t\n']* ]] || fail_error "fragment $(quote_all "$path") has a tab or a newline in its name; rename it"
+      fragments+=("$path")
+    done; then
+    fail_error "listing the fragments of $dir at HEAD failed, so none of them was read"
+  fi
   if [ ${#unexpected[@]} -gt 0 ]; then
-    mapfile -d '' -t unexpected < <(printf '%s\0' "${unexpected[@]}" | LC_ALL=C sort -z)
+    printf '%s\0' "${unexpected[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unexpected ||
+      fail_error "sorting the entries of $dir/.changes/unreleased/ failed"
     fail_error "$(quote_all "${unexpected[@]}") at HEAD: each entry in a package's .changes/unreleased/ must be a regular file whose name ends in .yaml, a changie fragment, or no release renders it; move it, rename it or remove it. Move or rename a fragment in one commit, with git mv: a fragment removed in one commit and added again in another is a new entry, which the release after it ships"
   fi
 }
@@ -767,11 +909,19 @@ unlisted_files() {
   for dir in "$@"; do
     listed+="$dir "
   done
-  while IFS= read -r -d '' path; do
-    [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
-    [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
-  done < <(git ls-tree -r -z --name-only HEAD -- packages/)
-  [ ${#unlisted[@]} -eq 0 ] || mapfile -d '' -t unlisted < <(printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z)
+  # pipefail gives git's status: a listing git could not make read no file, and
+  # is refused rather than taken for a tree holding none.
+  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
+    while IFS= read -r -d '' path; do
+      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
+      [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
+    done; then
+    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+  fi
+  if [ ${#unlisted[@]} -gt 0 ]; then
+    printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
+      fail_error "sorting the files under packages/ failed"
+  fi
 }
 
 # unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
@@ -784,24 +934,77 @@ unlisted_message() {
 # render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
 # those fragments, as HEAD holds them, in a directory of their own beside a copy
 # of <package-dir>/.changie.yaml, and copy the notes it renders to <out> (none
-# when <out> is empty). On a failure, changie's output is left in
-# changie_output and the status is 1.
+# when <out> is empty). On a failure changie_output says why, and the status
+# says whose: 1 when changie refused the fragments, 2 when a step around it
+# failed (the directory to render in, a read at HEAD, the copy of the notes),
+# so changie's verdict was never had and no fragment may be named refused.
 render_notes() {
   local package_dir=$1 out=$2 fragment render status=0
   shift 2
-  render=$(mktemp -d)
-  mkdir -p "$render/.changes/unreleased"
-  git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=1
+  # An empty render would run changie in the current directory, over the
+  # checkout's own fragments.
+  render=$(mktemp -d) || {
+    changie_output='making a directory to render in failed, so changie did not run'
+    return 2
+  }
+  mkdir -p "$render/.changes/unreleased" || status=2
+  git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=2
   for fragment in "$@"; do
-    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=1
+    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=2
   done
-  if [ "$status" = 0 ] && changie_output=$(cd "$render" && changie batch 0.0.0 2>&1 </dev/null); then
-    if [ -n "$out" ]; then cp "$render/.changes/0.0.0.md" "$out" || status=1; fi
+  if [ "$status" != 0 ]; then
+    changie_output="putting $package_dir's .changie.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run"
+  elif changie_output=$(cd "$render" && changie batch 0.0.0 2>&1 </dev/null); then
+    if [ -n "$out" ] && ! cp "$render/.changes/0.0.0.md" "$out"; then
+      changie_output="copying the notes changie rendered to $out failed"
+      status=2
+    fi
   else
     status=1
   fi
   rm -rf "$render"
   return "$status"
+}
+
+version_args() {
+  local usage="usage: release-push.sh $command <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>..."
+  if [ $# -lt 1 ] || [[ $1 == -* ]]; then
+    echo "::error::release-push.sh $command: a tag prefix is needed; $usage" >&2
+    exit 2
+  fi
+  prefix=$1
+  shift
+  if ! [[ $prefix =~ $tag_prefix_re ]]; then
+    echo "::error::release-push.sh $command: tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it" >&2
+    exit 2
+  fi
+  first_npm='' expect=''
+  bump_args=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --first-npm | --expect | --patch-path)
+        if [ $# -lt 2 ]; then
+          echo "::error::release-push.sh $command: $1 needs a value; $usage" >&2
+          exit 2
+        fi
+        case $1 in
+          --first-npm) first_npm=$2 ;;
+          --expect)
+            if ! is_plain_version "$2"; then
+              echo "::error::release-push.sh $command: --expect $(quote_all "$2") is not X.Y.Z, each field a number without leading zeros; refusing it" >&2
+              exit 2
+            fi
+            expect=$2
+            ;;
+          --patch-path) bump_args+=(--patch-path "$2") ;;
+        esac
+        shift 2
+        ;;
+      --) shift; break ;;
+      *) echo "::error::release-push.sh $command: unknown option $(quote_all "$1"); $usage" >&2; exit 2 ;;
+    esac
+  done
+  paths=("$@")
 }
 
 case "$command" in
@@ -858,44 +1061,7 @@ case "$command" in
     ;;
   version)
     shift
-    usage='usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>...'
-    if [ $# -lt 1 ] || [[ $1 == -* ]]; then
-      echo "::error::release-push.sh version: a tag prefix is needed; $usage" >&2
-      exit 2
-    fi
-    prefix=$1
-    shift
-    if ! [[ $prefix =~ $tag_prefix_re ]]; then
-      echo "::error::release-push.sh version: tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it" >&2
-      exit 2
-    fi
-    first_npm='' expect=''
-    bump_args=()
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --first-npm | --expect | --patch-path)
-          if [ $# -lt 2 ]; then
-            echo "::error::release-push.sh version: $1 needs a value; $usage" >&2
-            exit 2
-          fi
-          case $1 in
-            --first-npm) first_npm=$2 ;;
-            --expect)
-              if ! is_plain_version "$2"; then
-                echo "::error::release-push.sh version: --expect $(quote_all "$2") is not X.Y.Z, each field a number without leading zeros; refusing it" >&2
-                exit 2
-              fi
-              expect=$2
-              ;;
-            --patch-path) bump_args+=(--patch-path "$2") ;;
-          esac
-          shift 2
-          ;;
-        --) shift; break ;;
-        *) echo "::error::release-push.sh version: unknown option $(quote_all "$1"); $usage" >&2; exit 2 ;;
-      esac
-    done
-    # The remaining arguments are the paths release-bump.sh reads commits for.
+    version_args "$@"
     summary_line='' on_head=false
     tag=$(pushed_tag "$prefix")
     if [ -n "$tag" ]; then
@@ -908,10 +1074,39 @@ case "$command" in
         prev_version=${prev_tag#"$prefix"}
         range="$prev_tag..HEAD"
       elif [ -n "$first_npm" ]; then
-        prev_version=$(npm view "$first_npm" version 2>/dev/null || echo 0.0.0)
+        # npm's JSON answer carries its own error code: E404 says it has no
+        # such package, whose line starts at 0.0.0. Its log lines are not read,
+        # since its loglevel and colour settings hide or change them. Any other
+        # failure, or none it names, gave no version and is refused: read as
+        # none, the release would number itself from 0.0.0 over a package npm
+        # may carry. jq reads that answer, so a missing jq is one refusal
+        # naming it, before npm is asked: read without it, a version npm gave
+        # would be refused as no version string, and E404 as no error code.
+        command -v jq >/dev/null ||
+          fail_error "jq is not on PATH, and this command reads npm's JSON answer with it, so npm was not asked for $first_npm's version"
+        npm_out=$(mktemp)
+        on_exit_remove "$npm_out"
+        npm_err=$(mktemp)
+        on_exit_remove "$npm_err"
+        if npm view --json "$first_npm" version >"$npm_out" 2>"$npm_err"; then
+          prev_version=$(jq -er 'if type == "string" then . else error("no version string") end' "$npm_out") || {
+            echo "::error::release-push.sh version: npm view --json $first_npm answered no version string, so the version npm carries is unknown; its answer follows" >&2
+            cat "$npm_out" >&2
+            exit 1
+          }
+        else
+          npm_code=$(jq -r '.error.code // empty' "$npm_out" 2>/dev/null) || npm_code=''
+          if [ "$npm_code" = E404 ]; then
+            prev_version=0.0.0
+          else
+            echo "::error::release-push.sh version: npm view $first_npm failed with ${npm_code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's own output follows" >&2
+            cat "$npm_out" "$npm_err" >&2
+            exit 1
+          fi
+        fi
         range=HEAD
       else
-        echo "::error::release-push.sh version: no $prefix* tag; a release line starts from a tag (push ${prefix}0.0.0 on the commit before its first release)" >&2
+        echo "::error::release-push.sh version: no $prefix* tag; a release line starts from a tag (push ${prefix}0.0.0 on the first release's parent commit)" >&2
         exit 1
       fi
       # release-bump.sh refuses a previous version that is not X.Y.Z (the
@@ -919,7 +1114,7 @@ case "$command" in
       # command's, with nothing on stdout. Its status passes through, except a 3
       # or 4 (a sed it pipes into exits 4 on an I/O error), which --expect's
       # caller would read as another run's tag: that is a 1.
-      next=$("$(dirname "${BASH_SOURCE[0]}")/release-bump.sh" "$prev_version" "$range" "${bump_args[@]}" -- "$@") || {
+      next=$("$(dirname "${BASH_SOURCE[0]}")/release-bump.sh" "$prev_version" "$range" "${bump_args[@]}" -- "${paths[@]}") || {
         status=$?
         case $status in 3 | 4) exit 1 ;; *) exit "$status" ;; esac
       }
@@ -957,7 +1152,6 @@ case "$command" in
         exit 4
       fi
     fi
-    # release-bump.sh's answer is checked once more right before it goes to $GITHUB_OUTPUT.
     if [ -n "$version" ] && ! is_plain_version "$version"; then
       echo "::error::release-push.sh version: the version $(quote_all "$version") is not X.Y.Z; refusing it" >&2
       exit 1
@@ -967,6 +1161,15 @@ case "$command" in
       printf '%s\n' "$summary_line" >> "$GITHUB_STEP_SUMMARY"
     fi
     printf 'version=%s\ntag=%s\nskip=%s\n' "$version" "$tag" "$skip"
+    ;;
+  version-paths)
+    shift
+    version_args "$@"
+    # One printf per path list, never one with no path: printf repeats its
+    # format at least once, so an empty list would print a lone NUL.
+    if [ ${#paths[@]} -gt 0 ]; then
+      printf '%s\0' "${paths[@]}"
+    fi
     ;;
   restart)
     usage='usage: release-push.sh restart <workflow-file> <lost-races>'
@@ -1047,12 +1250,26 @@ case "$command" in
     repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    is_draft=$(gh_wait_reset --stderr /dev/null gh release view "$tag" --repo "$repo" \
-      --json isDraft -q .isDraft) && viewed=0 || viewed=$?
+    # The release, in one request gh-read.sh can read at a time. GitHub's REST route for a tag
+    # answers a published release alone (docs.github.com, REST API, "Get a release by tag name"),
+    # on the core budget, so a re-run of a published release needs no graphql budget. Where it
+    # answers anything else (a 404 for a draft or for no release, or a refusal), the GraphQL
+    # lookup gh release view makes for a draft tells a draft from no release, both answered with
+    # HTTP 200. gh release view itself sends both requests at once, so gh-read.sh could read
+    # neither answer.
+    is_draft=$(gh_wait_reset --stderr /dev/null gh api "repos/$repo/releases/tags/$tag" --jq .draft) &&
+      viewed=0 || viewed=$?
     # A spent budget the view could not wait for says nothing of the release, and the create
     # would meet the same budget: gh-read.sh has named it, and nothing is written.
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
+      is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
+        -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
+        -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
+        --jq '.data.repository.release | if . == null then "none" else .isDraft end') && viewed=0 || viewed=$?
+      [ "$viewed" -ne 75 ] || exit 1
+    fi
+    if [ "$viewed" -ne 0 ] || [ "$is_draft" = none ]; then
       # What the create publishes: the tag, the assets, the title, and the notes
       # where this lane wrote them itself. Where it passes --generate-notes,
       # GitHub composes that body server-side from the merged pull requests'
@@ -1098,10 +1315,56 @@ case "$command" in
         ;;
       *)
         printf -v shown '%q' "$is_draft"
-        echo "::error::gh release view $tag printed $shown for isDraft, not true or false"
+        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false"
         exit 1
         ;;
     esac
+    ;;
+  add-asset)
+    usage='usage: release-push.sh add-asset <tag> <asset>'
+    if [ $# -ne 3 ]; then
+      echo "::error::release-push.sh add-asset: a tag and one asset are needed; $usage" >&2
+      exit 2
+    fi
+    tag=$2 asset=$3 name=${3##*/}
+    repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+    answers=$(mktemp -d)
+    on_exit_remove "$answers"
+    # shellcheck source=.github/scripts/gh-read.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
+    # GitHub's REST route for a tag answers a published release alone, and a 404 for a draft or
+    # for no release (docs.github.com, REST API, "Get a release by tag name").
+    draft=$(gh_wait_reset --stderr "$answers/read" gh api "repos/$repo/releases/tags/$tag" --jq .draft) &&
+      looked=0 || looked=$?
+    if [ "$looked" -ne 0 ]; then
+      if grep -qF '(HTTP 404)' "$answers/read"; then
+        fail_error "$tag is no published release, so nothing was put on it"
+      fi
+      cat "$answers/read" >&2
+      fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+    fi
+    [ "$draft" = false ] ||
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
+    leak_guard 'the new asset upload to the published release' "$asset" --
+    # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
+    # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
+    # release asset": a second asset of one name is refused until the first is deleted), and
+    # never replaced.
+    uploaded=0
+    gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
+    if [ "$uploaded" -eq 0 ]; then
+      echo "Put $name on the published release $tag"
+      exit 0
+    fi
+    # Which refusal it was is read from what the release holds now, not from gh's words: an asset
+    # of that name there is one this upload did not replace, whatever refused it.
+    names=$(gh_wait_reset gh api "repos/$repo/releases/tags/$tag" --jq '.assets[].name') &&
+      looked=0 || looked=$?
+    if [ "$looked" -eq 0 ] && grep -qxF -- "$name" <<< "$names"; then
+      echo "release-push.sh add-asset: $tag holds an asset named $name already, and it was not replaced; compare it with $(quote_all "$asset")" >&2
+      exit 3
+    fi
+    fail_error "uploading $name to the published release $tag failed, as gh says above"
     ;;
   release-section)
     shift
@@ -1194,6 +1457,13 @@ case "$command" in
     check_hand_over "$dir" "the release does not ship" "$@"
     printf '%s\n' "$prefix$version"
     ;;
+  legion-targets)
+    if [ $# -ne 1 ]; then
+      echo "::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets" >&2
+      exit 1
+    fi
+    legion_targets
+    ;;
   fold-orphans)
     shift
     check_package_dirs "$@"
@@ -1211,6 +1481,11 @@ case "$command" in
     [[ $prefix =~ $tag_prefix_re ]] ||
       fail_error "tag prefix $(quote_all "$prefix") holds more than letters, digits, '.', '_' and '-'; refusing it"
     fragments_of "$dir"
+    # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
+    # list is absent: the directory is no package, and its empty listing is
+    # refused rather than read as a release with no entries.
+    changie_config_at_head "$dir" ||
+      fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
     group_commits "$prefix" "$version"
     # The release's own entries: the fragments the commits of this release
     # first added, which is what its tag will hold and no tag before it does.
@@ -1224,15 +1499,19 @@ case "$command" in
       printf 'notes=false\n'
       exit 0
     fi
-    git cat-file -e "HEAD:$dir/.changie.yaml" 2>/dev/null ||
-      fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
-    if ! render_notes "$dir" "$notes_file" "${group[@]}"; then
+    rendered=0
+    render_notes "$dir" "$notes_file" "${group[@]}" || rendered=$?
+    [ "$rendered" != 2 ] || fail_error "$changie_output"
+    if [ "$rendered" != 0 ]; then
       # changie does not name the fragment of every refusal (an unknown kind):
       # each fragment is rendered alone to find the ones it refuses.
       output=$changie_output
       refused=()
       for fragment in "${group[@]}"; do
-        render_notes "$dir" '' "$fragment" || refused+=("$fragment")
+        rendered=0
+        render_notes "$dir" '' "$fragment" || rendered=$?
+        [ "$rendered" != 2 ] || fail_error "$changie_output"
+        [ "$rendered" = 0 ] || refused+=("$fragment")
       done
       if [ ${#refused[@]} -gt 0 ]; then
         output="refused alone: $(quote_all "${refused[@]}"); changie said: $output"
@@ -1252,20 +1531,33 @@ case "$command" in
     command -v changie >/dev/null ||
       fail_error "changie is not on PATH, and this command renders every fragment with it; .github/actions/install-changie installs the version the packages' .changie.yaml files are written for"
     check_package_dirs "$@"
-    refused=()
+    refused=() unconfigured=()
     for dir in "$@"; do
       fragments_of "$dir"
+      # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
+      # list is absent: the directory is no package, and its empty listing is no
+      # package without fragments. Every such directory is named below.
+      if ! changie_config_at_head "$dir"; then
+        unconfigured+=("$dir")
+        continue
+      fi
       [ ${#fragments[@]} -gt 0 ] || continue
-      git cat-file -e "HEAD:$dir/.changie.yaml" 2>/dev/null ||
-        fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
-      if ! render_notes "$dir" '' "${fragments[@]}"; then
+      # A render that could not run (status 2) is refused as what failed:
+      # changie never judged the fragments, so none is named refused.
+      rendered=0
+      render_notes "$dir" '' "${fragments[@]}" || rendered=$?
+      [ "$rendered" != 2 ] || fail_error "$changie_output"
+      if [ "$rendered" != 0 ]; then
         # changie does not name the fragment of every refusal (an unknown
         # kind): each is rendered alone to find which ones it refuses and what
         # it says about each.
         batch=${changie_output//$'\n'/ }
         named=false
         for fragment in "${fragments[@]}"; do
-          if ! render_notes "$dir" '' "$fragment"; then
+          rendered=0
+          render_notes "$dir" '' "$fragment" || rendered=$?
+          [ "$rendered" != 2 ] || fail_error "$changie_output"
+          if [ "$rendered" != 0 ]; then
             refused+=("$(quote_all "$fragment"), where changie said: ${changie_output//$'\n'/ }")
             named=true
           fi
@@ -1275,10 +1567,14 @@ case "$command" in
         "$named" || refused+=("every fragment of $dir, which render one by one but not together, where changie said: $batch")
       fi
     done
+    if [ ${#unconfigured[@]} -gt 0 ]; then
+      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread; name each package's directory, as .github/changelog-packages does" >&2
+    fi
     if [ ${#refused[@]} -gt 0 ]; then
       joined=$(printf '%s; ' "${refused[@]}")
-      fail_error "changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }"
+      echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
     fi
+    [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
     ;;
   no-credential)
     status=0
@@ -1306,7 +1602,14 @@ case "$command" in
     # path (a file, a dangling link) is no runner's own and is refused like a key.
     if [ -d ~/.ssh/ ]; then
       ls -la ~/.ssh/
-      if [ -n "$(find ~/.ssh/ -mindepth 1 ! -name known_hosts)" ]; then
+      # find's status is read: a listing it fails to make is no ~/.ssh
+      # holding known_hosts alone.
+      rc=0
+      extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
+      if [ "$rc" != 0 ]; then
+        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read"
+        status=1
+      elif [ -n "$extra" ]; then
         echo "::error::~/.ssh holds entries other than known_hosts"
         status=1
       fi

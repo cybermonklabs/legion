@@ -1,106 +1,182 @@
 name: CI job dispatch-ui
 
-# The steps of ci.yaml's `dispatch-ui` job, in a file of its own.
+# The steps of `.github/workflows/ci.yaml#dispatch-ui` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
+# its own unit's presence in the `changes` job's `bazel_units`.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
+# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
+# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
+# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
+# caller's result is the result of both.
+# why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
+#
+# Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries ci.yaml's `toJSON(needs.changes)` for it.
+# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
       ci-ok-changes:
         description: >-
-          ci.yaml's `toJSON(needs.changes)`: end the job with ci-ok's report
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
 
 jobs:
   dispatch-ui:
+    name: dispatch-ui-share
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 17
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-ui/dispatch-ui
+      BAZEL_TARGETS: >-
+        //packages/proof-editor:typecheck
+        //packages/proof-editor:check_copies
+        //packages/proof-editor:bun_test
+        //packages/dispatch:bun_test
+        //packages/dispatch:bun_test_web_sign_out
+        //packages/dispatch:build
+        //.github/ci/jobs:dispatch-ui_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The census and the clone gate below run in the checkout, not as Bazel targets: the census
+      # reads every file git tracks (the guidance group each one that names the package README's
+      # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
+      # clone gate reads the base commit's baseline out of git's history, fetching the commit where
+      # this checkout lacks it; on a merge group that base is main's commit under the group, which
+      # .github/scripts/edited-migrations-base.sh finds and fetches
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
+      # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
+      # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      # The suites below read some of contracts' values through plain Node resolution rather than
-      # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts
-      # spawns Playwright, whose own resolution reads contracts' built dist/. Without this step
-      # that spawn fails the moment contracts' source gains an export its dist lacks, measured on
-      # run 42303677853 at 5636a301, where both of its cases failed with "The requested module
-      # '@legion/contracts/dispatch-tools' does not provide an export named
-      # 'DISPATCH_BLOCK_UNITS'" and passed again once contracts was built
-      # (every job of dispatch-browser.yaml that runs the suite needs contracts built for the
-      # same reason and carries a `Build contracts for dispatch e2e` step of its own, which that
-      # file's shard job explains).
-      # `build:dispatch` bundles only the contracts entries Dispatch imports - the package itself,
-      # ./repo, ./dispatch-snippet and ./dispatch-tools (web/vite.config.ts:117-126 aliases the
-      # same four) - so the build compiles no module outside the set the dashboard's tsc
-      # programs compile, which is what this job's filter lists, and not ./legion-api, which
-      # Dispatch never imports. package.json allows no comment, so this is where the list is
-      # explained: a new import of a contracts subpath by packages/dispatch adds its entry to
-      # that script, or Playwright's Node resolution fails on the missing dist/ file. The
-      # package's own `bun run test` below runs the same script again (build:contracts).
-      - name: Build contracts for the suites that spawn Playwright
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      - name: Typecheck proof editor
-        run: bun run typecheck
-        working-directory: packages/proof-editor
-      - name: Test proof editor
-        run: bun run test
-        working-directory: packages/proof-editor
-      - name: Typecheck dispatch dashboard
-        run: bun run typecheck
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
+      # files and git's output only; the header of each group file gives what it fails on.
+      - name: Check the web package's guides and scripts
+        run: bun run census:structure --group guidance --group scripts
         working-directory: packages/dispatch
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-ui
+      # The proof editor's typecheck, its copies' check (`bun run check:copies`) and its tests; the
+      # dashboard's web lanes, the second and the third commands of packages/dispatch's `test`
+      # script (the third runs web/src/app-sign-out.test.tsx alone under a guard of its own, and the
+      # second runs the rest of web/src), each of which holds the script to its four commands first
+      # (its BUILD file's _SAME_TEST_SCRIPT), in random order (bunfig.toml; each lane prints its own
+      # ` --seed=<n>`, and docs/testing/a-dispatch-unit-test-runs-in-random-order.md says how a
+      # red row is reproduced); and the dashboard's build with its chunk, class and asset-size checks
+      # (scripts/build-checks.sh), on Bazel's own Bun and install.
+      - name: Run the reached dispatch-ui targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-ui
+      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
+      # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
+      # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
+      # that script there.
+      - name: Check the dashboard and the proof editor for new copies of code
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: bun run check:clones
+        working-directory: packages/dispatch
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  dispatch-ui-harness:
+    name: dispatch-ui-harness-share
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui-harness'] != null
+    runs-on: ubuntu-24.04-arm
+    # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
+    # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
+    # This measurement does not guarantee future run times.
+    # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
+    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-ui/dispatch-ui-harness
+      BAZEL_TARGETS: >-
+        //packages/dispatch:bun_test_harness
+        //packages/dispatch:typecheck
+        //packages/dispatch:check_programs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+        timeout-minutes: 1
+        uses: ./.github/actions/install-zsh
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-ui
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
-      # has no `postgres:` service, as this job's head says. A container of the pinned image for
+      # has no `postgres:` service. A container of the pinned image for
       # this step alone was tried and taken out again, in the job these tests ran in before this
       # one: it cost an image pull and a readiness wait, about 90 s, and the wait timed out on one
-      # runner in three. What those cases prove - that a worker's psql reads its own stack's
-      # database and not the plain name - is proven on any machine with LEGION_TEST_PG_DSN set,
-      # which is how a developer and an issue pod run them (`bun run test` in packages/dispatch;
-      # psql-session makes a database of its own there), and the stack contract they guard is also
-      # covered end to end by every multi-worker run of the browser suite itself.
+      # runner in three. The case "psql reads its own stack's database" of harness-stacks.test.ts
+      # proves that a worker's psql reads its own stack's database and not the plain name. The
+      # database cases of psql-session.test.ts test psql's session protocol against a real server.
+      # Both are proven on any machine with psql on its PATH and LEGION_TEST_PG_DSN set, where
+      # psql-session makes a database of its own. A developer runs them with `bun run test` in
+      # packages/dispatch. The rows of replace-blocks-guard.test.ts that need a server skip here
+      # for the same reason, and that file's head says what they test. In an issue pod, where
+      # README.md's Development section sends the whole-package run out of the pod, a role whose
+      # change touches what these three files cover runs the three files by name in
+      # packages/dispatch, with this command:
+      # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts`
+      # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
+      # multi-worker run of the browser suite itself.
       #
-      # This step runs both lanes in random order, which packages/dispatch/bunfig.toml sets. Each
-      # lane prints its own ` --seed=<n>` in its summary. A red row that failed from the order is
-      # reproduced with its file alone and that seed, as docs/testing.md ("A Dispatch unit test runs
-      # in random order") says; it also says what a row that failed from the lane's load needs.
-      - name: Test dispatch dashboard
-        run: bun run test
-        working-directory: packages/dispatch
-      # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
-      # cannot be determined; the listing shows the build shipped it.
-      - name: Build dispatch dashboard
-        run: |
-          bun run build:web
-          ls -l web/dist/THIRD_PARTY_NOTICES.txt
-        working-directory: packages/dispatch
-      - name: Check dispatch dashboard CSS classes
-        run: bun run check:classes
-        working-directory: packages/dispatch
-      # The server refuses to boot on a build holding an asset over 8 MiB (it publishes every
-      # asset to its database at boot), which would stall a roll; refuse the build here instead.
-      - name: Check dispatch dashboard asset sizes
-        run: bun run check:asset-sizes
-        working-directory: packages/dispatch
+      # The harness lane (the fourth command of packages/dispatch's `test` script) builds contracts
+      # in its copy first (the script's first command, `bun run build:contracts`), since
+      # e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
+      # contracts' built dist/ (packages/dispatch/BUILD.bazel says which entries and why), and runs
+      # in random order, printing its own seed; the typecheck is contracts' gen-api.ts, then
+      # `tsc -b` over the dashboard's four programs (packages/dispatch/tsconfig.json's references:
+      # web/tsconfig.app.json, web/tsconfig.test.json, web/tsconfig.scripts.json and
+      # e2e/tsconfig.json). The census of the programs CI typechecks (`bun run check:programs`,
+      # which runs packages/dispatch/scripts/check-programs.ts) holds every tracked
+      # TypeScript file of packages/dispatch and packages/proof-editor to be a root file of exactly
+      # one of those four programs or the proof editor's, no two tracked files to differ only in
+      # their extension, and the programs the typecheck targets compile to be exactly those
+      # programs. The typecheck compiles only the files some program holds, so a file that none
+      # holds would pass it unread. The census reads TypeScript's parse of each project file and
+      # compiles nothing, so it takes seconds. All three run on Bazel's own Bun and install.
+      - name: Run the reached dispatch-ui-harness targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-ui
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-ui-harness
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

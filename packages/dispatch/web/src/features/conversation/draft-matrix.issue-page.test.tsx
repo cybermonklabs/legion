@@ -1,15 +1,13 @@
 /**
  * The draft matrix, issue page row: the docked composer and the phone thread composer as the
- * issue page draws them (INFRA-1503).
+ * issue page draws them.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): a move of the host's carries nothing: the text stays with the address it
- * was written for, and is there when the reader comes back to it, and what it holds when its
- * host takes it off the page waits the same way for the composer drawn at that address next. A
- * refused or stopped send's note stays at its own address. Each cell writes a
- * draft in one state - typed and never sent, refused by Dispatch, or stopped by the reader -
- * makes one move of the issue page's, comes back, and asserts what the composer holds.
+ * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
+ * the text stays with the address it was written for, and is there when the reader comes back to
+ * it, and what it holds when its host takes it off the page waits the same way for the composer
+ * drawn at that address next. A refused or stopped send's note stays at its own address. Each cell
+ * writes a draft in one state - typed and never sent, refused by Dispatch, or stopped by the
+ * reader - makes one move of the issue page's, comes back, and asserts what the composer holds.
  *
  * Hosts: the issue page (`IssuePage` in `features/issue-page/IssuePage.tsx`, the route element
  * of `/issues/:key/*`), which draws today's page (`features/issue/IssuePage.tsx`) and in it the
@@ -46,7 +44,7 @@
  * in `draft-matrix.issue-page.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -54,6 +52,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   alice,
@@ -83,9 +82,16 @@ import {
   specArtifact,
   stubViewport,
 } from "../margin/margin-fixture";
-import { buildIssuePath } from "../refs/routes";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import type { SentRequest } from "./send-request";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** The docked composer's send name (`ConversationTab`'s `sendKey`), and the phone thread
  *  composer's (`usePhoneThread`'s `composerKey`). */
@@ -167,6 +173,9 @@ async function openIssuePage(
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key ? [commentA, commentB] : []
     ),
+    spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+      commentThreadPage(key === issue.key ? [commentA, commentB] : [])
+    ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -175,7 +184,6 @@ async function openIssuePage(
   ];
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
-    http.get("/api/v1/settings/repo-projects", () => Response.json([])),
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
   const createComment = spyOn(api, "createComment");

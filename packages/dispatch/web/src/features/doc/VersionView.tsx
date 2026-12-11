@@ -1,19 +1,23 @@
-import type { DocumentJSON } from "@legion/proof-editor";
+import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Doc } from "yjs";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
+import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { useKeymap } from "../shell/keymap";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
+import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
+import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -21,7 +25,7 @@ import { embedHighlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
-import type { AskBlockHost } from "./typed-block-drawing";
+import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
 
 export interface VersionViewProps {
   artifactId: string;
@@ -36,9 +40,24 @@ export interface VersionViewProps {
    *  is marked. */
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
+  /** Where the version's words stand, for Define (`documentPlace`), whose definitions name the
+   *  version drawn (`version`); undefined offers no Define. */
+  definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
+  /** The issue the document is on, which the version's text is a text of; null for a project
+   *  document. */
+  issueKey: string | null;
+  /** The scope of the page the version is drawn on, which its Define key `d` is registered in:
+   *  a document page's own, or the Inbox's for its reading column. */
+  keyScope: "document" | "inbox";
   /** The project document shown, for block asks with no issue to be referenced under. */
-  owner: { project: string; slug: string } | undefined;
+  owner: DocumentOwner | undefined;
+  /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
+   *  version whose own attributes do not record its answer (`recordsAnswerState`: no state, or an
+   *  answered state without the options or the words, as this build writes it) is read from, as
+   *  the live card reads it: the document page's, the owner's asks and then the live text, so a
+   *  copy finds its source on another document. Without it such a block reads its own attributes. */
+  servedAsk?: (blockId: string) => ServedAsk | undefined;
   version: number;
 }
 
@@ -47,8 +66,12 @@ export function VersionView({
   asks,
   changeBaseline,
   createdAt,
+  definePlace,
   highlight,
+  issueKey,
+  keyScope,
   owner,
+  servedAsk,
   version,
 }: VersionViewProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
@@ -63,6 +86,15 @@ export function VersionView({
     queryKey: ["artifact", artifactId, "version", version],
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
+  const definable = definePlace !== undefined;
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace === undefined ? undefined : { ...definePlace, version },
+    asks,
+    "d"
+  );
+  // `d` defines words selected in this version, in the scope of the page it is drawn on.
+  useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   // The signed-in person reaches the editor as their login alone, and the effect below depends
   // on that string rather than on the whoami answer: the answer carries `event_head`, so it is
   // a new object after every committed event, and keyed on it the editor is destroyed and
@@ -86,7 +118,10 @@ export function VersionView({
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
   // latest version's question blocks declare the asks it names, as the server reads them.
-  const textSource = useMemo(() => textSourceOf("artifact", artifactId), [artifactId]);
+  const textSource = useMemo(
+    () => textSourceOf("artifact", artifactId, issueKey),
+    [artifactId, issueKey]
+  );
   const followReference = useReferenceClick();
 
   // `ProofDocument` renders this view and forwards `highlight`; `ArtifactDocument` above it
@@ -127,7 +162,7 @@ export function VersionView({
       return;
     }
 
-    let ydoc: Doc | undefined;
+    let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
     let mounted = true;
     let disposeRefocus = () => {};
@@ -145,6 +180,7 @@ export function VersionView({
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
+        onDefine: definable ? define : undefined,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -173,17 +209,22 @@ export function VersionView({
       } else if (tree !== undefined) {
         editor.setDocumentJSON(tree);
       }
+      // The editor's root is hidden from the moment it is created until this
+      // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,
+      // rather than as an empty editor that fills a task later.
+      editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
       if (embedded !== undefined && highlighted !== undefined) {
-        editor.focusMark(highlighted.id);
+        let found = editor.focusMark(highlighted.id);
         // A diagram or a card above the quote that draws after this focus pushes it down, so the
-        // focus runs again once the drawing has settled; the cleanup drops it once unmounted.
-        disposeRefocus = refocusWhenSettled(
-          () => editor.focusMark(highlighted.id),
-          editor.view.dom
-        );
+        // focus runs again once the drawing has settled; the cleanup drops it once unmounted. A
+        // run opens the folds over the quote only until one has found it: a fold the reader
+        // closed over the quote since stays closed.
+        disposeRefocus = refocusWhenSettled(() => {
+          if (editor.focusMark(highlighted.id, { reveal: !found })) found = true;
+        }, editor.view.dom);
       }
       if (baseline === undefined) return;
       // The baseline is drawn - or parsed, where its answer carried no reading - by the shared
@@ -212,7 +253,7 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, highlighted, login, markdown, queryClient, tree]);
+  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -235,12 +276,11 @@ export function VersionView({
           </span>
         )}
       </h2>
-      {highlightMissing ? (
-        <p role="status">Text changed. The selected range no longer exists in this document.</p>
-      ) : null}
+      {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
+      {definition}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
       editor already handles keyboard activation of its own links. */}
       <article
@@ -250,6 +290,9 @@ export function VersionView({
         onClick={followReference}
       >
         <div ref={root} />
+        {/* The read-only editor paints the version itself and draws its references as
+            decorations: why the renderer has no mount here is the reading list's
+            `document-version-body` (`DISPATCH_READING_SURFACES`). */}
         <DocumentReferences editor={editorHandle} source={textSource} />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
@@ -262,6 +305,7 @@ export function VersionView({
               owner={owner}
               readOnly
               rowResolution={false}
+              served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
             />
           );
         })}

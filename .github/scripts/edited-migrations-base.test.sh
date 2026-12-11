@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Tests for `edited-migrations-base.sh`: the base envoy-go-checks' edited-migrations check
+# Tests for `edited-migrations-base.sh`: the base envoy-go-build's edited-migrations check
 # compares a run's tree with, for each event the job runs on.
 #
-# Each case clones a fixture origin the way actions/checkout leaves a run's tree, one commit deep
-# at the commit the run tests (over file://, so git honours --depth), and runs the script there
-# with the event, sha, ref and migration-base Actions would hand it. The fixture's history has
-# the real shapes: a main that is one line of commits, as the queue lands them; a branch forked
-# from it 100 commits below both tips, past the script's first fetch depth; a branch that merged
-# main after it forked; branches that hold a newer commit of main only along a path longer than
-# the second fetch, or than the third, beside a short path to an older one; a merge-group entry on
-# top of main's tip; and a history that shares no commit with main. One case breaks the checkout's
-# object store once the fetch has written main's ref, so git merge-base fails with 128 rather than
-# answers.
+# Each case but the last three clones a fixture origin the way actions/checkout leaves a run's
+# tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
+# runs the script there with the event, sha, ref and migration-base Actions would hand it. The
+# fixture's history has the real shapes: a main that is one line of commits, as the queue lands
+# them; a branch forked from it 100 commits below both tips, past the script's first fetch depth;
+# a branch that merged main after it forked; branches that hold a newer commit of main only along
+# a path longer than the second fetch, or than the third, beside a short path to an older one; a
+# merge queue of three groups, each entry's commit on the one ahead of it and the first on main's
+# tip; and a history that shares no commit with main. One case
+# breaks the checkout's object store once the fetch has written main's ref, so git merge-base
+# fails with 128 rather than answers. The last three cases run the script in a whole clone
+# instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
+# shallow: each finds the same base and leaves the clone whole.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
 # CI runs it in ci.yaml's test job.
@@ -37,15 +40,11 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# git_fixture <args>: git with no configuration of the machine or of the user it runs as, the way
-# each case runs the script too, and an identity for the fixture's commits.
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
     -c user.email=ci-test@example.com "$@"
 }
 
-# The fixture's history, written by one git fast-import straight into the origin: each commit
-# holds the same migration file, and a commit's mark is its number in the stream.
 origin="$work/origin.git"
 git_fixture init -q --bare "$origin"
 # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its
@@ -55,8 +54,6 @@ stream="$work/history.fi"
 printf 'blob\nmark :1\ndata <<EOF\nCREATE TABLE t (id int);\nEOF\n\n' > "$stream"
 mark=1
 
-# commit <message> [<parent mark> [<merged mark>]]: appends a commit to the stream, a root when
-# no parent is given; sets mark to its mark.
 commit() {
   mark=$((mark + 1))
   {
@@ -75,8 +72,6 @@ commit() {
   } >> "$stream"
 }
 
-# line <count> <label> [<parent mark>]: <count> commits in a line on <parent mark>, or on a new
-# root; sets mark to the last one's mark.
 line() {
   local count=$1 label=$2 parent=${3:-} i
   for ((i = 1; i <= count; i++)); do
@@ -102,7 +97,6 @@ line 25 'main, latest' "$newer_mark"
 main_tip_mark=$mark
 line 100 'feature' "$fork_mark"
 feature_mark=$mark
-# A branch forked at main's 50th commit that merged main's 150th, then went on.
 line 3 'merged branch, before the merge' "$early_mark"
 commit 'Merge main into the branch' "$mark" "$later_mark"
 line 2 'merged branch, after the merge' "$mark"
@@ -116,8 +110,6 @@ commit 'two paths, the short one' "$later_mark"
 short_mark=$mark
 commit 'Merge the short path' "$long_mark" "$short_mark"
 two_paths_mark=$mark
-# The same two paths with the merge's parents the other way round: the short branch merged the
-# long one.
 commit 'Merge the long path' "$short_mark" "$long_mark"
 mirror_mark=$mark
 # The same short branch merged into a path of 1100 commits on main's 175th, more than the script's
@@ -125,9 +117,21 @@ mirror_mark=$mark
 line 1100 'two paths, the longest one' "$newer_mark"
 commit 'Merge the short path into the longest' "$mark" "$short_mark"
 whole_mark=$mark
-# The commit the queue builds for a group's first entry: the change, on main's tip.
+# An ordinary no-fast-forward merge keeps main as its first parent. Its base is 151 first-parent
+# commits below the merge, but three side commits expose the base through the second parent first.
+line 3 'no-fast-forward side' "$early_mark"
+no_ff_side_mark=$mark
+commit 'Merge no-fast-forward side into main' "$main_tip_mark" "$no_ff_side_mark"
+no_ff_mark=$mark
+# The commit the queue builds for a group's first entry: the change, on main's tip. The queue
+# builds each group on the head of the group ahead of it, so the second entry's commit is on the
+# first's, and the third's on the second's.
 commit 'merge group entry' "$main_tip_mark"
 entry_mark=$mark
+commit 'merge group entry 2' "$entry_mark"
+entry2_mark=$mark
+commit 'merge group entry 3' "$entry2_mark"
+entry3_mark=$mark
 line 3 'unrelated root'
 unrelated_mark=$mark
 
@@ -148,12 +152,18 @@ two_paths=${shas[$two_paths_mark]}
 mirror=${shas[$mirror_mark]}
 whole=${shas[$whole_mark]}
 entry=${shas[$entry_mark]}
+entry2=${shas[$entry2_mark]}
+entry3=${shas[$entry3_mark]}
+no_ff_side=${shas[$no_ff_side_mark]}
+no_ff=${shas[$no_ff_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
+queue2_ref="gh-readonly-queue/main/pr-8-$entry"
+queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
-    two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
-    "$queue_ref" "$entry" unrelated "$unrelated"
+    no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
+    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -167,14 +177,14 @@ checkout() {
   echo "$dir"
 }
 
-# pick <checkout> <event> <ref> <sha> <migration-base>: runs the script in <checkout> with those
-# four inputs and no others (the runner of this test sets GITHUB_* of its own); sets out (stdout,
-# the base), err (stderr) and status. Every case runs it under `timeout`, so a fetch loop that
-# never ended would fail its case instead of hanging the job.
+# pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
+# inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
 pick() {
+  local dir=$1 event=$2 ref=$3 sha=$4 base=$5
+  shift 5
   set +e
-  out=$(cd "$1" && GITHUB_EVENT_NAME=$2 GITHUB_REF=$3 GITHUB_SHA=$4 MIGRATION_BASE=$5 \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" 2> "$work/err")
+  out=$(cd "$dir" && GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" "$@" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -183,8 +193,6 @@ pick() {
 # holds <checkout> <sha>: true when the commit is in the checkout, for the check to read.
 holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || echo false; }
 
-# has_lines <text> <lines>: true/false for check; true when each line of <lines> is a whole line
-# of <text>, compared as a fixed string.
 has_lines() {
   local line
   while IFS= read -r line; do
@@ -333,13 +341,45 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_parent, the first parent of $main_tip, the commit this push run checked out\$")"
 check "the base is in the checkout" "$(holds "$dir" "$main_parent")"
 
-echo "control: a merge-group entry compares with its first parent, main's tip"
+echo "control: a merge group's first entry compares with its merge base with main, main's tip, which is its first parent too"
 dir=$(checkout "$queue_ref")
 pick "$dir" merge_group "refs/heads/$queue_ref" "$entry" ''
 check "it answers" "$(is "$status" 0)"
 check "the base is main's tip" "$(is "$out" "$main_tip")"
 check "it names the base and why" \
-  "$(contains "$err" "^edited-migrations base: $main_tip, the first parent of $entry, the commit this merge_group run checked out\$")"
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry with main $main_tip: a merge group lands onto main, and from there it checks every entry ahead of it in the queue too\$")"
+
+# The queue builds the second group on the first group's head, E1, which is the event's
+# merge_group.base_sha and the commit's first parent; a passing second group must have checked E1's
+# change too, or the queue could land E1 on the word of a group that never checked it.
+echo "case: a merge group behind another compares with main's tip M, not with E1, the head of the group ahead"
+dir=$(checkout "$queue2_ref")
+pick "$dir" merge_group "refs/heads/$queue2_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip, not the first entry" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a merge group lands onto main, ")"
+check "the base is in the checkout" "$(holds "$dir" "$main_tip")"
+check "main's tip is refs/remotes/origin/main" \
+  "$(is "$(git -C "$dir" rev-parse -q --verify refs/remotes/origin/main)" "$main_tip")"
+check "it settles while the checkout is still shallow, short of main's root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+# Main moves to E1 for these two runs alone and back after them: every case below reads main at
+# main's tip.
+echo "case: once the group ahead has merged, a merge group compares with main's new tip, that group's head"
+git_fixture -C "$origin" update-ref refs/heads/main "$entry" "$main_tip"
+dir=$(checkout "$queue2_ref")
+pick "$dir" merge_group "refs/heads/$queue2_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is E1, main's tip now" "$(is "$out" "$entry")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $entry, the merge base of HEAD $entry2 with main $entry: a merge group lands onto main, ")"
+dir=$(checkout "$queue3_ref")
+pick "$dir" merge_group "refs/heads/$queue3_ref" "$entry3" ''
+check "a group two entries behind the merged one: it answers" "$(is "$status" 0)"
+check "  and its base is E1 too, not E2, the head of the group ahead of it" "$(is "$out" "$entry")"
+git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"
 dir=$(checkout main)
@@ -359,5 +399,93 @@ check "the base is the commit named" "$(is "$out" "$early")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $early, the migration-base this workflow_dispatch run on refs/heads/main names\$")"
 check "the base is in the checkout" "$(holds "$dir" "$early")"
+check "file-only migration reads do not deepen HEAD" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
+
+echo "case: a main bypass dispatch connects its shallow head to the pinned base for registry checks"
+for pinned_base in "$main_parent" "$early"; do
+  dir=$(checkout main)
+  pick "$dir" workflow_dispatch refs/heads/main "$main_tip" "$pinned_base" --require-ancestor
+  check "it returns the pinned base" "$(is "$status" 0)" "$(is "$out" "$pinned_base")"
+  check "the registry check can read the merge base" \
+    "$(is "$(git -C "$dir" merge-base HEAD "$pinned_base" || true)" "$pinned_base")"
+done
+
+echo "case: a base for the registry check must be an ancestor of the dispatched head"
+dir=$(checkout unrelated)
+pick "$dir" workflow_dispatch refs/heads/unrelated "$unrelated" "$main_tip" --require-ancestor
+check "it refuses an unrelated base" "$(is "$status" 2)"
+check "it prints no base" "$(is "$out" "")"
+
+echo "control: a no-fast-forward merge finds a first-parent base past the initial depth without unshallowing"
+check "the no-fast-forward merge keeps main as its first parent" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$no_ff^1")" "$main_tip")"
+check "the first-parent base is 151 commits below the merge, past the initial 64-commit fetch" \
+  "$(is "$(git_fixture -C "$origin" rev-list --first-parent --count "$early..$no_ff")" 151)"
+check "the base is already visible on the short side of a 64-deep checkout" \
+  "$(is "$(git_fixture -C "$origin" rev-list --count "$early..$no_ff_side")" 3)"
+dir=$(checkout no-ff)
+pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$early" --require-ancestor
+check "it returns the first-parent base" "$(is "$status" 0)" "$(is "$out" "$early")"
+check "the checkout can walk the required first-parent range" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --count "$early..HEAD")" 151)"
+check "it leaves the history shallow after it finds the first-parent base" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+echo "control: an off-line base needs only the same range the registry reads"
+check "the off-line base is the no-fast-forward merge's second parent" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$no_ff^2")" "$no_ff_side")"
+check "the off-line base is not on the merge's first-parent line" \
+  "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$no_ff")" "^$no_ff_side\$")" false)"
+dir=$(checkout no-ff)
+pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$no_ff_side" --require-ancestor
+check "it returns the off-line ancestor for the registry check to refuse by domain rule" \
+  "$(is "$status" 0)" "$(is "$out" "$no_ff_side")"
+check "every record in the required range has its expected parents" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --parents "$no_ff_side..HEAD")" \
+    "$(git_fixture -C "$origin" rev-list --first-parent --parents "$no_ff_side..$no_ff")")"
+check "it does not fetch the rest of the first-parent line to the root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+# whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
+# developer's clone, and each worktree that shares it, holds the history; prints the directory.
+whole_clone() {
+  local dir
+  dir=$(mktemp -d "$work/whole.XXXXXX")
+  git_fixture clone -q --no-tags --single-branch --branch "$1" "file://$origin" "$dir"
+  echo "$dir"
+}
+
+stays_whole() {
+  [ "$(git -C "$1" rev-parse --is-shallow-repository)" = false ] &&
+    [ "$(git -C "$1" rev-list --count "$2")" = "$(git_fixture -C "$origin" rev-list --count "$2")" ] &&
+    echo true || echo false
+}
+
+echo "case: in a whole clone, a push compares with the tip's first parent and the clone stays whole"
+dir=$(whole_clone main)
+pick "$dir" push refs/heads/main "$main_tip" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the tip's first parent" "$(is "$out" "$main_parent")"
+check "the clone is not shallow, and main's 1200 commits all still read" "$(stays_whole "$dir" "$main_tip")"
+
+echo "case: in a whole clone, a migration-base named on a branch's dispatch is the base and the clone stays whole"
+dir=$(whole_clone feature)
+pick "$dir" workflow_dispatch refs/heads/feature "$feature" "$early"
+check "it answers" "$(is "$status" 0)"
+check "the base is the commit named" "$(is "$out" "$early")"
+check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$feature")"
+
+# The two-path branch, whose base a shallow checkout settles at the third fetch while still
+# shallow: a fetch with a depth would leave the whole clone shallow too, as a real main, far longer
+# than any of the fetches, leaves it.
+echo "case: in a whole clone, a branch's dispatch compares with the merge base of the whole histories and the clone stays whole"
+dir=$(whole_clone two-paths)
+pick "$dir" workflow_dispatch refs/heads/two-paths "$two_paths" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the newer commit of main" "$(is "$out" "$newer")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $newer, the merge base of HEAD $two_paths with main $main_tip: ")"
+check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
+check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
 summary "the base the edited-migrations check compares each run's tree with"

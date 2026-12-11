@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../api/client";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -11,7 +11,7 @@ import type {
   Ask,
   Comment,
   CommentWithTrees,
-  Decision,
+  DecisionEntry,
   DispatchEvent,
   DisplayTree,
 } from "../../api/types";
@@ -19,17 +19,21 @@ import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { SaveCommentEdit } from "../conversation/send-request";
+import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
   conversationItemId,
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
+import { useIssuePageChoice } from "../issue-page/choice";
+import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
-import { parseIssuePath, parseProjectPath } from "../refs/routes";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -50,7 +54,12 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
  *  every `owner`-keyed memo, callback and effect in the margin a new identity each render. */
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  const issueRoute = parseIssuePath(pathname, search);
+  // Where the reader draws today's page, an address of the new issue page alone is no issue's,
+  // so the margin has no owner there, as on `main` (`unknownToShell`).
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const issueRoute = unknownToShell(pathname, newPage)
+    ? undefined
+    : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const document = projectRoute?.kind === "document" ? projectRoute : undefined;
   const artifact = useProjectArtifact(document);
@@ -70,12 +79,19 @@ export function useMarginOwner(): MarginOwner | undefined {
   }, [artifactId, issueKey, project, slug]);
 }
 export type MarginItemAction = CommentAction;
-/** One decision of the issue's `decisions.md` beside one block of the spec it shaped: a decision
- *  that links several blocks is one item at each. */
+/** One entry of the Decisions read beside one node of the spec it shaped: an entry that shaped
+ *  several nodes is one item at each. */
 export interface DecisionMarginItem {
   readonly blockId: string;
-  readonly decision: Decision;
-  /** `decision:<decision heading block>:<spec block>`. */
+  readonly decision: DecisionEntry;
+  /** The artifact id of the document the decision is written in (`decisionDocumentId`), the
+   *  record its text is, which a `#id` in that text names a question block of: the one the entry
+   *  names (`DecisionEntry.document`), or, for an entry of a server of the release before, which
+   *  names none, the issue's document its address names. Undefined for an entry that names no
+   *  document and whose document the issue read has not listed. */
+  readonly documentId: string | undefined;
+  /** `decision:<node id>:<spec node id>`: the node that holds the entry, and the spec node it
+   *  shaped, so two documents' decisions under one block id are two items. */
   readonly id: string;
   readonly kind: "decision";
 }
@@ -106,16 +122,27 @@ export interface Thread {
 }
 
 /** A Conversation card the reader pinned, as the Pinned tab shows it: who opened it, when, and
- *  its text - an ask's question, a comment's or a message's body. */
+ *  its text - an ask's question, a comment's or a message's body. A flattened view model, so
+ *  the two marks a corrected post carries are read here and not from the row. */
 export interface PinnedConversationCard {
   readonly at: string;
   readonly author: Actor;
   readonly body: string;
+  /** The post's deletion, null for an ask and for a post nobody deleted. */
+  readonly deleted: PostDeletion | null;
+  /** When the post's author last replaced its body; null for an ask and for one nobody
+   *  edited. */
+  readonly edited: string | null;
   /** The reading Go made of `body`, which the card draws (`MarkdownBody`). */
   readonly tree?: DisplayTree;
   /** The `dismissed` id it is pinned under, which Unpin removes: `<kind>:<id>`. */
   readonly id: string;
   readonly kind: ConversationPinKind;
+  /** The record's own id, without the kind the pin marker spells before it: what names the
+   *  record this card's text is (`textSourceOf`). */
+  readonly recordId: string;
+  /** The issue that record is on. */
+  readonly issue: string | null;
 }
 
 const NO_PINS: string[] = [];
@@ -312,6 +339,7 @@ export function useMarginItems(
   {
     documentShown = false,
     held = NO_THREADS,
+    issue,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -321,6 +349,11 @@ export function useMarginItems(
      *  in the list it was in, open or resolved, whoever resolves or reopens it meanwhile: moving
      *  it between them would remount its card, and the composer and what it holds with it. */
     readonly held?: ReadonlySet<string>;
+    /** The fields of the margin's issue read by which `decisionDocumentId` finds the document of
+     *  a decision the Decisions read names none for, as only a server of the release before
+     *  answers one; undefined until the read answers. */
+    // kept for one release: compat-objects
+    readonly issue?: DecisionDocuments;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -403,14 +436,19 @@ export function useMarginItems(
         return [];
       }
       const row = "message" in record ? record.message : record;
+      const post = "question" in row ? undefined : row;
       return [
         {
           at: row.created_at,
           author: row.author,
           body: "question" in row ? row.question : row.body,
+          deleted: postDeletion(post),
+          edited: post?.edited_at ?? null,
           tree: "question" in row ? row.question_tree : row.body_tree,
           id: conversationItemId(kind, id),
           kind,
+          recordId: id,
+          issue: row.issue_key,
         },
       ];
     });
@@ -485,30 +523,39 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  // The decisions that shaped the issue's spec, beside it alone: each one at every spec block it
-  // links (a replaced decision shaped nothing the spec says now), in the spec's order. Read only
-  // once that spec is on screen, since the issue page keeps it mounted under the Conversation.
+  // The decisions that shaped the issue's spec, beside it alone: each decision of the Decisions
+  // read (isDecisionEntry: an open or a declined ask is none) at every spec node its `shaped`
+  // tuples reach (a replaced decision shaped nothing the spec says now), in the spec's order. Read
+  // only once that spec is on screen, since the issue page keeps it mounted under the Conversation.
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
     ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
     ...freshness,
   });
+  const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.decisions ?? []).flatMap((decision) => {
-      if (decision.replaced) return [];
-      const blockIds = new Set(
-        (decision.links ?? []).flatMap((link) =>
-          link.to.block_id === undefined ? [] : [link.to.block_id]
-        )
-      );
-      return [...blockIds]
-        .filter((blockId) => blockFilterId === undefined || blockId === blockFilterId)
-        .map((blockId) => ({
+    const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
+      if (decision.replaced || !isDecisionEntry(decision)) return [];
+      // The spec nodes this entry shaped, each once: a node of the spec on screen, by its id.
+      const nodes = new Map<string, string>();
+      for (const link of decision.shaped ?? []) {
+        const blockId = link.to.block_id;
+        if (blockId !== undefined && link.to.id.startsWith(`${specRefKey}#`)) {
+          nodes.set(link.to.id, blockId);
+        }
+      }
+      // `issue` finds the document of an entry a server of the release before names none for.
+      // kept for one release: compat-objects
+      const documentId = decisionDocumentId(issue, decision);
+      return [...nodes]
+        .filter(([, blockId]) => blockFilterId === undefined || blockId === blockFilterId)
+        .map(([node, blockId]) => ({
           blockId,
           decision,
-          id: `decision:${decision.block_id}:${blockId}`,
+          documentId,
+          id: `decision:${decision.node.id}:${node}`,
           kind: "decision" as const,
         }));
     });
@@ -518,7 +565,15 @@ export function useMarginItems(
         placedItem(right, markPlacements, blockPlacements)
       )
     );
-  }, [blockFilterId, blockPlacements, decisionsView.data, markPlacements, showsDecisions]);
+  }, [
+    blockFilterId,
+    blockPlacements,
+    decisionsView.data,
+    issue,
+    markPlacements,
+    showsDecisions,
+    specRefKey,
+  ]);
   const items = useMemo<MarginItem[]>(() => {
     const commentItems = sortedThreads.map(({ root }) => ({
       comment: root.comment,
@@ -550,6 +605,7 @@ export function useMarginItems(
     // answer it before, with the comment as it was. The owner's comments are everyone's, so the
     // hold ends on the event rather than wait out an answer that is late.
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
+    issue: issueKey,
     onError: (_error, _input, context) => {
       queryClient.setQueryData(commentsQueryKey, context?.previous);
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
@@ -602,19 +658,13 @@ export function useMarginItems(
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
-    /** One attempt of an edit's save, under the composer's key (`sendRequest`), carrying the
-     *  block ids the editor followed through the edit: what it saved is read again once it
-     *  lands. */
-    editComment: async (
-      id: string,
-      body: string,
-      carried: CarriedBlockIds | undefined,
-      bounds: WriteBounds
-    ) => {
-      const saved = await api.editComment(id, { body, ...carried }, bounds);
+    /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
+     *  it saved is read again once it lands. */
+    editComment: (async (_id, save) => {
+      const saved = await save();
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
       return saved;
-    },
+    }) satisfies SaveCommentEdit,
     items,
     marginItems,
     needsYou,

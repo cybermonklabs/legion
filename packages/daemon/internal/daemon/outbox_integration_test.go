@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,6 +36,7 @@ import (
 )
 
 func TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
@@ -64,6 +66,7 @@ func TestOutboxLeaseLetsOnlyOneRunnerExecuteDueRow(t *testing.T) {
 }
 
 func TestOutboxRetryBacksOffFailedEffect(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
@@ -77,7 +80,7 @@ func TestOutboxRetryBacksOffFailedEffect(t *testing.T) {
 	var attempts int
 	var nextAt time.Time
 	var lastError string
-	if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox").Scan(&attempts, &nextAt, &lastError); err != nil {
+	if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox where "+notStateRows).Scan(&attempts, &nextAt, &lastError); err != nil {
 		t.Fatalf("read retried row: %v", err)
 	}
 	delay := nextAt.Sub(now)
@@ -91,6 +94,7 @@ func TestOutboxRetryBacksOffFailedEffect(t *testing.T) {
 // soon as the lease has lapsed; a row due later runs when its moment comes on the clock, and the
 // sweep's tick before then leaves it alone.
 func TestOutboxRestartDrainsDueThenExpiredLeaseRows(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := microClock()
@@ -139,6 +143,7 @@ func TestOutboxRestartDrainsDueThenExpiredLeaseRows(t *testing.T) {
 }
 
 func TestOutboxStaleLeaseFinishLeavesNewLeaseRowUntouched(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
@@ -149,7 +154,7 @@ func TestOutboxStaleLeaseFinishLeavesNewLeaseRowUntouched(t *testing.T) {
 	if first.LeaseToken == second.LeaseToken {
 		t.Fatal("replacement lease reused the stale token")
 	}
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.FinishOutbox(context.Background(), tx, first.ID, first.LeaseToken)
 	}); err != nil {
 		t.Fatalf("finish stale lease: %v", err)
@@ -164,7 +169,7 @@ func TestOutboxStaleLeaseFinishLeavesNewLeaseRowUntouched(t *testing.T) {
 func claimDueOutboxRow(t *testing.T, pool *store.Pool, records record.Store, now time.Time) record.OutboxRow {
 	t.Helper()
 	var claimed record.OutboxRow
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		due, err := records.DueRows(context.Background(), tx, "LEGION", "", nil, now)
 		if err != nil {
 			return err
@@ -198,23 +203,29 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 
 func enqueueOutbox(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) {
 	t.Helper()
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(context.Background(), tx, row) }); err != nil {
 		t.Fatalf("enqueue outbox row: %v", err)
 	}
 }
 
+// notStateRows is the predicate that leaves the state lane's rows (record.LaneState) out of a read
+// of the whole outbox: a write of an issue, a slot, a claim or the admission block queues one when
+// the store's state events are on, and a test that counts or lists the outbox asserts the rows of
+// the other lanes.
+var notStateRows = "kind not in ('" + strings.Join(stateKindNames(), "', '") + "')"
+
 func outboxRows(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var rows int
-	if err := pool.QueryRow(context.Background(), "select count(*) from outbox").Scan(&rows); err != nil {
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where "+notStateRows).Scan(&rows); err != nil {
 		t.Fatalf("count outbox rows: %v", err)
 	}
 	return rows
 }
 
 // isolatedOutboxPool is a pool on a database carrying every migration, cloned from the package's
-// template (testpg.ClonePool). The rigs' own stores share the package's run database instead
-// (testDSN, testdb.RunDatabaseFor): only the tests that need rows of their own come here.
+// template (testpg.ClonePool), as testDSN clones the database a test's daemons write in: each call
+// is a database of its own.
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
 	return store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
@@ -237,15 +248,21 @@ type blockingDispatch struct {
 	release <-chan struct{}
 	fail    error
 	writes  int
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *blockingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *blockingDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *blockingDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *blockingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
-func (d *blockingDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *blockingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	d.writes++
 	entered, release, fail := d.entered, d.release, d.fail
@@ -258,8 +275,11 @@ func (d *blockingDispatch) SetStatus(context.Context, string, string) (dispatch.
 	}
 	return dispatch.Issue{}, fail
 }
-func (d *blockingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+func (d *blockingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *blockingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("blockingDispatch takes no hand-over")
@@ -274,6 +294,12 @@ func (d *blockingDispatch) MessageBodiesSince(context.Context, string, time.Time
 func (d *blockingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
+func (d *blockingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "blockingDispatch", key, id)
+}
+func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "blockingDispatch", project, id)
+}
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -283,6 +309,12 @@ func (d *blockingDispatch) Handoff(context.Context, string) (dispatch.Handoff, e
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
+func (d *blockingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
+	return dispatch.ArtifactChanges{}, nil
+}
+func (d *blockingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
+}
 func (d *blockingDispatch) PutGatedSteps(context.Context, string, []string) error {
 	return nil
 }
@@ -290,6 +322,9 @@ func (d *blockingDispatch) PutStep(context.Context, string, string, dispatch.Ste
 	return nil
 }
 func (d *blockingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
@@ -308,6 +343,7 @@ func (d *blockingDispatch) count() int {
 // ran while an older one backed off, found the board at a status it did not expect, took that for a
 // human's change and finished unwritten; the older row then wrote, leaving the board a phase behind.
 func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
@@ -338,6 +374,7 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 // ordinary rule: this one finds the board at a status neither its own nor the one it was made
 // from, takes that for someone else's move, and leaves it.
 func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
@@ -388,6 +425,7 @@ func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *te
 // status of that issue for good, which is the one outcome this outbox exists to prevent. Each
 // case names the arm that saves it, so deleting one fails here.
 func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refusal *dispatch.Error
@@ -428,31 +466,40 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 	}
 }
 
-// refusingDispatch answers SetStatus for a named status with a Dispatch refusal that will never
+// refusingDispatch answers SetStatusAt for a named status with a Dispatch refusal that will never
 // change, and takes every other status.
 type refusingDispatch struct {
 	noArtifacts
 	status string
 	reads  int
 	refuse map[string]*dispatch.Error
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *refusingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *refusingDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *refusingDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *refusingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.reads++
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *refusingDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *refusingDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if refusal, refused := d.refuse[status]; refused {
 		return dispatch.Issue{}, fmt.Errorf("set Dispatch status %s: %w", status, refusal)
 	}
 	d.status = status
 	return dispatch.Issue{}, nil
 }
-func (d *refusingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+func (d *refusingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *refusingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("refusingDispatch takes no hand-over")
@@ -467,6 +514,12 @@ func (d *refusingDispatch) MessageBodiesSince(context.Context, string, time.Time
 func (d *refusingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
+func (d *refusingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "refusingDispatch", key, id)
+}
+func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "refusingDispatch", project, id)
+}
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -475,6 +528,12 @@ func (d *refusingDispatch) Handoff(context.Context, string) (dispatch.Handoff, e
 }
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
+}
+func (d *refusingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
+	return dispatch.ArtifactChanges{}, nil
+}
+func (d *refusingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *refusingDispatch) PutGatedSteps(context.Context, string, []string) error {
 	return nil
@@ -485,6 +544,9 @@ func (d *refusingDispatch) PutStep(context.Context, string, string, dispatch.Ste
 func (d *refusingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
 }
+func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
 func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
@@ -492,20 +554,28 @@ func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.De
 	return nil
 }
 
-// boardDispatch is one issue's Dispatch board: it fails the first failures writes, then applies.
+// boardDispatch is one issue's Dispatch board: it fails the first failures writes, then applies,
+// and keeps each message posted to it, in order.
 type boardDispatch struct {
 	noArtifacts
 	status   string
 	failures int
+	posted   []string
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *boardDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *boardDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *boardDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *boardDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *boardDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *boardDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	if d.failures > 0 {
 		d.failures--
 		return dispatch.Issue{}, errors.New("Dispatch down")
@@ -513,8 +583,11 @@ func (d *boardDispatch) SetStatus(_ context.Context, _ string, status string) (d
 	d.status = status
 	return dispatch.Issue{}, nil
 }
-func (d *boardDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+func (d *boardDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *boardDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("boardDispatch takes no hand-over")
@@ -522,12 +595,21 @@ func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *boardDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("boardDispatch releases no claim")
 }
-func (d *boardDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *boardDispatch) PostMessage(_ context.Context, _ string, body string) error {
+	d.posted = append(d.posted, body)
+	return nil
+}
 func (d *boardDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *boardDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *boardDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "boardDispatch", key, id)
+}
+func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "boardDispatch", project, id)
 }
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
@@ -536,11 +618,20 @@ func (d *boardDispatch) Handoff(context.Context, string) (dispatch.Handoff, erro
 	return dispatch.Handoff{}, nil
 }
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *boardDispatch) PutGatedSteps(context.Context, string, []string) error     { return nil }
+func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
+	return dispatch.ArtifactChanges{}, nil
+}
+func (d *boardDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
+}
+func (d *boardDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *boardDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
 }
 func (d *boardDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
@@ -570,6 +661,7 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 // anything, so the wake assertion would hold whether the retry applies its read or not. The cases
 // share the pool and take a key each, so one case's wake is never read for another's.
 func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
+	t.Parallel()
 	const dropped = "outbox: a person's handover is not written; the label is gone"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -604,7 +696,7 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 			var logs bytes.Buffer
 			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 				log: slog.New(slog.NewJSONHandler(&logs, nil))}
-			row := mustOutboxRow(t, tc.key, record.PersonHandoverStatusWrite("todo", tc.observed), time.Now())
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.PersonHandoverStatusWrite("todo", tc.observed), time.Now()))
 
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute the person's handover: %v", err)
@@ -639,6 +731,7 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 // close for a person's, lingered the tree and freed its slot. Neither happens now: the read
 // decides whether to write and nothing else.
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
@@ -670,10 +763,14 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 			client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
 			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 				log: quietLogger()}
-			row := mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", tc.wrote, shown.LastSeq), time.Now())
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", tc.wrote, shown.LastSeq), time.Now()))
 
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute the re-assert: %v", err)
+			}
+			// The lane deletes a row it finished, so only rows the run queued are left below.
+			if _, err := pool.Exec(context.Background(), "delete from outbox where id = $1", row.ID); err != nil {
+				t.Fatalf("finish the re-assert row %d: %v", row.ID, err)
 			}
 
 			if client.refusals != 1 {
@@ -701,6 +798,7 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 // that list and left out of the switch reaches its default and fails here rather than borrowing
 // another kind's rule at runtime.
 func TestEveryStatusRowKindHasARule(t *testing.T) {
+	t.Parallel()
 	for _, kind := range record.StatusRowKinds {
 		rule, err := ruleFor(kind)
 		if err != nil {
@@ -720,6 +818,7 @@ func TestEveryStatusRowKindHasARule(t *testing.T) {
 // against a record and a read that stand, so none may answer with that refusal — except a kind
 // whose first attempt finishes its row, which cannot reach a retry at all and says so.
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	// Its Dispatch serves an empty event log: a set-back reads the events after the write it undoes
@@ -777,6 +876,7 @@ const probeStatusRowKind = record.StatusRowKind("probe")
 // list and the switch are made to disagree from this file rather than in the production list, so
 // the hole is probed without one being left open.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
+	// Not parallel: it writes the package variable record.StatusRowKinds, which parallel tests read.
 	listed := record.StatusRowKinds
 	record.StatusRowKinds = append(slices.Clone(listed), probeStatusRowKind)
 	t.Cleanup(func() { record.StatusRowKinds = listed })
@@ -858,6 +958,7 @@ func writesOf(client dispatch.Client) (statuses, handOvers []string) {
 // the kind it carries, where a row of no mark was once read as ordinary and judged by the
 // ordinary rule. Both kinds go through execute, the path every row of the outbox takes.
 func TestAStatusRowOfAnUnknownKindFailsNamingItsKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind, want string
 	}{
@@ -895,6 +996,7 @@ func TestAStatusRowOfAnUnknownKindFailsNamingItsKind(t *testing.T) {
 // old shape; the migration's place in the order, at the schema before it, is held by the store's
 // TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600.
 func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	runner := &outbox{pool: pool, records: records, log: quietLogger()}
@@ -1012,6 +1114,12 @@ func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Is
 	return d.outboxDispatch.SetStatusAt(ctx, issue, status)
 }
 
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, unrefused.
+func (d *refusedOnceDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // triageWakes counts the controller notices of kind triage the outbox holds for issue.
 func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
@@ -1029,6 +1137,7 @@ func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
 // lease, under which no sweep runs it, and the sweep after the lease lapses runs it again. The
 // row's effect is written once before the failed finish and once after.
 func TestOutboxRunSurvivesAFailedClaimAndAFailedFinish(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := &flakyOutboxStore{Store: record.NewStore(), claimFailures: 1, finishFailures: 1}
 	clock := microClock()
@@ -1131,6 +1240,7 @@ func (s *flakyOutboxStore) failedFinishes() int {
 // An outbox tree_close row (lingerExpired enqueues one for every claim of the tree) is the one
 // supervise request that ends the tree's root claim; the supervisor refuses any other stop of a root.
 func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	// A tree's close is the expiry of its linger, so the tree lingers when the row runs.
@@ -1168,6 +1278,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 // workflow's own decision and is never put to treeClosable, while the operator's close of the same
 // tree is refused. Without this wiring in the test, a predicate that refused both looked green.
 func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	until := time.Now().Add(-time.Minute)
@@ -1218,6 +1329,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 // rewrite once its issue has left the phase the task was queued for. A predicate that reads
 // anything the retry rewrites answers this wrong in production and green in a test that skips it.
 func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -1306,6 +1418,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 // on the outbox's backoff, and its first attempt is logged as a wait (wait.ErrWaiting), never as a
 // failed row.
 func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}

@@ -7,7 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
@@ -18,12 +20,13 @@ import (
 // off now — as the decision does (TestADecisionChecksTheProjectsOfBothEnrollments), so a request
 // the decision would refuse a person is one that person is not shown either.
 func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
+	t.Parallel()
 	t.Run("a pending request now on a credential naming PRIV", func(t *testing.T) {
 		// The request comes from a pod that names no person, so every signed-in person's list
 		// reads it (everyonesPod).
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-r-shared", "")
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "", nil)
+		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending for anyone to decide", req, err)
 		}
@@ -55,13 +58,21 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 	})
 
 	t.Run("a grant whose asking credential names PRIV", func(t *testing.T) {
-		// The model judge approves SHARED_KEY on a pod of the fixture's service in anyone's stead,
-		// so the grant names no approver and no operator and every signed-in person's list reads
-		// it, and its record names the pod that asked. A grant's own approver and operator list it
-		// whatever project it touches (namedOnGrant), so their lists could not show this.
-		m, _, _ := newJudgeFixture(t)
+		// A group grant lets both members list it, but unlike a named person's grant it must
+		// still pass maySeeRecord. Only insider may see PRIV.
+		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+		retag(t, m, policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"))
+		withGroupApprovers(t, m, insider, outsider)
 		pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-asking-"+t.Name())
-		grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
+		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the group key", "GROUP_KEY"), "")
+		if err != nil || req.RecordID == nil {
+			t.Fatalf("Create(GROUP_KEY) = %+v, %v; want a pending group request", req, err)
+		}
+		decision, err := m.ApplyDecision(t.Context(), *req.RecordID, true, insider)
+		if err != nil || decision.GrantID == "" {
+			t.Fatalf("ApplyDecision(GROUP_KEY) = %+v, %v; want a grant", decision, err)
+		}
+		grantID := decision.GrantID
 		// An adoption moves the grant and its request to a pod of another account, one no
 		// operator's entry maps to a project; the record keeps the pod that asked.
 		second, _ := newServiceEnrollment(t, m.Store, fixtureService, "system:serviceaccount:example:moved", "pod-g-moved-"+t.Name())
@@ -74,11 +85,11 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 			privProject: {Visibility: "private", Owner: otherPerson, Listed: []string{insider}},
 		})
 		if listed := approverGrants(t, m, outsider); !slices.Contains(listed, grantID) {
-			t.Fatalf("GrantsForApprover(%s) after the move = %v; want the judged grant, which names no private project", outsider, listed)
+			t.Fatalf("GrantsForApprover(%s) after the move = %v; want the group grant, which names no private project", outsider, listed)
 		}
 		// The asking pod's account is mapped to PRIV here directly, standing in for any way the
 		// projects of the two credentials come to differ.
-		set, err := exchange.NewSet([]exchange.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}}, nil, nil, nil, "")
+		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
 		if err != nil {
 			t.Fatalf("exchange.NewSet: %v", err)
 		}

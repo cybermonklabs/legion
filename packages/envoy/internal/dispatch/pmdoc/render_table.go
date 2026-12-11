@@ -18,7 +18,7 @@ func (r *renderer) table(table *Node, prefix string) {
 		if i > 0 {
 			r.writeSyntax(" | ")
 		}
-		r.writeSyntax(tableAlignment(cell.Attrs["alignment"]))
+		r.writeSyntax(tableAlignment(attrsOf[TableCellAttrs](cell.Attrs.Core).Alignment.Value()))
 	}
 	r.writeSyntax(" |")
 	for index, row := range table.Children[1:] {
@@ -93,9 +93,6 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 	}
 	var out []*Node
 	var held []string
-	// run is how many backslashes the code span written so far ends with, from opens, the index of
-	// its first node, under marks; opens is -1 outside code. heldOpens is opens of the last span
-	// held reports.
 	run, opens, heldOpens := 0, -1, -1
 	var marks []Mark
 	for index, node := range nodes {
@@ -146,17 +143,13 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 	return out, held
 }
 
-// codeSpanMarks is the marks node is written under (writtenMarks) when it is code-marked text, a
-// node of a code span (codePipesOutOfCode), and false when it is not.
 func codeSpanMarks(node *Node) ([]Mark, bool) {
-	if node.Type != "text" || !nodeHasMark(node, "inlineCode") {
+	if node.Type != "text" || !HasMark(node, "inlineCode") {
 		return nil, false
 	}
 	return writtenMarks(node, true, true), true
 }
 
-// codeSpanText is the text of the code span whose first node is nodes[opens], written under marks
-// (codePipesOutOfCode).
 func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
 	var text strings.Builder
 	for _, node := range nodes[opens:] {
@@ -212,7 +205,7 @@ type TableCodePipe struct {
 
 func (cell TableCodePipe) Error() string {
 	table := "a table"
-	if id := blockIDOf(cell.Table); id != "" {
+	if id := cell.Table.ID(); id != "" {
 		table = fmt.Sprintf("table %q", id)
 	}
 	where := fmt.Sprintf("row %d, column %d", cell.Row, cell.Column)
@@ -267,8 +260,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			kind = "table_header"
 		}
 		var cells []*Node
-		// fill adds the empty cells a span from a row above covers at the next position, and past
-		// it every position up to until, while the budget lasts.
 		fill := func(until int) {
 			for {
 				spanning, spanned := covered[[2]int{rowIndex, len(cells)}]
@@ -284,11 +275,12 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 		for _, cell := range row.Children {
 			fill(0)
 			column := len(cells)
-			columns := max(1, min(tableSpan(cell.Attrs["colspan"]), maxColspan, limit-column))
+			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+			columns := max(1, min(IntOr(spans.Colspan, 1), maxColspan, limit-column))
 			// A rowspan past the last row covers nothing more, and without this clamp it indexes
 			// lastCovered past its end: the panic is recovered, so every render of the table fails
 			// and its document gets no version.
-			rows := min(tableSpan(cell.Attrs["rowspan"]), len(table.Children)-rowIndex)
+			rows := min(max(1, IntOr(spans.Rowspan, 1)), len(table.Children)-rowIndex)
 			cells = append(cells, cell)
 			tail := min(columns-1, r.spanBudget)
 			r.spanBudget -= tail
@@ -322,11 +314,6 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 	return grid, headerCells
 }
 
-// tableSpan is how many columns or rows a cell's colspan or rowspan covers: at least one.
-func tableSpan(value any) int {
-	return max(1, int(num(value, 1)))
-}
-
 // maxColspan is the most columns a cell is written across, as HTML caps colspan, so the markdown
 // holds no more of a span than the browser editor draws, where a row as wide as the span would let
 // the grid's width limit reach past it.
@@ -339,15 +326,10 @@ const maxColspan = 1000
 // past its header.
 const maxSpanCells = 100_000
 
-// emptyTableCell is an empty cell of kind with like's alignment, or none when like is nil.
 func emptyTableCell(kind string, like *Node) *Node {
-	var alignment any
-	if like != nil {
-		alignment = like.Attrs["alignment"]
-	}
 	return &Node{
 		Type:     kind,
-		Attrs:    Attrs{"alignment": alignment, "colspan": 1, "colwidth": nil, "rowspan": 1},
+		Attrs:    paddedCellAttrs(like),
 		Children: []*Node{{Type: "paragraph"}},
 	}
 }
@@ -355,8 +337,7 @@ func emptyTableCell(kind string, like *Node) *Node {
 // tableAlignment is the delimiter row's cell for a column's alignment. A column with none - null,
 // or the "none" this parser once stored - is written `---`, which both parsers read as no
 // alignment; `:---` reads as left.
-func tableAlignment(value any) string {
-	alignment, _ := value.(string)
+func tableAlignment(alignment string) string {
 	switch alignment {
 	case "left":
 		return ":---"

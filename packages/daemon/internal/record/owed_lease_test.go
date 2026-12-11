@@ -16,8 +16,15 @@ import (
 // writes one (workflow.StartOrOwe): the row the waiting line orders on and the repair finishes.
 func owedStartRow(t *testing.T, issue string, task string) OutboxRow {
 	t.Helper()
+	return owedStartRowAt(t, issue, task, 1, nil)
+}
+
+// owedStartRowAt is owedStartRow at generation, naming where its working copy starts
+// (SuperviseRequest.StartAt), nil for nowhere.
+func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, at *StartAt) OutboxRow {
+	t.Helper()
 	row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
-		Phase: phase.Implementing, Generation: 1, Task: task, NeedsSlot: true}, time.Now().UTC())
+		Phase: phase.Implementing, Generation: generation, Task: task, NeedsSlot: true, StartAt: at}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("build the owed start of %s: %v", issue, err)
 	}
@@ -85,7 +92,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 	})
 
 	// The lane's claim, in a transaction of its own that has not committed yet.
-	lane, err := st.Pool().Begin(ctx)
+	lane, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the lane's transaction: %v", err)
 	}
@@ -97,7 +104,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 	// The transition's start, which reads the row before that claim and writes after it.
 	done := make(chan error, 1)
 	go func() {
-		tx, err := st.Pool().Begin(ctx)
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			done <- err
 			return
@@ -183,4 +190,120 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 				tasks, want)
 		}
 	})
+}
+
+// A start written in place of an owed start keeps where the owed start's working copy starts
+// (SuperviseRequest.StartAt) when it names no place of its own and serves the same generation. The
+// owed row is a next change's first start, waiting in the outbox behind the issue's branch row,
+// and the start written over it before it runs, which names no place of its own, is the one that
+// reaches the worker. Written with its own payload alone, that start left the worker on whatever
+// working copy it held, and no other start of the generation moves it to the branch. A start
+// that names its own place keeps it, an owed row of another generation gives nothing, and an
+// owed row that names no place gives none; each case leaves the issue one start.
+func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const generation = 4
+	for _, tc := range []struct {
+		name           string
+		issue          string
+		owedGeneration uint64
+		owed, start    *StartAt
+		want           *StartAt
+	}{
+		{name: "the start of the same generation names no place", issue: "LEGION-301", owedGeneration: generation,
+			owed: &StartAt{Bookmark: "legion/LEGION-301", Base: "main"}, want: &StartAt{Bookmark: "legion/LEGION-301", Base: "main"}},
+		{name: "the start names a place of its own", issue: "LEGION-302", owedGeneration: generation,
+			owed: &StartAt{Bookmark: "legion/LEGION-302", Base: "main"}, start: &StartAt{Bookmark: "legion/LEGION-302", Base: "release"},
+			want: &StartAt{Bookmark: "legion/LEGION-302", Base: "release"}},
+		{name: "the owed start is of another generation", issue: "LEGION-303", owedGeneration: generation - 1,
+			owed: &StartAt{Bookmark: "legion/LEGION-303", Base: "main"}},
+		{name: "the owed start names no place", issue: "LEGION-304", owedGeneration: generation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issueFixture(tc.issue)))
+				must(t, records.Enqueue(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change.", tc.owedGeneration, tc.owed)))
+				must(t, records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start)))
+
+				rows, err := tx.Query(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise' order by id`, tc.issue)
+				if err != nil {
+					t.Fatalf("read the starts of %s: %v", tc.issue, err)
+				}
+				defer rows.Close()
+				var starts []SuperviseRequest
+				for rows.Next() {
+					row := OutboxRow{Kind: OutboxKindSupervise, Issue: tc.issue}
+					if err := rows.Scan(&row.ID, &row.Payload); err != nil {
+						t.Fatalf("read the starts of %s: %v", tc.issue, err)
+					}
+					payload, err := DecodeOutboxPayload(row)
+					if err != nil {
+						t.Fatalf("decode the start %d of %s: %v", row.ID, tc.issue, err)
+					}
+					starts = append(starts, payload.(SuperviseRequest))
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("read the starts of %s: %v", tc.issue, err)
+				}
+				if len(starts) != 1 || starts[0].Task != "Implement the change again." {
+					t.Fatalf("the starts of %s = %+v, want the one the second start wrote in place of the owed one", tc.issue, starts)
+				}
+				if got := starts[0].StartAt; (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+					t.Fatalf("the start of %s starts its working copy at %+v, want %+v", tc.issue, got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// A start written over a row whose start waits for its issue's pod carries none of that wait: the
+// wait is the row's awaits_pod_since, which the replaced start's try recorded (RetryOutbox) and
+// EnqueueStart copies nothing of, so no start of the issue reads as waiting for its pod until a
+// try of the new start waits, whichever role it starts. The replaced row's last error rides over
+// as every replaced row's does, so the start written carries the text of the checker's wait,
+// which no reader decides on (pods.StartWaitsForPodSQL). The control is EnqueueStart copying the
+// column.
+func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		next claim.Role
+	}{
+		{name: "a start of another role", next: claim.RoleImplementer},
+		{name: "a start of the same role", next: "checker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			records := NewStore()
+			inTx(t, st, func(tx pgx.Tx) {
+				queueWaitingChecker(t, records, tx, at)
+				if waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil || len(waiting[podWaitIssue]) != 1 || waiting[podWaitIssue][0].Role != "checker" {
+					t.Fatalf("the starts of %s that wait for their pod before the write = %+v, %v; want [checker]", podWaitIssue, waiting[podWaitIssue], err)
+				}
+				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at)))
+				var id int64
+				var role, lastError string
+				if err := tx.QueryRow(ctx, `select id, payload->>'role', coalesce(last_error, '') from outbox
+					where issue = $1 and kind = 'supervise'`, podWaitIssue).Scan(&id, &role, &lastError); err != nil {
+					t.Fatalf("read the one start of %s: %v", podWaitIssue, err)
+				}
+				if role != string(tc.next) || lastError != podWaitText {
+					t.Fatalf("the start of %s left is of %q with last error %q, want of %q with the replaced row's %q", podWaitIssue, role, lastError, tc.next, podWaitText)
+				}
+				if since := awaitsPodSince(t, tx, id); since != nil {
+					t.Fatalf("the start of %s that EnqueueStart wrote waits for its pod from %s, want no wait", tc.next, since)
+				}
+				waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
+				if err != nil {
+					t.Fatalf("list the starts that wait for their pod: %v", err)
+				}
+				if len(waiting[podWaitIssue]) != 0 {
+					t.Fatalf("the starts of %s that wait for their pod = %+v, want none", podWaitIssue, waiting[podWaitIssue])
+				}
+			})
+		})
+	}
 }

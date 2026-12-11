@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // countRenders records every rendering of a document tree the package makes from here to the end
@@ -15,15 +16,20 @@ import (
 // acceptance counts the renders of one document and not the renders of anything: a write that
 // renders the text it was given twice costs the same count as one that renders the document it
 // replaces and then that text. One test records at a time, as one test at a time sets a hook on
-// Service, and the record is taken away in t.Cleanup.
+// Service, and the record is taken away in a cleanup (testcleanup.Add).
 func countRenders(t *testing.T) func() []string {
+	t.Helper()
+	return recordRenders(t).rendered
+}
+
+func recordRenders(t *testing.T) *renderRecord {
 	t.Helper()
 	record := &renderRecord{}
 	if !documentRenders.CompareAndSwap(nil, record) {
 		t.Fatal("another test is recording the document's renders already")
 	}
-	t.Cleanup(func() { documentRenders.Store(nil) })
-	return record.rendered
+	testcleanup.Add(t, func() { documentRenders.Store(nil) })
+	return record
 }
 
 // rendersOf is how many of the recorded renderings produced markdown.
@@ -51,7 +57,7 @@ func renderedList(rendered []string) string {
 // the upload changes it, and renders the replacement it parsed (renderTreeWithOffsets), which it
 // answers its caller with; applyLive takes that second rendering for the tree the write left,
 // which is the very tree it rendered, rather than rendering the same text over again
-// (writtenRendering). Nothing else renders: the warm room's replica holds the rendering of the
+// (writtenRendering). Nothing else renders: the warm room keeps the rendering of the
 // state the fork was read from, so applyLive takes that one rather than rendering the fork, and
 // the room's update observer classifies the published update by the rendering the write made of
 // it. The base rendered three times: applyLive rendered the tree the write left
@@ -70,14 +76,17 @@ const uploadRendersOfTheUpload = 1
 // (ReplaceText in a joined transaction), renders uploadRenders documents, of which
 // uploadRendersOfTheUpload are of the document it wrote.
 func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox.\n")
 	// The seed's settlement stamps the block ids and writes the first version, and the upload
-	// before the measured one leaves the room's replica holding the state it wrote, as any room
-	// a browser or an earlier upload has written stands. The measured upload therefore meets a
-	// settled document in a warm room, as a real upload does: its read of the fork is the
-	// replica's (warmFork), so the rendering of the document before it is known without rendering
+	// before the measured one leaves the room's rendering state holding the state it wrote, as any
+	// room a browser or an earlier upload has written stands. The measured upload therefore meets a
+	// settled document in a warm room, as a real upload does: its read of the fork takes the room's
+	// rendering (warmFork), so the rendering of the document before it is known without rendering
 	// it, and the room's update observer classifies its update by the rendering it published.
 	settleCurrentGeneration(t, service, artifactID)
 	const beforeUpload = "The quick brown fox jumps.\n"

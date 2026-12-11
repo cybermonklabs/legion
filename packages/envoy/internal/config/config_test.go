@@ -9,8 +9,132 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
+
+// ENVOY_CONSUMER_NAMES is read once at the listener's start: fixed when unset, fresh when set so,
+// and a value it does not know refuses the start, naming the variable and the value.
+func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
+	for _, test := range []struct {
+		value   string
+		want    consumernames.Mode
+		refused bool
+	}{
+		{value: "", want: consumernames.ModeFixed},
+		{value: "fixed", want: consumernames.ModeFixed},
+		{value: "fresh", want: consumernames.ModeFresh},
+		{value: "FRESH", refused: true},
+		{value: "auto", refused: true},
+		{value: " fresh", refused: true},
+		{value: "fixed\n", refused: true},
+	} {
+		t.Run("value "+test.value, func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			t.Setenv(consumernames.ModeEnvVar, test.value)
+			service, err := Load(9020)
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), consumernames.ModeEnvVar) || !strings.Contains(err.Error(), strconv.Quote(test.value)) {
+					t.Fatalf("Load with %s=%q = %v; want a refusal naming the variable and the value", consumernames.ModeEnvVar, test.value, err)
+				}
+				return
+			}
+			if err != nil || service.ConsumerNames != test.want {
+				t.Fatalf("Load with %s=%q = %q, %v; want %q", consumernames.ModeEnvVar, test.value, service.ConsumerNames, err, test.want)
+			}
+		})
+	}
+}
+
+// ENVOY_MACHINE_ID is held to the durable name of the listener's naming mode. With
+// ENVOY_CONSUMER_NAMES unset or fixed it is listener-<id>, as always: a plain id of 246 bytes
+// starts and one of 247 is refused as before. In the fresh mode it is listener-<id>~ and a fresh
+// suffix (consumernames.FreshName), 23 bytes longer: an id of 223 bytes starts, and one of 224 is
+// refused naming the mode.
+func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
+	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
+	for _, test := range []struct {
+		names string
+		bytes int
+		want  string
+	}{
+		{names: "", bytes: 246},
+		{names: "fixed", bytes: 246},
+		{names: "", bytes: 247, want: fixedTooLong},
+		{names: "fixed", bytes: 247, want: fixedTooLong},
+		{names: "fresh", bytes: 223},
+		{names: "fresh", bytes: 224, want: "makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
+	} {
+		t.Run(fmt.Sprintf("names %q id of %d bytes", test.names, test.bytes), func(t *testing.T) {
+			machine := strings.Repeat("a", test.bytes)
+			t.Setenv("ENVOY_MACHINE_ID", machine)
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			if test.names == "" {
+				fixtureenv.Unset(t, consumernames.ModeEnvVar)
+			} else {
+				t.Setenv(consumernames.ModeEnvVar, test.names)
+			}
+			service, err := Load(9020)
+			if test.want == "" {
+				if err != nil || service.MachineID != machine {
+					t.Fatalf("Load with an id of %d bytes and %s=%q = %q, %v; want it started", test.bytes, consumernames.ModeEnvVar, test.names, service.MachineID, err)
+				}
+				return
+			}
+			if want := fmt.Sprintf("ENVOY_MACHINE_ID %q %s", machine, test.want); err == nil || err.Error() != want {
+				t.Fatalf("Load with an id of %d bytes and %s=%q = %v; want %q", test.bytes, consumernames.ModeEnvVar, test.names, err, want)
+			}
+		})
+	}
+}
+
+// ENVOY_LISTENER_ROLE says whether the listener is a host's, connecting as the NATS user that
+// host's sessions share (natsgrant.Host): unset is not, host is, and any other value refuses the
+// start, naming the variable and the value. A host listener runs fixed names for good, so the
+// fresh naming mode is refused beside it, naming both variables.
+func TestLoadReadsTheListenerRole(t *testing.T) {
+	for _, test := range []struct {
+		role, names string
+		host        bool
+		refused     []string
+	}{
+		{role: "", host: false},
+		{role: "host", host: true},
+		{role: "host", names: "fixed", host: true},
+		{role: "", names: "fresh", host: false},
+		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
+		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
+		// The role is read as exactly as the mode: a padded value, or one of spaces alone, is no role
+		// a deployment wrote on purpose.
+		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
+		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
+		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
+		{role: "host", names: "fresh", refused: []string{"ENVOY_LISTENER_ROLE=host", consumernames.ModeEnvVar + "=fresh"}},
+	} {
+		t.Run(fmt.Sprintf("role %q names %q", test.role, test.names), func(t *testing.T) {
+			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+			t.Setenv("ENVOY_LISTENER_ROLE", test.role)
+			t.Setenv(consumernames.ModeEnvVar, test.names)
+			service, err := Load(9020)
+			if test.refused != nil {
+				if err == nil {
+					t.Fatalf("Load = %+v; want a refusal naming %v", service, test.refused)
+				}
+				for _, part := range test.refused {
+					if !strings.Contains(err.Error(), part) {
+						t.Fatalf("Load's refusal %q does not name %s", err, part)
+					}
+				}
+				return
+			}
+			if err != nil || service.HostListener != test.host {
+				t.Fatalf("Load = host listener %v, %v; want %v", service.HostListener, err, test.host)
+			}
+		})
+	}
+}
 
 // listeningDescriptor opens a listening loopback socket and returns its descriptor number and
 // address, for ENVOY_LISTEN_FD to name in this process.
@@ -52,13 +176,13 @@ func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 func TestLoadRefusesASettingThatIsNotTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	other := strconv.Itoa(addr.Port%65535 + 1)
-	for _, test := range []struct{ host, port, refused string }{
-		{host: "127.0.0.1", port: strconv.Itoa(addr.Port), refused: ""},
-		{host: "0.0.0.0", port: strconv.Itoa(addr.Port), refused: "ENVOY_LISTEN_HOST=0.0.0.0"},
-		{host: "127.0.0.1", port: "0", refused: "PORT=0"},
-		{host: "127.0.0.1", port: other, refused: "PORT=" + other},
+	for _, test := range []struct{ name, host, port, refused string }{
+		{name: "the socket's address", host: "127.0.0.1", port: strconv.Itoa(addr.Port), refused: ""},
+		{name: "another host", host: "0.0.0.0", port: strconv.Itoa(addr.Port), refused: "ENVOY_LISTEN_HOST=0.0.0.0"},
+		{name: "port 0", host: "127.0.0.1", port: "0", refused: "PORT=0"},
+		{name: "another port", host: "127.0.0.1", port: other, refused: "PORT=" + other},
 	} {
-		t.Run(test.host+" "+test.port, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 			t.Setenv("ENVOY_LISTEN_HOST", test.host)
@@ -108,16 +232,19 @@ func TestLoadLeavesAllowedHostsEmptyWhenUnset(t *testing.T) {
 	}
 }
 
+// An entry that is no host is refused by its position in the list, never its text: a made-up
+// credential in a URL's userinfo, pasted there, is the last row.
 func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
-	for _, entry := range []string{"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1", "[2001:db8::1]:9020", ".", "hub.internal.example]", "::1]", "-hub.internal.example", "hub_name", "*", "192.0.2.10:9020", "192.0.2.10:", "cafe:80", "dead.beef:443", "1:2", "[192.0.2.10]", "[cafe]", "[abc.def]", "cafe:9020", "a:b"} {
+	const credential = "madeUpHostsUser0123:madeUpHostsPassword0123"
+	for _, entry := range []string{"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1", "[2001:db8::1]:9020", ".", "hub.internal.example]", "::1]", "-hub.internal.example", "hub_name", "*", "192.0.2.10:9020", "192.0.2.10:", "cafe:80", "dead.beef:443", "1:2", "[192.0.2.10]", "[cafe]", "[abc.def]", "cafe:9020", "a:b", "https://" + credential + "@hub.internal.example"} {
 		t.Run(entry, func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv("ENVOY_ALLOWED_HOSTS", "ok.internal.example,"+entry)
+			t.Setenv("ENVOY_ALLOWED_HOSTS", "ok.internal.example, ,"+entry)
 
 			_, err := Load(9020)
-			if err == nil || !strings.Contains(err.Error(), "ENVOY_ALLOWED_HOSTS") || !strings.Contains(err.Error(), entry) {
-				t.Fatalf("Load error = %v, want a refusal naming ENVOY_ALLOWED_HOSTS and %q", err, entry)
+			if want := "invalid ENVOY_ALLOWED_HOSTS entry 3: want a host name or address with no port, scheme or path"; err == nil || err.Error() != want {
+				t.Fatalf("Load error = %v, want %q", err, want)
 			}
 		})
 	}
@@ -192,7 +319,7 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 }
 
 // ENVOY_EDGE_PROJECTS is the projects an edge listener serves, read as a broker token's own list
-// is: commas or white space between project keys, sorted, each once; unset or blank is every
+// is: commas or white space between project keys, sorted, each once; unset or empty is every
 // other listener, which serves none. A list a token could never carry is refused naming the
 // variable, so a misspelt edge stays down rather than serving a project it was not meant to.
 func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
@@ -207,7 +334,6 @@ func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
 		want  []string
 	}{
 		{"", nil},
-		{"  ", nil},
 		{"PRIV", []string{"PRIV"}},
 		{"PRIV, INFRA", []string{"INFRA", "PRIV"}},
 		{"OEDGE PRIV", []string{"OEDGE", "PRIV"}},
@@ -225,6 +351,25 @@ func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
 	fixtureenv.Unset(t, "ENVOY_EDGE_PROJECTS")
 	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
 		t.Errorf("ENVOY_EDGE_PROJECTS unset: EdgeProjects %q, error %v; want none", service.EdgeProjects, err)
+	}
+}
+
+// ENVOY_EDGE_PROJECTS set to anything but the empty string that names no project - a lone comma,
+// commas and white space, white space alone - is a misspelt edge setting, and it refuses the start
+// naming the variable rather than starting a listener with no edge rules. The empty string stays a
+// listener that is no edge.
+func TestAnEdgeProjectsValueNamingNoProjectIsRefused(t *testing.T) {
+	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+	for _, value := range []string{",", " , ", ",,", "  "} {
+		t.Setenv("ENVOY_EDGE_PROJECTS", value)
+		if service, err := Load(9020); err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
+			t.Errorf("ENVOY_EDGE_PROJECTS=%q: EdgeProjects %q, error %v; want a refusal naming ENVOY_EDGE_PROJECTS", value, service.EdgeProjects, err)
+		}
+	}
+	t.Setenv("ENVOY_EDGE_PROJECTS", "")
+	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
+		t.Errorf("ENVOY_EDGE_PROJECTS empty: EdgeProjects %q, error %v; want none and no error", service.EdgeProjects, err)
 	}
 }
 

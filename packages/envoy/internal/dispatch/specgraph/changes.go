@@ -5,8 +5,6 @@ import (
 	"slices"
 )
 
-// Change is one statement that differs between two versions of the files, and what differs: each
-// of "added", "removed", "text", "parent", "relations" and "checks" that applies, in that order.
 type Change struct {
 	ID   string
 	What []string
@@ -57,7 +55,6 @@ func Changes(base, head Tree) []Change {
 	return changes
 }
 
-// statementsByID is the first statement of t with each id.
 func statementsByID(t Tree) map[string]Statement {
 	byID := make(map[string]Statement, len(t.Statements))
 	for _, s := range t.Statements {
@@ -68,7 +65,6 @@ func statementsByID(t Tree) map[string]Statement {
 	return byID
 }
 
-// checkDigests is the sorted digests of the checks of t that serve each statement.
 func checkDigests(t Tree) map[string][]string {
 	byStatement := map[string][]string{}
 	for _, c := range t.Checks {

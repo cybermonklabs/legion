@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
@@ -11,22 +11,19 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactApproval,
-  ArtifactReview,
-  Ask,
-  Priorities,
-  Subscriber,
-} from "../../api/types";
+import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
+import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
-import * as theme from "../../theme/classes";
+import * as classes from "../../theme/classes";
+import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
+import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -34,13 +31,10 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  PAGE_COLORS,
   pageInkText,
-  pageStateText,
-  pageWaitingChip,
   secondaryButtonCompact,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -52,6 +46,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -62,7 +57,9 @@ import {
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
-import { relativeTimeLabel, Timestamp } from "../refs/Timestamp";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -70,13 +67,16 @@ import {
   CLAIMED_AT,
   classOf,
   colourOf,
-  DECISIONS_ID,
+  definePopover,
+  definitionOf,
   doc,
   draw,
   FOCUS_VARIANTS,
   GONE_SESSION,
+  HandOnPickerOpen,
   holdsItsLine,
   idlePriorityWrite,
+  isDashboardColour,
   LIVE_SESSION,
   listed,
   minutesFromNow,
@@ -84,7 +84,8 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
+  REWRITE_FAILED_REASON,
+  rewriteBadges,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -93,8 +94,14 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
+  VERIFICATION_ID,
 } from "./shared-controls-fixture";
+
+/** Every export of the theme's two modules of classes, by name: a class string a file names is
+ *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
+const theme: Readonly<Record<string, unknown>> = { ...classes, ...shellClasses };
 
 /**
  * The shared controls on the new issue page's surface: inside `NoTooltips` each shared control
@@ -163,6 +170,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-10T00:00:00Z",
@@ -176,6 +184,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "bob", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -192,9 +201,12 @@ function githubAnswer(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 }
 
-/** The `api` methods the mounts read, each answered for the whole file and restored after each
- *  test: a read no stub answers reaches the network, which fails the test (`setup.ts`). */
+/** The `api` methods the mounts read, and the one write a mount makes as it is drawn (Define's,
+ *  which asks for its definition as it opens), each answered for the whole file and restored
+ *  after each test: a request no stub answers reaches the network, which fails the test
+ *  (`setup.ts`). */
 interface Stubs {
+  readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
   readonly getArtifact: Mock<typeof api.getArtifact>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
@@ -210,7 +222,7 @@ interface Stubs {
   readonly listIssues: Mock<typeof api.listIssues>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
-  readonly listRepoProjects: Mock<typeof api.listRepoProjects>;
+  readonly listProjects: Mock<typeof api.listProjects>;
   readonly listUsers: Mock<typeof api.listUsers>;
   readonly putDocumentRead: Mock<typeof api.putDocumentRead>;
   readonly whoAmI: Mock<typeof api.whoAmI>;
@@ -218,8 +230,16 @@ interface Stubs {
 
 let stubs: Stubs;
 
+// A control's stored words - a step's reason, a person's line - are drawn by the lazy Markdown
+// engine, and the rows read each element's marks as soon as the control mounts. The rows run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 beforeEach(() => {
   stubs = {
+    defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
     getArtifact: spyOn(api, "getArtifact"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
@@ -235,7 +255,7 @@ beforeEach(() => {
     listIssues: spyOn(api, "listIssues"),
     listPriorities: spyOn(api, "listPriorities"),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources"),
-    listRepoProjects: spyOn(api, "listRepoProjects"),
+    listProjects: spyOn(api, "listProjects"),
     listUsers: spyOn(api, "listUsers"),
     putDocumentRead: spyOn(api, "putDocumentRead"),
     whoAmI: spyOn(api, "whoAmI"),
@@ -253,6 +273,7 @@ const originalClipboard = navigator.clipboard;
 /** Each stub's answer for a mount that asks nothing else of it; a mount that needs another
  *  answer sets it in its own `node` or `settle`, and the next mount starts from these again. */
 function answerDefaults(): void {
+  stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
     id === specDocument.id ? specDocument : notes
@@ -271,13 +292,19 @@ function answerDefaults(): void {
     markdown: "The live document",
     token: "sha256:spec-text",
     version: null,
+    unsettled: true,
   });
   stubs.getDocumentRead.mockImplementation(async (id) => ({
     artifact_id: id,
     read_at: null,
     version: null,
   }));
-  stubs.getIssueDecisions.mockResolvedValue({ decisions: [], document: null, open_questions: [] });
+  stubs.getIssueDecisions.mockResolvedValue({
+    decisions: [],
+    document: null,
+    entries: [],
+    open_questions: [],
+  });
   stubs.getIssueSubscribers.mockResolvedValue([]);
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -313,7 +340,7 @@ function answerDefaults(): void {
   stubs.listIssues.mockResolvedValue([]);
   stubs.listPriorities.mockResolvedValue(priorities);
   stubs.listProjectArchitectureSources.mockResolvedValue([]);
-  stubs.listRepoProjects.mockResolvedValue([]);
+  stubs.listProjects.mockResolvedValue([]);
   stubs.listUsers.mockResolvedValue([]);
   stubs.putDocumentRead.mockImplementation(async (id, version) => ({
     artifact_id: id,
@@ -330,18 +357,20 @@ function answerDefaults(): void {
 /** The document the approval chips speak for. */
 const notes = doc("artifact-notes", "notes.md");
 
-function notesWith(approval: ArtifactApproval): Artifact {
-  return { ...notes, approval };
+function notesWith(approval: UncarriedApproval): Artifact {
+  return { ...notes, approval: { ...approval, carries_version: null } };
 }
 
-/** The gate's steps as Details draws them: the spec waits on a request for its version 1, the
- *  decisions were sent back with a reason, and the verification has no document yet. `values`
- *  names the two documents and gives the reason, which the wrap case makes long. */
+/** The gate's two steps as Details draws them: the spec waits on a request for its version 1,
+ *  and the verification was `sent back` with a reason or is `not requested`, with no document
+ *  yet. A gate has two steps, so the mounts draw a gate for each. `values` names the two
+ *  documents and gives the reason, which the wrap case makes long. */
 function stepEntries(
+  verification: "not requested" | "sent back",
   values = {
-    decisions: "decisions.md",
-    reason: "The second decision cites no evidence.",
+    reason: "The checks name no command.",
     spec: "spec.md",
+    verification: "verification.md",
   }
 ): StepEntry[] {
   return [
@@ -354,18 +383,19 @@ function stepEntries(
       label: "Spec",
       step: "spec",
     },
-    {
-      document: doc(DECISIONS_ID, values.decisions, {
-        by: { id: "bob", kind: "user" },
-        latest_version: 3,
-        reason: values.reason,
-        state: "changes_requested",
-        version: 3,
-      }),
-      label: "Decisions",
-      step: "decisions",
-    },
-    { document: undefined, label: "Verification", step: "criteria" },
+    verification === "sent back"
+      ? {
+          document: doc(VERIFICATION_ID, values.verification, {
+            by: { id: "bob", kind: "user" },
+            latest_version: 3,
+            reason: values.reason,
+            state: "changes_requested",
+            version: 3,
+          }),
+          label: "Verification",
+          step: "criteria",
+        }
+      : { document: undefined, label: "Verification", step: "criteria" },
   ];
 }
 
@@ -428,18 +458,13 @@ function pressing(name: string | RegExp) {
 
 /** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
  *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
- *  (`AskChoiceRow`, the label inside the options' fieldset), the decline control
- *  (`DeclineControl`, around its button), the recipients (`AskRecipients`), the replies
- *  (`AskThread`) and the question's Markdown body. */
+ *  (`AskChoiceRow`, the label inside the options' fieldset), the recipients (`AskRecipients`), the
+ *  replies (`AskThread`) and the question's Markdown body. */
 function askCardChildren(root: HTMLElement): Element[] {
-  const declines = within(root)
-    .queryAllByRole("button", { name: "Decline to answer" })
-    .flatMap((button) => (button.parentElement === null ? [] : [button.parentElement]));
   return [
     ...root.querySelectorAll(
       "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
     ),
-    ...declines,
   ];
 }
 
@@ -453,6 +478,17 @@ function documentEditor(root: HTMLElement): Element[] {
 function markdownBodies(root: HTMLElement): Element[] {
   return [...root.querySelectorAll(".dispatch-markdown")];
 }
+
+/** What Define's mounts draw: the record's meaning of the words, the asking agent's answer, why
+ *  Dispatch gave no meaning for other words, and why it refused to define a third. */
+const DEFINED = "The way a change reaches production after review.";
+const AGENT_DEFINED = "The path that ships on Thursday, after the freeze.";
+const DEFINE_FAILURE = "The model gave no meaning for these words.";
+const DEFINE_REFUSAL = "These words are not in the question.";
+
+/** The people the hand-on picker lists, the assignee first. */
+const ASSIGNEE = "bob@example.com";
+const ASKED_OF = "alice@example.com";
 
 const MOUNTS: readonly Mount[] = [
   {
@@ -646,7 +682,8 @@ const MOUNTS: readonly Mount[] = [
       await user.click(
         within(view.container).getByRole("button", { expanded: false, name: /Implementer/ })
       );
-      await within(view.container).findByRole("button", { name: /Copy session ID/ });
+      // The session's handles are in the asker's popover, which is drawn in the page's body.
+      await within(view.baseElement).findByRole("button", { name: /Copy session ID/ });
     },
   },
   {
@@ -663,6 +700,57 @@ const MOUNTS: readonly Mount[] = [
       );
     },
     outside: askCardChildren,
+  },
+  // The ask card's children that a press of the card draws: its rewrite's badge, its hand-on
+  // picker, and Define.
+  {
+    name: "RewriteBadge, rewriting, rewritten, the original shown and failed",
+    node: rewriteBadges,
+  },
+  {
+    name: "AskHandOnPicker, the assignee first and the person asked now ticked",
+    node: () => {
+      stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
+      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+    },
+    values: [ASSIGNEE, ASKED_OF],
+  },
+  {
+    name: "DefinePopover, a meaning with its links and the asking agent's answer",
+    node: () => {
+      stubs.defineWords.mockImplementation(async () =>
+        definitionOf("release path", {
+          agent: { answer: AGENT_DEFINED, session: LIVE_SESSION, state: "answered" },
+          definitions: [
+            {
+              links: ["dispatch://CORE-1/spec", "https://example.com/notes"],
+              meaning: DEFINED,
+              words: "release path",
+            },
+          ],
+        })
+      );
+      return definePopover("release path");
+    },
+    values: [DEFINED, "https://example.com/notes", AGENT_DEFINED],
+  },
+  {
+    name: "DefinePopover, words Dispatch gave no meaning for, and words it refused to define",
+    node: () => {
+      stubs.defineWords.mockImplementation(async (input) => {
+        if (input.words?.[0] === "stage") {
+          return definitionOf("stage", { definitions: [], failure: DEFINE_FAILURE });
+        }
+        throw new ApiError(422, { code: "DEFINITION_INPUT", error: DEFINE_REFUSAL });
+      });
+      return (
+        <>
+          {definePopover("stage")}
+          {definePopover("freeze")}
+        </>
+      );
+    },
+    values: [DEFINE_FAILURE, DEFINE_REFUSAL],
   },
   {
     name: "IssuePriorityLine, its own priority and an inherited one",
@@ -691,13 +779,7 @@ const MOUNTS: readonly Mount[] = [
         issue={{ advances: [], advances_revision: 1, key: "CORE-1" }}
       />
     ),
-    settle: async (view, user) => {
-      await user.click(
-        within(view.container).getByRole("button", { name: "Add a priority to CORE-1" })
-      );
-      await within(view.container).findByRole("combobox", { name: "Priority to advance" });
-      await settleReads();
-    },
+    settle: pressing(CONTROL_LABELS.edit_priorities),
   },
   {
     name: "IssuePriorityLine, in a row of Details",
@@ -769,7 +851,17 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, Details' size with versions and reasons",
     node: () => (
       <ApprovalSteps
-        entries={stepEntries()}
+        entries={stepEntries("sent back")}
+        primaryArtifactId={SPEC_ID}
+        versions={{ asks: [specRequest], issueKey: "CORE-1" }}
+      />
+    ),
+  },
+  {
+    name: "ApprovalSteps, Details' size with versions and a step not requested",
+    node: () => (
+      <ApprovalSteps
+        entries={stepEntries("not requested")}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
       />
@@ -779,7 +871,18 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, the header's compact size",
     node: () => (
       <ApprovalSteps
-        entries={stepEntries()}
+        entries={stepEntries("not requested")}
+        primaryArtifactId={SPEC_ID}
+        reasons={false}
+        size="compact"
+      />
+    ),
+  },
+  {
+    name: "ApprovalSteps, the header's compact size with a step sent back",
+    node: () => (
+      <ApprovalSteps
+        entries={stepEntries("sent back")}
         primaryArtifactId={SPEC_ID}
         reasons={false}
         size="compact"
@@ -801,12 +904,12 @@ const MOUNTS: readonly Mount[] = [
     name: "PriorityControl and PriorityEditor, both variants, set and not",
     node: () => (
       <>
-        <PriorityControl issueKey="CORE-1" priority={0} />
-        <PriorityControl issueKey="CORE-2" priority={null} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
+        <PriorityControl issueKey="CORE-2" priority={issuePriority({ priority: null })} />
         <PriorityEditor
           issueKey="CORE-3"
           variant="header"
-          write={{ ...idlePriorityWrite, shown: 1 }}
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
         />
         <PriorityEditor issueKey="CORE-4" variant="header" write={idlePriorityWrite} />
       </>
@@ -928,6 +1031,7 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={["api", "frontend"]}
         onSave={async () => undefined}
@@ -1178,8 +1282,12 @@ const priorityLineAtCap: Mount = {
       />
     );
   },
-  settle: async (view) => {
+  settle: async (view, user) => {
     await within(view.container).findByRole("alert");
+    // Outside `NoTooltips` the chips show ten, then a "+N" that shows the rest (INFRA-5200's
+    // `CappedGroup`); each of the twenty sets its title once shown.
+    const more = within(view.container).queryByRole("button", { name: /^\+10, show all/ });
+    if (more !== null) await user.click(more);
   },
 };
 
@@ -1196,29 +1304,33 @@ const priorityLineLoading: Mount = {
   },
   settle: async (view, user) => {
     await user.click(
-      within(view.container).getByRole("button", { name: "Add a priority to CORE-1" })
+      within(view.container).getByRole("button", { name: CONTROL_LABELS.edit_priorities })
     );
-    await within(view.container).findByRole("combobox", { name: "Priority to advance" });
+    await within(view.baseElement).findByText(ANSWER_LINES.loading_priorities);
   },
 };
 
 const repoNothingResolved: Mount = {
-  name: "RepoControl, nothing resolved in a project that maps a repository",
+  name: "RepoControl, nothing resolved in a project with a default repository",
   node: () => {
-    stubs.listRepoProjects.mockResolvedValue([
+    stubs.listProjects.mockResolvedValue([
       {
         created_at: "2026-10-01T00:00:00Z",
-        created_by: { id: "alice", kind: "user" },
-        default: true,
-        project: "CORE",
-        renamed_to: null,
-        repo: "acme/api",
+        default_repo: "acme/api",
+        gated_steps: [],
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
       },
     ]);
     return <RepoControl issueKey="CORE-5" project="CORE" repo={null} resolvedRepo={null} />;
   },
   settle: async (view) => {
-    await within(view.container).findByRole("combobox", { name: "Repository of CORE-5" });
+    // The mount is drawn on both surfaces: inside `NoTooltips` the repository is `main`'s box,
+    // labelled by the control's name, and outside it the shared list's trigger, whose name starts
+    // with the same words, its list's name.
+    await within(view.container).findByLabelText("Repository of CORE-5");
   },
 };
 
@@ -1228,6 +1340,7 @@ const labelsEmptyAndSaving: Mount = {
     <>
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[]}
         onSave={async () => undefined}
@@ -1236,6 +1349,7 @@ const labelsEmptyAndSaving: Mount = {
       />
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={["api"]}
         onSave={async () => undefined}
         project="CORE"
@@ -1367,6 +1481,38 @@ const EVERY_MOUNT: readonly Mount[] = [
   subscribersAtHeartbeat,
 ];
 
+/** These two states belong to the inside title and colour cases. `SearchBox.test.tsx` checks
+ *  the titles outside `NoTooltips`. */
+const searchBoxes: Mount = {
+  name: "SearchBox, empty and holding a query",
+  node: () => (
+    <>
+      <SearchBox label="Empty search" onChange={() => undefined} value="" />
+      <SearchBox label="Search holding a query" onChange={() => undefined} value="drift" />
+    </>
+  ),
+};
+
+const chips: Mount = {
+  name: "Chip, at rest and selected",
+  node: () => (
+    <>
+      <Chip onClick={() => undefined} selected={false} title="Mine">
+        Mine
+      </Chip>
+      <Chip onClick={() => undefined} selected title="All">
+        All
+      </Chip>
+    </>
+  ),
+  // Two chips draw at once, with no read to wait for.
+  settle: () => Promise.resolve(),
+};
+
+/** Every mount the inside cases for titles and colours read: each of `EVERY_MOUNT`, both search
+ *  boxes and the chips. */
+const INSIDE_READS: readonly Mount[] = [...EVERY_MOUNT, searchBoxes, chips];
+
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
   const mount = MOUNTS.find((candidate) => candidate.name === name);
@@ -1415,7 +1561,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1427,7 +1575,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "connected",
       "Connecting to the document…",
       "The document could not load",
-      "offline · 2 edits saved in this browser, not sent yet.",
+      "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
     ],
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
@@ -1439,7 +1587,14 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
+      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
+      // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
+      // Answer is the split button's action, carrying its refusal as its `title` outside
+      // `NoTooltips`, followed by its chevron. The session's handles follow it, in the asker's
+      // popover, which is drawn at the end of the page's body.
+      "Pick an option or write an answer.",
+      "More actions",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
@@ -1453,6 +1608,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      // The compact card's box and its split button stand in place: Answer refuses an empty
+      // draft with its reason, followed by the chevron.
+      "Pick an option or write an answer.",
+      "More actions",
     ],
   ],
   [
@@ -1460,27 +1619,45 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
+      // The card's reference stands at the end of the ask body's first line, in its one header
+      // (`ask-body/AskHeader.tsx`), and the hint names the split button's action before its
+      // chevron.
       "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
+      "More actions",
     ],
   ],
+  // The ask card's children, which `main` does not have: the titles each draws today, which it
+  // keeps outside `NoTooltips`.
+  [
+    mountNamed("RewriteBadge, rewriting, rewritten, the original shown and failed"),
+    [
+      "Show the original wording (w)",
+      "Show the rewrite (w)",
+      `${REWRITE_FAILED_REASON} Try again (r)`,
+    ],
+  ],
+  [mountNamed("AskHandOnPicker, the assignee first and the person asked now ticked"), []],
+  [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
+  [
+    mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
+    [DEFINE_FAILURE, DEFINE_REFUSAL],
+  ],
+  // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
+  // whole title as its `title`, and says so of one inherited from an issue above; while the
+  // picker is open its options carry theirs, as `MultiSelect` draws them.
   [
     mountNamed("IssuePriorityLine, its own priority and an inherited one"),
     [
-      "P2 Rocq and Lean speed work restarted",
-      "P1 Evals collecting data now",
-      "Add a priority to CORE-1",
+      "Rocq and Lean speed work restarted",
+      "Evals collecting data now, inherited from an issue above",
     ],
   ],
-  [mountNamed("IssuePriorityLine, adding a priority"), []],
   [
-    mountNamed("IssuePriorityLine, in a row of Details"),
-    [
-      "P2 Rocq and Lean speed work restarted",
-      "Add a priority to CORE-1",
-      "Add a priority to CORE-2",
-    ],
+    mountNamed("IssuePriorityLine, adding a priority"),
+    ["#1 Evals collecting data now", "#2 Rocq and Lean speed work restarted"],
   ],
+  [mountNamed("IssuePriorityLine, in a row of Details"), ["Rocq and Lean speed work restarted"]],
   [priorityLineAtCap, PRIORITIES_AT_CAP],
   [priorityLineLoading, []],
   [
@@ -1511,7 +1688,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [mountNamed("Timestamp, exact"), [localTime(CLAIMED_AT)]],
   [mountNamed("ApprovalSteps, Details' size with versions and reasons"), []],
+  [mountNamed("ApprovalSteps, Details' size with versions and a step not requested"), []],
   [mountNamed("ApprovalSteps, the header's compact size"), []],
+  [mountNamed("ApprovalSteps, the header's compact size with a step sent back"), []],
   [mountNamed("AssigneeControl, both variants, assigned and not"), []],
   [mountNamed("PriorityControl and PriorityEditor, both variants, set and not"), []],
   [
@@ -1537,7 +1716,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [
     mountNamed("GitHubLink, a pull request, a plain link and an unsafe one"),
-    ["owner/repository#7: Ship it", "https://example.com/notes", "Unsafe external link"],
+    [
+      "owner/repository#7: Ship it",
+      "https://example.com/notes",
+      // The whole address, and why it is no link (INFRA-5200, c-review F4).
+      "Unsafe external link, not opened: javascript:alert(1)",
+    ],
   ],
   [
     githubUnread,
@@ -1556,13 +1740,27 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed(
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one"
     ),
-    // Outside `NoTooltips` a row of Details draws `main`'s box, its clear control with it.
+    // The default is now the shared list's, from #3729: outside `NoTooltips` each repository,
+    // in a row of Details or not, is the list's badge, whose `title` says what it shows - the
+    // issue's own repository, that an inherited one is inherited or the project's default, and
+    // an empty one where no repository resolves - and no clear control is drawn. The badge's
+    // name ends in an ellipsis where its row is too narrow for it, so the badge's own `title`
+    // gives back the whole name with what it means; "No repository" draws none.
     [
-      "Clear it, and the issue inherits a repository again",
-      "Clear it, and the issue inherits a repository again",
+      "acme/api",
+      "acme/api",
+      "Inherited or the project's default",
+      "acme/web, inherited or the project's default",
+      "",
+      "acme/app",
+      "acme/app",
+      "Inherited or the project's default",
+      "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, []],
+  // The default is now the shared list's, from #3729: the badge of an issue with no repository
+  // carries an empty `title`.
+  [repoNothingResolved, [""]],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [
@@ -1588,6 +1786,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one",
     ],
   ],
+  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
+  [chips, ["Mine", "All"]],
 ]);
 
 /** The mounts of `MOUNTS` whose instants move with the clock, which `MAIN_TITLES` reads through
@@ -1675,7 +1875,7 @@ const LONG = {
   liveTitle: "Implementer-of-the-new-issue-page-whose-title-runs-on-past-its-row",
   login: "a-person-whose-login-runs-on-past-the-row@example.com",
   question: "Should-we-ship-the-new-issue-page-before-its-header-is-done?",
-  reason: "The-second-decision-cites-no-evidence-for-its-claim-at-all.",
+  reason: "The-checks-name-no-command-to-run-and-no-result-to-read-at-all.",
   repository: "acme/the-repository-with-a-44-character-name",
   retired: "a-retired-component-whose-identifier-runs-on",
   route: "role:an-architect-role-whose-address-runs-on-past-its-row",
@@ -1816,13 +2016,38 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     },
     values: [LONG.login, LONG.handedOnBy, LONG.tmux],
   }),
+  withLongValues(
+    mountNamed("AskHandOnPicker, the assignee first and the person asked now ticked"),
+    {
+      node: () => {
+        stubs.listUsers.mockResolvedValue([{ login: LONG.login }, { login: LONG.handedOnBy }]);
+        return <HandOnPickerOpen assignee={LONG.handedOnBy} waitingOn={LONG.login} />;
+      },
+      values: [LONG.login, LONG.handedOnBy],
+    }
+  ),
+  withLongValues(
+    mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"),
+    {
+      node: () => {
+        stubs.defineWords.mockImplementation(async () =>
+          definitionOf("release path", {
+            agent: { answer: LONG.reason, session: LIVE_SESSION, state: "answered" },
+            definitions: [{ links: [LONG.url], meaning: LONG.question, words: "release path" }],
+          })
+        );
+        return definePopover("release path");
+      },
+      values: [LONG.question, LONG.url, LONG.reason],
+    }
+  ),
   withLongValues(mountNamed("ApprovalSteps, Details' size with versions and reasons"), {
     node: () => (
       <ApprovalSteps
-        entries={stepEntries({
-          decisions: `decisions-${LONG.document}`,
+        entries={stepEntries("sent back", {
           reason: LONG.reason,
           spec: LONG.document,
+          verification: `verification-${LONG.document}`,
         })}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -1890,6 +2115,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[LONG.label, "api"]}
         onSave={async () => undefined}
@@ -1899,11 +2125,19 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     ),
     values: [LONG.label],
   }),
+  // The priorities' picker, open, draws each priority's title in its options, which no mark finds.
+  withLongValues(mountNamed("IssuePriorityLine, adding a priority"), {
+    values: [
+      "Evals collecting data now-under-a-title-that-runs-on-past-its-row",
+      "Rocq and Lean speed work restarted-under-a-title-that-runs-on-past-its-row",
+    ],
+  }),
   withLongValues(labelsEmptyAndSaving, {
     node: () => (
       <>
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           issueKey="CORE-1"
           labels={[]}
           onSave={async () => undefined}
@@ -1912,6 +2146,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -1919,6 +2154,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -2014,12 +2250,23 @@ function boxHolds(element: Element, value: string): boolean {
   );
 }
 
+/** The element a holder of a value draws it as: the holder itself, unless the holder is a
+ *  Markdown body's (`MarkdownBody`), which takes no class, so its caller draws the value as the
+ *  element with the author-text mark around the body, whose classes are the value's. A body
+ *  with no such element around it is read as itself. */
+function valueDrawnBy(holder: Element): Element {
+  return (
+    holder.closest(".dispatch-markdown")?.parentElement?.closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`) ??
+    holder
+  );
+}
+
 /**
  * Each value `mount` draws among `drawn`: every element with the author-text mark, and each
- * element holding one of `mount.values` in its own text, or a text box holding it as its value or
- * its placeholder. A value inside `sr-only` is read aloud and drawn in no row, and a native
- * `<option>` is drawn by the browser's own list, which no class wraps, so neither is read.
- * `missing` takes each value of `mount.values` that nothing draws.
+ * element holding one of `mount.values` in its own text (`valueDrawnBy`), or a text box holding
+ * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no row,
+ * and a native `<option>` is drawn by the browser's own list, which no class wraps, so neither is
+ * read. `missing` takes each value of `mount.values` that nothing draws.
  */
 function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[]): Element[] {
   const shown = drawn.filter((element) => element.closest(".sr-only, select") === null);
@@ -2029,7 +2276,7 @@ function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[])
       (element) => ownText(element).includes(value) || boxHolds(element, value)
     );
     if (holders.length === 0) missing.push(`${mount.name}: draws no ${value}`);
-    for (const holder of holders) values.add(holder);
+    for (const holder of holders) values.add(valueDrawnBy(holder));
   }
   return [...values];
 }
@@ -2087,16 +2334,25 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 /**
  * The files whose `ON_PAGE` table holds the page's colours for their elements inside
  * `NoTooltips`. `theme/text-on-background.test.ts` cannot pair those: it reads a class only where
- * it names an export of `classes.ts`, and `ON_PAGE.detail` names none. The case reads each file's
- * source, as that test does, rather than a list of pairs the file exports: which element draws an
- * entry, and on which ground, is a fact of the file's markup, and a list beside it could say other
- * than the markup draws.
+ * it names an export of `classes.ts` or `shell-classes.ts`, and `ON_PAGE.detail` names none. The
+ * case reads each file's source, as that test does, rather than a list of pairs the file exports:
+ * which element draws an entry, and on which ground, is a fact of the file's markup, and a list
+ * beside it could say other than the markup draws.
  */
 const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
+  "components/PeoplePicker.tsx",
+  "components/SplitButton.tsx",
+  "features/ask-body/AskAsker.tsx",
+  "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
+  "features/ask-body/AskTurnLine.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
-  "features/inbox/AskCard.tsx",
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskThread.tsx",
+  "features/inbox/DefinePopover.tsx",
+  "features/inbox/RewriteBadge.tsx",
   "features/issue-page/IssueFieldForms.tsx",
   "features/issue/RepoControl.tsx",
 ] as const;
@@ -2162,7 +2418,8 @@ function returnedBy(node: ts.Expression): ts.Expression[] {
 }
 
 /** Each entry of the table `name` names: a table of the file (`ON_PAGE`, `PAGE_URGENCY_ACCENT`),
- *  else an object `classes.ts` exports (`pageStateText`), each entry as its class strings. */
+ *  else an object `classes.ts` or `shell-classes.ts` exports (`pageStateText`), each entry as its
+ *  class strings. */
 function tableEntries(
   name: string,
   file: ParsedSource,
@@ -2178,7 +2435,7 @@ function tableEntries(
       }
     }
   }
-  const exported: unknown = (theme as Readonly<Record<string, unknown>>)[name];
+  const exported: unknown = theme[name];
   if (entries.size === 0 && typeof exported === "object" && exported !== null) {
     for (const [key, value] of Object.entries(exported)) {
       if (typeof value === "string") entries.set(key, [value]);
@@ -2190,10 +2447,11 @@ function tableEntries(
 /**
  * Every class string `node` can make at run time, read from its file's source: a ternary, `??`
  * and `||` one for each side, a template one for each combination of its parts, a name what the
- * file's `const` of that name makes or the string `classes.ts` exports under it, `table.key` that
- * entry, `table[key]` each entry, and a call of the file's own function what it returns. Anything
- * else - a prop, a hook's answer, another module's function - makes the empty string, which names
- * no colour: only an element's page colours are read, and those are written in these forms.
+ * file's `const` of that name makes or the string `classes.ts` or `shell-classes.ts` exports
+ * under it, `table.key` that entry, `table[key]` each entry, and a call of the file's own function
+ * what it returns. Anything else - a prop, a hook's answer, another module's function - makes the
+ * empty string, which names no colour: only an element's page colours are read, and those are
+ * written in these forms.
  */
 function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): string[] {
   if (depth > 24) return [""];
@@ -2227,7 +2485,7 @@ function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): strin
   if (ts.isIdentifier(expression)) {
     const declared = file.declarations.get(expression.text);
     if (declared !== undefined) return [...new Set(declared.flatMap(made))];
-    const exported: unknown = (theme as Readonly<Record<string, unknown>>)[expression.text];
+    const exported: unknown = theme[expression.text];
     return typeof exported === "string" ? [exported] : [""];
   }
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
@@ -2277,15 +2535,19 @@ interface PageLook {
 }
 
 /** The page colours of `className`, or `undefined` for `main`'s look, a string with a colour of
- *  `main`'s, which is never drawn inside `NoTooltips` (the colour case holds that). The focus
- *  rule `main` keeps inside `NoTooltips` is no ground and no text. */
+ *  `main`'s: a raw colour, or a token of the dashboard's palette (`isDashboardColour`), which is
+ *  never drawn inside `NoTooltips` (the colour case holds that). The focus rule `main` keeps
+ *  inside `NoTooltips` is no ground and no text. */
 function pageLook(className: string): PageLook | undefined {
   const bg = new Map<string, string>();
   const text = new Map<string, string>();
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    const named = colourOf(utility);
+    if (isRawColorUtility(utility) || (named !== undefined && isDashboardColour(named))) {
+      return undefined;
+    }
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
@@ -2302,43 +2564,69 @@ interface DrawnPair {
   readonly text: string;
 }
 
+/** Whether an attribute is a class an element is drawn with: its own `className`, or the class
+ *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`
+ *  and `labelClassName`), which is drawn where the component is. */
+const CLASS_ATTRIBUTE = /^(?:className|[a-z][A-Za-z]*ClassName)$/;
+
+/** The expression an attribute's value is: what its braces hold, or its string. */
+function attributeExpression(attribute: ts.JsxAttribute): ts.Expression | undefined {
+  const value = attribute.initializer;
+  return value === undefined
+    ? undefined
+    : ts.isJsxExpression(value)
+      ? value.expression
+      : ts.isStringLiteral(value)
+        ? value
+        : undefined;
+}
+
+/** The class an attribute draws an element with: a class attribute's value (`CLASS_ATTRIBUTE`),
+ *  or the `className` of a shared trigger's `appearance` of its own (`PanelTriggerAppearance`'s
+ *  `class`), which the trigger draws its button with where the component is drawn. */
+function classExpression(attribute: ts.JsxAttributeLike): ts.Expression | undefined {
+  if (!ts.isJsxAttribute(attribute)) return undefined;
+  const name = attribute.name.getText();
+  const value = attributeExpression(attribute);
+  if (CLASS_ATTRIBUTE.test(name)) return value;
+  if (name !== "appearance" || value === undefined) return undefined;
+  const look = bare(value);
+  if (!ts.isObjectLiteralExpression(look)) return undefined;
+  const className = look.properties.find(
+    (property) => ts.isPropertyAssignment(property) && property.name.getText() === "className"
+  );
+  return className !== undefined && ts.isPropertyAssignment(className)
+    ? className.initializer
+    : undefined;
+}
+
 /** Each page colour pair the elements of `file` that read an `ON_PAGE` entry draw, in each state
  *  of theirs and of the elements around them: the text an element's class gives it, else the
  *  nearest around it; on the ground its class gives it, else each ground of the nearest element
  *  around it that draws one in every look it can take, with the grounds of the looks on the way
- *  that draw one; else the page's grounds. */
+ *  that draw one; else the page's grounds. A component's class of one of its parts
+ *  (`classExpression`) is read as an element of its own where the component is drawn; only its
+ *  `className` is around what the component holds. */
 function onPagePairs(file: ParsedSource): DrawnPair[] {
   const pairs: DrawnPair[] = [];
   const visit = (node: ts.Node, around: readonly (readonly PageLook[])[]) => {
-    const opening = ts.isJsxElement(node)
-      ? node.openingElement
+    const attributes = ts.isJsxElement(node)
+      ? node.openingElement.attributes.properties
       : ts.isJsxSelfClosingElement(node)
-        ? node
-        : undefined;
-    const classAttribute = opening?.attributes.properties.find(
-      (attribute): attribute is ts.JsxAttribute =>
-        ts.isJsxAttribute(attribute) && attribute.name.getText() === "className"
-    );
-    const value = classAttribute?.initializer;
-    const expression =
-      value === undefined
-        ? undefined
-        : ts.isJsxExpression(value)
-          ? value.expression
-          : ts.isStringLiteral(value)
-            ? value
-            : undefined;
-    if (opening === undefined || expression === undefined) {
-      ts.forEachChild(node, (child) => visit(child, around));
-      return;
-    }
-    const looks = classStrings(expression, file).flatMap((className) => {
-      const look = pageLook(className);
-      return look === undefined ? [] : [look];
-    });
-    const entries = onPageEntries(expression, file);
-    if (entries.length > 0) {
-      const line = file.source.getLineAndCharacterOfPosition(opening.getStart()).line + 1;
+        ? node.attributes.properties
+        : [];
+    let held: readonly PageLook[] | undefined;
+    for (const attribute of attributes) {
+      const expression = classExpression(attribute);
+      if (expression === undefined) continue;
+      const looks = classStrings(expression, file).flatMap((className) => {
+        const look = pageLook(className);
+        return look === undefined ? [] : [look];
+      });
+      if (ts.isJsxAttribute(attribute) && attribute.name.getText() === "className") held = looks;
+      const entries = onPageEntries(expression, file);
+      if (entries.length === 0) continue;
+      const line = file.source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
       const states = new Set(
         [...looks, ...around.flat()].flatMap((look) => ["", ...look.bg.keys(), ...look.text.keys()])
       );
@@ -2354,7 +2642,7 @@ function onPagePairs(file: ParsedSource): DrawnPair[] {
         }
       }
     }
-    ts.forEachChild(node, (child) => visit(child, [looks, ...around]));
+    ts.forEachChild(node, (child) => visit(child, held === undefined ? around : [held, ...around]));
   };
   visit(file.source, []);
   return pairs;
@@ -2398,10 +2686,10 @@ function groundsOf(
 /** Whether `CONTRAST_CHECKS` holds `text` on `ground` as words, at 4.5:1: a check of the same
  *  swatches at 3:1 is a shape's (a row's twisty), which no word may lean on. */
 function registeredAsText(text: string, ground: string): boolean {
-  const colours: Readonly<Partial<Record<string, theme.ColorPair>>> = PAGE_COLORS;
+  const colours: Readonly<Partial<Record<string, classes.ColorPair>>> = PAGE_COLORS;
   const foreground = colours[text];
   const background = colours[ground];
-  return theme.CONTRAST_CHECKS.some(
+  return classes.CONTRAST_CHECKS.some(
     (check) =>
       check.minRatio === 4.5 &&
       check.foreground.light.name === foreground?.light.name &&
@@ -2418,7 +2706,7 @@ function registeredAsText(text: string, ground: string): boolean {
 // Outside `NoTooltips` each shared control carries every `title` `main` gives it, in each state
 // that sets one, and no other.
 test("outside NoTooltips each shared control sets the title that main sets", async () => {
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, chips]) {
     if (MOVING_INSTANTS.includes(mount)) continue;
     const titles = MAIN_TITLES.get(mount);
     if (titles === undefined) throw new Error(`no titles of main recorded for ${mount.name}`);
@@ -2433,9 +2721,9 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
-// `MultiSelect`'s options and a repository row's "None" and its repository's text in Details among
-// them. `AskCard`'s own elements are read, the asker's name and the submit among them, and its
-// children of other files are not (`askCardChildren`).
+// `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
+// them. This case also reads both search boxes and chips. It reads `AskCard`'s own elements
+// but not its children from other files (`askCardChildren`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2474,10 +2762,24 @@ test("inside NoTooltips no shared control sets a title", async () => {
         scope(view).getByRole("button", { name: "acme/site, Repository of CORE-5" }),
       ],
     ],
+    [
+      searchBoxes,
+      (view) => [
+        scope(view).getByRole("searchbox", { name: "Empty search" }),
+        scope(view).getByRole("searchbox", { name: "Search holding a query" }),
+      ],
+    ],
+    [
+      chips,
+      (view) => [
+        scope(view).getByRole("button", { name: "Mine", pressed: false }),
+        scope(view).getByRole("button", { name: "All", pressed: true }),
+      ],
+    ],
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -2574,7 +2876,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         "connected",
         "Connecting to the document…",
         "The document could not load",
-        "offline · 2 edits saved in this browser, not sent yet.",
+        "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
       ]);
     }
   );
@@ -2697,60 +2999,81 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
+
+  // The ask card's rewrite badge, which `main` does not have, says what its tooltip says today as
+  // its description: why a rewrite failed and that a press tries again, and what a press of
+  // Rewritten or of Original shows.
+  await readDrawn(
+    mountNamed("RewriteBadge, rewriting, rewritten, the original shown and failed"),
+    "inside",
+    (view) => {
+      const scope = within(view.container);
+      for (const [name, description] of [
+        ["Rewritten", "Show the original wording (w)"],
+        ["Original", "Show the rewrite (w)"],
+        ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
+      ] as const) {
+        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+      }
+    }
+  );
+
+  // Define, which `main` does not have, draws why Dispatch gave no meaning for the words, or
+  // refused to define them, under what it says of them, where a `title` holds it today.
+  await readDrawn(
+    mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
+    "inside",
+    (view) => {
+      const scope = within(view.baseElement);
+      for (const [words, reason] of [
+        ["stage", DEFINE_FAILURE],
+        ["freeze", DEFINE_REFUSAL],
+      ] as const) {
+        const popover = scope.getByRole("dialog", { name: `What “${words}” means` });
+        expect(within(popover).getByText(reason)).toBeTruthy();
+      }
+    }
+  );
 });
 
 // Inside `NoTooltips` the repository's clear control carries no `title`: its name stays `main`'s,
 // and its description, in the page's mark, says what the `title` said, that the issue then
 // inherits a repository. A value that is not owner/name, written with Enter, draws `main`'s
-// refusal in the page's failed red, with the page's mark. Outside, the control keeps `main`'s
-// `title` and no description, and the refusal `main`'s red and no mark.
+// refusal in the page's failed red, with the page's mark. Outside `NoTooltips` the repository is
+// the shared list (#3729), whose own behaviour `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips the repository's clear control is described by what its title said, and a refusal is the page's failed red", async () => {
   const user = userEvent.setup();
   const clearExplains = "Clear it, and the issue inherits a repository again";
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(
-      <>
-        <RepoControl issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />
-        <RepoControl issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />
-      </>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
-      const description = document.getElementById(clear.getAttribute("aria-describedby") ?? "");
-      if (surface === "inside") {
-        expect(clear.getAttribute("title")).toBeNull();
-        expect(
-          scope.getByRole("button", {
-            description: clearExplains,
-            name: "Clear the repository of CORE-1",
-          })
-        ).toBe(clear);
-        expect(description?.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-      } else {
-        expect(clear.getAttribute("title")).toBe(clearExplains);
-        expect(description).toBeNull();
-      }
+  const view = draw(
+    <>
+      <RepoControl issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />
+      <RepoControl issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />
+    </>,
+    "inside"
+  );
+  try {
+    const scope = within(view.container);
+    const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
+    const description = document.getElementById(clear.getAttribute("aria-describedby") ?? "");
+    expect(clear.getAttribute("title")).toBeNull();
+    expect(
+      scope.getByRole("button", {
+        description: clearExplains,
+        name: "Clear the repository of CORE-1",
+      })
+    ).toBe(clear);
+    expect(description?.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
 
-      // The focus starts the mappings' read, which lands before the refusal is read.
-      await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
-      await settleReads();
-      const refusal = scope.getByRole("alert");
-      expect(refusal.textContent).toBe("Write the repository as owner/name.");
-      if (surface === "inside") {
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(theme.pageFailedText)));
-        expect(
-          classOf(refusal).filter((token) => tokens(theme.dangerText).includes(token))
-        ).toEqual([]);
-        expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-      } else {
-        expect(refusal.getAttribute("class")).toBe(theme.dangerText);
-        expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(false);
-      }
-    } finally {
-      undraw(view);
-    }
+    await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
+    const refusal = scope.getByRole("alert");
+    expect(refusal.textContent).toBe("Write the repository as owner/name.");
+    expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classes.pageFailedText)));
+    expect(
+      classOf(refusal).filter((token) => tokens(shellClasses.dangerText).includes(token))
+    ).toEqual([]);
+    expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
+  } finally {
+    undraw(view);
   }
 });
 
@@ -2785,17 +3108,16 @@ test("inside NoTooltips the words come from the page's word list and carry their
         [...root.querySelectorAll("[data-approval-artifact]")].map((chip) =>
           chip.getAttribute("data-approval-artifact")
         )
-      ).toEqual([SPEC_ID, DECISIONS_ID]);
+      ).toEqual([SPEC_ID, VERIFICATION_ID]);
       expectMarks(root, [
-        [CONTROL_LABELS.not_requested, "page-chrome"],
         // The line's own words, the step and the review, around the reviewer and the reason.
-        ["Decisions: requested changes on v3 ·", "page-chrome"],
+        ["Verification: requested changes on v3 ·", "page-chrome"],
         ["bob", "author-text"],
-        ["The second decision cites no evidence.", "author-text"],
+        ["The checks name no command.", "author-text"],
       ]);
       expect(
         root
-          .querySelector("[data-approval-step-reason='decisions']")
+          .querySelector("[data-approval-step-reason='criteria']")
           ?.hasAttribute(PAGE_CHROME_ATTRIBUTE)
       ).toBe(true);
       expectMarks(within(root).getByRole("link", { name: "spec.md, version 1" }), [
@@ -2803,6 +3125,14 @@ test("inside NoTooltips the words come from the page's word list and carry their
         [CONTROL_LABELS.version.toLowerCase(), "page-chrome"],
         ["1", "author-text"],
       ]);
+    }
+  );
+  // A gate has two steps, so the step with no request is read in the gates of its own.
+  await readDrawn(
+    mountNamed("ApprovalSteps, Details' size with versions and a step not requested"),
+    "inside",
+    (view) => {
+      expectMarks(view.container, [[CONTROL_LABELS.not_requested, "page-chrome"]]);
     }
   );
   await readDrawn(mountNamed("ApprovalSteps, the header's compact size"), "inside", (view) => {
@@ -2952,45 +3282,38 @@ test("inside NoTooltips the words come from the page's word list and carry their
     (view) => {
       expectMarks(view.container, [
         [PROPERTY_LABELS.advances, "page-chrome"],
-        ["P2 Rocq and Lean speed work restarted", "author-text"],
-        ["P1 Evals collecting data now", "author-text"],
+        ["#2 Rocq and Lean speed work restarted", "author-text"],
+        ["#1 Evals collecting data now", "author-text"],
         [CONTROL_LABELS.advances_inherited, "page-chrome"],
         ["+", "page-chrome"],
       ]);
-      // The Remove draws its cross as a shape, with no text to find it by, so it is read by its
-      // name.
-      const remove = within(view.container).getByRole("button", {
-        name: "Remove P2 Rocq and Lean speed work restarted from CORE-1",
-      });
-      expect(markOf(remove)).toBe("page-chrome");
     }
   );
   await readDrawn(mountNamed("IssuePriorityLine, in a row of Details"), "inside", (view) => {
     // A row of Details draws the label, so the line draws none of its own.
     expectMarks(view.container, [
       [CONTROL_LABELS.add_priority, "page-chrome"],
-      ["P2 Rocq and Lean speed work restarted", "author-text"],
+      ["#2 Rocq and Lean speed work restarted", "author-text"],
     ]);
     expect(within(view.container).queryAllByText(PROPERTY_LABELS.advances)).toHaveLength(0);
+    // The trigger of an issue that advances none is named by the words it draws, then the word
+    // list's joining word and the issue's key (WCAG 2.5.3).
+    const add = within(view.container).getByRole("button", {
+      name: `${CONTROL_LABELS.add_priority} ${CONTROL_LABELS.control_name_to} CORE-2`,
+    });
+    expect(add.textContent).toBe(CONTROL_LABELS.add_priority);
   });
   await readDrawn(mountNamed("IssuePriorityLine, adding a priority"), "inside", (view) => {
-    expectMarks(view.container, [
-      [CONTROL_LABELS.priority_to_advance, "page-chrome"],
-      [CONTROL_LABELS.add, "page-chrome"],
-      [CONTROL_LABELS.cancel, "page-chrome"],
-    ]);
+    expectMarks(view.container, [["+", "page-chrome"]]);
     expect(
-      within(view.container).getByRole("option", { name: CONTROL_LABELS.choose_priority })
+      within(view.baseElement).getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance })
     ).toBeTruthy();
   });
   await readDrawn(priorityLineLoading, "inside", (view) => {
-    expect(
-      within(view.container).getByRole("option", { name: ANSWER_LINES.loading_priorities })
-    ).toBeTruthy();
+    expect(within(view.baseElement).getByText(ANSWER_LINES.loading_priorities)).toBeTruthy();
   });
   await readDrawn(priorityLineAtCap, "inside", (view) => {
     expectMarks(view.container, [
-      [STATE_LINES.advances_at_cap, "page-chrome"],
       [ANSWER_LINES.priorities_unreadable, "page-chrome"],
       ["priority-1", "author-text"],
     ]);
@@ -3014,7 +3337,13 @@ test("inside NoTooltips the words come from the page's word list and carry their
     },
     settle: async (view, user) => {
       await within(view.container).findByRole("link", { name: /Rocq and Lean/ });
-      await user.click(within(view.container).getByRole("button", { name: /^Remove / }));
+      await user.click(
+        within(view.container).getByRole("button", { name: CONTROL_LABELS.edit_priorities })
+      );
+      await user.click(
+        await within(view.baseElement).findByRole("option", { name: /Rocq and Lean/ })
+      );
+      await user.keyboard("{Escape}");
       await within(view.container).findByRole("alert");
     },
   };
@@ -3090,7 +3419,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
       expectMarks(view.container, [
         ["connected", "author-text"],
         ["The document could not load", "author-text"],
-        ["2 edits saved in this browser, not sent yet.", "author-text"],
+        ["2 edits saved in this browser, not confirmed by Dispatch yet.", "author-text"],
       ]);
     }
   );
@@ -3150,11 +3479,11 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 });
 
 // Inside `NoTooltips` every colour a shared control draws is one of the page's colours in
-// `PAGE_COLORS`, the focus indicator excepted.
+// `PAGE_COLORS`, the focus indicator and a system colour under forced colours excepted.
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
@@ -3164,6 +3493,47 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(offenders).toEqual([]);
   // A mount that drew nothing would pass the walk above with nothing read.
   expect(colourless).toEqual([]);
+});
+
+// The walk above reads a token of the dashboard's palette by its own name, as it reads a
+// palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
+// (`THEME_COLORS` roles) or `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no
+// page colour, beside a page colour that passes and the focus indicator, which is skipped.
+test("a dashboard token on an element is no page colour", () => {
+  const planted = document.createElement("span");
+  planted.className =
+    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim focus-visible:ring-focus";
+  expect(offPageColours("the planted span", [planted])).toEqual({
+    colours: 5,
+    offenders: [
+      "the planted span: <span> text-ink-muted: no page colour",
+      "the planted span: <span> text-shadow-ink-muted: no page colour",
+      "the planted span: <span> bg-surface: no page colour",
+      "the planted span: <span> bg-details-scrim: no page colour",
+    ],
+  });
+});
+
+// Under forced colours the system draws every colour, so the judge above passes over a
+// `forced-colors:` utility whose value is a CSS system colour, and over no other: a raw colour
+// there is refused as anywhere else, and a system colour outside `forced-colors:` is too.
+test("the colour judge passes a system colour under forced colours, and refuses any other colour there", () => {
+  const drawn = (className: string) => {
+    const element = document.createElement("span");
+    element.className = className;
+    return offPageColours("probe", [element]).offenders;
+  };
+  expect(drawn("forced-colors:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:aria-pressed:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:outline-[#000]")).toEqual([
+    "probe: <span> forced-colors:outline-[#000]: a raw colour",
+  ]);
+  expect(drawn("forced-colors:outline-sky-500")).toEqual([
+    "probe: <span> forced-colors:outline-sky-500: a raw colour",
+  ]);
+  expect(drawn("outline-[CanvasText]")).toEqual([
+    "probe: <span> outline-[CanvasText]: a raw colour",
+  ]);
 });
 
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
@@ -3253,7 +3623,7 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
 // `main`'s link blue; outside, each keeps `main`'s class.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `AgentName.tsx` builds it.
+  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
   const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
@@ -3395,14 +3765,14 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
           name: CONTROL_LABELS.unnamed_author,
         })
       );
-      await within(view.container).findByRole("button", { name: /Copy session ID/ });
+      await within(view.baseElement).findByRole("button", { name: /Copy session ID/ });
     },
   };
   await readDrawn(askedByNameless, "inside", (view) => {
     const asker = view.container.querySelector(`[data-agent-name="${nameless}"]`);
     expect(asker?.querySelector("button")?.textContent).toBe(CONTROL_LABELS.unnamed_author);
     expect(
-      within(view.container).getByRole("button", { name: `Copy session ID ${nameless}` })
+      within(view.baseElement).getByRole("button", { name: `Copy session ID ${nameless}` })
     ).toBeTruthy();
     expect(view.baseElement.innerHTML).not.toContain("session:");
   });
@@ -3413,7 +3783,7 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
 test("inside NoTooltips ApprovalSteps' version link draws in the page's colours", async () => {
   const node = () => (
     <ApprovalSteps
-      entries={stepEntries()}
+      entries={stepEntries("sent back")}
       primaryArtifactId={SPEC_ID}
       versions={{ asks: [specRequest], issueKey: "CORE-1" }}
     />

@@ -1,0 +1,5 @@
+kind: Changed
+body: "The implementer's role prompt merges the base forward with the one merge commit that the block of the legion-worker skill's \"Reintegrating the base\", step 1, makes: the plain `jj new`, or `legion-carry` across a structural move, as the block decides. It no longer spells the plain `jj new` as the command to run."
+time: 2026-12-01T17:34:49Z
+custom:
+    Issue: INFRA-7269

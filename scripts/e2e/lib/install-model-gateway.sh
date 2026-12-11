@@ -99,8 +99,6 @@ trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
   refuse "--profile '$profile' is OMP's default profile, the one plain \`omp\` uses; name a dedicated profile"
 fi
-# The profile goes under the run's own home, never the caller's (the same rule, and the same
-# refusal of an unset or empty HOME, as install-plugin-profile.sh).
 [ -n "${HOME:-}" ] || refuse "HOME is unset or empty, so --home cannot be checked against it"
 home=$(realpath -m -- "$home")
 [ "$home" != "$(realpath -m -- "$HOME")" ] || refuse "--home $home is your own HOME; give the profile a home of its own (make_omp_home, lib/omp-home.sh)"
@@ -190,7 +188,7 @@ margin=300
 window=300
 deadline_ms=9500
 # The fastest mint measured on the devbox (hawk-token's Python start and one refresh grant) took
-# 2006 ms, so a waiter left with less than this after its wait starts none: it could not finish,
+# 2006 ms, so a call that holds the lock with less than this left starts none: it could not finish,
 # and each attempt is another keyring read.
 min_mint_ms=2000
 case "${1-}" in
@@ -274,7 +272,11 @@ if [ -n "$preflight" ]; then
   key=$(/usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 else
   left_ms
-  [ "$left" -ge "$min_mint_ms" ] || no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock with $left ms of the call's $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  if [ "$left" -le 0 ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, at or past its $deadline_ms ms deadline"
+  elif [ "$left" -lt "$min_mint_ms" ]; then
+    no_key timeout "the call was $((deadline_ms - left)) ms old after it took the lock, with $left ms of its $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  fi
   printf -v mint_s '%d.%03d' $((left / 1000)) $((left % 1000))
   key=$("$timeout" --kill-after=0.2 "$mint_s" /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 fi
@@ -378,9 +380,9 @@ modelRoles:
   review: $model
   oracle: $model
   deep: $model
-# AskGate (pi-envoy, in every pane) reviews each Dispatch write inside one tool_call handler and
-# holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a review
-# of a long session often times out, and a write whose review times out posts unreviewed
+# AskGate (pi-envoy, in every pane) reviews each gated Dispatch write inside one tool_call handler
+# and holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a
+# review of a long session often times out, and a write whose review times out posts unreviewed
 # (packages/pi-envoy/README.md, "The time limit").
 extensionHandlers:
   toolCallTimeoutMs: 120000

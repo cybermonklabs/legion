@@ -3,6 +3,7 @@ package pglisten
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,8 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // hubProbe records what the callbacks of a Hub under test saw.
@@ -52,6 +54,24 @@ func (p *hubProbe) lastConn(t *testing.T) *pgx.Conn {
 		t.Fatal("the hub has dialed no connection")
 	}
 	return p.conns[len(p.conns)-1]
+}
+
+// dialed is how many connections the hub's dials have returned.
+func (p *hubProbe) dialed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns)
+}
+
+// onFake runs hub's waits on a clocktest.Fake standing at fakeStart, with a fixed backoff of
+// testBackoff before each redial: the redial's wait is a timer on the fake at a moment the row
+// knows, and it ends only when the row moves the fake there, so no row waits out a backoff on the
+// wall clock.
+func onFake(hub *Hub) *clocktest.Fake {
+	fake := clocktest.New(fakeStart)
+	hub.Clock = fake
+	hub.backoff = func(int) time.Duration { return testBackoff }
+	return fake
 }
 
 // hubDialer records every connection a hub under test dials, so a test can kill the backend it
@@ -95,38 +115,11 @@ func runHub(t *testing.T, hub *Hub) (stop func()) {
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Error("Run did not return within 10s of its context ending")
-			}
+			testwait.Receive(t, "Run's return after its context ended", done)
 		})
 	}
 	t.Cleanup(stop)
 	return stop
-}
-
-// recv waits for one value on ch.
-func recv[T any](t *testing.T, ch <-chan T, when string) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s: nothing arrived within 5s", when)
-		var zero T
-		return zero
-	}
-}
-
-// quiet fails if anything arrives on ch within a short wait.
-func quiet[T any](t *testing.T, ch <-chan T, when string) {
-	t.Helper()
-	select {
-	case v := <-ch:
-		t.Fatalf("%s: got %v, want nothing", when, v)
-	case <-time.After(200 * time.Millisecond):
-	}
 }
 
 // counting is a callback that sends on the returned channel each time it runs, without ever
@@ -141,20 +134,14 @@ func counting() (func(), chan struct{}) {
 	}, ran
 }
 
-func waitSignal(t *testing.T, signal <-chan struct{}, within time.Duration, what string) {
+// wantNoSignal fails if ch holds something now. It proves an absence once the row has seen the
+// effect of something sent after whatever would have filled ch - a marker the hub handled after
+// it, or Run's return - so nothing owed to ch is still on its way.
+func wantNoSignal[T any](t *testing.T, ch <-chan T, what string) {
 	t.Helper()
 	select {
-	case <-signal:
-	case <-time.After(within):
-		t.Fatalf("%s: no signal within %v", what, within)
-	}
-}
-
-func wantNoSignal(t *testing.T, signal <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-signal:
-		t.Fatalf("%s: signalled, want not", what)
+	case v := <-ch:
+		t.Fatalf("%s: got %v, want nothing", what, v)
 	default:
 	}
 }
@@ -162,8 +149,14 @@ func wantNoSignal(t *testing.T, signal <-chan struct{}, what string) {
 // One connection carries every registered channel. Each notification reaches every handler and
 // every wake registered on its channel, and no other channel's; each wake is also signalled after
 // the LISTEN, so a caller that catches up on its wake catches up on its first connection too.
+//
+// The hub reads its one connection's notifications in order and runs each one's handlers and
+// wakes before it reads the next, so a notification on a marker channel, sent after the one under
+// test and heard by the marker's handler, says that everything the earlier one owed is done: what
+// another channel's handler or wake holds then is all that notification gave it.
 func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newHubProbe()
 	hub := probe.hub(database.Pool.Listener)
 	first, second, other := make(chan string, 4), make(chan string, 4), make(chan string, 4)
@@ -173,45 +166,49 @@ func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing
 	wakeAAgain := hub.Wake("hub_test_a")
 	hub.Handle("hub_test_b", func(payload string) { other <- payload })
 	wakeB := hub.Wake("hub_test_b")
+	marker := make(chan string, 4)
+	hub.Handle("hub_test_marker", func(payload string) { marker <- payload })
 	runHub(t, hub)
 
-	recv(t, probe.connected, "the first LISTEN")
+	testwait.Receive(t, "the first LISTEN", probe.connected)
 	for name, wake := range map[string]<-chan struct{}{"a": wakeA, "a again": wakeAAgain, "b": wakeB} {
-		recv(t, wake, "wake "+name+" after the first LISTEN")
+		testwait.Receive(t, "wake "+name+" after the first LISTEN", wake)
 	}
-	probe.mu.Lock()
-	dialed := len(probe.conns)
-	probe.mu.Unlock()
-	if dialed != 1 {
-		t.Fatalf("the hub dialed %d connections for its two channels, want one", dialed)
+	if dialed := probe.dialed(); dialed != 1 {
+		t.Fatalf("the hub dialed %d connections for its three channels, want one", dialed)
 	}
 
 	notifyChannel(t, database, "hub_test_a", "on a")
-	if got := recv(t, first, "the first handler of a"); got != "on a" {
+	if got := testwait.Receive(t, "the first handler of a", first); got != "on a" {
 		t.Fatalf("the first handler of a heard %q, want %q", got, "on a")
 	}
-	if got := recv(t, second, "the second handler of a"); got != "on a" {
+	if got := testwait.Receive(t, "the second handler of a", second); got != "on a" {
 		t.Fatalf("the second handler of a heard %q, want %q", got, "on a")
 	}
-	recv(t, wakeA, "wake a after a notification on a")
-	recv(t, wakeAAgain, "the second wake of a after a notification on a")
-	quiet(t, other, "b's handler after a notification on a")
-	quiet(t, wakeB, "b's wake after a notification on a")
+	testwait.Receive(t, "wake a after a notification on a", wakeA)
+	testwait.Receive(t, "the second wake of a after a notification on a", wakeAAgain)
+	notifyChannel(t, database, "hub_test_marker", "after a")
+	testwait.Receive(t, "the marker after the notification on a", marker)
+	wantNoSignal(t, other, "b's handler after a notification on a")
+	wantNoSignal(t, wakeB, "b's wake after a notification on a")
 
 	notifyChannel(t, database, "hub_test_b", "on b")
-	if got := recv(t, other, "b's handler"); got != "on b" {
+	if got := testwait.Receive(t, "b's handler", other); got != "on b" {
 		t.Fatalf("b's handler heard %q, want %q", got, "on b")
 	}
-	recv(t, wakeB, "b's wake after a notification on b")
-	quiet(t, first, "a's handler after a notification on b")
-	quiet(t, wakeA, "a's wake after a notification on b")
+	testwait.Receive(t, "b's wake after a notification on b", wakeB)
+	notifyChannel(t, database, "hub_test_marker", "after b")
+	testwait.Receive(t, "the marker after the notification on b", marker)
+	wantNoSignal(t, first, "a's handler after a notification on b")
+	wantNoSignal(t, wakeA, "a's wake after a notification on b")
 }
 
 // A NOTIFY on one channel signals every Wake of that channel, and no other channel's. Every Wake
 // is also signalled once the first LISTEN succeeds, the catch-up every subscriber gets after a
 // connect.
 func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	dialer := &hubDialer{database: database}
 	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
 	first, second := hub.Wake("hub_test_a"), hub.Wake("hub_test_a")
@@ -221,11 +218,11 @@ func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 	hub.OnConnected(onConnected)
 	runHub(t, hub)
 
-	waitSignal(t, connected, 5*time.Second, "first connection")
-	waitSignal(t, first, time.Second, "first wake of hub_test_a after the LISTEN")
-	waitSignal(t, second, time.Second, "second wake of hub_test_a after the LISTEN")
-	waitSignal(t, other, time.Second, "wake of hub_test_b after the LISTEN")
-	waitSignal(t, after, time.Second, "wake of hub_test_c after the LISTEN")
+	testwait.Receive(t, "first connection", connected)
+	testwait.Receive(t, "first wake of hub_test_a after the LISTEN", first)
+	testwait.Receive(t, "second wake of hub_test_a after the LISTEN", second)
+	testwait.Receive(t, "wake of hub_test_b after the LISTEN", other)
+	testwait.Receive(t, "wake of hub_test_c after the LISTEN", after)
 
 	// One connection sends both, so the listener reports them in that order: once hub_test_c's
 	// wake is signalled, hub_test_a's notification has been handled in full.
@@ -241,7 +238,7 @@ func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 	if _, err := sender.Exec(ctx, `select pg_notify('hub_test_c', 'payload')`); err != nil {
 		t.Fatalf("notify hub_test_c: %v", err)
 	}
-	waitSignal(t, after, 5*time.Second, "wake of hub_test_c after its NOTIFY")
+	testwait.Receive(t, "wake of hub_test_c after its NOTIFY", after)
 	wantSignalled := func(wake <-chan struct{}, what string) {
 		t.Helper()
 		select {
@@ -257,32 +254,37 @@ func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 
 // A connection lost under the hub redials, runs OnConnected and signals every Wake again, so each
 // subscriber catches up what was committed while nothing listened; notifications signal their
-// wakes on the new connection.
+// wakes on the new connection. The redial waits on a backoff on the hub's fake (onFake), which the
+// row moves to that backoff's end once it has seen it armed.
 func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	dialer := &hubDialer{database: database}
 	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
-	hub.backoff = func(int) time.Duration { return 10 * time.Millisecond }
+	fake := onFake(hub)
 	a, b := hub.Wake("hub_test_a"), hub.Wake("hub_test_b")
 	onConnected, connected := counting()
 	hub.OnConnected(onConnected)
 	runHub(t, hub)
 
-	waitSignal(t, connected, 5*time.Second, "first connection")
-	waitSignal(t, a, time.Second, "wake of hub_test_a after the first LISTEN")
-	waitSignal(t, b, time.Second, "wake of hub_test_b after the first LISTEN")
+	testwait.Receive(t, "first connection", connected)
+	testwait.Receive(t, "wake of hub_test_a after the first LISTEN", a)
+	testwait.Receive(t, "wake of hub_test_b after the first LISTEN", b)
 	killed := dialer.lastPID(t)
 
 	terminateBackend(t, database, killed)
-	waitSignal(t, connected, 5*time.Second, "OnConnected after the redial")
+	redialDue := fake.Now().Add(testBackoff)
+	fake.AwaitArmedAt(t, "the backoff after the backend was killed", redialDue)
+	fake.Set(redialDue)
+	testwait.Receive(t, "OnConnected after the redial", connected)
 	if pid := dialer.lastPID(t); pid == killed {
 		t.Fatalf("the hub reconnected on backend %d, the one that was killed", pid)
 	}
-	waitSignal(t, a, time.Second, "wake of hub_test_a after the redial")
-	waitSignal(t, b, time.Second, "wake of hub_test_b after the redial")
+	testwait.Receive(t, "wake of hub_test_a after the redial", a)
+	testwait.Receive(t, "wake of hub_test_b after the redial", b)
 
 	notifyChannel(t, database, "hub_test_b", "after")
-	waitSignal(t, b, 5*time.Second, "wake of hub_test_b after a NOTIFY on the new connection")
+	testwait.Receive(t, "wake of hub_test_b after a NOTIFY on the new connection", b)
 }
 
 // A wake folds the signals its caller has not read yet into one, and never blocks the hub: a
@@ -297,7 +299,8 @@ func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 // third payload instead would race the third signal, which is what reddened this test in CI
 // (run 42256279550, job 128026760370: "the wake once read: got {}, want nothing").
 func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newHubProbe()
 	hub := probe.hub(database.Pool.Listener)
 	wake := hub.Wake("hub_test_a")
@@ -306,86 +309,118 @@ func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 	marker := make(chan string, 1)
 	hub.Handle("hub_test_b", func(payload string) { marker <- payload })
 	runHub(t, hub)
-	recv(t, probe.connected, "the first LISTEN")
+	testwait.Receive(t, "the first LISTEN", probe.connected)
 
 	for _, payload := range []string{"1", "2", "3"} {
 		notifyChannel(t, database, "hub_test_a", payload)
 	}
 	for _, want := range []string{"1", "2", "3"} {
-		if got := recv(t, heard, "notification "+want); got != want {
+		if got := testwait.Receive(t, "notification "+want, heard); got != want {
 			t.Fatalf("the handler heard %q, want %q", got, want)
 		}
 	}
 	notifyChannel(t, database, "hub_test_b", "every wake of hub_test_a is signalled")
-	recv(t, marker, "the marker on the second channel")
-	recv(t, wake, "the wake")
-	quiet(t, wake, "the wake once read")
+	testwait.Receive(t, "the marker on the second channel", marker)
+	testwait.Receive(t, "the wake", wake)
+	wantNoSignal(t, wake, "the wake once read")
 }
 
 // OnDisconnected says the connection the LISTEN stood on is gone: once when it is lost, before the
 // redial whose LISTEN runs OnConnected and signals every wake again, and once when Run ends
 // holding one. A process that is no longer listening learns it at once, not a backoff later.
+//
+// Each hub runs on a fake of its own (onFake), so its redial waits on a backoff that ends only when
+// the row moves that fake. The first hub's fake never moves: once its connection is lost it backs
+// off for good, and the row stops it there, holding no connection. The second hub's fake is moved
+// to its backoff's end, and the row stops it holding the connection it redialed. Each absence is
+// read once the hub has done everything that would have filled it: after a notification the hub
+// heard, or after Run has returned.
 func TestTheHubReportsALostConnectionAndItsReturn(t *testing.T) {
-	database := storetest.Open(t)
+	t.Parallel()
+	database := emptyStore(t)
 	probe := newHubProbe()
 	hub := probe.hub(database.Pool.Listener)
-	hub.backoff = func(int) time.Duration { return time.Hour }
+	fake := onFake(hub)
 	wake := hub.Wake("hub_test_a")
 	stop := runHub(t, hub)
-	recv(t, probe.connected, "the first LISTEN")
-	recv(t, wake, "the wake after the first LISTEN")
-	quiet(t, probe.disconnected, "OnDisconnected while the first connection stands")
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the wake after the first LISTEN", wake)
+	// A hub that lost its connection would have reported it before it could hear this, and would
+	// hear nothing more while its fake stands still.
+	notifyChannel(t, database, "hub_test_a", "")
+	testwait.Receive(t, "the wake after a notification on the first connection", wake)
+	wantNoSignal(t, probe.disconnected, "OnDisconnected while the first connection stands")
 
 	terminateBackend(t, database, probe.lastConn(t).PgConn().PID())
-	// The backoff is an hour, so the callback reached here ran before the redial's wait.
-	recv(t, probe.disconnected, "OnDisconnected after the backend was killed")
-	quiet(t, probe.connected, "OnConnected during the redial's backoff")
+	// The backoff ends only when the row moves the fake, so the callback reached here ran before
+	// the redial's wait.
+	testwait.Receive(t, "OnDisconnected after the backend was killed", probe.disconnected)
+	// The first timer the hub arms once its connection is lost is that backoff, and it dials nothing
+	// before the backoff ends. A hub that redialed without one has dialed again before it arms any
+	// timer (its LISTEN's deadline is the first), so the count read here shows it.
+	fake.AwaitArmed(t, "a timer armed after the first hub's backend was killed", 1)
+	if dialed := probe.dialed(); dialed != 1 {
+		t.Fatalf("the first hub dialed %d connections before its backoff ended, want 1: it redialed without backing off", dialed)
+	}
+	fake.AwaitArmedAt(t, "the first hub's backoff", fake.Now().Add(testBackoff))
 	stop()
-	quiet(t, probe.disconnected, "OnDisconnected when Run ends with no connection")
+	wantNoSignal(t, probe.connected, "OnConnected during the redial's backoff")
+	wantNoSignal(t, probe.disconnected, "OnDisconnected when Run ends with no connection")
 
 	probe = newHubProbe()
 	hub = probe.hub(database.Pool.Listener)
-	hub.backoff = func(int) time.Duration { return 5 * time.Millisecond }
+	fake = onFake(hub)
 	wake = hub.Wake("hub_test_a")
 	stop = runHub(t, hub)
-	recv(t, probe.connected, "the first LISTEN of the second hub")
-	recv(t, wake, "the second hub's wake after its first LISTEN")
+	testwait.Receive(t, "the first LISTEN of the second hub", probe.connected)
+	testwait.Receive(t, "the second hub's wake after its first LISTEN", wake)
 	terminateBackend(t, database, probe.lastConn(t).PgConn().PID())
-	recv(t, probe.disconnected, "OnDisconnected after the second hub's backend was killed")
-	recv(t, probe.connected, "OnConnected after the redial")
-	recv(t, wake, "the wake after the redial's LISTEN")
+	testwait.Receive(t, "OnDisconnected after the second hub's backend was killed", probe.disconnected)
+	redialDue := fake.Now().Add(testBackoff)
+	fake.AwaitArmedAt(t, "the second hub's backoff", redialDue)
+	fake.Set(redialDue)
+	testwait.Receive(t, "OnConnected after the redial", probe.connected)
+	testwait.Receive(t, "the wake after the redial's LISTEN", wake)
 	stop()
-	recv(t, probe.disconnected, "OnDisconnected when Run ends holding a connection")
-	quiet(t, probe.disconnected, "a second OnDisconnected for one connection")
+	testwait.Receive(t, "OnDisconnected when Run ends holding a connection", probe.disconnected)
+	wantNoSignal(t, probe.disconnected, "a second OnDisconnected for one connection")
 }
 
 // A hub that never gets a LISTEN to stand has no connection to lose, so a hub whose every dial
-// fails reports neither a connection nor a disconnection, and runs no handler.
+// fails reports neither a connection nor a disconnection, and runs no handler. Each failed dial
+// arms the backoff before the next on the hub's fake (onFake), and the row moves the fake to each
+// backoff's end in turn until the third dial has failed: its backoff, seen armed, says so.
 func TestAHubThatNeverListenedReportsNoDisconnection(t *testing.T) {
+	t.Parallel()
 	var dials atomic.Int32
 	probe := newHubProbe()
 	hub := probe.hub(func(context.Context) (*pgx.Conn, error) {
 		dials.Add(1)
 		return nil, errors.New("the database is down")
 	})
-	hub.backoff = func(int) time.Duration { return time.Millisecond }
+	fake := onFake(hub)
 	hub.Handle("hub_test_a", func(string) { t.Error("a handler ran on a hub with no connection") })
 	stop := runHub(t, hub)
-	deadline := time.Now().Add(5 * time.Second)
-	for dials.Load() < 3 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the hub dialed %d times in 5s, want it redialing", dials.Load())
+	for failed := 1; ; failed++ {
+		due := fake.Now().Add(testBackoff)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the backoff after failed dial %d", failed), due)
+		if failed == 3 {
+			break
 		}
-		time.Sleep(time.Millisecond)
+		fake.Set(due)
+	}
+	if n := dials.Load(); n != 3 {
+		t.Fatalf("dials once the third backoff was armed = %d, want 3", n)
 	}
 	stop()
-	quiet(t, probe.connected, "OnConnected with no connection")
-	quiet(t, probe.disconnected, "OnDisconnected with no connection")
+	wantNoSignal(t, probe.connected, "OnConnected with no connection")
+	wantNoSignal(t, probe.disconnected, "OnDisconnected with no connection")
 }
 
 // Registration is closed once Run starts: a channel registered late would never be listened on,
 // so it panics rather than drop that channel's notifications without a word. Run twice panics too.
 func TestARegistrationAfterRunStartsPanics(t *testing.T) {
+	t.Parallel()
 	dialed := make(chan struct{}, 1)
 	hub := &Hub{Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		select {
@@ -397,7 +432,7 @@ func TestARegistrationAfterRunStartsPanics(t *testing.T) {
 	}}
 	hub.Handle("hub_test_a", func(string) {})
 	runHub(t, hub)
-	recv(t, dialed, "the hub's first dial")
+	testwait.Receive(t, "the hub's first dial", dialed)
 
 	for name, register := range map[string]func(){
 		"Handle":         func() { hub.Handle("hub_test_b", func(string) {}) },
@@ -423,6 +458,7 @@ func TestARegistrationAfterRunStartsPanics(t *testing.T) {
 // nothing and waits for its context, and a channel added after that would be missing from a LISTEN
 // statement no later Run sends.
 func TestAHubRefusesRegistrationAfterRun(t *testing.T) {
+	t.Parallel()
 	hub := &Hub{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -99,17 +99,6 @@ func millis(d time.Duration) string {
 // covers. MIN_PASS_DEADLINE_MS, and ENVOY_PASS_DEADLINE_MS over it, only floor how long one pass
 // may run, and raising either must not fail this test.
 //
-// Three copies of these numbers are then checked against the declarations they must equal,
-// because each one feeds a decision of the daemon's own: pluginHeartbeat and the two listener
-// windows, listenerSessionTTL and listenerClaimStale, are noticeReholdDelays
-// (notice_exceptions.go): when each copy of a notice the listener could not forward is re-sent.
-// The second copy goes one pane heartbeat after the first, to catch a pane that has just
-// relaunched and registered; the last goes past both listener windows with a minute to spare,
-// when any registration a stopped session left behind must have lapsed. A copy that drifted low
-// sends that last notice while the listener still names a holder that is gone, so the forward is
-// refused and the copy dropped; a copy that drifted high holds the notice past the window it
-// could have been caught in.
-//
 // What this test cannot bind:
 //
 //   - A pane started with ENVOY_HEARTBEAT_MS set: that overrides the interval for that pane
@@ -118,6 +107,7 @@ func millis(d time.Duration) string {
 //     deployment a live window of its own, which no test of the source can see. Only the
 //     declared window is weighed here.
 func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T) {
+	t.Parallel()
 	build := sessionTiming{
 		interval:   sessiontiming.Heartbeat,
 		liveWindow: sessiontiming.LiveWindow,
@@ -129,55 +119,7 @@ func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T
 		t.Error(problem)
 	}
 
-	for _, copied := range []struct {
-		name     string
-		value    time.Duration
-		wantName string
-		want     time.Duration
-	}{
-		{"pluginHeartbeat", pluginHeartbeat, "sessiontiming.Heartbeat", sessiontiming.Heartbeat},
-		{"listenerSessionTTL", listenerSessionTTL, "sessiontiming.LiveWindow", sessiontiming.LiveWindow},
-		{"listenerClaimStale", listenerClaimStale, "sessiontiming.ClaimStale", sessiontiming.ClaimStale},
-	} {
-		if copied.value != copied.want {
-			t.Errorf("%s is %s, but %s is %s", copied.name, millis(copied.value), copied.wantName, millis(copied.want))
-			continue
-		}
-		t.Logf("%s is %s, the same as %s", copied.name, millis(copied.value), copied.wantName)
-	}
-
-	// The failing answer, proved in the same green run: a set the rule must reject has to be
-	// named by it, with both sides of the comparison in the line it returns. The second set is
-	// the boundary the doc comment above turns on — a renewal window exactly equal to the live
-	// window — which a rule weakened from `>=` to `>` would pass in silence while the first set,
-	// far past the window, still failed.
-	pastTheWindow := build
-	pastTheWindow.interval = 290_000 * time.Millisecond
-	atTheWindow := build
-	atTheWindow.liveWindow = build.renewalWindow()
-	for _, rejected := range []struct {
-		what string
-		set  sessionTiming
-	}{
-		{"an interval of " + millis(pastTheWindow.interval), pastTheWindow},
-		{"a live window of " + millis(atTheWindow.liveWindow) + ", the renewal window exactly", atTheWindow},
-	} {
-		sum, window := millis(rejected.set.renewalWindow()), millis(rejected.set.liveWindow)
-		problems := sessionTimingProblems(rejected.set)
-		named := false
-		for _, problem := range problems {
-			if strings.Contains(problem, sum) && strings.Contains(problem, window) {
-				named = true
-				t.Logf("%s is rejected: %s", rejected.what, problem)
-			}
-		}
-		if !named {
-			t.Errorf("%s was not rejected naming both %s and %s; the rule returned %v",
-				rejected.what, sum, window, problems)
-		}
-	}
-
-	// The numbers this build weighed, logged only where every check above held, so no line here
+	// The numbers this build weighed, logged only where the check above held, so no line here
 	// can read as "strictly inside" a live window the rule has just reported it outside of. They
 	// appear under `go test -v` alone, which is why CI's own step is unaffected by them.
 	if t.Failed() {

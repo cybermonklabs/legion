@@ -54,6 +54,7 @@ func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, l
 // older catch-up, which finishes without publishing; the root's claim and generation decide
 // nothing about it.
 func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("to the child's own architect", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
@@ -65,7 +66,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		var logged bytes.Buffer
 		publisher := &holderPublisher{}
 		runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-			supervisor: sup, project: "legion", now: time.Now}
+			supervisor: sup, project: "legion", now: time.Now, engine: wakeEngine(records, nil, time.Now)}
 
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run the catch-up: %v", err)
@@ -112,7 +113,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				publisher.setAbsent(architectTopic(t, "LEGION-2"))
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-					project: "legion", now: func() time.Time { return clock }}
+					project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock })}
 
 				for tick := range 4 {
 					if err := runner.RunOnce(context.Background()); err != nil {
@@ -161,7 +162,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				publisher.setAbsent(architectTopic(t, "LEGION-2"))
 				clock := time.Now()
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-					supervisor: sup, project: "legion", now: func() time.Time { return clock }}
+					supervisor: sup, project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock })}
 
 				// Eight ticks, each past the row's backoff: a row held for a suspended claim would
 				// run on every one and warn from the seventh attempt (settle's waitWarnAttempts).
@@ -214,7 +215,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				var logged bytes.Buffer
 				publisher := &holderPublisher{}
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-					supervisor: sup, project: "legion", now: time.Now}
+					supervisor: sup, project: "legion", now: time.Now, engine: wakeEngine(records, nil, time.Now)}
 
 				if err := runner.RunOnce(context.Background()); err != nil {
 					t.Fatalf("run the catch-up: %v", err)

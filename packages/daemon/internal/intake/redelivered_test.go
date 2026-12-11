@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -89,6 +90,7 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 // admits envoy rows in processed_events and holds its GitHub rows to exactly the redelivered
 // delivery (redeliveredGitHubEvents).
 func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binaries := builtEnvoyBinaries(t)
 
@@ -111,6 +113,8 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: redeliveredProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the redelivery's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the redelivery's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -157,7 +161,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	// runs it against the database its server already migrated. This test gives it a database of
 	// its own and brings it to Dispatch's schema first, through a subcommand that migrates and then
 	// finds nothing to do on an empty database.
-	dispatchDSN := testdb.Database(t, "legion_intake_redelivered_dispatch")
+	dispatchDSN := testdb.PlainDatabase(t, "legion_intake_redelivered_dispatch")
 	home := t.TempDir()
 	migrate := exec.Command(binaries.dispatch, "backfill-block-ids")
 	migrate.Dir = home
@@ -268,7 +272,7 @@ func redeliveredPullRequestOpened() []byte {
 			"number": redeliveredNumber, "title": "Widgets", "body": "Dispatch: " + redeliveredIssue,
 			"user":     map[string]any{"login": "implementer", "type": "User"},
 			"html_url": "https://github.com/" + redeliveredRepo + "/pull/" + strconv.Itoa(redeliveredNumber),
-			"head":     map[string]any{"sha": redeliveredHead, "ref": "legion/" + redeliveredIssue},
+			"head":     map[string]any{"sha": redeliveredHead, "ref": "legion/" + redeliveredIssue, "repo": map[string]any{"full_name": redeliveredRepo}},
 			"base":     map[string]any{"sha": strings.Repeat("0", 40), "ref": "main"},
 			"merged":   false, "merge_commit_sha": nil, "merged_by": nil, "updated_at": "2026-10-28T09:00:00Z",
 		},
@@ -401,13 +405,20 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
+		// A listener that never stops fails the wait, and is killed on the way out so it outlives
+		// no test; one that stopped is past killing, and Kill only says so.
+		defer func() {
 			_ = cmd.Process.Kill()
 			<-exited
-			t.Errorf("the listener did not stop after SIGINT:\n%s", output.String())
-		}
+		}()
+		testwait.Until(t, "the listener to stop after SIGINT", func() (string, bool) {
+			select {
+			case <-exited:
+				return "", true
+			default:
+				return output.String(), false
+			}
+		})
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/healthz"

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // natsModule is the import path of nats.go, whose package function NewInbox names an inbox under
@@ -29,6 +31,7 @@ const envoyModule = "github.com/sjawhar/envoy"
 func packageInboxCalls(t *testing.T) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{"\t"}}{{.Dir}}{{"\t"}}{{join .GoFiles " "}}`, ".")
+	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -37,7 +40,8 @@ func packageInboxCalls(t *testing.T) []string {
 		}
 		t.Fatalf("go list -deps .: %v", err)
 	}
-	root, err := filepath.Abs("../..")
+	// packages/envoy in the checkout go list read, which is not the runfiles tree under Bazel.
+	root, err := filepath.Abs(filepath.Join(list.Dir, "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +116,7 @@ func packageInboxCallsIn(t *testing.T, path string) []int {
 // one its grant subscribes. The match finds a call however the file names nats.go, and a call of a
 // connection's NewInbox is no finding.
 func TestTheListenerNamesEveryInboxByItsConnection(t *testing.T) {
+	t.Parallel()
 	t.Run("the match", func(t *testing.T) {
 		dir := t.TempDir()
 		for source, want := range map[string]int{

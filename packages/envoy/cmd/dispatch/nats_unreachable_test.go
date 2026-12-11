@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +47,7 @@ const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 // durables, and an agent view relays a session's frame. Before INFRA-555 the boot exited on the
 // first failed connect.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
@@ -108,6 +111,8 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 // 200 throughout, and true again once the traffic moves. The deploy's measuring job counts its
 // limits from the cut; with nats.go's default pings the probe read true for minutes into it.
 func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
+	// Not parallel: it holds a step to a wall-clock bound load could break (the 5 s within which
+	// /healthz must report the cut).
 	database := storetest.Open(t)
 	srv, natsURL := testnats.Start(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
@@ -155,6 +160,12 @@ func (p *dispatchProcess) health(t *testing.T) (int, healthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	return p.healthUnder(t, ctx)
+}
+
+// healthUnder reads /healthz once under the caller's context.
+func (p *dispatchProcess) healthUnder(t *testing.T, ctx context.Context) (int, healthBody) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
 		t.Fatalf("build the /healthz request: %v", err)
@@ -210,7 +221,7 @@ type agentViewFrame struct {
 // agent view, as an agent's page does. The socket closes when the test ends.
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
@@ -311,9 +322,30 @@ func holdsAll(line string, parts ...string) bool {
 	return true
 }
 
+// logAttribute is one key=value of a slog text line, its value quoted or bare.
+var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
+
 // logged reports whether the process has written a line holding all of parts.
 func (p *dispatchProcess) logged(parts ...string) bool {
 	return len(p.logLines(parts...)) > 0
+}
+
+// loggedAt is the moment the process wrote its first line holding all of parts, by the process's
+// own clock: the `time=` field slog's text handler writes at the head of every line. A test that
+// measures how long the process waited reads its two moments here rather than timing its own
+// reads of the output, which a loaded runner stretches in either direction.
+func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
+	t.Helper()
+	lines := p.logLines(parts...)
+	if len(lines) == 0 {
+		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+	}
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("read the time of %q: %v", lines[0], err)
+	}
+	return at
 }
 
 // waitForLog waits up to within for a line holding all of parts, polling rather than sleeping a
@@ -337,6 +369,26 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// awaitLog is waitForLog with no bound of its own.
+func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
+		if p.logged(parts...) {
+			return nil, true
+		}
+		select {
+		case <-p.Exited:
+			// Exited closes only once the output is whole, so this read is final.
+			if p.logged(parts...) {
+				return nil, true
+			}
+			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+		default:
+		}
+		return p.Output, false
+	})
 }
 
 // readStreamFrom is every envelope the stream retains past head, in sequence order

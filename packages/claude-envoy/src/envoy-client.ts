@@ -1,5 +1,5 @@
 import type { RequestCredential } from "@legion/envoy-client/bearer"
-import { createEnvoyClient } from "@legion/envoy-client/transport"
+import { createEnvoyClient, type KeyTakenResult } from "@legion/envoy-client/transport"
 
 export type SendEnvoyMessageOptions = {
   readonly baseUrl: string
@@ -18,7 +18,6 @@ export type SendEnvoyMessageOptions = {
   readonly idempotencyKey?: string
 }
 
-/** What a stored send went without. */
 export type SentEnvoyMessage = {
   /**
    * Why the send went without its credential: the very error the credential's `headers` threw
@@ -27,13 +26,9 @@ export type SentEnvoyMessage = {
    * went without included, and where the send was handed none to carry.
    */
   readonly withoutCredential: unknown
+  readonly keyTaken?: undefined
 }
 
-/**
- * `credential`, every member of it as it is, with the outcome of its last `headers` kept: the
- * error it threw or rejected with, rethrown unchanged, or none where it answered headers. A
- * bearer's headers still come at once, and a broker credential's as its promise settles.
- */
 function recorded(credential: RequestCredential): {
   readonly credential: RequestCredential
   readonly lastFailure: () => unknown
@@ -75,9 +70,10 @@ function recorded(credential: RequestCredential): {
  * `envoy-send` command keeps every rule a session's own send keeps:
  * - one idempotency key for the message, on every attempt, so the listener stores it at most
  *   once however many attempts reach it;
- * - an attempt that got no answer or a 5xx is sent again under that key, after 250 ms;
+ * - an attempt that got no answer, a 408 or a 5xx is sent again under that key, after 250 ms;
  * - a send that may have arrived is told so (`EnvoySendUnconfirmedError`), naming the key that
- *   resends it safely, never "failed";
+ *   resends it safely, never "failed": one an attempt of which got no answer, a 5xx or a 408, which
+ *   a hop in front of the listener can send after it forwarded the send;
  * - each attempt's credential waits the attempt less the request's reserve
  *   (`credentialDeadline`), and a credential that could not be minted lets the request go
  *   without it, which a listener that asks for no credential answers. A listener that wants one
@@ -86,11 +82,13 @@ function recorded(credential: RequestCredential): {
  *
  * A stored send answers what it went without (`SentEnvoyMessage`), so the command can say so: a
  * sign-in revoked for good is stored without the credential by a listener that asks for none, and
- * nothing else would tell the person.
+ * nothing else would tell the person. A send whose idempotency key another sender's message
+ * already holds stored nothing, and answers that (`KeyTakenResult`), naming that message's event
+ * id: the message was not delivered, and a send under a new key delivers it.
  */
 export async function sendEnvoyMessage(
   options: SendEnvoyMessageOptions,
-): Promise<SentEnvoyMessage> {
+): Promise<SentEnvoyMessage | KeyTakenResult> {
   const kept = options.credential === undefined ? undefined : recorded(options.credential)
   const client = createEnvoyClient({
     baseUrl: options.baseUrl,
@@ -101,11 +99,12 @@ export async function sendEnvoyMessage(
   // session's sending limit; a shell that names no session sends a blank one, which the transport
   // leaves off the wire. A refusal is an `EnvoyApiError` whose message is the listener's own
   // sentence, which `envoy-send` prints.
-  await client.send({
+  const result = await client.send({
     sourceSessionID: options.sourceSession ?? "",
     targetSessionID: options.targetSession,
     message: options.message,
     ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
   })
+  if (result.keyTaken !== undefined) return result
   return { withoutCredential: kept?.lastFailure() }
 }

@@ -17,18 +17,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
 // roomAllowance is what a room in use may hold beyond the bytes its writes add to the store: the
-// heap a resident room's caches, replica and settlement keep whatever the history's length.
+// heap a resident room's caches, rendering state and settlement keep whatever the history's length.
 const roomAllowance = 2 << 20
 
 // A room in use holds its stored history decoded, so what it retains grows with what each write
 // adds to the store and no faster: an upload of the 25 KB spec that changes one token retains
 // about what it stores, not a copy of every block's attributes.
 func TestUploadsToARoomInUseKeepMemoryWithinTheBound(t *testing.T) {
+	// Not parallel: it reads the whole process's heap (runtime.ReadMemStats HeapAlloc after
+	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
+	// would add to.
 	const uploads = 200
 	agent, start := newLoadAgent(t)
 	for range 2 {
@@ -47,6 +50,9 @@ func TestUploadsToARoomInUseKeepMemoryWithinTheBound(t *testing.T) {
 // what an upload stores; what the room retains stays within what the store holds, at a hundred
 // open anchors in table cells and prose as at none.
 func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
+	// Not parallel: it reads the whole process's heap (runtime.ReadMemStats HeapAlloc after
+	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
+	// would add to.
 	const bare, anchored, anchors = 50, 100, 100
 	agent, start := newLoadAgent(t)
 	for range 2 {
@@ -60,7 +66,7 @@ func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
 	unanchored := measureRoom(t, agent)
 	quotes := agent.anchorQuotes(anchors)
 	for index, quote := range quotes {
-		agent.anchoredComment(quote, fmt.Sprintf("Anchored comment %d: %s", index, docstest.SpecSentence(agent.r, 20)))
+		agent.anchoredComment(quote, fmt.Sprintf("Anchored comment %d: %s", index, crafted.SpecSentence(agent.r, 20)))
 	}
 	opened := measureRoom(t, agent)
 	for range anchored {
@@ -80,10 +86,13 @@ func TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound(t *testing.T) {
 // replies on anchored threads, token edits and token uploads, the plain comments and the replies
 // on plain roots writing no document. What it retains stays within what those writes store.
 func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
+	// Not parallel: it reads the whole process's heap (runtime.ReadMemStats HeapAlloc after
+	// runtime.GC, in measureRoom) as what its room retains, which the heap of the tests beside it
+	// would add to.
 	const writes = 400
 	agent, start := newLoadAgent(t)
 	for seed := range 4 {
-		agent.roots = append(agent.roots, agent.anchoredComment(agent.randomQuote(), fmt.Sprintf("Seed comment %d: %s", seed, docstest.SpecSentence(agent.r, 25))))
+		agent.roots = append(agent.roots, agent.anchoredComment(agent.randomQuote(), fmt.Sprintf("Seed comment %d: %s", seed, crafted.SpecSentence(agent.r, 25))))
 	}
 	base := measureRoom(t, agent)
 	mix := []struct {
@@ -105,7 +114,7 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 		case "comment":
 			// A plain comment writes no document.
 		case "anchored":
-			agent.anchoredComment(agent.randomQuote(), "lt line comment: "+docstest.SpecSentence(agent.r, 20))
+			agent.anchoredComment(agent.randomQuote(), "lt line comment: "+crafted.SpecSentence(agent.r, 20))
 		case "reply":
 			if agent.r.Float64() >= 0.77 {
 				pick = "reply to a plain root" // which writes no document
@@ -153,7 +162,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	service, artifactID := newTestService(t)
 	service.srv.RoomIdleTimeout = time.Hour
 	r := rand.New(rand.NewPCG(715, 1))
-	spec, quotes, paragraphs := docstest.LoadSpec(r, "LOAD-1", 25_000)
+	spec, quotes, paragraphs := crafted.LoadSpec(r, "LOAD-1", 25_000)
 	seedServiceText(t, service, artifactID, spec)
 	t.Logf("spec bytes=%d requirement quotes=%d prose paragraphs=%d", len(spec), len(quotes), len(paragraphs))
 	return &loadAgent{
@@ -237,7 +246,7 @@ func (a *loadAgent) anchoredComment(quote, body string) *loadThread {
 // replies included.
 func (a *loadAgent) reply(root *loadThread) {
 	a.t.Helper()
-	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + docstest.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
+	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + crafted.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err := joinedProjectMark(a.service, a.artifactID, root.id, MarkRecord{
 		Kind: "comment", By: ActorRef(a.actor), CreatedAt: root.at, Text: root.body, Replies: root.replies,
 	}, a.actor); err != nil {

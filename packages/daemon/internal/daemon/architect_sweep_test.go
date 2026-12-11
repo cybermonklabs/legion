@@ -40,6 +40,7 @@ import (
 // something is owed (applyEntrySweep, admit's OwesEntryWork). So over many further periods no
 // later sweep is applied at all, and no second start row is written.
 func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
@@ -57,7 +58,7 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		t.Fatal(err)
 	}
 	const entry = 2
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutIssue(ctx, tx, root); err != nil {
 			return err
 		}
@@ -145,6 +146,7 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 // controller is woken once. The project's controller is registered, as the daemon tells a stall
 // only to a controller that is (admit's wakeStalledArchitects).
 func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
@@ -217,7 +219,7 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	}
 	const entry = 2
 	queued := now.Add(-20 * time.Minute)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutIssue(ctx, tx, root); err != nil {
 			return err
 		}
@@ -253,6 +255,7 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 // sweep has told that controller: `legion state` prints that key and judges no arm of its own, so
 // the view is the one place an operator reads which arms hold.
 func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
@@ -274,7 +277,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 		store: st, records: records, project: quietStallProject, projectToken: project, runtime: "tmux", admissionCap: 1,
 		startedAt: time.Now(), deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
-		architectStalls: admission.ArchitectStallArms,
+		architectStalls: admission,
 	}
 	served := func() []record.ArchitectStallArm {
 		t.Helper()
@@ -319,5 +322,50 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v after the controller was told, want %v: a told arm still holds", root.Key, arms, tookNothing)
+	}
+}
+
+func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
+	t.Parallel()
+	ctx := store.ForConcurrentWorker(t.Context())
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	log := quietLogger()
+	const project = "ARCHSWEEP"
+	const key = "ARCHSWEEP-901"
+	issue := record.Issue{Key: key, Tree: key, Project: project, Title: "the review",
+		Phase: phase.Reviewing, Status: "needs_review", Generation: 1, HandedOver: true,
+		Rank: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: issue.Repo,
+			Number: 91, HeadSHA: "head-91", ConflictingHead: "head-91", State: record.PullRequestOpen}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			CompletedAt: time.Now().Add(-time.Hour), HandoffCommit: "head-91", HandoffRecord: "review-91", HandoffVersion: 1,
+			Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
+				Repo: issue.Repo, Number: 91, Head: "head-91", HandoffRecord: "review-91", HandoffVersion: 1,
+			}}})
+	}); err != nil {
+		t.Fatalf("seed the overdue technical review: %v", err)
+	}
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log)
+	admission := admit.New(records, engine, 1, project, log)
+	w := &workflowRuntime{pool: pool, records: records, admission: admission,
+		handlers: []intake.Handler{engine, admission}, dispatchProject: project, bootID: "test-boot", log: log}
+	at := time.Now()
+	w.applyEntrySweep(ctx, at)
+	w.applyEntrySweep(ctx, at.Add(time.Second))
+	var notices int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, key).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Fatalf("review-stuck notices after two idle sweeps = %d, want one", notices)
 	}
 }

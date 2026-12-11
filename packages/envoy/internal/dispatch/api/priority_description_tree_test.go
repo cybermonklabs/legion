@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -22,6 +22,7 @@ import (
 // characters, so the tree holds every character of the description as text, under no mark. Each
 // write stores that tree, and a read without the header carries none.
 func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	// 24,001 characters: `*a ` opens one emphasis and ` c*` closes it, 4,000 times each.
 	nested := func(marker string) string {
@@ -31,19 +32,19 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 	written := nested("*")
 	created := priorityTreesRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": "nested-deep", "title": "Nested deep", "description": written}, http.StatusCreated)
-	requireTextTree(t, "the create's answer", decodeBody[model.Priority](t, created).DescriptionTree, written)
+	requireTextTree(t, "the create's answer", decodeBody[displaymodel.Priority](t, created).DescriptionTree, written)
 	if _, held := storedTreeOf(t, database, written); !held {
 		t.Error("the create stored no display tree of the description it wrote")
 	}
 
 	// The store starts with no priority (newTestHandlerWithStore), so the one created is row 0.
 	requireTextTree(t, "the listing",
-		model.DisplayTree(treeAt(t, handler, "/api/v1/priorities", "priorities.0.description_tree")), written)
+		displaymodel.DisplayTree(treeAt(t, handler, "/api/v1/priorities", "priorities.0.description_tree")), written)
 
 	rewritten := nested("_")
 	patched := priorityTreesRequest(t, handler, http.MethodPatch, "/api/v1/priorities/nested-deep",
 		map[string]any{"description": rewritten}, http.StatusOK)
-	requireTextTree(t, "the write's answer", decodeBody[model.Priority](t, patched).DescriptionTree, rewritten)
+	requireTextTree(t, "the write's answer", decodeBody[displaymodel.Priority](t, patched).DescriptionTree, rewritten)
 	if _, held := storedTreeOf(t, database, rewritten); !held {
 		t.Error("the write stored no display tree of the description it wrote")
 	}
@@ -74,7 +75,7 @@ func priorityTreesRequest(t *testing.T, handler http.Handler, method, target str
 // read takes marks nested past maxInlineNesting - and is the tree pmdoc.ReadForDisplay makes of
 // text, as the tree of every other stored text is. The marks are counted first, so a reading
 // that nested them stops the row before anything compares their thousands.
-func requireTextTree(t *testing.T, where string, tree model.DisplayTree, text string) {
+func requireTextTree(t *testing.T, where string, tree displaymodel.DisplayTree, text string) {
 	t.Helper()
 	if tree == nil {
 		t.Fatalf("%s carries no description_tree", where)

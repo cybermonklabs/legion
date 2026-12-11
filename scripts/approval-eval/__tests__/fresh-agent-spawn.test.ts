@@ -4,20 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentRequest, askAgent } from "../fresh-agent";
 
-/**
- * `askAgent` against a stand-in for the agent: a shell script that keeps the message it was sent
- * and the arguments it was started with, and prints one answer in the agent's own stream. Unlike
- * `fresh-agent.test.ts` this starts a process; it reaches no model.
- */
-
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "fresh-agent-spawn-"));
   made.push(directory);
@@ -34,7 +26,6 @@ const ANSWER = JSON.stringify({
   },
 });
 
-/** A stand-in agent in `directory` that runs `lines` as its shell script. */
 async function standIn(directory: string, lines: readonly string[]): Promise<string> {
   const path = join(directory, "omp");
   await writeFile(path, ["#!/bin/sh", ...lines].join("\n").concat("\n"), "utf8");
@@ -42,13 +33,11 @@ async function standIn(directory: string, lines: readonly string[]): Promise<str
   return path;
 }
 
-/** An agent that keeps its standard input and its arguments in its directory, then answers. */
 const ANSWERS = ["cat > message", 'printf "%s\\n" "$@" > arguments', `printf '%s\\n' '${ANSWER}'`];
 
 /** An agent that exits before it reads its standard input, as one refused at start does. */
 const QUITS = ["echo 'no credential for the model' >&2", "exit 3"];
 
-/** One request of the run, started in `directory`. */
 function request(directory: string, prompt: string): AgentRequest {
   return { arm: "with-skill", caseId: "case-0", home: directory, directory, prompt };
 }

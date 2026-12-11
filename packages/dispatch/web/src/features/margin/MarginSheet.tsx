@@ -1,18 +1,21 @@
-import { type ReactNode, type RefObject, useRef } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
+  dragHandleBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   backdrop50,
   borderDefault,
   card,
-  dragHandleBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
@@ -69,6 +72,10 @@ export interface MarginSheetModel {
   items: {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
+    /** The margin has not yet arrived on the open document (`useMarginSheet`): its threads are
+     *  not in, or it has not yet shown again what it holds there, a compose that comes back with
+     *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
+    arriving: boolean;
     asksPending: boolean;
     commentsError: boolean;
     commentsPending: boolean;
@@ -120,9 +127,10 @@ export interface MarginSheetModel {
     showResolved: boolean;
   };
   sheet: {
-    /** Back and Escape: refused while the thread's reply is out, until the send's deadline. Past
-     *  it they close the thread and the reply keeps its send; otherwise they drop the reply, its
-     *  draft and a refusal with it, as a Conversation phone thread's do. */
+    /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
+     *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
+     *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
+     *  brings back what its reply kept. */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */
@@ -140,6 +148,10 @@ export interface MarginSheetModel {
   };
 }
 
+/** The document element's attribute that says a margin sheet stands expanded, which
+ *  `styles.css` docks the editor's selection bar by. */
+const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
+
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
@@ -154,6 +166,28 @@ interface MarginSheetProps {
   model: MarginSheetModel;
 }
 
+/**
+ * The document's review margin. Its groups, in this order (the layout rule of
+ * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ *
+ * 1. Compact toggle: below `xl`, the sheet's handle and its Open / Close review panel button,
+ *    one row at the foot of the screen while the sheet is collapsed.
+ * 2. Tabs and desktop control: the margin's tabs, then the control that collapses the margin to
+ *    its rail. The control is drawn from `xl` up only; below it the tabs have the row alone.
+ * 3. Filter and Clear: while a reader has filtered the margin to one block from the document,
+ *    "References for this block" and Clear filter, on a row of their own under the tabs; the
+ *    words wrap inside their item, and Clear keeps its place at the row's end.
+ * 4. Composer and content: the margin's compose, then the cards of the open tab, one per line.
+ * 5. Phone thread: on a phone an opened thread is a full-screen view in place of the body, with
+ *    its own composer at the foot; Back returns to the list.
+ *
+ * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
+ * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
+ * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
+ * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
+ * sheet's controls nor leaves the reader's reach.
+ */
 export function MarginSheet({
   collapsed = false,
   desktopControl,
@@ -166,6 +200,7 @@ export function MarginSheet({
     items: {
       actionFailure,
       answeredAsksPending,
+      arriving,
       asksPending,
       commentsError,
       commentsPending,
@@ -224,6 +259,48 @@ export function MarginSheet({
   });
   // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
+  // Collapsed below `xl`, the sheet is a bar fixed at the foot of the screen, in the foot's page
+  // layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook
+  // holds its band, its box on the screen, and the floats keep clear of it. Expanded, it is a
+  // modal sheet over the page, and adds nothing. The dialog's container is this same `<aside>`.
+  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  // How tall the sheet stands while it is the modal one, on the document element as
+  // `--margin-sheet-height`. The editor's selection bar is no element of ours - the library
+  // fixes it at the foot of a touch screen, where this sheet is - so `styles.css` lifts the bar
+  // above the sheet by this height, and the reader can still send a selection of the document to
+  // the margin's view while the panel is open (dispatch://INFRA-5200). A ResizeObserver on the
+  // sheet publishes it, since the sheet's height follows its content up to 85dvh with no render
+  // of this component: a card's own state, a picture loading, or the dvh changing as a phone's
+  // toolbar collapses all change it.
+  const modalSheet = compactSheet && sheet.expanded;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const element = dialog.containerRef.current;
+    if (!modalSheet || element === null) return;
+    const publish = () => {
+      const height = Math.round(element.getBoundingClientRect().height);
+      root.style.setProperty("--margin-sheet-height", `${height}px`);
+    };
+    publish();
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(element);
+    return () => {
+      sizes.disconnect();
+      root.style.removeProperty("--margin-sheet-height");
+    };
+  }, [dialog.containerRef, modalSheet]);
+  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
+  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
+  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
+  // a `:has()` search for the sheet: under one, every element the page adds would have the
+  // browser search the whole document for it again.
+  useLayoutEffect(() => {
+    if (!sheet.expanded) return;
+    document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+    return () => {
+      document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+    };
+  }, [sheet.expanded]);
 
   return (
     <>
@@ -241,7 +318,7 @@ export function MarginSheet({
         className={
           drawer
             ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_rgba(15,23,42,0.08)] ${card} ${
+            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -250,6 +327,7 @@ export function MarginSheet({
               } xl:sticky xl:top-0 xl:block xl:h-dvh xl:max-h-dvh xl:w-full xl:overflow-y-auto xl:border-t-0 xl:border-l xl:p-4 xl:shadow-none`
         }
         data-expanded={sheet.expanded ? "true" : "false"}
+        data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
         ref={(element) => {
@@ -410,6 +488,7 @@ export function MarginSheet({
             <CommentsTab
               actionFailure={actionFailure}
               answeredAsksPending={answeredAsksPending}
+              arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               asksPending={asksPending}
               commentsError={commentsError}
@@ -471,7 +550,7 @@ export function MarginSheet({
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
                 artifactSlug={visibleArtifact.slug}
                 className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${card} ${borderDefault}`}
+                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                 expanded
                 hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
                 editingCommentId={selection.editingCommentId}

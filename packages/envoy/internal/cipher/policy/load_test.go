@@ -14,98 +14,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestLoadServesEveryWellTaggedSecretOnTheKey pins what the loader reads from Secrets Manager: a
-// secret's request name from its name under the prefix, owner and tier from its tags, and its ARN
-// as the source, for every form Secrets Manager reports the agent-secrets key in — its ARN, its
-// key id, and an alias that points at it by name or by ARN.
-func TestLoadServesEveryWellTaggedSecretOnTheKey(t *testing.T) {
-	logged := policytest.CaptureLog(t)
-	keyID := policytest.KeyARN[strings.LastIndex(policytest.KeyARN, "/")+1:]
-	byForm := map[string]string{
-		"BY_ARN":       policytest.KeyARN,
-		"BY_KEY_ID":    keyID,
-		"BY_ALIAS":     "alias/agent-secrets",
-		"BY_ALIAS_ARN": "arn:aws:kms:us-east-1:111122223333:alias/agent-secrets",
-	}
-	store := secrets.NewLocal()
-	store.Alias(policytest.KeyARN, "alias/agent-secrets")
-	for name, keyForm := range byForm {
-		s := policytest.Secret(name, owner, policy.TierAgent, "v")
-		s.KmsKeyID = keyForm
-		store.Put(s)
-	}
-	store.Put(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierHuman, "v"))
-
-	set, err := policytest.Loader(store).Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(set.Secrets) != len(byForm)+1 {
-		t.Fatalf("served %d secrets, want %d: %+v", len(set.Secrets), len(byForm)+1, set.Secrets)
-	}
-	deel := set.Secrets["DEEL_API_KEY"]
-	if deel.Name != "DEEL_API_KEY" || deel.Owner != policy.OwnerShared || deel.Tier != policy.TierHuman || deel.Source != secrets.LocalARN(policytest.ID("DEEL_API_KEY")) {
-		t.Fatalf("DEEL_API_KEY = %+v, want shared, human, read by its ARN", deel)
-	}
-	if len(set.Refused) != 0 || logged.String() != "" {
-		t.Fatalf("a load refusing nothing refused %+v and logged:\n%s", set.Refused, logged)
-	}
-}
-
-// failingAliases fails every ListAliases call, counting them.
-type failingAliases struct{ calls int }
-
-func (f *failingAliases) ListAliases(context.Context, *kms.ListAliasesInput, ...func(*kms.Options)) (*kms.ListAliasesOutput, error) {
-	f.calls++
-	return nil, errors.New("AccessDeniedException: not authorized to perform kms:ListAliases")
-}
-
-// TestARefusalForANameOrTagCostsNoAliasLookup pins that the policy asks whether a secret is on
-// the agent-secrets key only after its name and tags pass: a secret that names its key by an alias
-// but is refused for a malformed name or tag, or is scheduled for deletion, is refused (or absent)
-// by itself without a kms:ListAliases call, so a KMS that refuses the lookup fails no load. A
-// well-tagged secret on an alias still asks, and that failure fails the load.
-func TestARefusalForANameOrTagCostsNoAliasLookup(t *testing.T) {
-	onAlias := func(name string, edit func(*secrets.LocalSecret)) secrets.LocalSecret {
-		s := policytest.Secret(name, owner, policy.TierAgent, "v")
-		s.KmsKeyID = "alias/agent-secrets"
-		edit(&s)
-		return s
-	}
-	deleting := onAlias("DELETING", func(s *secrets.LocalSecret) { s.DeletedAt = new(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)) })
-	store := secrets.NewLocal(
-		onAlias("ADMIN_TIER", func(s *secrets.LocalSecret) { s.Tags[policy.TagTier] = "admin" }),
-		onAlias("NO_OWNER", func(s *secrets.LocalSecret) { delete(s.Tags, policy.TagOwner) }),
-		deleting,
-	)
-	aliases := &failingAliases{}
-	loader := policy.Loader{Store: secrets.AWS{Client: store, KMS: aliases, KeyARN: policytest.KeyARN}, Prefix: policytest.Prefix}
-	ctx := context.Background()
-	if _, err := loader.Load(ctx); err != nil || aliases.calls != 0 {
-		t.Fatalf("Load = %v after %d ListAliases calls; want the refusals alone, with no lookup", err, aliases.calls)
-	}
-	for name, reason := range map[string]string{"ADMIN_TIER": policy.ReasonTierTagMalformed, "DELETING": policy.ReasonAbsent} {
-		if lk, err := loader.LoadOne(ctx, name); err != nil || lk.Reason != reason || aliases.calls != 0 {
-			t.Fatalf("LoadOne(%s) = %+v, %v after %d ListAliases calls; want %s with no lookup", name, lk, err, aliases.calls, reason)
-		}
-	}
-	store.Put(onAlias("SERVED", func(*secrets.LocalSecret) {}))
-	if _, err := loader.Load(ctx); err == nil || !strings.Contains(err.Error(), "AccessDeniedException") || aliases.calls != 1 {
-		t.Fatalf("Load with a well-tagged secret on an alias = %v after %d ListAliases calls; want the lookup's failure after one", err, aliases.calls)
-	}
-}
 
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
@@ -119,49 +35,46 @@ func TestARefusalForANameOrTagCostsNoAliasLookup(t *testing.T) {
 // is refused.
 func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 	refusals := map[string]struct {
-		secret secrets.LocalSecret
+		secret memory.Secret
 		want   policy.Refusal
 	}{}
-	refuse := func(name, reason, refusedOwner string, edit func(*secrets.LocalSecret)) {
+	refuse := func(name, reason, refusedOwner string, edit func(*memory.Secret)) {
 		s := policytest.Secret(name, owner, policy.TierAgent, "v")
 		edit(&s)
 		refusals[name] = struct {
-			secret secrets.LocalSecret
+			secret memory.Secret
 			want   policy.Refusal
 		}{s, policy.Refusal{Reason: reason, Owner: refusedOwner}}
 	}
-	refuse("NO_OWNER", policy.ReasonOwnerTagMissing, "", func(s *secrets.LocalSecret) { delete(s.Tags, policy.TagOwner) })
-	refuse("GITHUB_LOGIN_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *secrets.LocalSecret) { s.Tags[policy.TagOwner] = "octocat" })
-	refuse("CASED_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *secrets.LocalSecret) { s.Tags[policy.TagOwner] = "Person@Example.com" })
-	refuse("EMPTY_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *secrets.LocalSecret) { s.Tags[policy.TagOwner] = "" })
-	refuse("UNREGISTERED_SERVICE", policy.ReasonOwnerTagMalformed, "", func(s *secrets.LocalSecret) { s.Tags[policy.TagOwner] = "dispatch" })
-	refuse("NO_TIER", policy.ReasonTierTagMissing, owner, func(s *secrets.LocalSecret) { delete(s.Tags, policy.TagTier) })
-	refuse("ADMIN_TIER", policy.ReasonTierTagMalformed, owner, func(s *secrets.LocalSecret) { s.Tags[policy.TagTier] = "admin" })
-	refuse("CASED_TAG_KEY", policy.ReasonOwnerTagMissing, "", func(s *secrets.LocalSecret) {
+	refuse("NO_OWNER", policy.ReasonOwnerTagMissing, "", func(s *memory.Secret) { delete(s.Tags, policy.TagOwner) })
+	refuse("GITHUB_LOGIN_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *memory.Secret) { s.Tags[policy.TagOwner] = "octocat" })
+	refuse("CASED_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *memory.Secret) { s.Tags[policy.TagOwner] = "Person@Example.com" })
+	refuse("EMPTY_OWNER", policy.ReasonOwnerTagMalformed, "", func(s *memory.Secret) { s.Tags[policy.TagOwner] = "" })
+	refuse("UNREGISTERED_SERVICE", policy.ReasonOwnerTagMalformed, "", func(s *memory.Secret) { s.Tags[policy.TagOwner] = "dispatch" })
+	refuse("NO_TIER", policy.ReasonTierTagMissing, owner, func(s *memory.Secret) { delete(s.Tags, policy.TagTier) })
+	refuse("ADMIN_TIER", policy.ReasonTierTagMalformed, owner, func(s *memory.Secret) { s.Tags[policy.TagTier] = "admin" })
+	refuse("CASED_TAG_KEY", policy.ReasonOwnerTagMissing, "", func(s *memory.Secret) {
 		s.Tags["Owner"] = s.Tags[policy.TagOwner]
 		delete(s.Tags, policy.TagOwner)
 	})
-	refuse("SERVICE_HUMAN", policy.ReasonServiceOwnerHumanTier, legion, func(s *secrets.LocalSecret) {
+	refuse("SERVICE_HUMAN", policy.ReasonServiceOwnerHumanTier, legion, func(s *memory.Secret) {
 		s.Tags[policy.TagOwner], s.Tags[policy.TagTier] = legion, policy.TierHuman
 	})
-	refuse("MANAGED_KEY", policy.ReasonNotOnAgentSecretsKey, owner, func(s *secrets.LocalSecret) { s.KmsKeyID = "" })
-	refuse("ANOTHER_KEY", policy.ReasonNotOnAgentSecretsKey, owner, func(s *secrets.LocalSecret) {
-		s.KmsKeyID = "arn:aws:kms:us-east-1:111122223333:key/another-key"
-	})
-	refuse("ANOTHER_KEYS_ALIAS", policy.ReasonNotOnAgentSecretsKey, owner, func(s *secrets.LocalSecret) { s.KmsKeyID = "alias/someone-elses" })
-	refuse("NO_VALUE", policy.ReasonNoCurrentValue, owner, func(s *secrets.LocalSecret) { s.Value = "" })
-	refuse("NO_TIER_NOR_VALUE", policy.ReasonTierTagMissing, owner, func(s *secrets.LocalSecret) {
+	refuse("MANAGED_KEY", policy.ReasonNotOnAgentSecretsKey, owner, func(s *memory.Secret) { s.OffKey = true })
+	refuse("ANOTHER_KEY", policy.ReasonNotOnAgentSecretsKey, owner, func(s *memory.Secret) { s.OffKey = true })
+	refuse("ANOTHER_KEYS_ALIAS", policy.ReasonNotOnAgentSecretsKey, owner, func(s *memory.Secret) { s.OffKey = true })
+	refuse("NO_VALUE", policy.ReasonNoCurrentValue, owner, func(s *memory.Secret) { s.Value = "" })
+	refuse("NO_TIER_NOR_VALUE", policy.ReasonTierTagMissing, owner, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagTier)
 		s.Value = ""
 	})
-	refuse("MANAGED_KEY_NO_VALUE", policy.ReasonNotOnAgentSecretsKey, owner, func(s *secrets.LocalSecret) {
-		s.KmsKeyID = ""
+	refuse("MANAGED_KEY_NO_VALUE", policy.ReasonNotOnAgentSecretsKey, owner, func(s *memory.Secret) {
+		s.OffKey = true
 		s.Value = ""
 	})
 
 	wellTagged := policytest.Secret("WELL_TAGGED", owner, policy.TierAgent, "v")
-	store := secrets.NewLocal(wellTagged)
-	store.Alias("arn:aws:kms:us-east-1:111122223333:key/another-key", "alias/someone-elses")
+	store := memory.New(wellTagged)
 	want := map[string]policy.Refusal{}
 	for name, r := range refusals {
 		store.Put(r.secret)
@@ -197,127 +110,9 @@ func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 	for _, id := range slices.Sorted(maps.Keys(want)) {
 		lines.WriteString(refusedLine(id, want[id].Reason, want[id].Owner, true, ""))
 	}
+	lines.WriteString(noProfilesLine)
 	if logged.String() != lines.String() {
-		t.Errorf("the first load logged:\n%s\nwant one line for each refused secret, in the order of their names:\n%s", logged, lines.String())
-	}
-}
-
-// pagedSecrets answers ListSecrets one secret per page, the shape a namespace bigger than one page
-// comes back in, and counts the filters it was asked for. Its other Secrets Manager calls are a
-// Local's, which a Load never makes.
-type pagedSecrets struct {
-	*secrets.Local
-	entries []smtypes.SecretListEntry
-	filters [][]smtypes.Filter
-}
-
-// pagedLoader is the Loader over a pagedSecrets listing entries, with no alias to resolve.
-func pagedLoader(t *testing.T, entries ...smtypes.SecretListEntry) (policy.Loader, *pagedSecrets) {
-	sm := &pagedSecrets{Local: secrets.NewLocal(), entries: entries}
-	return policy.Loader{Store: secrets.AWS{Client: sm, KMS: noAliases{t}, KeyARN: policytest.KeyARN}, Prefix: policytest.Prefix}, sm
-}
-
-func (p *pagedSecrets) ListSecrets(_ context.Context, in *secretsmanager.ListSecretsInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {
-	p.filters = append(p.filters, in.Filters)
-	i := 0
-	if in.NextToken != nil {
-		i = int((*in.NextToken)[0] - '0')
-	}
-	out := &secretsmanager.ListSecretsOutput{SecretList: p.entries[i : i+1]}
-	if i+1 < len(p.entries) {
-		out.NextToken = aws.String(string(rune('0' + i + 1)))
-	}
-	return out, nil
-}
-
-// noAliases fails a test that resolves an alias it never needed.
-type noAliases struct{ t *testing.T }
-
-func (n noAliases) ListAliases(context.Context, *kms.ListAliasesInput, ...func(*kms.Options)) (*kms.ListAliasesOutput, error) {
-	n.t.Error("ListAliases called, but no secret names its key by an alias")
-	return &kms.ListAliasesOutput{}, nil
-}
-
-// onlyCurrent is a listing's SecretVersionsToStages for a secret holding a value: one version,
-// labelled AWSCURRENT.
-var onlyCurrent = map[string][]string{"v1": {"AWSCURRENT"}}
-
-// listEntry is the ListSecrets entry for the secret named name (its whole Secrets Manager name),
-// shared, agent tier, on the agent-secrets key, with its ARN and its versions' stages.
-func listEntry(name, arn string, versionsToStages map[string][]string) smtypes.SecretListEntry {
-	return smtypes.SecretListEntry{
-		Name: aws.String(name), ARN: aws.String(arn), KmsKeyId: aws.String(policytest.KeyARN),
-		Tags: []smtypes.Tag{
-			{Key: aws.String(policy.TagOwner), Value: aws.String(policy.OwnerShared)},
-			{Key: aws.String(policy.TagTier), Value: aws.String(policy.TierAgent)},
-		},
-		SecretVersionsToStages: versionsToStages,
-	}
-}
-
-// TestLoadReadsEveryPageOfThePrefixOnly pins that the loader asks Secrets Manager for the
-// namespace prefix alone, reads every page, skips a name the lister answered outside the namespace
-// (here the prefix in upper case: the namespace is the prefix as written) without refusing it (it
-// is not in the namespace, so no line and no broker_unservable_secrets series is its), and never
-// resolves aliases nobody used.
-func TestLoadReadsEveryPageOfThePrefixOnly(t *testing.T) {
-	entry := func(name string) smtypes.SecretListEntry { return listEntry(name, "arn:"+name, onlyCurrent) }
-	loader, sm := pagedLoader(t,
-		entry(policytest.Prefix+"first"), entry(policytest.Prefix+"second"),
-		entry(strings.ToUpper(policytest.Prefix)+"third"), entry(policytest.Prefix+"fourth"),
-	)
-	set, err := loader.Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(set.Secrets) != 3 || set.Secrets["FIRST"].Source != "arn:"+policytest.Prefix+"first" || set.Secrets["FOURTH"].Name != "FOURTH" {
-		t.Fatalf("served %+v, want FIRST, SECOND and FOURTH", set.Secrets)
-	}
-	if len(set.Refused) != 0 {
-		t.Fatalf("a name outside the namespace was refused rather than skipped: %+v", set.Refused)
-	}
-	if len(sm.filters) != 4 {
-		t.Fatalf("asked for %d pages, want 4", len(sm.filters))
-	}
-	for _, f := range sm.filters {
-		if len(f) != 1 || f[0].Key != smtypes.FilterNameStringTypeName || len(f[0].Values) != 1 || f[0].Values[0] != policytest.Prefix {
-			t.Fatalf("ListSecrets filters = %+v, want name=%s alone", f, policytest.Prefix)
-		}
-	}
-}
-
-// TestLoadServesASecretOnlyWhileAVersionIsCurrent pins the value check on what ListSecrets reports,
-// with no call per secret: a secret is served when one of its versions carries AWSCURRENT, the
-// label GetSecretValue reads, mid-rotation included, and refused with no-current-value when none
-// does: created without a value, or holding only a pending or a previous version.
-func TestLoadServesASecretOnlyWhileAVersionIsCurrent(t *testing.T) {
-	entry := func(name string, versionsToStages map[string][]string) smtypes.SecretListEntry {
-		return listEntry(policytest.ID(name), "arn:"+name, versionsToStages)
-	}
-	loader, _ := pagedLoader(t,
-		entry("CURRENT", onlyCurrent),
-		entry("ROTATING", map[string][]string{"v1": {"AWSPREVIOUS"}, "v2": {"AWSCURRENT"}, "v3": {"AWSPENDING"}}),
-		entry("NEVER_GIVEN_A_VALUE", nil),
-		entry("NO_STAGES", map[string][]string{}),
-		entry("PENDING_ONLY", map[string][]string{"v1": {"AWSPENDING"}}),
-		entry("PREVIOUS_ONLY", map[string][]string{"v1": {"AWSPREVIOUS"}}),
-	)
-	set, err := loader.Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, current := set.Secrets["CURRENT"]; !current || len(set.Secrets) != 2 || set.Secrets["ROTATING"].Name != "ROTATING" {
-		t.Fatalf("served %+v, want CURRENT and ROTATING alone", set.Secrets)
-	}
-	noValue := policy.Refusal{Reason: policy.ReasonNoCurrentValue, Owner: policy.OwnerShared}
-	want := map[string]policy.Refusal{
-		policytest.ID("NEVER_GIVEN_A_VALUE"): noValue,
-		policytest.ID("NO_STAGES"):           noValue,
-		policytest.ID("PENDING_ONLY"):        noValue,
-		policytest.ID("PREVIOUS_ONLY"):       noValue,
-	}
-	if !maps.Equal(set.Refused, want) {
-		t.Fatalf("refused %+v, want %+v", set.Refused, want)
+		t.Errorf("the first load logged:\n%s\nwant one line for each refused secret, in the order of their names, then the profiles line:\n%s", logged, lines.String())
 	}
 }
 
@@ -325,10 +120,11 @@ func TestLoadServesASecretOnlyWhileAVersionIsCurrent(t *testing.T) {
 // is left out of the live policy, and that the reload after its value is put serves it, with no
 // restart. The first load writes its refusal once, marked first_load, the reloads that find it
 // still without a value write nothing, and the reload that serves it writes the one line that
-// says so (now=servable). Its synctest bubble waits for the reload goroutine to return.
+// says so (now=servable). Its synctest bubble (testwait.Bubble) waits for the reload goroutine
+// to return.
 func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store := secrets.NewLocal(policytest.Secret("SEEDED_LATER", owner, policy.TierHuman, ""))
+	testwait.Bubble(t, func(t testing.TB) {
+		store := memory.New(policytest.Secret("SEEDED_LATER", owner, policy.TierHuman, ""))
 		logged := policytest.CaptureLog(t)
 		cur, err := policy.NewCurrent(t.Context(), policytest.Loader(store), 10*time.Millisecond)
 		if err != nil {
@@ -337,47 +133,51 @@ func TestReloadServesASecretOnceItIsGivenAValue(t *testing.T) {
 		if _, served := cur.Get().Secrets["SEEDED_LATER"]; served {
 			t.Fatalf("served SEEDED_LATER before it had a value: %+v", cur.Get().Secrets)
 		}
-		refused := refusedLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, true, "")
+		refused := refusedLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, true, "") + noProfilesLine
 		time.Sleep(time.Second) // a hundred reloads that find it as the first load did
 		synctest.Wait()
 		if logged.String() != refused {
-			t.Fatalf("logged:\n%s\nwant the first load's line alone:\n%s", logged, refused)
+			t.Fatalf("logged:\n%s\nwant the first load's lines alone:\n%s", logged, refused)
 		}
 
 		store.Put(policytest.Secret("SEEDED_LATER", owner, policy.TierHuman, "seeded-v1"))
-		await(t, func() bool { return cur.Get().Secrets["SEEDED_LATER"].Name == "SEEDED_LATER" })
+		awaitQuiet(t, "the reload after its value was put to serve SEEDED_LATER", func() (string, bool) {
+			name := cur.Get().Secrets["SEEDED_LATER"].Name
+			return name, name == "SEEDED_LATER"
+		})
 		if want := refused + servableLine(policytest.ID("SEEDED_LATER"), policy.ReasonNoCurrentValue, owner, "servable"); logged.String() != want {
 			t.Fatalf("logged:\n%s\nwant:\n%s", logged, want)
 		}
 	})
 }
 
-// failingSecrets fails ListSecrets once failing is set.
+// failingSecrets fails List once failing is set, with the error AWS Secrets Manager answers a
+// caller over its rate, as the AWS store words a failed listing.
 type failingSecrets struct {
-	*secrets.Local
+	*memory.Store
 	mu      sync.Mutex
 	failing bool
 }
 
-func (f *failingSecrets) ListSecrets(ctx context.Context, in *secretsmanager.ListSecretsInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {
+func (f *failingSecrets) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	f.mu.Lock()
 	failing := f.failing
 	f.mu.Unlock()
 	if failing {
-		return nil, errors.New("ThrottlingException: Rate exceeded")
+		return nil, fmt.Errorf("list secrets under %s: %w", prefix, errors.New("ThrottlingException: Rate exceeded"))
 	}
-	return f.Local.ListSecrets(ctx, in, opts...)
+	return f.Store.List(ctx, prefix, opts)
 }
 
 // TestReloadKeepsThePolicyWhenSecretsManagerFails pins the live policy across reloads: a tag edit
 // takes effect on the next tick, a reload that cannot reach Secrets Manager logs the exact
 // LoadFailedMessage line and keeps the previous policy, and a first load that fails fails the
-// broker's boot. Its synctest bubble waits for the reload goroutine to return, so no failed
-// reload logs into a later test's capture.
+// broker's boot. Its synctest bubble (testwait.Bubble) waits for the reload goroutine to return,
+// so no failed reload logs into a later test's capture.
 func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store := &failingSecrets{Local: secrets.NewLocal(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
-		loader := policy.Loader{Store: policytest.StoreThrough(store.Local, store), Prefix: policytest.Prefix}
+	testwait.Bubble(t, func(t testing.TB) {
+		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
+		loader := policy.Loader{Store: store, Prefix: policytest.Prefix}
 		logged := policytest.CaptureLog(t)
 		cur, err := policy.NewCurrent(t.Context(), loader, 10*time.Millisecond)
 		if err != nil {
@@ -386,7 +186,10 @@ func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
 		first := cur.Get()
 
 		store.Put(policytest.Secret("DEEL_API_KEY", owner, policy.TierHuman, "v"))
-		await(t, func() bool { return cur.Get().Secrets["DEEL_API_KEY"].Tier == policy.TierHuman })
+		awaitQuiet(t, "the reload after the tag edit to serve DEEL_API_KEY at the human tier", func() (string, bool) {
+			tier := cur.Get().Secrets["DEEL_API_KEY"].Tier
+			return tier, tier == policy.TierHuman
+		})
 		if cur.Get().Version == first.Version {
 			t.Fatalf("a tag edit left the version at %s", first.Version)
 		}
@@ -396,7 +199,10 @@ func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
 		store.failing = true
 		store.mu.Unlock()
 		const failed = "ERROR agent secret policy load failed; previous policy kept error=\"list secrets under " + policytest.Prefix + ": ThrottlingException: Rate exceeded\"\n"
-		await(t, func() bool { return strings.Contains(logged.String(), failed) })
+		awaitQuiet(t, "the failed reload's line", func() (string, bool) {
+			log := logged.String()
+			return log, strings.Contains(log, failed)
+		})
 		if cur.Get() != edited {
 			t.Fatalf("a failed reload replaced the policy: %+v", cur.Get())
 		}
@@ -407,38 +213,26 @@ func TestReloadKeepsThePolicyWhenSecretsManagerFails(t *testing.T) {
 	})
 }
 
-func await(t *testing.T, done func() bool) {
+// awaitQuiet waits, inside a bubble testwait.Bubble runs, until read holds, asking it only once
+// every other goroutine of the bubble is durably blocked (synctest.Wait), so it reads what a
+// reload left once that reload has run to its end. It is testwait.Until, whose pace steps the
+// bubble's clock and so the reload ticker, at no cost in real time.
+func awaitQuiet[T any](t testing.TB, what string, read func() (T, bool)) T {
 	t.Helper()
-	if !testwait.Holds(5*time.Second, 5*time.Millisecond, done) {
-		t.Fatal("condition not met within 5s")
-	}
+	return testwait.Until(t, what, func() (T, bool) {
+		synctest.Wait()
+		return read()
+	})
 }
 
-// TestVersionNamesThePolicyNotItsListingOrder pins that the version is a function of the served
-// policy alone: the same secrets listed in another order give the same version, and any owner,
-// tier, name or ARN change gives another.
-func TestVersionNamesThePolicyNotItsListingOrder(t *testing.T) {
-	// Secrets Manager promises no listing order, so these listings come back in the order given.
-	listed := func(entries ...smtypes.SecretListEntry) string {
+// TestVersionNamesThePolicyNotItsValues pins that the version is a function of the served policy
+// alone: a value change gives the same version, and any owner, tier or name change gives another.
+// That the listing's order gives none and a source's change gives another is the AWS store's
+// half, over ListSecrets (secretstore/aws, TestVersionNamesThePolicyNotItsListingOrder).
+func TestVersionNamesThePolicyNotItsValues(t *testing.T) {
+	load := func(ss ...memory.Secret) string {
 		t.Helper()
-		loader, _ := pagedLoader(t, entries...)
-		set, err := loader.Load(context.Background())
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		return set.Version
-	}
-	first, second := listEntry(policytest.Prefix+"a-key", "arn:a-key-1", onlyCurrent), listEntry(policytest.Prefix+"b-key", "arn:b-key-1", onlyCurrent)
-	if listed(first, second) != listed(second, first) {
-		t.Fatal("the same secrets in another order gave another version")
-	}
-	if listed(first, listEntry(policytest.Prefix+"b-key", "arn:b-key-2", onlyCurrent)) == listed(first, second) {
-		t.Error("a secret created again under its name, with a new ARN, left the version unchanged")
-	}
-
-	load := func(ss ...secrets.LocalSecret) string {
-		t.Helper()
-		set, err := policytest.Loader(secrets.NewLocal(ss...)).Load(context.Background())
+		set, err := policytest.Loader(memory.New(ss...)).Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -452,7 +246,7 @@ func TestVersionNamesThePolicyNotItsListingOrder(t *testing.T) {
 	if load(a, value) != base {
 		t.Fatal("a value change gave another version; the version names the policy, not the values")
 	}
-	for name, changed := range map[string]secrets.LocalSecret{
+	for name, changed := range map[string]memory.Secret{
 		"owner": policytest.Secret("B_KEY", other, policy.TierHuman, "v"),
 		"tier":  policytest.Secret("B_KEY", policy.OwnerShared, policy.TierAgent, "v"),
 		"name":  policytest.Secret("C_KEY", policy.OwnerShared, policy.TierHuman, "v"),
@@ -463,45 +257,41 @@ func TestVersionNamesThePolicyNotItsListingOrder(t *testing.T) {
 	}
 }
 
-// TestTheAirlockDigestIsInTheVersion pins the three things a rules file may do to a deployment's
-// policy version. A loader with no AirlockDigest — a deployment with no rules file — gives every
-// secret an empty digest; a file naming no served secret leaves the version exactly where such a
-// deployment has it, so this release does not end a running deployment's grants; and a change to
-// one secret's entry moves it, which is what ends the grants that entry affects.
-func TestTheAirlockDigestIsInTheVersion(t *testing.T) {
-	store := secrets.NewLocal(
+// TestTheProfileDigestIsInTheVersion pins the three things a profiles file may do to a
+// deployment's policy version. A deployment with no profiles file gives every secret an empty
+// digest; a file whose one profile serves nothing (its source is absent) leaves the version
+// exactly where such a deployment has it, so the file alone ends no running grant; and a profile
+// of one secret's own name, behind the kind its proxy string names, moves it, as an edit of that
+// entry moves it again, which is what ends the grants that entry affects.
+func TestTheProfileDigestIsInTheVersion(t *testing.T) {
+	store := memory.New(
 		policytest.Secret("A_KEY", owner, policy.TierAgent, "v"),
 		policytest.Secret("B_KEY", policy.OwnerShared, policy.TierHuman, "v"),
 	)
-	load := func(digests map[string]string) *policy.Set {
+	served := func(profiles ...string) *policy.Set {
 		t.Helper()
-		loader := policytest.Loader(store)
-		if digests != nil {
-			loader.AirlockDigest = func(name string) string { return digests[name] }
+		if profiles == nil {
+			return policytest.Current(t, store).Get()
 		}
-		set, err := loader.Load(context.Background())
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		return set
+		return policytest.ProfiledCurrent(t, store, policytest.KindsFile(profiles...)).Get()
 	}
-	none := load(nil)
+	none := served()
 	for _, name := range []string{"A_KEY", "B_KEY"} {
-		if d := none.Secrets[name].AirlockDigest; d != "" {
-			t.Errorf("a loader with no AirlockDigest gave %s the digest %q, want none", name, d)
+		if d := none.Secrets[name].ProfileDigest; d != "" {
+			t.Errorf("a deployment with no profiles file gave %s the digest %q, want none", name, d)
 		}
 	}
-	if unnamed := load(map[string]string{"OTHER_KEY": "d1"}); unnamed.Version != none.Version {
-		t.Errorf("rules naming no served secret moved the version to %s, want %s", unnamed.Version, none.Version)
+	if unnamed := served(`{"name": "OTHER_KEY", "proxy": "example"}`); unnamed.Version != none.Version {
+		t.Errorf("a profile that serves nothing moved the version to %s, want %s", unnamed.Version, none.Version)
 	}
-	named := load(map[string]string{"B_KEY": "d1"})
-	if got := named.Secrets["B_KEY"].AirlockDigest; got != "d1" {
-		t.Errorf("B_KEY's digest = %q, want d1", got)
+	named := served(`{"name": "B_KEY", "proxy": "example"}`)
+	if got := named.Secrets["B_KEY"].ProfileDigest; got == "" {
+		t.Error("B_KEY, which a profile holds, has no digest")
 	}
 	if named.Version == none.Version {
-		t.Error("a secret the rules name left the version unchanged")
+		t.Error("a secret a profile holds left the version unchanged")
 	}
-	if changed := load(map[string]string{"B_KEY": "d2"}); changed.Version == named.Version {
+	if changed := served(`{"name": "B_KEY", "proxy": "github"}`); changed.Version == named.Version {
 		t.Error("a changed entry left the version unchanged")
 	}
 }
@@ -509,8 +299,8 @@ func TestTheAirlockDigestIsInTheVersion(t *testing.T) {
 // goldenFixture is a fixed namespace whose Version a full Load produced at legion main 7544b767,
 // before NewSet existed. A change to the digest's bytes or order fails TestGoldenDigest, and the
 // production digests (requests.rules_version rows) would shift with it.
-func goldenFixture() *secrets.Local {
-	return secrets.NewLocal(
+func goldenFixture() *memory.Store {
+	return memory.New(
 		policytest.Secret("A0", "ada@example.com", policy.TierAgent, "v1"),
 		policytest.Secret("A_B", "ada@example.com", policy.TierHuman, "v1"),
 		policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierHuman, "v1"),
@@ -519,7 +309,7 @@ func goldenFixture() *secrets.Local {
 
 func TestGoldenDigest(t *testing.T) {
 	const want = "252a3be479774f1163b99a7fbeeec17d523eb5e7048d54f90b8cb5e702fc16ca"
-	set, err := policytest.Loader(goldenFixture()).Load(context.Background())
+	set, err := policytest.Loader(arnSourced{goldenFixture()}).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +336,7 @@ func TestGoldenDigestWithTypeAndMaxGrant(t *testing.T) {
 	app.Tags[policy.TagGitHubOwners] = "Ada  acme"
 	store.Put(app)
 	const want = "2baba37d254f41d900fc8e07b45a97c870e2049d9ee96ecaef7c20fab84af71d"
-	set, err := policytest.Loader(store).Load(context.Background())
+	set, err := policytest.Loader(arnSourced{store}).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,14 +358,14 @@ func TestGoldenDigestWithTypeAndMaxGrant(t *testing.T) {
 // arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets and <tail> empty,
 // "\tscopes=admin.directory.group apps.groups.settings" or "\tadmin=true".
 func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
-	version := func(edit func(*secrets.LocalSecret)) string {
+	version := func(edit func(*memory.Secret)) string {
 		t.Helper()
 		store := goldenFixture()
 		account := policytest.TypeSecret("GOLDEN_ACCOUNT", "ada@example.com", policy.TierHuman,
 			policy.TypeGoogleServiceAccount, `{"service_account": "releases@example-project.iam.gserviceaccount.com"}`)
 		edit(&account)
 		store.Put(account)
-		set, err := policytest.Loader(store).Load(context.Background())
+		set, err := policytest.Loader(arnSourced{store}).Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -585,13 +375,13 @@ func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
 	// canonical form ParseScopes answers and not the tag as a person typed it.
 	for name, tc := range map[string]struct {
 		want string
-		edit func(*secrets.LocalSecret)
+		edit func(*memory.Secret)
 	}{
-		"neither tag": {"e918b72687a566e455b7d59585df0e5ac6edd7529ac1d9822ff7b8a7115c20e8", func(*secrets.LocalSecret) {}},
-		"scopes": {"04a5ed5dd44be3bfa0f6bf2b28d9035ad8976b3a48cac2899d2dce10e4922130", func(s *secrets.LocalSecret) {
+		"neither tag": {"e918b72687a566e455b7d59585df0e5ac6edd7529ac1d9822ff7b8a7115c20e8", func(*memory.Secret) {}},
+		"scopes": {"04a5ed5dd44be3bfa0f6bf2b28d9035ad8976b3a48cac2899d2dce10e4922130", func(s *memory.Secret) {
 			s.Tags[policy.TagScopes] = "apps.groups.settings  admin.directory.group"
 		}},
-		"admin": {"3327086f9c271078a77058b80d6ac88623de5ae6f0ced1bc36bad6a737518b24", func(s *secrets.LocalSecret) {
+		"admin": {"3327086f9c271078a77058b80d6ac88623de5ae6f0ced1bc36bad6a737518b24", func(s *memory.Secret) {
 			s.Tags[policy.TagAdmin] = "true"
 		}},
 	} {
@@ -637,7 +427,7 @@ func TestALeftoverShapeTagIsIgnored(t *testing.T) {
 // full Load and by single-name merges gives byte-equal Versions — including names whose slug order
 // differs from their Name order ("A_B" vs "A0": '-' < '0' but '_' > '0').
 func TestMergedSetVersionEqualsAFullLoads(t *testing.T) {
-	store := secrets.NewLocal(policytest.Secret("A0", "ada@example.com", policy.TierAgent, "v1"))
+	store := memory.New(policytest.Secret("A0", "ada@example.com", policy.TierAgent, "v1"))
 	cur := policytest.Current(t, store)
 	store.Put(policytest.Secret("A_B", "ada@example.com", policy.TierAgent, "v1"))
 	if lk, err := cur.RefreshOne(context.Background(), "A_B"); err != nil || !lk.Served {
@@ -660,7 +450,7 @@ func TestLoadOneAnswersOneNameByLoadsRules(t *testing.T) {
 	deleting.DeletedAt = new(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC))
 	noOwner := policytest.Secret("NO_OWNER", owner, policy.TierAgent, "v")
 	delete(noOwner.Tags, policy.TagOwner)
-	store := secrets.NewLocal(
+	store := memory.New(
 		policytest.Secret("SERVED", owner, policy.TierHuman, "v"),
 		policytest.Secret("ADMIN_TIER", owner, "admin", "v"),
 		noOwner,
@@ -678,7 +468,7 @@ func TestLoadOneAnswersOneNameByLoadsRules(t *testing.T) {
 	}
 
 	lk, err := loader.LoadOne(ctx, "SERVED")
-	if s := lk.Secret; err != nil || !lk.Served || lk.Reason != "" || s.Name != "SERVED" || s.Owner != owner || s.Tier != policy.TierHuman || s.Source != secrets.LocalARN(policytest.ID("SERVED")) {
+	if s := lk.Secret; err != nil || !lk.Served || lk.Reason != "" || s.Name != "SERVED" || s.Owner != owner || s.Tier != policy.TierHuman || s.Source != policytest.Source("SERVED") {
 		t.Fatalf("LoadOne(SERVED) = %+v, %v; want it served, %s's, human, read by its ARN", lk, err, owner)
 	}
 	for name, want := range map[string]policy.Refusal{
@@ -708,18 +498,17 @@ func TestLoadOneAnswersOneNameByLoadsRules(t *testing.T) {
 // other, and one a character longer is ErrNameInvalid with no DescribeSecret made, since Secrets
 // Manager refuses a longer SecretId as invalid input rather than answering it not found.
 func TestLoadOneMakesNoCallForAnIDPastSecretsManagersNameLimit(t *testing.T) {
-	store := secrets.NewLocal()
-	count := &policytest.CountingDescriber{SecretsManagerAPI: store}
-	loader := policytest.Loader(store)
-	loader.Store = policytest.StoreThrough(store, count)
+	store := memory.New()
+	count := &secretstoretest.Counting{Store: store}
+	loader := policytest.Loader(count)
 	ctx := context.Background()
 
 	atLimit := "A" + strings.Repeat("B", 512-len(policytest.Prefix)-1)
-	if lk, err := loader.LoadOne(ctx, atLimit); err != nil || lk.Served || lk.Reason != policy.ReasonAbsent || count.Calls.Load() != 1 {
-		t.Fatalf("LoadOne(a name whose id is 512 characters) = %+v, %v after %d DescribeSecret calls; want absent after one", lk, err, count.Calls.Load())
+	if lk, err := loader.LoadOne(ctx, atLimit); err != nil || lk.Served || lk.Reason != policy.ReasonAbsent || count.Describes.Load() != 1 {
+		t.Fatalf("LoadOne(a name whose id is 512 characters) = %+v, %v after %d DescribeSecret calls; want absent after one", lk, err, count.Describes.Load())
 	}
-	if lk, err := loader.LoadOne(ctx, atLimit+"C"); !errors.Is(err, policy.ErrNameInvalid) || count.Calls.Load() != 1 {
-		t.Fatalf("LoadOne(a name whose id is 513 characters) = %+v, %v after %d DescribeSecret calls; want ErrNameInvalid with no further call", lk, err, count.Calls.Load())
+	if lk, err := loader.LoadOne(ctx, atLimit+"C"); !errors.Is(err, policy.ErrNameInvalid) || count.Describes.Load() != 1 {
+		t.Fatalf("LoadOne(a name whose id is 513 characters) = %+v, %v after %d DescribeSecret calls; want ErrNameInvalid with no further call", lk, err, count.Describes.Load())
 	}
 }
 
@@ -744,9 +533,9 @@ func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
 // fails is counted all the same, since it was asked of the store, and a name no secret can carry
 // makes no call and counts nothing.
 func TestLoadCountsEachStoreReadByWhatItRead(t *testing.T) {
-	store := &failingSecrets{Local: secrets.NewLocal(policytest.Secret("SERVED", owner, policy.TierAgent, "v"))}
+	store := &failingSecrets{Store: memory.New(policytest.Secret("SERVED", owner, policy.TierAgent, "v"))}
 	registry := metrics.New()
-	loader := policy.Loader{Store: policytest.StoreThrough(store.Local, store), Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
 	ctx := context.Background()
 
 	for _, step := range []struct {
@@ -801,51 +590,51 @@ func TestRequestersLoad(t *testing.T) {
 		daemon = "legion-daemon"
 	)
 	type refusal struct {
-		secret secrets.LocalSecret
+		secret memory.Secret
 		reason string
 	}
 	refusals := map[string]refusal{}
-	refuse := func(name, reason string, edit func(*secrets.LocalSecret)) {
+	refuse := func(name, reason string, edit func(*memory.Secret)) {
 		s := policytest.ListedSecret(name, person, policy.TierAgent, person, "v")
 		edit(&s)
 		refusals[name] = refusal{s, reason}
 	}
-	refuseType := func(name, reason string, edit func(*secrets.LocalSecret)) {
+	refuseType := func(name, reason string, edit func(*memory.Secret)) {
 		s := policytest.TypeSecret(name, person, policy.TierAgent, policy.TypeGoogleServiceAccount,
 			`{"service_account": "releases@example-project.iam.gserviceaccount.com"}`)
 		edit(&s)
 		refusals[name] = refusal{s, reason}
 	}
-	refuse("COMMA_LIST", policy.ReasonRequestersMalformed, func(s *secrets.LocalSecret) {
+	refuse("COMMA_LIST", policy.ReasonRequestersMalformed, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + "," + daemon
 	})
-	refuse("EMPTY_LIST", policy.ReasonRequestersMalformed, func(s *secrets.LocalSecret) {
+	refuse("EMPTY_LIST", policy.ReasonRequestersMalformed, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = "  "
 	})
-	refuse("CASED_EMAIL", policy.ReasonRequestersMalformed, func(s *secrets.LocalSecret) {
+	refuse("CASED_EMAIL", policy.ReasonRequestersMalformed, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = "Person@Example.com"
 	})
-	refuse("UNKNOWN_SERVICE", policy.ReasonRequestersMalformed, func(s *secrets.LocalSecret) {
+	refuse("UNKNOWN_SERVICE", policy.ReasonRequestersMalformed, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = "dispatch"
 	})
-	refuseType("ACCOUNT_NO_MAX_GRANT", policy.ReasonMaxGrantRequired, func(s *secrets.LocalSecret) {
+	refuseType("ACCOUNT_NO_MAX_GRANT", policy.ReasonMaxGrantRequired, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagMaxGrant)
 	})
-	refuseType("ACCOUNT_LONG_MAX_GRANT", policy.ReasonMaxGrantRequired, func(s *secrets.LocalSecret) {
+	refuseType("ACCOUNT_LONG_MAX_GRANT", policy.ReasonMaxGrantRequired, func(s *memory.Secret) {
 		s.Tags[policy.TagMaxGrant] = "2h"
 	})
-	refuseType("ACCOUNT_NO_LIST", policy.ReasonRequestersNotOwner, func(s *secrets.LocalSecret) {
+	refuseType("ACCOUNT_NO_LIST", policy.ReasonRequestersNotOwner, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagRequesters)
 	})
-	refuseType("ACCOUNT_TWO_PEOPLE", policy.ReasonRequestersNotOwner, func(s *secrets.LocalSecret) {
+	refuseType("ACCOUNT_TWO_PEOPLE", policy.ReasonRequestersNotOwner, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + other
 	})
-	refuseType("ACCOUNT_ANOTHER_PERSON", policy.ReasonRequestersNotOwner, func(s *secrets.LocalSecret) {
+	refuseType("ACCOUNT_ANOTHER_PERSON", policy.ReasonRequestersNotOwner, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = other
 	})
 
 	served := policytest.ListedSecret("SERVED_KEY", person, policy.TierAgent, person, "v")
-	store := secrets.NewLocal(served)
+	store := memory.New(served)
 	for _, r := range refusals {
 		store.Put(r.secret)
 	}
@@ -870,7 +659,7 @@ func TestRequestersLoad(t *testing.T) {
 	// requesters-malformed, exactly as an owner tag naming an unregistered service is refused,
 	// since no pod can prove a name the deployment does not register.
 	unregistered := policytest.ListedSecret("SERVICE_LIST_KEY", person, policy.TierAgent, daemon, "v")
-	bare, err := policytest.Loader(secrets.NewLocal(unregistered)).Load(context.Background())
+	bare, err := policytest.Loader(memory.New(unregistered)).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load with no registered services: %v", err)
 	}
@@ -902,85 +691,85 @@ func TestAdminCap(t *testing.T) {
 	)
 	// An admin secret as the rules want it (ListedSecret's max-grant is an hour), a secret that
 	// only lists its requesters, and a google-service-account one, each before a row's edit.
-	adminSecret := func(name, tier string, edit func(*secrets.LocalSecret)) secrets.LocalSecret {
+	adminSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.ListedSecret(name, person, tier, person, "v")
 		s.Tags[policy.TagAdmin] = "true"
 		edit(&s)
 		return s
 	}
-	loginSecret := func(name, tier string, edit func(*secrets.LocalSecret)) secrets.LocalSecret {
+	loginSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.TypeSecret(name, person, tier, policy.TypeGoogleLogin, "v")
 		s.Tags[policy.TagRequesters] = person
 		edit(&s)
 		return s
 	}
-	accountSecret := func(name, tier string, edit func(*secrets.LocalSecret)) secrets.LocalSecret {
+	accountSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.TypeSecret(name, person, tier, policy.TypeGoogleServiceAccount, accountValue)
 		edit(&s)
 		return s
 	}
-	unedited := func(*secrets.LocalSecret) {}
+	unedited := func(*memory.Secret) {}
 	// The name a session asks for the fixture by, which the refusals are keyed under.
-	nameOf := func(s secrets.LocalSecret) string {
+	nameOf := func(s memory.Secret) string {
 		return policy.SlugToName(strings.TrimPrefix(s.Name, policytest.Prefix))
 	}
 
-	served := []secrets.LocalSecret{
+	served := []memory.Secret{
 		adminSecret("ADMIN_KEY", policy.TierHuman, unedited),
 		loginSecret("LISTED_HUMAN", policy.TierHuman, unedited),
 		loginSecret("LISTED_AGENT", policy.TierAgent, unedited),
-		loginSecret("LISTED_LONG_CAP", policy.TierHuman, func(s *secrets.LocalSecret) {
+		loginSecret("LISTED_LONG_CAP", policy.TierHuman, func(s *memory.Secret) {
 			s.Tags[policy.TagMaxGrant] = "12h"
 		}),
-		accountSecret("ACCOUNT_DAEMON", policy.TierHuman, func(s *secrets.LocalSecret) {
+		accountSecret("ACCOUNT_DAEMON", policy.TierHuman, func(s *memory.Secret) {
 			s.Tags[policy.TagRequesters] = person + " " + daemon
 		}),
 	}
 	refusals := map[string]struct {
-		secret secrets.LocalSecret
+		secret memory.Secret
 		reason string
 	}{}
-	refuse := func(secret secrets.LocalSecret, reason string) {
+	refuse := func(secret memory.Secret, reason string) {
 		refusals[nameOf(secret)] = struct {
-			secret secrets.LocalSecret
+			secret memory.Secret
 			reason string
 		}{secret, reason}
 	}
-	refuse(adminSecret("ADMIN_NO_CAP", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(adminSecret("ADMIN_NO_CAP", policy.TierHuman, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagMaxGrant)
 	}), policy.ReasonMaxGrantRequired)
-	refuse(adminSecret("ADMIN_LONG_CAP", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(adminSecret("ADMIN_LONG_CAP", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagMaxGrant] = "2h"
 	}), policy.ReasonMaxGrantRequired)
 	refuse(adminSecret("ADMIN_AGENT_TIER", policy.TierAgent, unedited), policy.ReasonAdminTier)
-	refuse(adminSecret("ADMIN_NO_LIST", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(adminSecret("ADMIN_NO_LIST", policy.TierHuman, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagRequesters)
 	}), policy.ReasonAdminRequesters)
-	refuse(adminSecret("ADMIN_YES", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(adminSecret("ADMIN_YES", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagAdmin] = "yes"
 	}), policy.ReasonAdminMalformed)
-	refuse(accountSecret("ACCOUNT_NO_CAP", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(accountSecret("ACCOUNT_NO_CAP", policy.TierHuman, func(s *memory.Secret) {
 		delete(s.Tags, policy.TagMaxGrant)
 	}), policy.ReasonMaxGrantRequired)
-	refuse(accountSecret("ACCOUNT_SERVICE_AGENT", policy.TierAgent, func(s *secrets.LocalSecret) {
+	refuse(accountSecret("ACCOUNT_SERVICE_AGENT", policy.TierAgent, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + daemon
 	}), policy.ReasonRequestersNotOwner)
-	refuse(accountSecret("ACCOUNT_TWO_PEOPLE", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(accountSecret("ACCOUNT_TWO_PEOPLE", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + other
 	}), policy.ReasonRequestersNotOwner)
 	// The same list ACCOUNT_DAEMON is served for, on a secret the deployment binds to one
 	// person's own dev-<name> account: that token is theirs, so no service may ask for it.
-	refuse(accountSecret("ACCOUNT_DEV_BOUND", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(accountSecret("ACCOUNT_DEV_BOUND", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagRequesters] = person + " " + daemon
 	}), policy.ReasonRequestersNotOwner)
 	appScopes := policytest.TypeSecret("APP_SCOPES", person, policy.TierAgent, policy.TypeGitHubApp, "v")
 	appScopes.Tags[policy.TagScopes] = "cloud-platform"
 	refuse(appScopes, policy.ReasonScopesType)
-	refuse(accountSecret("ACCOUNT_BAD_SCOPES", policy.TierHuman, func(s *secrets.LocalSecret) {
+	refuse(accountSecret("ACCOUNT_BAD_SCOPES", policy.TierHuman, func(s *memory.Secret) {
 		s.Tags[policy.TagScopes] = "cloud-platform,bigquery"
 	}), policy.ReasonScopesMalformed)
 
-	store := secrets.NewLocal(served...)
+	store := memory.New(served...)
 	for _, r := range refusals {
 		store.Put(r.secret)
 	}
@@ -1027,7 +816,7 @@ func TestNewSetDigest(t *testing.T) {
 	version := func(requesters string) string {
 		t.Helper()
 		s := policytest.ListedSecret("LISTED_KEY", person, policy.TierAgent, requesters, "v1")
-		set, err := policytest.Loader(secrets.NewLocal(s), daemon).Load(context.Background())
+		set, err := policytest.Loader(arnSourced{memory.New(s)}, daemon).Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -1044,11 +833,323 @@ func TestNewSetDigest(t *testing.T) {
 	limited := policytest.Secret("LIMITED_KEY", "ada@example.com", policy.TierHuman, "v1")
 	limited.Tags[policy.TagMaxGrant] = "1h"
 	plain := policytest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, "v1")
-	set, err := policytest.Loader(secrets.NewLocal(limited, plain)).Load(context.Background())
+	set, err := policytest.Loader(arnSourced{memory.New(limited, plain)}).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if set.Version != want {
 		t.Fatalf("Version = %s, want %s: a namespace with no requesters digests the bytes it always did", set.Version, want)
+	}
+}
+
+// TestAnIDThatIsNoNameIsRefused: a store id under the prefix that gives back no name of either
+// form is refused at the load, name-malformed, under its whole name in the store with the owner
+// its tag names: an empty label (two underscores, one at either end), a label that starts with a
+// hyphen or holds an uppercase letter, and the id of a name one character past the 200 a dotted
+// name may have. The dotted secret and the uppercase one beside them are served.
+func TestAnIDThatIsNoNameIsRefused(t *testing.T) {
+	store := memory.New(
+		storedAt(policytest.Prefix+"github_alice", alice),
+		storedAt(policytest.Prefix+"typesafe-api-key", policy.OwnerShared),
+	)
+	want := map[string]policy.Refusal{}
+	tooLong := strings.ReplaceAll(dottedOfLength(policy.MaxDottedName+1), ".", "_")
+	for _, slug := range []string{"github__x", "github_", "github_-x", "_github", "github_Legion", tooLong} {
+		store.Put(storedAt(policytest.Prefix+slug, alice))
+		want[policytest.Prefix+slug] = policy.Refusal{Reason: policy.ReasonNameMalformed, Owner: alice}
+	}
+	set, err := policytest.Loader(store).Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !maps.Equal(set.Refused, want) {
+		t.Errorf("Load refused\n%+v\nwant each id that is no name, and no other\n%+v", set.Refused, want)
+	}
+	if served := slices.Sorted(maps.Keys(set.Secrets)); !slices.Equal(served, []string{"TYPESAFE_API_KEY", "github.alice"}) {
+		t.Errorf("Load served %v; want the dotted secret and the uppercase one", served)
+	}
+}
+
+// TestAFirstLabelThatIsNotTheKindIsRefused: the first label of a dotted name is the kind its
+// secret's proxy tag names. A stored secret whose first label differs is refused
+// name-kind-mismatch under its own id, with a detail naming both, at the load and at a reread
+// alike; one whose first label is the kind, one with no proxy tag, and an uppercase name behind a
+// kind, which has no label, load. A profile's dotted name is held to the kind its source's proxy
+// tag names, or else its own proxy string, and an uppercase profile to none. The rule never reads
+// the kind of its own that a file of no kinds serves a proxy block behind, so a dotted profile with
+// such a block loads behind that kind.
+//
+// The fixtures are of the namespace legion, the deployment's own, which each profiles file of the
+// test declares, and are owned by shared.
+func TestAFirstLabelThatIsNotTheKindIsRefused(t *testing.T) {
+	stored := func(name string) memory.Secret {
+		return policytest.Secret(name, policy.OwnerShared, policy.TierAgent, "v")
+	}
+	for _, row := range []struct {
+		name   string
+		secret memory.Secret
+		asked  string
+		// kind is the kind the secret is served behind, and refusal the load's refusal of it.
+		kind    string
+		refusal policy.Refusal
+	}{
+		{"a first label that is not the tag's kind", policytest.Proxied(stored("slack.legion"), "github"), "slack.legion", "",
+			policy.Refusal{Reason: policy.ReasonNameKindMismatch, Owner: policy.OwnerShared, Detail: "the first label is slack, and the proxy tag names github"}},
+		{"a first label that is the tag's kind", policytest.Proxied(stored("github.legion"), "github"), "github.legion", "github", policy.Refusal{}},
+		{"no proxy tag", stored("slack.legion"), "slack.legion", "", policy.Refusal{}},
+		{"an uppercase name behind a kind", policytest.Proxied(stored("SLACK_TOKEN"), "github"), "SLACK_TOKEN", "github", policy.Refusal{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			loader := policytest.Loader(memory.New(row.secret))
+			loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"))
+			set, err := loader.Load(context.Background())
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			lk, err := loader.LoadOne(context.Background(), row.asked)
+			if err != nil {
+				t.Fatalf("LoadOne(%s): %v", row.asked, err)
+			}
+			if row.refusal.Reason != "" {
+				if got, refused := set.Refused[row.secret.Name]; !refused || got != row.refusal || len(set.Secrets) != 0 {
+					t.Errorf("Load refuses %s as %+v (refused %t) and serves %+v; want it refused %+v", row.asked, got, refused, set.Secrets, row.refusal)
+				}
+				if lk.Served || lk.Reason != row.refusal.Reason || lk.Owner != row.refusal.Owner {
+					t.Errorf("LoadOne(%s) = %+v; want the load's refusal, %+v", row.asked, lk, row.refusal)
+				}
+				return
+			}
+			if got, served := set.Secrets[row.asked]; !served || got.Proxy != row.kind || len(set.Refused) != 0 {
+				t.Errorf("Load serves %s as %+v (served %t) and refuses %+v; want it served behind the kind %q", row.asked, got, served, set.Refused, row.kind)
+			}
+			if !lk.Served || lk.Secret.Proxy != row.kind {
+				t.Errorf("LoadOne(%s) = %+v; want it served behind the kind %q", row.asked, lk, row.kind)
+			}
+		})
+	}
+
+	t.Run("a profile behind its source's proxy tag or its own proxy string", func(t *testing.T) {
+		set := policytest.ProfiledCurrent(t, memory.New(policytest.Proxied(stored("github.legion"), "github"), stored("slack.legion")), policytest.Declaring(policytest.KindsFile(
+			`{"name": "slack.legion.x", "source": "github.legion"}`,
+			`{"name": "github.legion.x", "source": "github.legion"}`,
+			`{"name": "LEGION_READ", "source": "github.legion"}`,
+			`{"name": "slack.legion.y", "source": "slack.legion", "proxy": "github"}`,
+			`{"name": "slack.legion.z", "source": "slack.legion", "proxy": "slack"}`,
+		), "legion"), daemonService).Get()
+		for name, detail := range map[string]string{
+			"slack.legion.x": "the first label is slack, and its source github.legion's proxy tag names github",
+			"slack.legion.y": "the first label is slack, and the profile's proxy string names github",
+		} {
+			if got, want := refusedProfile(t, set, name, policy.ReasonNameKindMismatch), (policy.Refusal{Reason: policy.ReasonNameKindMismatch, Owner: policy.OwnerShared, Detail: detail}); got != want {
+				t.Errorf("the profile %s is refused %+v; want %+v", name, got, want)
+			}
+		}
+		for name, kind := range map[string]string{"github.legion.x": "github", "LEGION_READ": "github", "slack.legion.z": "slack"} {
+			if got := servedProfile(t, set, name); got.Proxy != kind {
+				t.Errorf("the profile %s is served behind the kind %q; want %q", name, got.Proxy, kind)
+			}
+		}
+	})
+
+	t.Run("a profile behind a proxy block of a file of no kinds", func(t *testing.T) {
+		const name = "github.legion.read-all"
+		file := policytest.Declaring(policytest.ProfilesFile(`{"name": "`+name+`", "source": "github.legion",
+  "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
+  "proxy": {"hosts": ["api.github.com"], "headers": ["Authorization"]}}`), "legion")
+		app := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+		served := servedProfile(t, policytest.ProfiledCurrent(t, memory.New(app), file).Get(), name)
+		if own := policy.ProfileKind(policytest.Profiles(t, file).Lookup(name), ""); own == "" || own == "github" || served.Proxy != own {
+			t.Errorf("%s is served behind the kind %q, and its block's own kind is %q; want it behind that kind, which is not the kind github its first label names", name, served.Proxy, own)
+		}
+	})
+}
+
+// TestAnUppercaseNameLoadsWhileTheMoveRuns: a loader that sets nothing serves each uppercase name,
+// a stored secret and a file profile alike. With uppercase names off
+// (Loader.UppercaseNamesOff, BROKER_UPPERCASE_NAMES=off), each load refuses each stored secret of
+// an uppercase name, name-malformed, under its own id, a reread of it answers the same, and each
+// file profile of an uppercase name is refused name-malformed too, one the narrowed rule would
+// refuse as well included, while the dotted secret and the dotted profile beside them are still
+// served. A dpop profile is a capability the broker mints and no name the policy serves, so its
+// uppercase name is no refusal either way.
+//
+// The dotted fixtures are of the namespaces acme and legion, the deployment's own, which the
+// test's profiles files declare, and are owned by shared.
+func TestAnUppercaseNameLoadsWhileTheMoveRuns(t *testing.T) {
+	// load is the live policy and the loader of a broker over store and file whose uppercase
+	// names are off, or not.
+	load := func(t *testing.T, store *memory.Store, file string, off bool) (*policy.Set, policy.Loader) {
+		t.Helper()
+		loader := policytest.Loader(store)
+		loader.Profiles = policytest.Profiles(t, file)
+		loader.UppercaseNamesOff = off
+		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+		if err != nil {
+			t.Fatalf("NewCurrent: %v", err)
+		}
+		return cur.Get(), loader
+	}
+	const block = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
+	file := policytest.Declaring(policytest.ProfilesFile(
+		`{"name": "GITHUB_READ", "source": "github.legion", `+block+`}`,
+		`{"name": "github.legion.read-all", "source": "github.legion", `+block+`}`,
+		`{"name": "TEST_MINTED_TOKEN", `+mintedBlock+`}`,
+	), "acme", "legion")
+	store := memory.New(
+		policytest.Secret("TYPESAFE_API_KEY", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
+	)
+
+	set, loader := load(t, store, file, false)
+	servedSecret(t, set, "TYPESAFE_API_KEY")
+	servedSecret(t, set, "typesafe.acme")
+	servedProfile(t, set, "GITHUB_READ")
+	servedProfile(t, set, "github.legion.read-all")
+	if len(set.Refused) != 0 {
+		t.Errorf("a loader that sets nothing refuses %+v; want every name served", set.Refused)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "TYPESAFE_API_KEY"); err != nil || !lk.Served {
+		t.Errorf("LoadOne(TYPESAFE_API_KEY) with nothing set = %+v, %v; want it served", lk, err)
+	}
+
+	set, loader = load(t, store, file, true)
+	if got, want := refusedSecret(t, set, "TYPESAFE_API_KEY", policy.ReasonNameMalformed), (policy.Refusal{Reason: policy.ReasonNameMalformed, Owner: policy.OwnerShared}); got != want {
+		t.Errorf("with uppercase names off TYPESAFE_API_KEY is refused %+v; want %+v", got, want)
+	}
+	if got := refusedProfile(t, set, "GITHUB_READ", policy.ReasonNameMalformed); got.Owner != policy.OwnerShared {
+		t.Errorf("with uppercase names off the profile GITHUB_READ is refused %+v; want its source's owner, %s", got, policy.OwnerShared)
+	}
+	servedSecret(t, set, "typesafe.acme")
+	servedProfile(t, set, "github.legion.read-all")
+	if len(set.Refused) != 2 {
+		t.Errorf("with uppercase names off the policy refuses %+v; want the uppercase secret and the uppercase profile alone, and not the dpop profile", set.Refused)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "TYPESAFE_API_KEY"); err != nil || lk.Served || lk.Reason != policy.ReasonNameMalformed {
+		t.Errorf("LoadOne(TYPESAFE_API_KEY) with uppercase names off = %+v, %v; want it refused %s, as the load refuses it", lk, err, policy.ReasonNameMalformed)
+	}
+	if lk, err := loader.LoadOne(context.Background(), "typesafe.acme"); err != nil || !lk.Served {
+		t.Errorf("LoadOne(typesafe.acme) with uppercase names off = %+v, %v; want it served", lk, err)
+	}
+
+	// SLACK_READ is the one profile of a narrowed source and has no allow, so the narrowed rule
+	// refuses it; with uppercase names off its name is refused first.
+	narrowed := memory.New(policytest.Narrowed(policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v"), "slack")))
+	narrowedFile := policytest.Declaring(policytest.KindsFile(`{"name": "SLACK_READ", "source": "slack.legion"}`), "legion")
+	for off, reason := range map[bool]string{false: policy.ReasonProxyNarrowedProfiles, true: policy.ReasonNameMalformed} {
+		set, _ := load(t, narrowed, narrowedFile, off)
+		refusedProfile(t, set, "SLACK_READ", reason)
+	}
+}
+
+// TestEachCorrectSecretLoads is the namespace rules' control. A dotted name's second label is its
+// namespace, and a namespace the profiles file does not declare is a person's, the local part of
+// the owner's email, so github.alice owned by alice@example.com loads. A namespace the file
+// declares keeps the owner infrastructure code gives it: over a file whose namespaces are legion
+// and acme, github.legion and typesafe.acme owned by shared load, and so does slack.acme.x owned
+// by alice@example.com. An uppercase name has no namespace, so TYPESAFE_API_KEY owned by shared
+// loads beside them. A reread of each answers it served, as the load does.
+func TestEachCorrectSecretLoads(t *testing.T) {
+	store := memory.New(
+		policytest.Secret("github.alice", alice, policy.TierAgent, "v"),
+		policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.Secret("typesafe.acme", policy.OwnerShared, policy.TierAgent, "v"),
+		policytest.Secret("slack.acme.x", alice, policy.TierAgent, "v"),
+		policytest.Secret("TYPESAFE_API_KEY", policy.OwnerShared, policy.TierAgent, "v"),
+	)
+	cur := policytest.ProfiledCurrent(t, store, policytest.Declaring(policytest.ProfilesFile(), "legion", "acme"))
+	set := cur.Get()
+	want := []string{"TYPESAFE_API_KEY", "github.alice", "github.legion", "slack.acme.x", "typesafe.acme"}
+	if served := slices.Sorted(maps.Keys(set.Secrets)); !slices.Equal(served, want) || len(set.Refused) != 0 {
+		t.Errorf("the load serves %v and refuses %+v; want %v served and nothing refused", served, set.Refused, want)
+	}
+	for _, name := range want {
+		if lk, err := cur.RefreshOne(context.Background(), name); err != nil || !lk.Served {
+			t.Errorf("RefreshOne(%s) = %+v, %v; want it served, as the load serves it", name, lk, err)
+		}
+	}
+}
+
+// TestASecretInAPersonsNamespaceOwnedByAnotherIsRefused: a namespace the profiles file does not
+// declare is the person's whose email's local part it is, so github.alice owned by
+// bob@example.com is refused namespace-owner-mismatch under its own id, with its owner and a
+// detail naming the namespace and that owner, and a reread of it answers the same. A profile's
+// owner is its source's: github.bob.read-all, a profile of alice@example.com's App github.alice,
+// is refused the same, so a file cannot serve a person's App in another person's namespace, while
+// github.alice.read-all, a profile of that App in her own namespace, is served.
+func TestASecretInAPersonsNamespaceOwnedByAnotherIsRefused(t *testing.T) {
+	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.alice", bob, policy.TierAgent, "v")), policytest.ProfilesFile())
+	want := policy.Refusal{Reason: policy.ReasonNamespaceOwnerMismatch, Owner: bob,
+		Detail: "the namespace alice is not one the profiles file declares, so it is the namespace of the person whose email's local part is alice, and its owner is " + bob}
+	if got := refusedSecret(t, cur.Get(), "github.alice", policy.ReasonNamespaceOwnerMismatch); got != want {
+		t.Errorf("github.alice owned by %s is refused %+v; want %+v", bob, got, want)
+	}
+	if lk, err := cur.RefreshOne(context.Background(), "github.alice"); err != nil || lk.Served || lk.Reason != want.Reason || lk.Owner != bob {
+		t.Errorf("RefreshOne(github.alice) = %+v, %v; want the load's refusal, %+v", lk, err, want)
+	}
+
+	const block = `"github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}`
+	app := policytest.TypeSecret("github.alice", alice, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	cur = policytest.ProfiledCurrent(t, memory.New(app), policytest.ProfilesFile(
+		`{"name": "github.bob.read-all", "source": "github.alice", `+block+`}`,
+		`{"name": "github.alice.read-all", "source": "github.alice", `+block+`}`,
+	))
+	set := cur.Get()
+	if got, want := refusedProfile(t, set, "github.bob.read-all", policy.ReasonNamespaceOwnerMismatch), (policy.Refusal{Reason: policy.ReasonNamespaceOwnerMismatch, Owner: alice,
+		Detail: "the namespace bob is not one the profiles file declares, so it is the namespace of the person whose email's local part is bob, and its owner is " + alice}); got != want {
+		t.Errorf("the profile github.bob.read-all of %s's App is refused %+v; want %+v", alice, got, want)
+	}
+	servedProfile(t, set, "github.alice.read-all")
+	if lk, err := cur.RefreshOne(context.Background(), "github.bob.read-all"); err != nil || lk.Served || lk.Reason != policy.ReasonNamespaceOwnerMismatch || lk.Owner != alice {
+		t.Errorf("RefreshOne(github.bob.read-all) = %+v, %v; want it refused %s with its source's owner, %s", lk, err, policy.ReasonNamespaceOwnerMismatch, alice)
+	}
+}
+
+// TestASharedOwnerInAPersonsNamespaceIsRefused: github.bob owned by shared is refused
+// namespace-undeclared, not namespace-owner-mismatch: bob is no namespace the profiles file
+// declares, and shared is no person, and the loader cannot tell a person's namespace from one the
+// file leaves out, so the rule for an owner that is no person is weighed first.
+func TestASharedOwnerInAPersonsNamespaceIsRefused(t *testing.T) {
+	cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("github.bob", policy.OwnerShared, policy.TierAgent, "v")), policytest.Declaring(policytest.ProfilesFile(), "legion"))
+	want := policy.Refusal{Reason: policy.ReasonNamespaceUndeclared, Owner: policy.OwnerShared,
+		Detail: "the namespace bob is not one the profiles file declares, so it is a person's, and its owner shared is no person"}
+	if got := refusedSecret(t, cur.Get(), "github.bob", policy.ReasonNamespaceUndeclared); got != want {
+		t.Errorf("github.bob owned by shared is refused %+v; want %+v", got, want)
+	}
+	if lk, err := cur.RefreshOne(context.Background(), "github.bob"); err != nil || lk.Served || lk.Reason != want.Reason || lk.Owner != want.Owner {
+		t.Errorf("RefreshOne(github.bob) = %+v, %v; want the load's refusal, %+v", lk, err, want)
+	}
+}
+
+// TestASharedSecretInAnUndeclaredNamespaceIsRefused: an owner that is no person, shared or a
+// registered service, of a secret in a namespace the profiles file does not declare is refused
+// namespace-undeclared, with that owner: slack.spend owned by shared, and slack.spend owned by
+// the service legion-daemon.
+func TestASharedSecretInAnUndeclaredNamespaceIsRefused(t *testing.T) {
+	for _, owner := range []string{policy.OwnerShared, daemonService} {
+		t.Run(owner, func(t *testing.T) {
+			cur := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("slack.spend", owner, policy.TierAgent, "v")), policytest.ProfilesFile(), daemonService)
+			if got := refusedSecret(t, cur.Get(), "slack.spend", policy.ReasonNamespaceUndeclared); got.Owner != owner {
+				t.Errorf("slack.spend owned by %s is refused %+v; want its owner, %s", owner, got, owner)
+			}
+		})
+	}
+}
+
+// TestAGroupOwnerLoadsOnlyInADeclaredNamespace: a group owner is no person, however its address
+// reads, so aws.engineering.engineer owned by group:engineering@example.com is refused
+// namespace-undeclared, and aws.acme.engineer with that owner loads in acme, a namespace the
+// profiles file declares.
+func TestAGroupOwnerLoadsOnlyInADeclaredNamespace(t *testing.T) {
+	const group = "group:engineering@example.com"
+	set := policytest.ProfiledCurrent(t, memory.New(
+		policytest.Secret("aws.engineering.engineer", group, policy.TierAgent, "v"),
+		policytest.Secret("aws.acme.engineer", group, policy.TierAgent, "v"),
+	), policytest.Declaring(policytest.ProfilesFile(), "acme")).Get()
+	if got := refusedSecret(t, set, "aws.engineering.engineer", policy.ReasonNamespaceUndeclared); got.Owner != group {
+		t.Errorf("aws.engineering.engineer is refused %+v; want its owner, %s", got, group)
+	}
+	if got := servedSecret(t, set, "aws.acme.engineer"); got.Owner != group {
+		t.Errorf("aws.acme.engineer is served as %+v; want its owner, %s", got, group)
 	}
 }

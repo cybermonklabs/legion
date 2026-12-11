@@ -13,18 +13,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,6 +106,7 @@ func issueReferencesQueryRequest(t *testing.T, handler http.Handler, issueKey, q
 // matches and a new version of the member changes. Diagram PNG, which only that member links to,
 // is two hops from the issue and no member, since the read reads one hop.
 func TestIssueReferencesClosureDepthViaAndETag(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -163,6 +169,7 @@ func TestIssueReferencesClosureDepthViaAndETag(t *testing.T) {
 }
 
 func TestIssueReferencesExcludeOwnArtifactsAndDanglingTargets(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -183,6 +190,7 @@ func TestIssueReferencesExcludeOwnArtifactsAndDanglingTargets(t *testing.T) {
 // is never cut. The test keeps the name it had when the read walked eight hops and marked a ninth
 // truncated, the name plan.md's and verification.md's lists of checks give it.
 func TestIssueReferencesTruncateBeyondDepthEight(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -220,6 +228,7 @@ func TestIssueReferencesTruncateBeyondDepthEight(t *testing.T) {
 // ?versions=all is the full answer, byte for byte and under the same ETag, as no parameter is;
 // any value but all and latest is refused, and so is a versions given more than once.
 func TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -253,6 +262,7 @@ func TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused(t *te
 }
 
 func TestArtifactReferencesListOutgoingAndReferencedBy(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -274,7 +284,116 @@ func TestArtifactReferencesListOutgoingAndReferencedBy(t *testing.T) {
 	}
 }
 
+// A document's Referenced by cuts each citer's excerpt as the graph read cuts the head of a text
+// beside an edge: around this deployment's dashboard URLs as references (refs.itemExcerpt). A
+// comment whose dashboard URL crosses the 240-rune bound is listed with its words before the URL,
+// read through GET /api/v1/artifacts/{id}/references as through GET /api/v1/references, and not
+// with the URL cut in half, as a read that knew no deployment would cut it.
+func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	design := createProjectDocument(t, handler, "CORE", "Design notes", "# Design\n")
+	// 229 runes and a space, so the dashboard URL after them starts before the cut at 240 and
+	// ends after it.
+	words := strings.Repeat("x", 229)
+	citer := createReferenceAPIComment(t, handler, issue.Key,
+		words+" "+testServerURL+"/issues/"+issue.Key+" follows dispatch://CORE/artifact/design-notes")
+	quoter := createReferenceAPIComment(t, handler, issue.Key, "See dispatch://"+issue.Key+"/comment/"+citer.ID)
+
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("get artifact references: status=%d body=%s", response.Code, response.Body.String())
+	}
+	referencedBy := decodeBody[model.ArtifactReferences](t, response).ReferencedBy
+	if len(referencedBy) != 1 || referencedBy[0].ID != citer.ID {
+		t.Fatalf("referenced by = %#v; want the citing comment alone", referencedBy)
+	}
+	if got := referencedBy[0].Excerpt; got != words {
+		t.Errorf("the citing comment's excerpt through the document's references = %q; want %q, the dashboard URL the cut falls inside left out whole", got, words)
+	}
+	outgoing := graphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + quoter.ID}})
+	if len(outgoing.Edges) != 1 || outgoing.Edges[0].Node.ID != citer.ID || outgoing.Edges[0].Excerpt == nil {
+		t.Fatalf("outgoing edges = %#v; want one mention of the citing comment with an excerpt", outgoing.Edges)
+	}
+	if got := outgoing.Edges[0].Excerpt.Text; got != words {
+		t.Errorf("the citing comment's excerpt through the graph read = %q; want %q", got, words)
+	}
+}
+
+// A references answer to a caller that sends no Dispatch-Trees header is the bytes the route
+// wrote before an edge's excerpt carried a tree: each edge written as model.GraphEdge writes it,
+// `excerpt` between `block` and `created_at`. The read shape declares the edge's fields itself
+// (graphEdgeRead), so it is also held to declare model.GraphEdge's own fields, in the edge's
+// order, which is what a field added to the edge and not to the shape would break.
+func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "LEGION")
+	createReferenceAPIProject(t, handler, "ACME")
+	legion := createReferenceAPIIssue(t, handler, "LEGION")
+	acme := createReferenceAPIIssue(t, handler, "ACME")
+	askResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+legion.Key+"/asks", map[string]any{
+		"question": "Ship the **reference** graph?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, "alice")
+	if askResponse.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
+	}
+	askRef := "dispatch://" + legion.Key + "/ask/" + decodeBody[model.Ask](t, askResponse).ID
+	messageResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+acme.Key+"/messages", map[string]any{
+		"body": "Decided in " + askRef + ".", "actor": sessionActor(),
+	})
+	if messageResponse.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", messageResponse.Code, messageResponse.Body.String())
+	}
+	messageRef := "dispatch://" + acme.Key + "/message/" + decodeBody[model.Message](t, messageResponse).ID
+
+	for _, query := range []url.Values{{"to": {askRef}}, {"from": {messageRef}}} {
+		response := treesRequest(t, handler, "/api/v1/references?"+query.Encode(), false)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/references?%s: status=%d body=%s", query.Encode(), response.Code, response.Body.String())
+		}
+		// The answer as the route wrote it before: the node as it stands, and each edge as
+		// model.GraphEdge, encoded as WriteJSON encodes.
+		var before struct {
+			Node         json.RawMessage   `json:"node"`
+			Edges        []model.GraphEdge `json:"edges"`
+			UnknownKinds []string          `json:"unknown_kinds,omitempty"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &before); err != nil {
+			t.Fatalf("decode GET /api/v1/references?%s: %v", query.Encode(), err)
+		}
+		if len(before.Edges) != 1 || before.Edges[0].Excerpt == nil {
+			t.Fatalf("GET /api/v1/references?%s edges = %#v; want the one mention with its excerpt", query.Encode(), before.Edges)
+		}
+		var want bytes.Buffer
+		if err := json.NewEncoder(&want).Encode(before); err != nil {
+			t.Fatalf("encode the answer as it was written before: %v", err)
+		}
+		if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
+			t.Errorf("GET /api/v1/references?%s without the trees header =\n\t%s\nwant the bytes model.GraphEdge writes\n\t%s",
+				query.Encode(), response.Body.String(), want.String())
+		}
+	}
+
+	if got, want := jsonFieldNames(reflect.TypeOf(graphEdgeRead{})), jsonFieldNames(reflect.TypeOf(model.GraphEdge{})); !slices.Equal(got, want) {
+		t.Errorf("graphEdgeRead declares %v, want model.GraphEdge's own fields in its order, %v", got, want)
+	}
+}
+
+// jsonFieldNames is the JSON name of each field shape declares, in its order.
+func jsonFieldNames(shape reflect.Type) []string {
+	var fields []string
+	for index := range shape.NumField() {
+		name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
+		fields = append(fields, name)
+	}
+	return fields
+}
+
 func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	// Authentication comes before the versions parameter: a value the route refuses still
 	// answers 401 to a caller with no identity.
@@ -287,12 +406,39 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 	}
 }
 
-// A closure walk that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT at about
-// that bound and gives its connection back. refs is locked in another connection, so the walk,
-// which reads refs, waits however fast it would run, and the bound is what ends it. The control
-// is the first read, before the lock: the same request answers 200.
+// A closure read that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT naming that
+// bound, and gives its connection back. refs is locked in another connection until the test ends,
+// so the read, which reads refs, waits however fast it would run, and only the bound can end it: a
+// read with no bound never answers, and the wait for the answer fails.
+//
+// What ended the read is told by the server's own statements on the read's connection, not by how
+// long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
+// the test moves it (clocktest.New). inClosureRead reads the read's start, what is left of the
+// bound and its context's bound on that clock. The read's transaction is held on the read's own
+// goroutine before its begin reaches the database (closureReadTrace.holdBegin), after the read
+// has read its start; the test moves the clock to readBoundLeft short of the bound and lets the
+// begin go, so the read has spent all but readBoundLeft of its bound before its first statement,
+// as one waiting for a connection or for the CPU spends it. The budget that statement is given is
+// then readBoundLeft, to the millisecond, and the context's bound, a second past the bound, never
+// ends the read. That statement waits on the lock, so that budget is the only one the read sends,
+// and the read ends on Postgres's statement timeout (57014), which that budget set. A read that
+// read the bound on another clock gives nearly the whole bound; one given more than one budget, or
+// ended by its context, fails. The read gives its connection back, and Postgres frees its
+// backend: the pool then holds no more than the connections it held before the request, and no
+// backend of the test's database waits on a lock. The control is the first read, before the lock:
+// the same request answers 200. No document settles during the test (pastTheRun), so no write of
+// the server's own waits on refs beside the read.
+//
+// The lock on refs, not the bound's length, ends the statement: it holds the statement until the
+// statement_timeout the read set, which Postgres keeps on its own clock in another process, so how
+// long the budget is decides no verdict, and no check reads how long the read took. The verdict is
+// the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budget the read sent on the
+// server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	trace := &closureReadTrace{}
+	fake := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -300,42 +446,261 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	}
 	holdLock(t, database, "lock table refs in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
-	started := time.Now()
-	response := issueReferencesRequest(t, handler, issue.Key, "")
-	took := time.Since(started)
+	held, release := trace.holdBegin(t)
+	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
+	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
+	fake.Advance(referencesClosureBound - readBoundLeft)
+	release()
+	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	if took < referencesClosureBound || took > referencesClosureBound+3*time.Second {
-		t.Errorf("references past the bound answered after %s, want about its %s bound", took, referencesClosureBound)
+	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
+	if budgets := requireReadEndedAtItsBudget(t, trace, "references past the bound"); !slices.Equal(budgets, []string{left}) {
+		t.Errorf("references past the bound gave its read the budgets %v, want the one %s its first statement, waiting on refs, was given: what the server's clock left of the bound once its transaction began", budgets, left)
 	}
-	var conns int32
-	testwait.Holds(2*time.Second, 50*time.Millisecond, func() bool {
-		conns = database.Pool.Stat().AcquiredConns()
-		return conns <= acquired
+	type freed struct {
+		AcquiredConns int32
+		LockWaiters   int
+	}
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
+		reading := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), LockWaiters: lockWaiters(t, database)}
+		return reading, reading.AcquiredConns <= acquired && reading.LockWaiters == 0
 	})
-	if conns > acquired {
-		t.Errorf("the pool holds %d acquired connections after the answer, more than the %d it held before the request: the walk kept its connection", conns, acquired)
+}
+
+// readBoundLeft is what the closure-bound tests leave of referencesClosureBound on the server's
+// clock before the statement the bound cuts is sent, so Postgres cuts it that soon: the lock the
+// test holds keeps the statement waiting until its statement_timeout, whatever that is, and the
+// verdict reads the budget the read sent, never how long it took.
+const readBoundLeft = 200 * time.Millisecond
+
+// awaitReadHeld waits until held closes, the read the closure trace holds being held, and fails
+// at once should the read answer first; what names the hold.
+func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case early := <-answered:
+			t.Fatalf("the read answered (status=%d body=%s) before %s", early.Code, early.Body.String(), what)
+		default:
+		}
+		select {
+		case <-held:
+			return "held", true
+		default:
+			return "not held", false
+		}
+	})
+}
+
+// closureReadTrace is a tracer on the server's pool (testServerOptions.tracer) that reads one
+// bounded closure read on the server's own statements, from the hooks pgx calls as each starts and
+// ends: from the read's first budget statement after it is armed (setStatementBudget, which
+// closureBudget sends before each statement of the read, starting it with refs.ClosureTag) to the
+// rollback inJITOffRead sends on that same connection once the read has ended. It keeps what each
+// budget statement gave, as set_config takes it ("2000ms"), in the order the read sent them,
+// whether the rollback came, and the error of the first statement to fail on that connection, the
+// one the bound cut. Statements of other connections, the server's background work among them,
+// count for nothing. Armed through holdRead, it also holds the read's first statement after its
+// first budget statement, on the read's own goroutine before pgx sends it, until the test lets it
+// go; armed through holdBegin, it holds the begin of a transaction of a request startRead sent
+// instead (readOfTheTest).
+type closureReadTrace struct {
+	mu sync.Mutex
+	// conn is the read's connection; budgets are what its budget statements gave, in order;
+	// rolledBack is whether its rollback started, and err the first error a statement on conn
+	// answered.
+	conn       *pgx.Conn
+	budgets    []string
+	rolledBack bool
+	err        error
+	// hold, when not nil, is the hold of the read's first statement after its first budget
+	// statement (holdRead); beginHold, the hold of the begin of a transaction of a request
+	// startRead sent (holdBegin).
+	hold, beginHold *readHold
+}
+
+// readHold is closureReadTrace's hold of one statement: held closes once the statement is held,
+// and the statement goes on once release closes, or once its own context ends. taken is whether
+// a statement has taken it.
+type readHold struct {
+	held, release chan struct{}
+	taken         bool
+}
+
+// holdRead arms the trace to hold the read's first statement after its first budget
+// statement before pgx sends it, and answers a channel that closes once that statement is held and
+// the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
+// no read held.
+func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release func()) {
+	hold, held, release := newReadHold(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold = hold
+	return held, release
+}
+
+// holdBegin arms the trace to hold the first begin of a transaction of a request
+// startRead sent (readOfTheTest) before pgx sends it: for a closure read, after inClosureRead has
+// read the read's start on the server's clock and before closureBudget reads what is left of the
+// bound for its first statement. It answers as holdRead does.
+func (s *closureReadTrace) holdBegin(t *testing.T) (held <-chan struct{}, release func()) {
+	hold, held, release := newReadHold(t)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beginHold = hold
+	return held, release
+}
+
+// newReadHold is a hold of one statement, the channel that closes once a statement is held, and
+// the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
+// no statement held.
+func newReadHold(t *testing.T) (*readHold, <-chan struct{}, func()) {
+	hold := &readHold{held: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold.release) }) }
+	testcleanup.Add(t, release)
+	return hold, hold.held, release
+}
+
+func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	budget := strings.HasPrefix(data.SQL, refs.ClosureTag) && strings.Contains(data.SQL, "set_config('statement_timeout'")
+	reading := s.conn != nil && conn == s.conn && !s.rolledBack
+	var hold *readHold
+	switch {
+	case budget && (s.hold != nil || s.beginHold != nil) && (s.conn == nil || reading):
+		gave := ""
+		if len(data.Args) == 1 {
+			gave, _ = data.Args[0].(string)
+		}
+		s.conn, s.budgets = conn, append(s.budgets, gave)
+	case reading && data.SQL == "rollback":
+		s.rolledBack = true
+	case reading && s.hold != nil && !s.hold.taken:
+		hold, s.hold.taken = s.hold, true
+	case s.beginHold != nil && !s.beginHold.taken && strings.HasPrefix(data.SQL, "begin") && ctx.Value(readOfTheTest{}) != nil:
+		hold, s.beginHold.taken = s.beginHold, true
 	}
+	s.mu.Unlock()
+	if hold != nil {
+		close(hold.held)
+		select {
+		case <-hold.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (s *closureReadTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil || conn != s.conn || s.rolledBack {
+		return
+	}
+	if s.err == nil && data.Err != nil {
+		s.err = data.Err
+	}
+}
+
+// closureReading is what closureReadTrace read of the read: what its budget statements gave, in
+// order, whether its rollback started, and the first error a statement of it answered.
+type closureReading struct {
+	budgets    []string
+	rolledBack bool
+	err        error
+}
+
+func (s *closureReadTrace) read() closureReading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return closureReading{budgets: slices.Clone(s.budgets), rolledBack: s.rolledBack, err: s.err}
+}
+
+// requireReadEndedAtItsBudget requires the bounded closure read trace read, which what names, to
+// have given its statements a statement_timeout budget on the server's pool (setStatementBudget),
+// to have rolled back its transaction on its connection, and to have ended on Postgres's statement
+// timeout (57014), which the budget sets: under pgx's default context handler a statement the
+// context ends answers an error of pgx's own, so a read the context ended fails here. It answers
+// what the read's budget statements gave, in the order it sent them, which the caller holds to
+// what the server's clock left of the bound. No check reads how long the read took: the budgets
+// are read on the server's clock, and Postgres enforces the one it cut on its own.
+func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what string) []string {
+	t.Helper()
+	read := trace.read()
+	switch {
+	case len(read.budgets) == 0:
+		t.Errorf("%s gave its read no statement_timeout budget on the server's pool (setStatementBudget): the read is not bounded in the database", what)
+	case !read.rolledBack:
+		t.Errorf("%s never rolled back its read's transaction on the read's connection", what)
+	}
+	var timeout *pgconn.PgError
+	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
+		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
+	}
+	return read.budgets
+}
+
+// readOfTheTest marks the context of a request startRead sent, so closureReadTrace tells that
+// request's statements from the server's background work by the context pgx hands its hooks.
+type readOfTheTest struct{}
+
+// startRead sends a GET of target as alice to handler on a goroutine of its own, under the shared
+// wait's context (testwait.Context) marked as the test's own read (readOfTheTest), and answers the
+// response once the route has written it.
+func startRead(t *testing.T, handler http.Handler, target string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(context.WithValue(testwait.Context(t), readOfTheTest{}, true))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return answered
 }
 
 // The statements of an issue's references read share the one budget of referencesClosureBound
 // (c-bound-later). The issue's links hold an issue and an ask, whose node loaders,
 // loadIssueNodes and loadAskNodes, are the only statements of the read that read events, and
-// they run after the out and in statements. events is locked, and refs is locked for 1.5 s, from
-// other connections: the out statement waits out the lock on refs, and a loader then waits on
-// events. A read that gave each statement the whole bound would wait 1.5 s and then 2 s more, and
-// the context's 3 s would end it; with one budget the loader's statement ends at 2 s and the route
-// answers 503 REFERENCES_TIMEOUT then. The read gives its connection back: the pool then holds
-// exactly the connections it held with events locked, the lock's own among them. The control is
-// the first read, before the locks: the same request answers 200.
+// they run after the out and in statements. events is locked from another connection, so a loader
+// waits on it, and only the bound can end the read. The server runs on a clock that stands still
+// until the test moves it (clocktest.New): the read's first statement, the out statement, is held
+// on the read's own goroutine before pgx sends it (closureReadTrace.holdRead), the test moves the
+// clock to readBoundLeft short of the bound, and then lets the statement go, so the read has spent
+// all but readBoundLeft of its bound before its first statement runs, as one waiting on a lock or
+// for the CPU spends it. The out statement's budget is then the whole bound, and every statement
+// after it has the readBoundLeft the bound leaves, to the millisecond (setStatementBudget): a read
+// that gave each statement the whole bound would give the loaders 2000ms, and one that read the
+// bound on another clock would give them nearly that. The loader's statement ends at its
+// statement_timeout and the route answers 503 REFERENCES_TIMEOUT (requireReadEndedAtItsBudget
+// reads which ended it, on the server's own statements); the context's bound, a second past the
+// bound on the same clock, never fires. The hold is taken before the statement reaches the
+// database rather than by a lock there: Postgres counts a statement_timeout on its own clock from
+// the statement's start, so a statement a lock held in the database while the test moved the
+// clock would be cut at its 2 s budget by a test slow to let it go, and the read would end on the
+// out statement. The read gives its connection back: the pool then holds exactly the connections
+// it held with events locked, the lock's own among them. That count is taken after CORE's
+// term-statistics refresh ends, so it cannot return a connection during the read. The control is
+// the first read, before the lock: the same request answers 200.
+//
+// The lock on events, not the bound's length, ends the loader's statement: it holds the statement
+// until the statement_timeout the read set, which Postgres keeps on its own clock in another
+// process, so how long the budget is decides no verdict, and no check reads how long the read
+// took. The verdict is the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budgets the
+// read sent on the server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
-	// No document settles during the test, so no write of the server's own waits on events with a
-	// connection of the pool.
-	handler, database := blockIndexHandler(t)
+	t.Parallel()
+	trace := &closureReadTrace{}
+	fake := clocktest.New(time.Now())
+	// No document settles during the test (pastTheRun), so no write of the server's own waits on
+	// events with a connection of the pool.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -344,42 +709,38 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	ask := createReferenceAPIAsk(t, handler, linked.Key, "Is the issue the comment waits on done?")
 	createReferenceAPIComment(t, handler, issue.Key, "It waits on dispatch://"+linked.Key+" and dispatch://"+linked.Key+"/ask/"+ask.ID+" here.")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
-		t.Fatalf("references before the locks: status=%d body=%s, want 200", response.Code, response.Body.String())
+		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
+	// The creates' related-item checks start CORE's refresh on this registered server. It holds
+	// a pool connection until its transaction ends; wait before recording the pool's count.
+	awaitTermStatsRefresh(t, served, "CORE")
 
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
-	releaseRefs := holdLock(t, database, "lock table refs in access exclusive mode")
-	refsReleased := make(chan struct{})
-	go func() {
-		defer close(refsReleased)
-		time.Sleep(1500 * time.Millisecond)
-		releaseRefs()
-	}()
-	// Cleanups run last first, so this wait ends before holdLock's own release of refs runs.
-	t.Cleanup(func() { <-refsReleased })
-	started := time.Now()
-	response := issueReferencesRequest(t, handler, issue.Key, "")
-	took := time.Since(started)
-	<-refsReleased
+	held, release := trace.holdRead(t)
+	answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
+	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
+	fake.Advance(referencesClosureBound - readBoundLeft)
+	release()
+	response := testwait.Receive(t, "the answer of references with events locked, once a loader's statement reached what was left of the bound", answered)
 	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("references with events locked: status=%d after %s body=%s, want 503 after %s", response.Code, took, response.Body.String(), referencesClosureBound)
+		t.Fatalf("references with events locked: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	if limit := referencesClosureBound + 500*time.Millisecond; took < referencesClosureBound || took >= limit {
-		t.Errorf("references with events locked answered after %s, want at least its %s bound and less than %s", took, referencesClosureBound, limit)
+	whole := fmt.Sprintf("%dms", referencesClosureBound.Milliseconds())
+	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
+	if budgets := requireReadEndedAtItsBudget(t, trace, "references with events locked"); len(budgets) < 2 || budgets[0] != whole ||
+		slices.ContainsFunc(budgets[1:], func(budget string) bool { return budget != left }) {
+		t.Errorf("references with events locked gave its statements the budgets %v, want %s for the out statement and %s for every statement after it: one budget of %s, all but %s of it spent on the server's clock before the out statement ran",
+			budgets, whole, left, referencesClosureBound, readBoundLeft)
 	}
-	var conns int32
-	testwait.Holds(2*time.Second, 50*time.Millisecond, func() bool {
-		conns = database.Pool.Stat().AcquiredConns()
-		return conns == acquired
+	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
+		conns := database.Pool.Stat().AcquiredConns()
+		return conns, conns == acquired
 	})
-	if conns != acquired {
-		t.Errorf("the pool holds %d acquired connections after the answer, want the %d it held with events locked", conns, acquired)
-	}
 }
 
 // recordingTx is a transaction that records each statement sent through it before sending it.
@@ -408,6 +769,7 @@ func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 // the timeout off, and sets the timeout to 1ms at 1 ms left. The transaction starts with a
 // statement_timeout of its own, 1234ms, which the refusal must leave as it is.
 func TestReferencesBudgetRefusesUnderOneMillisecond(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	// The read of the setting runs under the 1ms it set, so a backend kept off the CPU that long
 	// cancels it (SQLSTATE 57014). Such an attempt shows nothing of the setting, and the case runs
@@ -568,6 +930,7 @@ func insertRemovedBlockLink(t *testing.T, database *store.Store, kind, id, toKin
 // later and when the comment X's checks link to is edited, and neither moves X's last_seq or the
 // kinds and via of any row.
 func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
+	t.Parallel()
 	// No document settles during the test, so no version but the test's own moves the ETag.
 	handler, database := blockIndexHandler(t)
 	ctx := context.Background()
@@ -824,6 +1187,171 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	}
 }
 
+// issueReferencesNameRows is the one row of each list an issue's references read gives for
+// issueReferencesNameFixture.
+type issueReferencesNameRows struct {
+	link, linkedFrom model.ReferenceLink
+}
+
+// issueReferencesNameFixture makes an issue whose references read lists one row in each list, a
+// comment whose body holds a bare issue address: in links, a comment of another issue that the
+// issue's own comment links to, and in linked_from, a comment of that other issue that links to
+// the issue. It answers the handler, the issue's key and the two rows as the read lists them,
+// each named by its comment's whole body, which the read's cut keeps whole at this length.
+// Each issue is in a project of its own: the issues route refuses a second issue of one title in
+// one project as a possible duplicate.
+func issueReferencesNameFixture(t *testing.T) (http.Handler, string, issueReferencesNameRows) {
+	t.Helper()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	createReferenceAPIProject(t, handler, "OPS")
+	createReferenceAPIProject(t, handler, "SRE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	named := createReferenceAPIIssue(t, handler, "OPS")
+	other := createReferenceAPIIssue(t, handler, "SRE")
+	linkedBody := "Decided in dispatch://" + named.Key + " on **Friday**."
+	linked := createReferenceAPIComment(t, handler, other.Key, linkedBody)
+	own := createReferenceAPIComment(t, handler, issue.Key, "See dispatch://"+other.Key+"/comment/"+linked.ID+" here.")
+	citingBody := "dispatch://" + named.Key + " waits on dispatch://" + issue.Key + "."
+	citing := createReferenceAPIComment(t, handler, other.Key, citingBody)
+	return handler, issue.Key, issueReferencesNameRows{
+		link: model.ReferenceLink{
+			Node: model.GraphNode{Kind: "comment", ID: linked.ID}, Name: linkedBody,
+			Kinds: []string{"mentions"}, Via: model.ReferenceVia{Kind: "comment", ID: own.ID},
+		},
+		linkedFrom: model.ReferenceLink{
+			Node: model.GraphNode{Kind: "comment", ID: citing.ID}, Name: citingBody,
+			Kinds: []string{"mentions"}, Via: model.ReferenceVia{Kind: "issue", ID: issue.Key},
+		},
+	}
+}
+
+// Under `Dispatch-Trees: 1` each row of an issue's references read carries name_tree, the tree
+// pmdoc.DisplayJSON makes of exactly that row's name, in links and in linked_from alike, and the
+// document the route table emits declares that tree where the answer carries it. Each name here
+// is a comment's body holding a bare issue address, which the tree reads as a reference: the
+// Artifacts tab draws the row's name from it, the address read as its target's name.
+func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler, issueKey, want := issueReferencesNameFixture(t)
+	target := "/api/v1/issues/" + issueKey + "/references"
+	response := treesRequest(t, handler, target, true)
+	var answer struct {
+		Links      []referenceLinkRead `json:"links"`
+		LinkedFrom []referenceLinkRead `json:"linked_from"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode GET %s with the header: %v", target, err)
+	}
+	for _, list := range []struct {
+		name string
+		rows []referenceLinkRead
+		want model.ReferenceLink
+	}{{"links", answer.Links, want.link}, {"linked_from", answer.LinkedFrom, want.linkedFrom}} {
+		if len(list.rows) != 1 {
+			t.Fatalf("%s holds %d rows, want the one comment of the fixture: %s", list.name, len(list.rows), response.Body.String())
+		}
+		row := list.rows[0]
+		if row.Node.Kind != list.want.Node.Kind || row.Node.ID != list.want.Node.ID || row.Name != list.want.Name ||
+			!slices.Equal(row.Kinds, list.want.Kinds) || row.Via != list.want.Via {
+			t.Fatalf("%s holds %s %s named %q [%s] via %s %s, want %s %s named %q [%s] via %s %s", list.name,
+				row.Node.Kind, row.Node.ID, row.Name, strings.Join(row.Kinds, ","), row.Via.Kind, row.Via.ID,
+				list.want.Node.Kind, list.want.Node.ID, list.want.Name, strings.Join(list.want.Kinds, ","), list.want.Via.Kind, list.want.Via.ID)
+		}
+		if row.NameTree == nil {
+			t.Fatalf("under the header, the %s row named %q carries no name_tree: %s", list.name, row.Name, response.Body.String())
+		}
+		got := sameShape(t, json.RawMessage(row.NameTree))
+		wantTree := sameShape(t, pmdoc.DisplayJSON(row.Name, pmdoc.DisplayLatest))
+		if !bytes.Equal(got, wantTree) {
+			t.Errorf("the %s row's name_tree is\n\t%s\nwant the tree of its name %q\n\t%s", list.name, got, row.Name, wantTree)
+		}
+	}
+	node, _ := readOpenAPITree(t)
+	document, _ := node.(map[string]any)
+	for _, treePath := range []string{"links.0.name_tree", "linked_from.0.name_tree"} {
+		requireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/references", treePath)
+	}
+}
+
+// An issue's references answer to a caller that sends no Dispatch-Trees header is the bytes the
+// route wrote before a row carried its name's tree: no row carries name_tree, and the body is
+// what model.IssueReferences writes of itself. The read shapes declare the model's fields
+// themselves (issueReferencesRead, referenceLinkRead), so they are also held to declare the
+// model's own fields in its order, a row's tree after them, which is what a field added to the
+// model and not to a shape would break.
+func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
+	t.Parallel()
+	handler, issueKey, _ := issueReferencesNameFixture(t)
+	target := "/api/v1/issues/" + issueKey + "/references"
+	response := treesRequest(t, handler, target, false)
+	var rows struct {
+		Links      []map[string]json.RawMessage `json:"links"`
+		LinkedFrom []map[string]json.RawMessage `json:"linked_from"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("decode GET %s without the header: %v", target, err)
+	}
+	if len(rows.Links) != 1 || len(rows.LinkedFrom) != 1 {
+		t.Fatalf("GET %s without the header holds %d links and %d linked_from, want one of each: %s",
+			target, len(rows.Links), len(rows.LinkedFrom), response.Body.String())
+	}
+	for _, row := range slices.Concat(rows.Links, rows.LinkedFrom) {
+		if tree, carried := row["name_tree"]; carried {
+			t.Errorf("without the header, the row named %s carries name_tree %s", row["name"], tree)
+		}
+	}
+	var want bytes.Buffer
+	if err := json.NewEncoder(&want).Encode(decodeBody[model.IssueReferences](t, response)); err != nil {
+		t.Fatalf("encode the answer as model.IssueReferences writes it: %v", err)
+	}
+	if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
+		t.Errorf("GET %s without the trees header =\n\t%s\nwant the bytes model.IssueReferences writes\n\t%s", target, response.Body.String(), want.String())
+	}
+	if got, want := jsonFieldNames(reflect.TypeOf(issueReferencesRead{})), jsonFieldNames(reflect.TypeOf(model.IssueReferences{})); !slices.Equal(got, want) {
+		t.Errorf("issueReferencesRead declares %v, want model.IssueReferences' own fields in its order, %v", got, want)
+	}
+	if got, want := jsonFieldNames(reflect.TypeOf(referenceLinkRead{})), append(jsonFieldNames(reflect.TypeOf(model.ReferenceLink{})), "name_tree"); !slices.Equal(got, want) {
+		t.Errorf("referenceLinkRead declares %v, want model.ReferenceLink's own fields in its order, then name_tree: %v", got, want)
+	}
+}
+
+// A caller that asks for the rows' name trees and one that sends no header never share a
+// validator of an issue's references: the reading is hashed into the ETag (referencesETag), so
+// neither can be answered 304 against the other's.
+func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) {
+	t.Parallel()
+	handler, issueKey, _ := issueReferencesNameFixture(t)
+	target := "/api/v1/issues/" + issueKey + "/references"
+	with := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target+" with trees")
+	without := listETagOf(t, listRead(t, handler, target, listReadOptions{}), "GET "+target+" without trees")
+	if with == without {
+		t.Fatalf("GET %s answers one ETag %s for both readings", target, with)
+	}
+	crossed := listRead(t, handler, target, listReadOptions{etag: with})
+	if crossed.Code != http.StatusOK {
+		t.Errorf("GET %s without trees, holding the trees reading's ETag: status=%d, want 200", target, crossed.Code)
+	}
+}
+
+// A deploy that reads markdown differently moves an issue's references validator, however the
+// answer itself comes out: the display parser version is hashed into it, so no ETag the build
+// before it gave is matched by this one.
+func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
+	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
+	handler, issueKey, _ := issueReferencesNameFixture(t)
+	target := "/api/v1/issues/" + issueKey + "/references"
+	before := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target)
+
+	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
+	defer restore()
+	answered := listRead(t, handler, target, listReadOptions{trees: true, etag: before})
+	what := fmt.Sprintf("GET %s at display parser version %d", target, pmdoc.DisplayTreeVersionNow())
+	if got := listETagOf(t, answered, what); got == before {
+		t.Errorf("%s answers the ETag %s the version before it gave", what, before)
+	}
+}
+
 func graphRequest(t *testing.T, handler http.Handler, query url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+query.Encode(), nil, "alice")
@@ -844,7 +1372,10 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 // the message.created write. Read from the message, the same edge points out at the ask. Filters
 // narrow it and malformed input is 400.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	// The server's clock is a fake the test never moves, so its since reads wait out a held-back
+	// horizon rather than answering short at referencesSinceWait (wholeSinceRead).
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "LEGION")
 	createReferenceAPIProject(t, handler, "ACME")
 	legion := createReferenceAPIIssue(t, handler, "LEGION")
@@ -877,6 +1408,7 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,
 		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key},
+		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}); !reflect.DeepEqual(incoming.Node, want) {
 		t.Fatalf("queried node = %#v; want %#v", incoming.Node, want)
 	}
@@ -892,6 +1424,7 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
 		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
 		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
+		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)
@@ -933,17 +1466,19 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	if response := graphRequest(t, handler, url.Values{"to": {askRef}}); strings.Contains(response.Body.String(), "unknown_kinds") {
 		t.Fatalf("a read naming no kind answered %s; want no unknown_kinds", response.Body.String())
 	}
-	if since := graphEdges(t, handler, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID, 10)}}); len(since.Edges) != 0 {
-		t.Fatalf("since the introducing event kept %#v; want no edges", since.Edges)
-	}
-	// The read waits for an observation taken after it to be proven safe, so it answers the
-	// message committed before it. A read that answered inside referencesSinceWait had that
-	// proof, so its answer is final and a wrong one fails the test at once; awaitSinceRead reads
-	// again only a read held past that wait, which an open transaction elsewhere on the shared
-	// test cluster can cause.
-	since := awaitSinceRead(t, database, "since the event before the message, ?to= "+askRef+", wanting the message's backlink",
-		func() model.GraphReferences {
-			return graphEdges(t, handler, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID-1, 10)}})
+	// A since read waits for an observation taken after it to be proven safe; the server's clock
+	// never reaches referencesSinceWait, so an event write of the server's database held open, as
+	// a loaded machine can keep one, only delays the answer, and each answer is final
+	// (wholeSinceRead). Since the introducing event, the read owes no edge; since the event before
+	// the message, it answers the message committed before it.
+	wholeSinceRead(t, "since the introducing event, ?to= "+askRef+", wanting no edges", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID, 10)}})
+		},
+		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
+	since := wholeSinceRead(t, "since the event before the message, ?to= "+askRef+", wanting the message's backlink", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"to": {askRef}, "since": {strconv.FormatInt(messageEventID-1, 10)}})
 		},
 		func(read model.GraphReferences) bool { return len(read.Edges) == 1 })
 	if since.Edges[0].SourceSeq == nil || *since.Edges[0].SourceSeq != messageEventID {
@@ -969,63 +1504,259 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	}
 }
 
-// awaitSinceRead reads again until holds accepts the answer, because a since read answers only
-// the edges at or below the event log's safe horizon (awaitHorizonRead). The what argument names
-// the read in a failure, and database is the one the server reads. It returns the answer holds
-// accepted.
-func awaitSinceRead(
+// The heads an edge shows are cut where no reference crosses the cut: the 240-rune head of the
+// ask an outgoing edge reaches (refs.itemExcerpt), and the 480-rune excerpt of the message block
+// and of the document block an incoming edge comes from (refs.BlockExcerpt). A key either bound
+// falls inside is left out whole, rather than shown as `CORE-12`, a working link to another issue.
+func TestReferencesExcerptsCutNoReferenceInHalf(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "LEGION")
+	createReferenceAPIProject(t, handler, "ACME")
+	legion := createReferenceAPIIssue(t, handler, "LEGION")
+	acme := createReferenceAPIIssue(t, handler, "ACME")
+	// 232 runes, so a key after them starts before the cut at 240 and ends after it.
+	question := strings.Repeat("x", 231)
+	askResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+legion.Key+"/asks", map[string]any{
+		"question": question + " CORE-1234 or not?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, "alice")
+	if askResponse.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
+	}
+	askRef := "dispatch://" + legion.Key + "/ask/" + decodeBody[model.Ask](t, askResponse).ID
+	// 472 runes with the space after them, so a key after them crosses the cut at 480.
+	cites := "Decided in " + askRef + " "
+	block := cites + strings.Repeat("y", 471-len(cites))
+	messageResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+acme.Key+"/messages", map[string]any{
+		"body": block + " CORE-1234 follows.", "actor": sessionActor(),
+	})
+	if messageResponse.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", messageResponse.Code, messageResponse.Body.String())
+	}
+	messageRef := "dispatch://" + acme.Key + "/message/" + decodeBody[model.Message](t, messageResponse).ID
+
+	outgoing := graphEdges(t, handler, url.Values{"from": {messageRef}})
+	if len(outgoing.Edges) != 1 || outgoing.Edges[0].Node.Ref != askRef || outgoing.Edges[0].Excerpt == nil {
+		t.Fatalf("outgoing edges = %#v; want one mention of the ask with an excerpt", outgoing.Edges)
+	}
+	if got := outgoing.Edges[0].Excerpt.Text; got != question {
+		t.Fatalf("the ask's excerpt = %q; want %q, the key the cut falls inside left out whole", got, question)
+	}
+
+	incoming := graphEdges(t, handler, url.Values{"to": {askRef}})
+	if len(incoming.Edges) != 1 || incoming.Edges[0].Excerpt == nil {
+		t.Fatalf("incoming edges = %#v; want the message's block with an excerpt", incoming.Edges)
+	}
+	if got := incoming.Edges[0].Excerpt.Text; got != block {
+		t.Fatalf("the message block's excerpt = %q; want %q, the key the cut falls inside left out whole", got, block)
+	}
+
+	design := createProjectDocument(t, handler, "ACME", "Design notes", "# Design\n\n"+block+" CORE-1234 follows.\n")
+	mention := documentMention(t, handler, askRef, design.ID, design.RefKey)
+	if mention.Excerpt == nil || mention.Excerpt.Text != block {
+		t.Fatalf("the document block's excerpt = %#v; want %q, the key the cut falls inside left out whole", mention.Excerpt, block)
+	}
+}
+
+// A text that opens with a URL longer than the 240-rune bound keeps its rune cut beside an edge:
+// a URL of anywhere else names nothing Dispatch holds, so the cut does not move back over it, and
+// a cut never empties the head, so the backlink is never drawn with an empty paragraph.
+func TestReferencesKeepTheExcerptOfATextOpeningWithALongURL(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "LEGION")
+	createReferenceAPIProject(t, handler, "ACME")
+	legion := createReferenceAPIIssue(t, handler, "LEGION")
+	acme := createReferenceAPIIssue(t, handler, "ACME")
+	question := "https://example.com/" + strings.Repeat("x", 300) + " - yes or no?"
+	askResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+legion.Key+"/asks", map[string]any{
+		"question": question,
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, "alice")
+	if askResponse.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
+	}
+	askRef := "dispatch://" + legion.Key + "/ask/" + decodeBody[model.Ask](t, askResponse).ID
+	messageResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+acme.Key+"/messages", map[string]any{
+		"body": "Decided in " + askRef + ".", "actor": sessionActor(),
+	})
+	if messageResponse.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", messageResponse.Code, messageResponse.Body.String())
+	}
+	messageRef := "dispatch://" + acme.Key + "/message/" + decodeBody[model.Message](t, messageResponse).ID
+
+	outgoing := graphEdges(t, handler, url.Values{"from": {messageRef}})
+	if len(outgoing.Edges) != 1 || outgoing.Edges[0].Node.Ref != askRef {
+		t.Fatalf("outgoing edges = %#v; want one mention of the ask", outgoing.Edges)
+	}
+	if excerpt := outgoing.Edges[0].Excerpt; excerpt == nil || excerpt.Text != question[:240] {
+		t.Fatalf("the ask's excerpt = %#v; want its first 240 runes, %q", excerpt, question[:240])
+	}
+}
+
+// wholeSinceRead reads once, and fails the test unless holds accepts the answer. A since read
+// answers only the edges at or below the event log's safe horizon, and an event write of the
+// server's database holds that horizon back for as long as it stays open - the test's own
+// fixtures, the server's own request writes - while a transaction in another database, or one
+// that writes no event, holds nothing (events.Horizon). Its caller's server runs on a clocktest
+// fake the test does not move while the read runs, so the read is never cut at
+// referencesSinceWait (sinceHorizon waits on the server's clock): it waits until the horizon
+// passes every event committed before it, and what it lists is every edge it owes, so holds
+// failing on it - a missing edge as much as a duplicate or a wrongly stamped one - is a product
+// failure. The read is served under the shared wait's context (underTheSharedWait), so a horizon
+// that never passes ends it at the shared wait's give-up rather than at the binary's alarm: its
+// request ends, which fails the test naming the read. read sends the read to the handler it is
+// given; what names the read in a failure. It returns the answer.
+func wholeSinceRead(
 	t *testing.T,
-	database *store.Store,
 	what string,
-	read func() model.GraphReferences,
+	handler http.Handler,
+	read func(http.Handler) model.GraphReferences,
 	holds func(model.GraphReferences) bool,
 ) model.GraphReferences {
 	t.Helper()
-	return awaitHorizonRead(t, database, what, read, holds, func(answer model.GraphReferences) string {
-		return fmt.Sprintf("%#v", answer.Edges)
+	answer := read(underTheSharedWait(t, what, handler))
+	if !holds(answer) {
+		t.Fatalf("%s answered %s: the read waited for a horizon past every event before it, so that is every edge it owes",
+			what, showEdges(answer))
+	}
+	return answer
+}
+
+// underTheSharedWait is handler serving each request under the shared wait's context
+// (testwait.Context), for a read of a route that waits for the event log's horizon on a server
+// whose clock never cuts that wait (sinceHorizon on a clocktest fake): a horizon that never passes
+// ends the request at the shared wait's give-up rather than at the binary's alarm, and the test
+// fails naming the read what names.
+func underTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
+	ctx := testwait.Context(t)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(ctx))
+		if ctx.Err() != nil {
+			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
+		}
 	})
 }
 
-// awaitHorizonRead reads again until holds accepts the answer, for a route that answers only what
-// stands at or below the event log's safe horizon (sinceHorizon): any transaction holding a
-// transaction id on the Postgres instance holds that horizon back - in this package, storetest's
-// own "create database … template …" and "drop database … with (force)" transactions
-// (storetest.Open and storetest's dropDatabase), and on CI's one Postgres every other package's.
-// Such a read waits out referencesSinceWait and then answers at the horizon it was left with,
-// which may be short of what committed before it, so it is read again for as long as the horizon
-// says it is held back (horizontest.Watch), however long that is; database is the one the server
-// reads. A read that answered within referencesSinceWait was not held back: what it answered is
-// what it owed, so holds failing on it is a product failure and fails the test at once. what names
-// the read and show its answer in either failure.
-func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
+// cutSinceRead sends the since read query to handler, whose server runs on fake, and answers it
+// once the read has waited out referencesSinceWait on fake. The read runs on a goroutine of its
+// own, under the shared wait's context (startRead). Once it has armed its wait for the horizon
+// (sinceHorizon), due referencesSinceWait past fake's present, and while it has not answered, the
+// test moves fake to that deadline, and the read answers at the horizon it then finds
+// (Horizon.Safe). A read that answers before the move did not wait for the horizon, which fails
+// the test; what names the read.
+func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, query url.Values, what string) model.GraphReferences {
 	t.Helper()
-	warnings, stop := horizontest.Listen(t)
-	defer stop()
-	watch := horizontest.NewWatch(t, warnings, database.Pool.Config().ConnConfig.Database, database.Pool)
-	for {
-		started := time.Now()
-		answer := read()
-		took := time.Since(started)
-		if holds(answer) {
-			return answer
-		}
-		if took < referencesSinceWait {
-			t.Fatalf("%s answered %s in %s, inside %s: the horizon held nothing back, so that is all it owes",
-				what, show(answer), took, referencesSinceWait)
-		}
-		if failure := watch.Failure("the whole answer of " + what); failure != "" {
-			t.Fatalf("%s; the last read, taking %s, answered %s", failure, took, show(answer))
+	due := fake.Now().Add(referencesSinceWait)
+	answered := startRead(t, handler, "/api/v1/references?"+query.Encode())
+	answeredEarly := func() {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s answered (status=%d body=%s) before the server's clock reached the end of its wait for the horizon, %s: it did not wait for the horizon",
+				what, early.Code, early.Body.String(), due)
+		default:
 		}
 	}
+	testwait.Until(t, fmt.Sprintf("%s to arm its wait for the horizon on the server's clock, due at %s", what, due), func() ([]time.Time, bool) {
+		answeredEarly()
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, due.Equal)
+	})
+	answeredEarly()
+	fake.Set(due)
+	response := testwait.Receive(t, what+", once the server's clock reached the end of its wait for the horizon", answered)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+	return decodeBody[model.GraphReferences](t, response)
 }
+
+// awaitHorizonRead reads again until holds accepts the answer, for a route on a server of the real
+// clock that answers only what stands at or below the event log's safe horizon (sinceHorizon): an
+// event write of the server's database holds that horizon back for as long as it stays open - the
+// test's own fixtures, the server's own request writes - and a transaction in another database, or
+// one that writes no event, holds nothing (events.Horizon). Such a read waits out
+// referencesSinceWait and then answers at the horizon it was left with, which may be short of what
+// committed before it, so it is read again until the answer is whole, however long that is: the
+// reads run on the shared wait (testwait.Until), and nothing else ends the wait, however long a
+// transaction holds the horizon back. A hold that never ends fails
+// the test at the shared wait's give-up, and that failure names the holder: beside the last answer
+// it prints the database's oldest event writer, read on the server's pool when the failure prints
+// (horizonReadReading). Which reads the horizon held back is not judged, since only the wall clock
+// could tell; a server on a clocktest fake, whose reads are never cut at referencesSinceWait,
+// reads once instead (wholeSinceRead). database is the one the server reads; what names the read
+// and show its last answer in a failure.
+func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
+	t.Helper()
+	var answer T
+	testwait.Until(t, "the whole answer of "+what, func() (horizonReadReading, bool) {
+		answer = read()
+		return horizonReadReading{t: t, database: database, answer: show(answer)}, holds(answer)
+	})
+	return answer
+}
+
+// horizonReadReading is awaitHorizonRead's reading: the last answer, and the oldest event writer
+// of the server's database, which holds the horizon back. Its String is what the shared wait's
+// failure prints, so the writer is read once, when the wait gives up, never at each read.
+type horizonReadReading struct {
+	t        *testing.T
+	database *store.Store
+	answer   string
+}
+
+func (r horizonReadReading) String() string {
+	return "the last read answered " + r.answer + "; " + oldestEventWriter(r.t, r.database)
+}
+
+// oldestEventWriter names the oldest event writer of database, the transaction that holds the
+// event log's horizon back, as the horizon's own stall diagnosis reads it (events.StallHolderSQL):
+// its client and how long its transaction has stood, on the database's clock. It reads on the
+// server's pool under t's context, with no bound of its own: it runs once the
+// shared wait has given up, so only the test binary's own guard bounds it.
+func oldestEventWriter(t *testing.T, database *store.Store) string {
+	var kind, state, application, name, query string
+	var pid int32
+	var stood *float64
+	err := database.Pool.QueryRow(t.Context(), `select kind, pid, state, application_name, database, query, extract(epoch from clock_timestamp() - started)::float8 from (`+
+		events.StallHolderSQL+`) holder`).Scan(&kind, &pid, &state, &application, &name, &query, &stood)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "no event write of the server's database is open now"
+	case err != nil:
+		return fmt.Sprintf("the read of the server's database's oldest event writer failed: %v", err)
+	}
+	held := "an unknown time"
+	if stood != nil {
+		held = (time.Duration(*stood * float64(time.Second))).Round(time.Millisecond).String()
+	}
+	return fmt.Sprintf("the oldest event writer of database %s, which holds the horizon back, is a %s, pid %d, application_name %q, state %s, whose transaction has stood %s: %q",
+		name, kind, pid, application, state, held, query)
+}
+
+// showEdges is a references answer's edges as a failure prints them.
+func showEdges(read model.GraphReferences) string { return fmt.Sprintf("%#v", read.Edges) }
 
 // A since read answers every mention committed before it, also on a server where nothing else
 // observes the event log: no event stream has started the relay and no Delivery page the hub.
 // Each observation is proven safe only by a later one, so a read that stopped at the horizon
 // proven so far would answer nothing here, the first after boot, and each later read would stop
-// at the previous read's observation, however old. awaitSinceRead settles which answer is final.
+// at the previous read's observation, however old. The server runs on a clocktest.Held fake the
+// test never moves, so the one read is never cut at referencesSinceWait: an open event write of
+// the server's database only delays its answer, and the answer must hold the mention
+// (wholeSinceRead). A read again would let a read that stops at the horizon proven so far pass on
+// its second try.
+//
+// The event log's page (listEventLog, GET /api/v1/events/log) stops at the same horizon
+// (sinceHorizon), so it is held to the same rule on the same server. Once the since read has
+// proven the horizon past the mention, the test writes one more comment, and one read of the
+// event log's first page, under the shared wait's context (underTheSharedWait), must list the
+// newest event, that comment's: a page that stopped at the horizon proven so far, the since
+// read's, would end below it. No document settles during the test (pastTheRun), so every event is
+// one of the test's own writes.
 func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *testing.T) {
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
 	citingResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Rotate the database credentials"}, "alice")
@@ -1037,12 +1768,24 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 	comment := createReferenceAPIComment(t, handler, citing.Key, "Blocked on "+targetRef)
 
 	query := url.Values{"to": {targetRef}, "since": {"0"}}
-	awaitSinceRead(t, database, "since 0 ?to= "+targetRef+", wanting the mention by comment "+comment.ID,
-		func() model.GraphReferences { return graphEdges(t, handler, query) },
+	wholeSinceRead(t, "since 0 ?to= "+targetRef+", wanting the mention by comment "+comment.ID, handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, query) },
 		func(read model.GraphReferences) bool {
 			return len(read.Edges) == 1 && read.Edges[0].Kind == "mentions" &&
 				blockOf(read.Edges[0].Node, "comment", comment.ID)
 		})
+
+	createReferenceAPIComment(t, handler, citing.Key, "Still waiting on the credentials.")
+	newest := eventHead(t, database)
+	rows, _ := readEventLogPage(t, underTheSharedWait(t, "the event log's first page", handler), "")
+	if !slices.ContainsFunc(rows, func(row eventLogRow) bool { return row.ID == newest }) {
+		listed := make([]string, len(rows))
+		for index, row := range rows {
+			listed[index] = fmt.Sprintf("%d %s", row.ID, row.Type)
+		}
+		t.Fatalf("the event log's first page lists [%s], without event %d, the newest committed before the read: the page waited for a horizon past every event before it, so it owes that one",
+			strings.Join(listed, ", "), newest)
+	}
 }
 
 // A poller reads ?since=<the highest source_seq it was shown>. Event ids are not commit order:
@@ -1053,8 +1796,17 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 // referencesSinceWait for the horizon, then answers the mentions at or below it, which are none.
 // Once a commits it answers both. Each edit indexes its comment's body as a comment write does
 // (planFoundReferences and the replacement it plans, then refs.Stamp with the edit's event).
+//
+// The server runs on a clock that stands still until the test moves it (clocktest.New): each read
+// while a is open arms its wait for the horizon on that clock, and the test moves the clock to the
+// end of that wait once the read has armed it without answering (cutSinceRead), so the read waits
+// out referencesSinceWait on the server's clock and no read costs a second of the wall clock. Once
+// a commits, the clock stands still through the last read, which is never cut and so answers every
+// mention committed before it (wholeSinceRead).
 func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
 	broker := deps.Events
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := func(title string) model.Issue {
@@ -1073,9 +1825,10 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	targetRef := "dispatch://" + target.Key
 
 	ctx := t.Context()
-	mention := func(tx pgx.Tx, issueKey, commentID string) int64 {
+	mention := func(tx pgx.Tx, issueKey string, comment model.Comment) int64 {
 		t.Helper()
-		found := text.Refs(refs.NewReader(ctx, tx, "comment", commentID, "").Mentions("Now see " + targetRef))
+		commentID := comment.ID
+		found := text.Refs(refs.NewReader(ctx, tx, comment.Author, "comment", commentID, text.Origins{}).Mentions("Now see " + targetRef))
 		replacement, _, err := planFoundReferences(ctx, tx, "comment", commentID, found, nil)
 		if err != nil {
 			t.Fatalf("plan comment %s's references: %v", commentID, err)
@@ -1102,14 +1855,14 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	if err != nil {
 		t.Fatalf("begin the lower event's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
-	low := mention(open, firstIssue.Key, first.ID)
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
+	low := mention(open, firstIssue.Key, first)
 	committed, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the higher event's transaction: %v", err)
 	}
 	defer func() { _ = committed.Rollback(context.Background()) }()
-	high := mention(committed, secondIssue.Key, second.ID)
+	high := mention(committed, secondIssue.Key, second)
 	if err := committed.Commit(ctx); err != nil {
 		t.Fatalf("commit the higher event: %v", err)
 	}
@@ -1120,17 +1873,18 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	query := url.Values{"to": {targetRef}, "since": {strconv.FormatInt(low-1, 10)}}
 	// Two reads, each held for referencesSinceWait by a's transaction: the second is the poller's
 	// next read, after an observation the first one took.
-	for range 2 {
-		if read := graphEdges(t, handler, query); len(read.Edges) != 0 {
-			t.Fatalf("since %d while event %d is open = %#v; want no mention, not even the committed event %d's", low-1, low, read.Edges, high)
+	for read := 1; read <= 2; read++ {
+		what := fmt.Sprintf("read %d since %d while event %d is open", read, low-1, low)
+		if edges := cutSinceRead(t, fake, handler, query, what).Edges; len(edges) != 0 {
+			t.Fatalf("%s = %#v; want no mention, not even the committed event %d's", what, edges, high)
 		}
 	}
 
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the lower event: %v", err)
 	}
-	read := awaitSinceRead(t, database, "since "+strconv.FormatInt(low-1, 10)+" ?to= "+targetRef+", wanting both mentions once the lower event has committed",
-		func() model.GraphReferences { return graphEdges(t, handler, query) },
+	read := wholeSinceRead(t, "since "+strconv.FormatInt(low-1, 10)+" ?to= "+targetRef+", wanting both mentions once the lower event has committed", handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, query) },
 		func(read model.GraphReferences) bool { return len(read.Edges) == 2 })
 	var seqs []int64
 	for _, edge := range read.Edges {
@@ -1151,6 +1905,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 // the same mention points out at the issue; read from the issue's spec the structural edge points
 // out at it.
 func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -1214,6 +1969,78 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 	}
 }
 
+// Under `Dispatch-Trees: 1` every excerpt an edge shows carries the display tree of its text, the
+// tree pmdoc.DisplayJSON makes of exactly that text, and without the header none does. That
+// holds for the block holding a document's mention, which the dashboard draws through the
+// renderer, and for the child's title (child_of) and the document's name (attached_to) too,
+// which it draws as the characters they are and whose tree it never reads: one rule for every
+// excerpt keeps the answer's promise that a text with a `_tree` beside it has one.
+func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	createReferenceAPIProject(t, handler, "OPS")
+	parent := createReferenceAPIIssue(t, handler, "CORE")
+	child := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "CORE", "title": "Child **work**", "parent": parent.Key,
+	}, "alice")
+	if child.Code != http.StatusCreated {
+		t.Fatalf("create child issue: status=%d body=%s", child.Code, child.Body.String())
+	}
+	createProjectDocument(t, handler, "OPS", "Design notes", "# Design\n\nThe *plan* lives in dispatch://"+parent.Key+" and nowhere else.\n")
+
+	target := "/api/v1/references?" + url.Values{"to": {"dispatch://" + parent.Key}}.Encode()
+	excerpts := func(trees bool) map[string]graphExcerptRead {
+		t.Helper()
+		var answer struct {
+			Edges []struct {
+				Kind    string            `json:"kind"`
+				Excerpt *graphExcerptRead `json:"excerpt"`
+			} `json:"edges"`
+		}
+		if err := json.Unmarshal(treesRequest(t, handler, target, trees).Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode GET %s (trees=%v): %v", target, trees, err)
+		}
+		byKind := make(map[string]graphExcerptRead, len(answer.Edges))
+		for _, edge := range answer.Edges {
+			if edge.Excerpt == nil {
+				t.Fatalf("GET %s (trees=%v): the %s edge carries no excerpt", target, trees, edge.Kind)
+			}
+			byKind[edge.Kind] = *edge.Excerpt
+		}
+		if len(byKind) != 3 {
+			t.Fatalf("GET %s (trees=%v) excerpts = %+v, want a mention, a child_of and an attached_to", target, trees, byKind)
+		}
+		return byKind
+	}
+
+	for kind, excerpt := range excerpts(false) {
+		if excerpt.TextTree != nil {
+			t.Errorf("without the header, the %s excerpt %q carries a tree %s", kind, excerpt.Text, excerpt.TextTree)
+		}
+	}
+	with := excerpts(true)
+	for _, row := range []struct{ name, kind, text string }{
+		{"a body's head", "mentions", "The *plan* lives in dispatch://" + parent.Key + " and nowhere else."},
+		{"a title", "child_of", "Child **work**"},
+		{"a name", "attached_to", "spec.md"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			excerpt := with[row.kind]
+			if excerpt.Text != row.text {
+				t.Fatalf("the %s excerpt = %q, want %q", row.kind, excerpt.Text, row.text)
+			}
+			want := sameShape(t, pmdoc.DisplayJSON(excerpt.Text, pmdoc.DisplayLatest))
+			if excerpt.TextTree == nil {
+				t.Fatalf("under the header, the %s excerpt %q carries no tree", row.kind, excerpt.Text)
+			}
+			if got := sameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
+				t.Errorf("the %s excerpt's tree is\n\t%s\nwant the tree of %q\n\t%s", row.kind, got, excerpt.Text, want)
+			}
+		})
+	}
+}
+
 // insertUnknownKindEdges plants refs rows whose other end is a node kind this build does not
 // know, as a newer build sharing the database would write them.
 func insertUnknownKindEdges(t *testing.T, database *store.Store, edges [][4]string) {
@@ -1231,6 +2058,7 @@ func insertUnknownKindEdges(t *testing.T, database *store.Store, edges [][4]stri
 // the graph read skips it in both directions instead of answering 500, and the issue header's
 // count is the number of edges its panel lists, not one more.
 func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -1285,6 +2113,7 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 // sides: its referenced-by list is the comment that cites it, and its outgoing list is what its
 // text cites, the known issue and the missing document both unresolved as before.
 func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -1317,6 +2146,7 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 // that owns it: the issue node writes no mention, and each target's backlink names the spec's
 // block holding it.
 func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "LEGION")
 	createReferenceAPIProject(t, handler, "ACME")
@@ -1363,6 +2193,7 @@ func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T
 // seeded spec and the author's edit answered 500, and a rebuild stopped at the first stored body
 // that held one.
 func TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -1383,7 +2214,7 @@ func TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite(t *testing.T) {
 	}, "alice"); edit.Code != http.StatusOK {
 		t.Fatalf("edit a comment to cite a NUL id: status=%d body=%s", edit.Code, edit.Body.String())
 	}
-	if _, err := refs.RebuildAll(context.Background(), database.Pool, "https://dispatch.example"); err != nil {
+	if _, err := refs.RebuildAll(context.Background(), database.Pool, testOrigins); err != nil {
 		t.Fatalf("rebuild refs over bodies citing a NUL id: %v", err)
 	}
 }
@@ -1423,6 +2254,7 @@ func readRefRows(t *testing.T, database *store.Store) []refRow {
 // keeping the provenance of every edge it did not have to recreate, and a second rebuild is a
 // no-op.
 func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -1470,7 +2302,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 		t.Fatalf("doctored index = %#v; want seven rows", doctored)
 	}
 
-	report, err := refs.RebuildAll(context.Background(), database.Pool, "https://dispatch.example")
+	report, err := refs.RebuildAll(context.Background(), database.Pool, testOrigins)
 	if err != nil {
 		t.Fatalf("rebuild refs: %v", err)
 	}
@@ -1522,7 +2354,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 			t.Fatalf("surviving edge %#v lost provenance %#v", got, row)
 		}
 	}
-	if _, err := refs.RebuildAll(context.Background(), database.Pool, "https://dispatch.example"); err != nil {
+	if _, err := refs.RebuildAll(context.Background(), database.Pool, testOrigins); err != nil {
 		t.Fatalf("second rebuild: %v", err)
 	}
 	if again := readRefRows(t, database); !reflect.DeepEqual(again, rebuilt) {

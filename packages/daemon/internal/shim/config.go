@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The readers below are the command's refusals, each one naming the flag and the path or value at
@@ -17,29 +19,37 @@ import (
 
 // ParseAddress reads --connect: the daemon's worker stream as `unix:///<absolute path>` or
 // `tcp://<host>:<port>`, the two families the listener accepts. It returns the network and
-// address net.Dial takes. The TCP rules are the shipped ones (worker-shim.ts:544-576): a host, a
-// port in 1..65535, and nothing else — no path beyond "/", no query, fragment, or user.
+// address net.Dial takes. A unix address is read as the listener reads it (stream's parseAddr),
+// except that it also refuses a path that ends in `/`. It is read as the daemon writes it
+// (`unix://` and the state directory's socket path): everything after
+// `unix://` is the path as written, so a path holding a '?', '#' or '%', which a URL would read as
+// a query, a fragment or an escape, names the socket the listener bound. The TCP rules are the
+// shipped ones (worker-shim.ts:544-576): a host, a port in 1..65535, and nothing else — no path
+// beyond "/", no query, fragment, or user.
 func ParseAddress(value string) (network, address string, err error) {
-	malformed := fmt.Errorf("--connect must be unix:///<path> or tcp://<host>:<port>, got %q", value)
+	malformed := func() error {
+		return fmt.Errorf("--connect must be unix:///<path> or tcp://<host>:<port>, got %q", value)
+	}
+	if path, ok := strings.CutPrefix(value, "unix://"); ok {
+		if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
+			return "", "", malformed()
+		}
+		return "unix", path, nil
+	}
 	u, err := url.Parse(value)
 	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", "", malformed
+		return "", "", malformed()
 	}
 	switch {
-	case u.Scheme == "unix" && strings.HasPrefix(value, "unix://"):
-		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || strings.HasSuffix(u.Path, "/") {
-			return "", "", malformed
-		}
-		return "unix", u.Path, nil
 	case u.Scheme == "tcp" && strings.HasPrefix(value, "tcp://"):
 		host, port := u.Hostname(), u.Port()
 		n, err := strconv.Atoi(port)
 		if host == "" || err != nil || n < 1 || n > 65535 || (u.Path != "" && u.Path != "/") {
-			return "", "", malformed
+			return "", "", malformed()
 		}
 		return "tcp", net.JoinHostPort(host, port), nil
 	default:
-		return "", "", malformed
+		return "", "", malformed()
 	}
 }
 
@@ -64,7 +74,13 @@ func ReadBootToken(path string) (string, error) {
 // Two names are not exported. A NAME whose NAME_FILE pointer the shim's own environment carries
 // is read from that file by its consumer, and must not also sit in the environment every tool
 // the agent runs inherits. A NAME that is already a variable of the shim's environment — an empty
-// value included — is refused: the export would land over it with nothing saying so (LEGION-186).
+// value included — is refused: the export would land over it with nothing saying so.
+//
+// Under DISPATCH_TOKEN_BROKER=1 in the shim's environment, the role's Dispatch credential is a
+// token its client trades its pod's identity for, and no launch carries a Dispatch token, so no
+// DISPATCH_TOKEN_FILE pointer stops a providers-Secret key DISPATCH_TOKEN from landing in the
+// agent's environment as the shared bearer the setting exists to take away. That key and
+// DISPATCH_TOKEN_FILE are refused there, naming the key and its file, before Oh My Pi starts.
 // lookup is the shim's environment.
 func ReadProviderEnv(dir string, lookup func(string) (string, bool)) ([]string, error) {
 	entries, err := os.ReadDir(dir)
@@ -72,6 +88,8 @@ func ReadProviderEnv(dir string, lookup func(string) (string, bool)) ([]string, 
 		return nil, fmt.Errorf("--provider-env-dir %s is unreadable: %w", dir, err)
 	}
 	var env []string
+	brokerValue, _ := lookup(shimwire.DispatchTokenBrokerVariable)
+	broker := brokerValue == "1"
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(dir, name)
@@ -81,6 +99,10 @@ func ReadProviderEnv(dir string, lookup func(string) (string, bool)) ([]string, 
 		}
 		if !info.Mode().IsRegular() {
 			continue
+		}
+		if broker && (name == "DISPATCH_TOKEN" || name == "DISPATCH_TOKEN_FILE") {
+			return nil, fmt.Errorf("--provider-env-dir key %s (%s) is a Dispatch credential, and this shim's environment holds %s=1: "+
+				"the role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one — remove the key", name, path, shimwire.DispatchTokenBrokerVariable)
 		}
 		if _, ok := lookup(name + "_FILE"); ok {
 			continue
@@ -106,7 +128,7 @@ func ReadProviderEnv(dir string, lookup func(string) (string, bool)) ([]string, 
 // naming its flag. set is which flags were given.
 func ReadAgentSecretsFlags(set map[string]bool, keyDir, tokenFile, binary string) (*AgentSecrets, error) {
 	given := 0
-	for _, name := range []string{"agent-secrets-key-dir", "pod-token-file", "agent-secrets-bin"} {
+	for _, name := range []string{"agent-secrets-key-dir", "pod-token-file", shimwire.AgentSecretsBinFlag} {
 		if set[name] {
 			given++
 		}

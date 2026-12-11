@@ -10,10 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // readCountingDocs counts every read of a document's rendering a route can make.
@@ -47,8 +48,8 @@ func referenceExcerptHandler(t *testing.T) (http.Handler, *store.Store, *docs.Se
 	var service *docs.Service
 	var counted *readCountingDocs
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service = docs.New(docs.Deps{Store: database, ServerURL: "https://dispatch.example", Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		service = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		counted = &readCountingDocs{API: service}
 		return counted
 	})
@@ -78,7 +79,7 @@ func renderedMentionExcerpt(t *testing.T, service *docs.Service, artifactID, ref
 		t.Fatalf("no block of %s holds %s at %d: %#v", artifactID, reference, offset, blocks)
 	}
 	block := blocks[holder]
-	return model.GraphExcerpt{BlockID: block.ID, Text: text.HeadRunes(markdown[block.From:block.To], refs.BlockExcerptRunes)}
+	return model.GraphExcerpt{BlockID: block.ID, Text: refs.BlockExcerpt(markdown[block.From:block.To], testOrigins)}
 }
 
 // documentMention is the mention of reference written by the document artifactID, whose ref_key
@@ -97,6 +98,7 @@ func documentMention(t *testing.T, handler http.Handler, reference, artifactID, 
 // The references route answers a document's mention with the excerpt stored when the mention was
 // indexed, so it reads no document to cut one.
 func TestReferencesServeTheStoredExcerptWithoutReadingTheDocument(t *testing.T) {
+	t.Parallel()
 	handler, _, service, counted := referenceExcerptHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -123,6 +125,7 @@ func TestReferencesServeTheStoredExcerptWithoutReadingTheDocument(t *testing.T) 
 // document: a heading, a list item and a paragraph, from a spec seeded at issue creation and
 // again from the version an edit writes.
 func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) {
+	t.Parallel()
 	handler, _, service, counted := referenceExcerptHandler(t)
 	for _, project := range []string{"CORE", "OPS", "ACME", "LEGION"} {
 		createReferenceAPIProject(t, handler, project)
@@ -174,6 +177,7 @@ func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) 
 // rendered document gives it; once stored, a tick finds nothing to do. The document's blocks are
 // left unindexed, as the block index has not reached it, so the document's own mention is listed.
 func TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout(t *testing.T) {
+	t.Parallel()
 	handler, database, service, _ := referenceExcerptHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -208,6 +212,7 @@ func TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout(t *testing.T)
 // the edited document's block. That older binary indexes no blocks either, so the document's own
 // mention is listed.
 func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing.T) {
+	t.Parallel()
 	handler, database, service, _ := referenceExcerptHandler(t)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -232,15 +237,23 @@ func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing
 		t.Fatalf("rendered edited excerpt = %#v; want the new plan", want)
 	}
 	// The older binary indexes no blocks, and wrote the edit's version without touching the
-	// excerpt columns, so the row still holds the version before it.
+	// excerpt columns, so the row still holds the version before it. It writes no freshness either,
+	// so the document's freshness row stands at that version too: a freshness at the edit's version
+	// beside a row stamped below it is a state no writer leaves.
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, design.ID); err != nil {
 		t.Fatalf("leave the edited document's blocks unindexed: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = excerpt_version - 1
-		where from_kind = 'artifact' and from_id = $1
+		with lowered as (
+			update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = excerpt_version - 1
+			where from_kind = 'artifact' and from_id = $1
+			returning excerpt_version
+		)
+		insert into reference_excerpt_freshness (artifact_id, version)
+		select $1::uuid, min(excerpt_version) from lowered
+		on conflict (artifact_id) do update set version = excluded.version
 	`, design.ID, previous.BlockID, previous.Text); err != nil {
-		t.Fatalf("leave the previous version's excerpt behind: %v", err)
+		t.Fatalf("leave the previous version's excerpt and freshness behind: %v", err)
 	}
 	if marked, err := refs.MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 1 {
 		t.Fatalf("mark stale excerpts = %d, %v; want the edited document's mention", marked, err)

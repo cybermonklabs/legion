@@ -3,11 +3,11 @@ package main
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // consumerResumeRegistration is the registration body of a session in consumer mode at epoch
@@ -35,6 +35,7 @@ func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) s
 // message stored while it was away is relayed to it once, and nothing it had acked is relayed
 // again: the consumer is created at the sequence after that point.
 func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStoredWhileItWasAway(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_after_deregister"
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -48,7 +49,7 @@ func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStored
 		acked = append(acked, item)
 		wrote = seq
 	}
-	requireFrames(t, standIn.collect(t, len(acked), 5*time.Second), acked...)
+	requireFrames(t, standIn.receive(t, len(acked)), acked...)
 	awaitAcked(t, rig.consumers, sessionID, wrote)
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
@@ -62,14 +63,15 @@ func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStored
 
 	rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), wrote))
 
-	requireFrames(t, standIn.collect(t, len(away), 5*time.Second), away...)
-	standIn.none(t, time.Second)
+	requireFrames(t, standIn.receive(t, len(away)), away...)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 // A registration whose resume point is below the stream's first sequence is answered gap: true:
 // what its consumer would have delivered from that point has aged out of the stream or been
 // discarded, and the session is told so rather than left to believe it was given everything.
 func TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_resume_gap"
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -99,6 +101,7 @@ func TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap(t 
 // away reaches it — where a registration with no resume point at all would start at the stream's
 // end and never deliver it.
 func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingComesBack(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_consumer_start"
 	// Another session's message, so the consumer's start is above the stream's first sequence
@@ -118,7 +121,7 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 		t.Fatalf("the answer carries consumer_start %d, want %d, the sequence its consumer was created at", first.Delivery.ConsumerStart, start)
 	}
 	// It is handed nothing: the floor below is all it has.
-	standIn.none(t, 200*time.Millisecond)
+	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
 	// The delete runs after the answer, and this row is about what the registration below finds
@@ -130,7 +133,7 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 	if start := rig.startSeq(t, sessionID); start != first.Delivery.ConsumerStart {
 		t.Fatalf("the consumer of %s starts again at %d, want %d, the start its first answer carried", sessionID, start, first.Delivery.ConsumerStart)
 	}
-	frames := standIn.collect(t, 1, 5*time.Second)
+	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, away)
 	if frames[0].seq != awaySeq {
 		t.Fatalf("the frame carries stream sequence %d, want %d, the message stored while the session was away", frames[0].seq, awaySeq)
@@ -150,13 +153,14 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 // agent subject, which the stream stores, where the role lane itself is core NATS and in no
 // consumer's filter.
 func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resume_old_plugin"
 	const followed = "notifications.dispatch.issue.INFRA-2365.comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	// It is handed nothing at all, which is the population this guard is for.
-	standIn.none(t, 200*time.Millisecond)
+	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
@@ -166,11 +170,39 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	// The old plugin's registration: a consumer, and no resume point of any kind.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
 
-	frames := standIn.collect(t, 2, 5*time.Second)
+	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, onTopic, toSession)
 	if frames[0].seq != topicSeq || frames[1].seq != sessionSeq {
 		t.Fatalf("the frames carry stream sequences %d and %d, want %d and %d, the two messages stored while the session was away",
 			frames[0].seq, frames[1].seq, topicSeq, sessionSeq)
 	}
-	standIn.none(t, time.Second)
+	rig.noneThroughMarker(t, standIn, sessionID)
+}
+
+// requireNothingToDeliver checks the consumer after the registration's answer, without giving
+// the plugin a resume point. The consumer has delivered nothing, has nothing pending for its
+// filter, and has nothing awaiting an ack. It can only deliver a message stored after this read,
+// and the test stores none for the session before deregistration.
+func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
+	t.Helper()
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if info.Delivered.Consumer != 0 || info.NumPending != 0 || info.NumAckPending != 0 {
+		t.Fatalf("the consumer of %s has Delivered.Consumer=%d, NumPending=%d, NumAckPending=%d; want all zero",
+			sessionID, info.Delivered.Consumer, info.NumPending, info.NumAckPending)
+	}
+}
+
+// requireSessionDeliveryCount checks the server's counter without sending a marker frame.
+func (rig *relayRig) requireSessionDeliveryCount(t *testing.T, sessionID string, want uint64) {
+	t.Helper()
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if n := info.Delivered.Consumer; n != want {
+		t.Fatalf("the consumer of %s delivered %d messages, want %d", sessionID, n, want)
+	}
 }

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  An issue pod built before an agent its plan in force names under a name no role has, such as a
+  second agent `implementer-2` of one role, drifts on that slot, so its update round opens and the
+  next build has the slot; the sweep and the boot readings both read this drift.
+  A launch into a kept pod, and a start, that needs a slot the pod was built without wait for the
+  pod's update round or its release rather than being charged, and the wait names what the pod was
+  built without: the slot of the claim's agent, the role of its step, or both.
+  A supervise outbox row of any op may name the claim it acts on, so a start of a second agent of
+  one role runs in that agent's own slot and its own claim, and a walk's close, suspend or retire
+  of every claim of an issue acts on the stored claim it names.
+  A pause's stop of such a claim names it too, so the pause suspends that agent's claim.
+time: 2026-12-03T07:55:50Z
+custom:
+    Issue: INFRA-4377

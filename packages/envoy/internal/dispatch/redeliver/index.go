@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -33,23 +32,16 @@ import (
 // them.
 const pendingPrefix = "pending."
 
-// pendingLayout is the time in an entry's key, in the tokens a filter selects by: the day, then the
-// hour, then the minute. pendingDayLayout and pendingHourLayout are its leading tokens, which are
-// what a filter over a whole day or a whole hour selects by (pendingFilters).
 const (
 	pendingLayout     = "20060102.15.04"
 	pendingDayLayout  = "20060102"
 	pendingHourLayout = "20060102.15"
 )
 
-// pendingKey is the index entry for guid, due at at.
 func pendingKey(at time.Time, guid string) string {
 	return pendingPrefix + at.UTC().Format(pendingLayout) + "." + guid
 }
 
-// parsePendingKey reads an entry key back. ok is false for anything that is not one: a key under
-// another prefix, or one whose time is not the shape pendingKey writes. A GUID holding a dot of its
-// own comes back whole, since the key's first three tokens are the time and the rest is the GUID.
 func parsePendingKey(key string) (at time.Time, guid string, ok bool) {
 	rest, found := strings.CutPrefix(key, pendingPrefix)
 	if !found {
@@ -116,8 +108,6 @@ func pendingFilters(floor, ceiling time.Time) []string {
 		from = to
 	}
 	filters := make([]string, 0, maxPendingFilters)
-	// end is the window's exclusive end: a whole day or hour belongs to it only if it reaches no
-	// further than the minute after the ceiling.
 	end := to.Add(time.Minute)
 	for !from.After(to) {
 		switch {
@@ -135,7 +125,6 @@ func pendingFilters(floor, ceiling time.Time) []string {
 	return filters
 }
 
-// minute is at as an entry's key reads it: UTC, and the minute it falls in.
 func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 
 // strayMargin is how far before now an entry's key must fall for a sweep to delete it as a stray
@@ -174,11 +163,11 @@ const strayMargin = cursorOverlap + time.Minute
 // by the minute: one due at 10:00:30 is keyed 10:00, and a sweep that started at 10:00:10 and found
 // it not yet due must still be able to select it afterwards.
 //
-// The completeness check matters more here than anywhere else in the sweep. The jetstream watcher
-// ends a watch two ways and only one is a complete read (kvwatch.ScanFilteredKeys); a sweep that
-// read some of its due entries and called itself complete would advance its cursor past the rest,
-// and nothing would ever bring those deliveries back. That is the one way this design could lose
-// a delivery.
+// The completeness check matters more here than anywhere else in the sweep.
+// kvwatch.ScanFilteredKeys is whole only once it has handed over every listed key the bucket still
+// holds, and fails otherwise; a sweep that read some of its due entries and called itself complete
+// would advance its cursor past the rest, and nothing would ever bring those deliveries back. That
+// is the one way this design could lose a delivery.
 func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
 	// An entry's value is empty and its record is read by its own key, so the watch asks for no
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
@@ -187,7 +176,7 @@ func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now tim
 	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
 		keys = append(keys, entry.Key)
 		return nil
-	}, jetstream.MetaOnly(), jetstream.IgnoreDeletes())
+	}, kvwatch.ScanMetaOnly())
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}

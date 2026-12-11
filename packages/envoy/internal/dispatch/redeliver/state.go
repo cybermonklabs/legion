@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -22,17 +21,13 @@ import (
 // what tells a lost compare-and-set from a refusal. It decides nothing about a delivery -- that is
 // sweep.go -- and keys no entry by the minute it is next due, which is index.go.
 
-// record is the sweep's memory of one delivery, keyed by its GUID.
 type record struct {
-	// Attempts counts redeliveries GitHub accepted.
 	Attempts int `json:"attempts"`
 	// Refusals counts redelivery requests GitHub refused. Attempts and Refusals add up to the
 	// requests made for the delivery.
 	Refusals int `json:"refusals"`
 	// LastAttemptAt is when the last request was made, accepted or refused.
 	LastAttemptAt time.Time `json:"last_attempt_at,omitzero"`
-	// NextAttemptAt is when the next request is due: the last request plus nine tenths of the
-	// backoff (decide says why). A record without it is due.
 	NextAttemptAt time.Time `json:"next_attempt_at,omitzero"`
 	// FirstDeliveredAt is the oldest failed attempt the sweep has seen for the delivery, kept as
 	// the minimum on every write; the delivery expires 72 hours after it.
@@ -68,16 +63,10 @@ type record struct {
 // clock skew between nodes.
 func claimDeadline() time.Duration { return 3 * githubapp.RequestTimeout }
 
-// claimEndsAt is when a claim written at claimedAt is void and the delivery it holds is decided
-// again (claimDeadline).
 func claimEndsAt(claimedAt time.Time) time.Time { return claimedAt.Add(claimDeadline()) }
 
-// claimEndsAt is the same moment for a record that is InFlight, read from the ClaimedAt the claim
-// wrote. It means nothing for a record that is not, whose ClaimedAt is zero.
 func (r record) claimEndsAt() time.Time { return claimEndsAt(r.ClaimedAt) }
 
-// closed reports that nothing more is asked of the delivery: GitHub recorded an OK attempt for it,
-// or the sweep stopped asking.
 func (r record) closed() bool { return r.Delivered || r.Expired }
 
 // open reports that the delivery is still the sweep's to act on: not closed, and naming the
@@ -85,7 +74,6 @@ func (r record) closed() bool { return r.Delivered || r.Expired }
 // request was sent, which the listing brings back itself.
 func (r record) open() bool { return !r.closed() && r.Delivery.GUID != "" }
 
-// cursorRecord is where the last complete sweep started, and what wrote it.
 type cursorRecord struct {
 	At time.Time `json:"at"`
 	// Indexed is this build's mark on the cursor: every sweep that writes one sets it, and a
@@ -97,8 +85,6 @@ type cursorRecord struct {
 	Indexed bool `json:"indexed"`
 }
 
-// openRecord is one open delivery a sweep decides from its record rather than from a listing: the
-// GUID the record is keyed by, the record, and the revision it was read at.
 type openRecord struct {
 	guid     string
 	record   record
@@ -128,13 +114,19 @@ func sortOpenRecords(open []openRecord) {
 // holds, and pays three days of records for it. The index's back-fill reads it too
 // (backfillIndex).
 //
-// The jetstream watcher ends a scan two ways and only one of them is a complete read -- the watch
-// that delivered its nil end marker -- so this reads it through the one place that tells them
-// apart (kvwatch.ScanExistingKeys). A scan its idle timer ended is an error here and not a bucket
-// with nothing more in it, which would under-report the open deliveries and say nothing.
+// This reads the records through kvwatch.ScanExistingKeys, which is whole only once it has handed
+// over every listed record the bucket still holds, and fails otherwise. A scan its idle timer ended
+// is an error here and not a bucket with nothing more in it, which would under-report the open
+// deliveries and say nothing.
+//
+// It returns only once the scan's Stop, the delete of the consumer nats.go made for the scan's
+// watch, has returned (kvwatch.ScanStops): `envoy-dispatch redeliver-webhooks` closes its NATS
+// client as soon as its one sweep has reported, and a delete still in flight would then lose to
+// that close. The scan's context never ends, so nats.go cannot unsubscribe the watch before it.
 func (s *Sweeper) scanOpenRecords(listed map[string][]githubapp.Delivery) ([]openRecord, error) {
 	var open []openRecord
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), s.state, recordPrefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	var stops kvwatch.ScanStops
+	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, recordPrefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
 		guid := strings.TrimPrefix(entry.Key, recordPrefix)
 		if _, seen := listed[guid]; seen {
 			return nil
@@ -151,7 +143,9 @@ func (s *Sweeper) scanOpenRecords(listed map[string][]githubapp.Delivery) ([]ope
 		}
 		open = append(open, openRecord{guid: guid, record: current, revision: entry.Revision})
 		return nil
-	}, jetstream.IgnoreDeletes()); err != nil {
+	})
+	stops.Wait()
+	if err != nil {
 		return nil, fmt.Errorf("list the redelivery records: %w", err)
 	}
 	sortOpenRecords(open)
@@ -250,9 +244,8 @@ func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, 
 // err's text. A refusal of bus.KeyValue quotes the key it refused whole (bus/kv.go's check and
 // invalidKey), and every key of a delivery holds the delivery's GUID, which is GitHub's text and
 // may be as long as a key may be. The cut error's Unwrap is err, so errors.Is and errors.As reach
-// every class it carries (nats.ErrKeyNotFound, bus.ErrRefused and the rest). bus.IsCASConflict
-// reads the text rather than a class, so it is asked of the bucket's error before that error is
-// wrapped here, and never of what bucketErr answers.
+// every class it carries (nats.ErrKeyNotFound, bus.ErrRefused, the lost compare-and-swap
+// bus.IsCASConflict matches, and the rest).
 //
 // Every error the package takes from a call on its bucket passes through here once the caller has
 // classified it. A scan of the bucket (kvwatch) is not such a call: its errors name the pattern

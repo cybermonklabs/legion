@@ -1,9 +1,9 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import { defaultExec } from "../dispatch-cwd";
-import type { DispatchClient } from "../dispatch-http";
-import type { Owner } from "../dispatch-owner";
+import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
+import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { orLeftOut, type Reading } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
   type DispatchCallCheckInput,
@@ -14,12 +14,9 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
-import { dispatchAnswered } from "./failures";
-
-/** A document reference that names no document of its owner. Its message is the hint the Dispatch
- * tools give; `readDocumentBlocks` tells it apart from every other refusal, as the first upload of
- * a file. */
-class DocumentNotFoundError extends Error {}
+import { DocumentNotFoundError, dispatchAnswered } from "./failures";
+import { normalizeUUID } from "./refs";
+import { newestVersion } from "./uploaded-file";
 
 /** The document `artifactReference` names among `artifacts`. A bare reference is an id, a slug,
  * then a filename; a `canonical` one, the document part of a dispatch:// reference, is a slug by
@@ -51,62 +48,264 @@ function artifactByReference(
   return artifact;
 }
 
+/** A document one read found, and whether Dispatch's answer named it retired: true only where the
+ *  answer of a route that reads one document said so (`DocumentRead.retired`). */
+interface FoundDocument {
+  readonly artifact: Artifact;
+  readonly retired: boolean;
+}
+
+/** A document an owner's list named: such a list names no retired document. */
+function listedDocument(artifact: Artifact): FoundDocument {
+  return { artifact, retired: false };
+}
+
+/**
+ * The one document `answer` reads at `read`'s cut, and whether Dispatch's answer named it retired,
+ * or undefined where Dispatch answered that it holds no such document: `404`, and, where
+ * `ambiguousIsNone`, `400 ARTIFACT_REFERENCE_AMBIGUOUS`, a filename two documents share, which the
+ * caller refuses from the owner's list in its own words. Every other failure throws.
+ */
+async function readOneDocument(
+  answer: (read: DocumentRead) => Promise<Artifact>,
+  read: AsOfRead,
+  ambiguousIsNone = false
+): Promise<FoundDocument | undefined> {
+  let retired = false;
+  // `read` can be a class (`ReadCut`), so its hooks are called on it rather than copied off it.
+  const documentRead: DocumentRead = {
+    asOf: read.asOf,
+    answeredAt: (cut) => read.answeredAt?.(cut),
+    absent: (pointers) => read.absent?.(pointers),
+    retired: () => {
+      retired = true;
+    },
+  };
+  let artifact: Artifact;
+  try {
+    artifact = await answer(documentRead);
+  } catch (error) {
+    if (dispatchAnswered(error, 404)) return undefined;
+    if (
+      ambiguousIsNone &&
+      dispatchAnswered(error, 400) &&
+      error.code === "ARTIFACT_REFERENCE_AMBIGUOUS"
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+  return { artifact, retired };
+}
+
+/**
+ * The document of `owns` whose whole id `reference` is, read by `GET /api/v1/artifacts/{id}` at
+ * `read`'s cut, or undefined for a reference that is no whole id, an id Dispatch holds no
+ * document of, and a document of any other owner, which is never read under this one. Only a
+ * whole id, in the form Dispatch writes one, goes to that route, which reads a shorter one as a
+ * prefix of any document's id.
+ */
+async function documentByWholeId(
+  client: DispatchClient,
+  reference: string,
+  read: AsOfRead,
+  owns: (artifact: Artifact) => boolean
+): Promise<FoundDocument | undefined> {
+  if (normalizeUUID(reference) !== reference) return undefined;
+  const found = await readOneDocument(
+    (documentRead) => client.getArtifact(reference, documentRead),
+    read
+  );
+  return found !== undefined && owns(found.artifact) ? found : undefined;
+}
+
+/**
+ * The document a read command's `reference` names under the issue `issueKey`: among the documents
+ * the issue lists (`listed`), or a retired one, which no list names, read by the routes that read
+ * one document, each asked where its match stands in the reference's order (`artifactByReference`).
+ * A bare reference is an id, a slug, then a filename: a whole id no listed document carries is
+ * asked of `GET /api/v1/artifacts/{id}` before a listed slug, and counts only for a document of
+ * this issue; a reference nothing listed answers to is asked of
+ * `GET /api/v1/issues/{key}/artifacts/{slug}`. A canonical reference is a slug first: one no
+ * listed slug matches is asked of that route before a listed id. That route answers a slug, then a
+ * filename no other document shares, and only its answer for the slug counts: the listed
+ * documents decide a filename, a filename two of them share refused in this command's
+ * words. Bare references resolved from the list and canonical references with a listed slug need
+ * no extra request. Canonical references that fall back to a listed id or filename first probe
+ * the slug route. Whether the document is retired is the routes' answer at the read's cut, never
+ * that the list left it out: a document uploaded after the list was read is in no list either.
+ */
+async function issueDocumentToRead(
+  client: DispatchClient,
+  issueKey: string,
+  listed: readonly Artifact[],
+  reference: string,
+  canonical: boolean,
+  read: AsOfRead
+): Promise<FoundDocument> {
+  const owner: Owner = { kind: "issue", issue: issueKey };
+  const byListedSlug = listed.find((candidate) => candidate.slug === reference);
+  const byListedId = listed.find((candidate) => candidate.id === reference);
+  const bySlug = async (): Promise<FoundDocument | undefined> => {
+    const found = await readOneDocument(
+      (documentRead) => client.getIssueArtifact(issueKey, reference, documentRead),
+      read,
+      true
+    );
+    return found?.artifact.slug === reference ? found : undefined;
+  };
+  if (canonical) {
+    if (byListedSlug !== undefined) return listedDocument(byListedSlug);
+    const slugged = await bySlug();
+    if (slugged !== undefined) return slugged;
+  }
+  if (byListedId !== undefined) return listedDocument(byListedId);
+  const identified = await documentByWholeId(
+    client,
+    reference,
+    read,
+    (artifact) => artifact.issue_key === issueKey
+  );
+  if (identified !== undefined) return identified;
+  try {
+    return listedDocument(artifactByReference(listed, reference, owner, canonical));
+  } catch (error) {
+    // A canonical reference asked the route for its slug above.
+    if (canonical || !(error instanceof DocumentNotFoundError)) throw error;
+    const slugged = await bySlug();
+    if (slugged === undefined) throw error;
+    return slugged;
+  }
+}
+
+/** `found` under `owner`, marked retired where Dispatch's answer named it so. */
+function resolvedDocument(
+  owner: Owner,
+  found: FoundDocument,
+  issue?: ResolvedArtifact["issue"]
+): ResolvedArtifact {
+  return {
+    owner,
+    ...(issue === undefined ? {} : { issue }),
+    artifact: found.artifact,
+    ...(found.retired ? { retired: true as const } : {}),
+  };
+}
+
+/** Whether `routed`, the document a project's route answers for the bare `reference`, is the
+ * document `artifactByReference` picks from the project's unlinked documents with `routed` first,
+ * whatever else they hold. The reference is `routed`'s own id, which no other artifact holds; or it
+ * is `routed`'s slug and no UUID in any spelling, so it is no artifact's id (Dispatch's ids are
+ * UUIDs), and `routed` comes before any listed artifact of that slug. */
+function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+  return (
+    routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
+  );
+}
+
+/** The document `artifactReference` names under `owner`, read at `read`'s cut where it names
+ *  one. `canonical` reads the reference as a slug first, as a dispatch:// reference means.
+ *  `retired` is a read command's resolution, which finds a retired document too, by its slug or
+ *  its whole id (`issueDocumentToRead`); every other caller, each write among them, resolves among
+ *  the documents its owner lists, and a project's slug route. The result is marked
+ *  `retired` only where Dispatch's answer of the document said so. */
 export async function resolveArtifact(
   client: DispatchClient,
   owner: Owner,
   artifactReference: string | undefined,
-  { canonical = false }: { readonly canonical?: boolean } = {}
+  {
+    canonical = false,
+    read = {},
+    retired = false,
+  }: { readonly canonical?: boolean; readonly read?: AsOfRead; readonly retired?: boolean } = {}
 ): Promise<ResolvedArtifact> {
   if (owner.kind === "project") {
     if (artifactReference === undefined) {
       throw new Error("artifact is required for a project document");
     }
     // Project artifact routes resolve a slug, then a filename no other document shares, which is
-    // what a dispatch:// reference means.
-    const routed = await client
-      .getProjectArtifact(owner.project, artifactReference)
-      .catch((error: unknown) => {
-        if (!dispatchAnswered(error, 404)) throw error;
-        return undefined;
-      });
-    if (canonical && routed !== undefined) return { owner, artifact: routed };
-    // A bare reference is matched as an issue's is, over the project's unlinked documents with the
-    // route's answer among them: an id outranks another document's slug, and a slug another
-    // document's filename. The unlinked-only collection keeps an issue-attached artifact of the
-    // same name from becoming the document owner.
-    const unlinked = await client.listProjectArtifacts(owner.project, true);
+    // what a dispatch:// reference means. The route reads a retired document by its slug too.
+    const routed = await readOneDocument(
+      (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
+      read
+    );
+    if (
+      routed !== undefined &&
+      (canonical || routeSettlesBareReference(routed.artifact, artifactReference))
+    ) {
+      return resolvedDocument(owner, routed);
+    }
+    // A bare reference the route did not settle is matched as an issue's is, over the project's
+    // unlinked documents with the route's answer among them: an id outranks another document's
+    // slug, and a slug another document's filename. The list decides after a slug of a UUID's
+    // shape, which in Dispatch's own spelling can be another artifact's id (a slug in another
+    // spelling reads the list too, where it changes nothing); after a filename, which can be
+    // another artifact's id, or the filename of a file or picture as well, which the route's
+    // filename match does not count and which makes the reference ambiguous; and after Dispatch's
+    // 404, where only the list holds an id match, a file's or picture's filename and the documents
+    // a refusal names. The unlinked-only collection keeps an issue-attached artifact of the same
+    // name from becoming the document owner.
+    const unlinked = await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
         ? unlinked
-        : [routed, ...unlinked.filter((candidate) => candidate.id !== routed.id)];
-    return {
-      owner,
-      artifact: artifactByReference(artifacts, artifactReference, owner, canonical),
-    };
-  }
-  const issue = await client.getIssue(owner.issue);
-  const issueArtifacts = issue.artifacts ?? [];
-  let artifact: Artifact | undefined;
-  if (artifactReference === undefined || artifactReference === "spec") {
-    artifact = issueArtifacts.find(
-      (candidate) => candidate.primary || candidate.id === issue.primary_artifact_id
-    );
-  } else {
-    artifact = artifactByReference(
-      issueArtifacts,
+        : [routed.artifact, ...unlinked.filter((candidate) => candidate.id !== routed.artifact.id)];
+    // A read command finds a retired document of the project by its whole id too, which neither
+    // the route nor the list answers, as one more document matched in the same order.
+    const identified =
+      retired && !artifacts.some((candidate) => candidate.id === artifactReference)
+        ? await documentByWholeId(
+            client,
+            artifactReference,
+            read,
+            (artifact) =>
+              (artifact.issue_key ?? null) === null && artifact.project === owner.project
+          )
+        : undefined;
+    const artifact = artifactByReference(
+      identified === undefined ? artifacts : [identified.artifact, ...artifacts],
       artifactReference,
-      { kind: "issue", issue: issue.key },
+      owner,
       canonical
     );
+    const found =
+      [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
+      listedDocument(artifact);
+    return resolvedDocument(owner, found);
   }
-  if (!artifact) {
-    throw new DocumentNotFoundError(
-      documentReferenceProblem(artifactReference ?? "spec", issueArtifacts, {
-        kind: "issue",
-        issue: issue.key,
-      })
+  const issue = await client.getIssue(owner.issue, read);
+  const issueArtifacts = issue.artifacts ?? [];
+  if (artifactReference === undefined || artifactReference === "spec") {
+    const artifact = issueArtifacts.find(
+      (candidate) => candidate.primary || candidate.id === issue.primary_artifact_id
     );
+    if (!artifact) {
+      throw new DocumentNotFoundError(
+        documentReferenceProblem(artifactReference ?? "spec", issueArtifacts, {
+          kind: "issue",
+          issue: issue.key,
+        })
+      );
+    }
+    return { owner, issue, artifact };
   }
+  if (retired) {
+    const found = await issueDocumentToRead(
+      client,
+      issue.key,
+      issueArtifacts,
+      artifactReference,
+      canonical,
+      read
+    );
+    return resolvedDocument(owner, found, issue);
+  }
+  const artifact = artifactByReference(
+    issueArtifacts,
+    artifactReference,
+    { kind: "issue", issue: issue.key },
+    canonical
+  );
   return { owner, issue, artifact };
 }
 
@@ -125,16 +324,22 @@ export interface DocumentTargets {
  * document references resolve: the document part of the call's dispatch:// reference is a slug by
  * definition (`canonical`), and a document argument the reference does not supply is a bare one, an
  * id, slug or filename. The executor and `readDocumentBlocks` resolve documents through it.
+ * `reading` is a read command's (`reads` in the command table, `ReadingContext`): every read of it
+ * is a read at its cut where it names one, and a document it names resolves among the retired
+ * ones too, which Dispatch's own answer then marks retired (`resolveArtifact`'s `retired`). Any
+ * other call, every write among them, resolves among the documents its owner lists.
  */
 export async function documentTargets(
   client: DispatchClient,
-  resolution: OwnerResolution
+  resolution: OwnerResolution,
+  reading?: Pick<Reading, "cut">
 ): Promise<DocumentTargets> {
+  const read: AsOfRead = reading?.cut ?? {};
   const refDocument =
     resolution.ref?.kind === "artifact" ? resolution.ref.id : resolution.ref?.artifact;
   const owner: Owner | null =
     resolution.owner?.kind === "issue"
-      ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue) }
+      ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue, read) }
       : resolution.owner;
   return {
     owner,
@@ -145,20 +350,32 @@ export async function documentTargets(
     resolveDocument: (documentOwner, reference) =>
       resolveArtifact(client, documentOwner, reference, {
         canonical: reference !== undefined && reference === refDocument,
+        read,
+        retired: reading !== undefined,
       }),
   };
 }
 
-/** The id of the document an issue carries under `reference`: its artifact id, slug, or filename,
- * or `spec` for its primary document, resolved as the Dispatch tools resolve an issue's `artifact`
- * argument. A reference that names no document, or a filename two documents share, throws the
- * same hint the Dispatch tools give. */
+/** The document an issue carries under `reference`: its artifact id, slug, or filename, or `spec`
+ * for its primary document, resolved as the Dispatch tools resolve an issue's `artifact` argument,
+ * with the issue as Dispatch shows it. A reference that names no document, or a filename two
+ * documents share, throws the same hint the Dispatch tools give. */
+export async function resolveIssueDocument(
+  client: DispatchClient,
+  issue: string,
+  reference: string
+): Promise<ResolvedArtifact> {
+  return await resolveArtifact(client, { kind: "issue", issue }, reference);
+}
+
+/** The id of the document an issue carries under `reference`, as `resolveIssueDocument` resolves
+ * it. */
 export async function resolveIssueDocumentId(
   client: DispatchClient,
   issue: string,
   reference: string
 ): Promise<string> {
-  return (await resolveArtifact(client, { kind: "issue", issue }, reference)).artifact.id;
+  return (await resolveIssueDocument(client, issue, reference)).artifact.id;
 }
 const documentHintLimit = 8;
 
@@ -218,13 +435,18 @@ function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(
 }
 
 /** An owner's documents as a read lists them, one line each in the order Dispatch gives: slug,
- *  then filename and kind, the address `artifact` takes and the name a person sees. */
+ *  then filename and kind, the address `artifact` takes and the name a person sees. A read at
+ *  `asOf` can find a document's kind left out (`Dispatch-As-Of-Absent`), which prints in words. */
 export function documentListLines(
-  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[]
+  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[],
+  asOf?: string
 ): string[] {
   return documents.length === 0
     ? ["- none"]
-    : documents.map((document) => `- ${document.slug} (${document.name}, ${document.kind})`);
+    : documents.map((document) => {
+        const kind: Artifact["kind"] | undefined = document.kind;
+        return `- ${document.slug} (${document.name}, ${orLeftOut(kind, asOf)})`;
+      });
 }
 
 /** A reference compared with a document's slug and filename, ASCII letter case ignored: the smaller
@@ -320,10 +542,16 @@ export function documentPlaysPlan(
  *  a person's approval on every plan (409 PLAN_APPROVED_BY_REVIEW), a plan a person approved from
  *  its document header included. A closed issue takes no approval request, plan review or review
  *  (409 ISSUE_CLOSED), so on the document of a closed issue (`issueClosed`) the stale line names
- *  no command and says the issue is closed instead. */
+ *  no command and says the issue is closed instead. A retired document (`retired`, which only
+ *  Dispatch's answer of the document says) takes no new text, and its
+ *  retirement superseded its approval, which never stands again (`applyApprovals` in
+ *  packages/envoy/internal/dispatch/api/reviews.go), so its stale line names no command either:
+ *  an approval of its latest version reads superseded by the retirement, which wrote no version,
+ *  and one of an older version reads changed since, as any other. */
 export function approvalLine(
   artifact: Pick<Artifact, "approval" | "role" | "slug" | "issue_key">,
-  issueClosed: boolean
+  issueClosed: boolean,
+  retired = false
 ): string | undefined {
   const approval = artifact.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
@@ -341,6 +569,13 @@ export function approvalLine(
     case "approved":
       return `Approval: approved v${approval.version} by ${approver}${content}`;
     case "stale": {
+      if (retired) {
+        const since =
+          approval.version === approval.latest_version
+            ? "superseded by the document's retirement"
+            : `changed since (now v${approval.latest_version}), and the document is retired`;
+        return `Approval: approved v${approval.version} by ${approver}, ${since} - a retired document takes no new text, and no approval of it stands${content}`;
+      }
       const changed = `Approval: approved v${approval.version} by ${approver}, changed since (now v${approval.latest_version})`;
       if (issueClosed) {
         return `${changed} - its issue is closed, and Dispatch records no approval of a closed issue's document${content}`;
@@ -348,7 +583,7 @@ export function approvalLine(
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
-      return `${changed} - the human's own answer to a decision block carries the approval when that answer is the whole change since v${approval.version}; for any other change, request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;
@@ -358,6 +593,20 @@ export function approvalLine(
       return undefined;
   }
 }
+
+/** The line a read prints of a document Dispatch answered retired (`ResolvedArtifact.retired`): no
+ *  list of its owner's documents names it and it takes no new text, while each version it saved
+ *  stays readable, the latest at its pinned address, which `dispatch doc-read --ref` reads. */
+export function retiredLine(resolved: ResolvedArtifact): string {
+  const { artifact } = resolved;
+  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
+  const saved =
+    latest === 0
+      ? ""
+      : `; each version it saved stays readable, the latest at ${dispatchDocumentRef(resolved.issue?.key ?? artifact.project, artifact.slug)}@v${latest}`;
+  return `Retired: Dispatch retired this document, so no list of this ${resolved.owner.kind}'s documents names it and it takes no new text${saved}.`;
+}
+
 /** A live document as one answer of Dispatch carries it: the UTF-8 bytes of its markdown, the
  *  blocks whose ranges index those bytes, its whole-document token and its version. */
 export interface LiveBlocks {
@@ -372,21 +621,26 @@ export interface LiveBlocks {
  * with `?blocks=true`: Dispatch renders the markdown, the blocks, the token and the version from
  * one tree, so a write by another session cannot leave the offsets slicing text they were not
  * computed over. A Dispatch older than that parameter answers the text with no blocks at all,
- * which is said rather than listed as a document with none.
+ * which is said rather than listed as a document with none. At `read`'s cut, the version that
+ * stood then and its blocks.
  */
-export async function liveBlocks(client: DispatchClient, artifact: Artifact): Promise<LiveBlocks> {
-  const read = await client.docReadWithBlocks(artifact.id);
-  if (read.blocks === undefined) {
+export async function liveBlocks(
+  client: DispatchClient,
+  artifact: Artifact,
+  read: AsOfRead = {}
+): Promise<LiveBlocks> {
+  const text = await client.docReadWithBlocks(artifact.id, read);
+  if (text.blocks === undefined) {
     throw new Error(
       `${artifact.name} was read from a Dispatch older than this command: it serves a document's blocks only on their own route, not beside the text they index, so nothing was listed.`
     );
   }
   return {
-    bytes: new TextEncoder().encode(read.markdown),
-    token: read.token,
+    bytes: new TextEncoder().encode(text.markdown),
+    token: text.token,
     // A Dispatch that names no version at all reads as a document with none.
-    version: read.version ?? null,
-    blocks: read.blocks,
+    version: text.version ?? null,
+    blocks: text.blocks,
   };
 }
 /** A document as a Dispatch call names it: `dispatch doc-edit`'s owner and document arguments. */
@@ -405,9 +659,11 @@ export type DocumentTargetContext = Pick<
   "cwd" | "env" | "exec" | "serverUrls"
 >;
 
-/** One block of a document, and its markdown. */
+/** One block of a document, and its markdown. `id` is undefined where the answer left it out, as
+ *  an answer at a cut (a token that carries one) leaves out the id of an untyped block of a
+ *  version no index holds: such a block matches no id. */
 export interface DocumentBlock {
-  readonly id: string;
+  readonly id: string | undefined;
   readonly text: string;
 }
 
@@ -445,10 +701,7 @@ export async function readDocumentBlocks(
   const resolution = await resolveOwnerArguments(
     tool,
     args,
-    context.cwd,
-    context.env ?? process.env,
-    context.exec ?? defaultExec,
-    context.serverUrls,
+    { ...context, whoami: () => client.whoami() },
     problems
   );
   problems.push(
@@ -476,10 +729,11 @@ export async function readDocumentBlocks(
 }
 async function resolveExistingIssue(
   client: DispatchClient,
-  issueReference: string
+  issueReference: string,
+  read: AsOfRead
 ): Promise<string> {
   try {
-    return await client.resolveIssue(issueReference);
+    return await client.resolveIssue(issueReference, read);
   } catch (error) {
     if (dispatchAnswered(error, 404)) {
       throw new Error(
@@ -489,4 +743,18 @@ async function resolveExistingIssue(
     }
     throw error;
   }
+}
+
+/**
+ * How `refuseMissingOfRef` reads the owner a `dispatch://` reference names, on the failing path
+ * of a read of its item: the issue by its key, at `read`'s cut where it names one, or the project
+ * document through `readDocument`, which the caller passes (dispatch://INFRA-1523).
+ */
+export function readRefOwner(
+  client: DispatchClient,
+  owner: Owner,
+  readDocument: () => Promise<unknown>,
+  read: AsOfRead = {}
+): () => Promise<unknown> {
+  return async () => (owner.kind === "issue" ? client.getIssue(owner.issue, read) : readDocument());
 }

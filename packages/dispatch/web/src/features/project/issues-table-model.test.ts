@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import type { IssueSummary } from "../../api/types";
 import {
   buildItems,
@@ -15,10 +16,11 @@ import {
   queuedInOrder,
   readSelection,
   readUrl,
-  reorder,
+  SERVER_ORDER,
   selectIssues,
   startNextWrites,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
   writeUrl,
 } from "./issues-table-model";
 
@@ -30,6 +32,8 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     title: key,
     status: "todo",
     priority: null,
+    resolved_priority: overrides.priority ?? null,
+    priority_from: null,
     rank: key,
     parent: null,
     blocked_by: [],
@@ -39,6 +43,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -65,6 +70,23 @@ const items = buildItems(
   ],
   (actor) => actor.id
 );
+
+test("the List's P0 filter keeps an inherited P0 alongside its own P0s", () => {
+  const rows = buildItems(
+    [
+      issue("ACME-1", { priority: 0 }),
+      issue("ACME-2", { parent: "ACME-1", resolved_priority: 0, priority_from: "ACME-1" }),
+      issue("ACME-3", { parent: "ACME-1", priority: 2 }),
+      issue("ACME-4"),
+    ],
+    (actor) => actor.id
+  );
+  const p0 = [{ id: "priority", value: ["0"] }];
+  expect(
+    rows.filter((row) => matchesFilters(row, p0)).map(({ issue }) => issue.key),
+    "List issues kept by the P0 filter"
+  ).toEqual(["ACME-1", "ACME-2"]);
+});
 
 test("labels require every picked value case-insensitively, alongside a Title filter", () => {
   const filters = [
@@ -247,20 +269,6 @@ test("a merge crosses closed intermediates but does not flatten an open subtree"
   expect(mergeMembers(rows, "A")).toEqual(["C", "E", "G"]);
 });
 
-test("a dropped column lands immediately before the one it was dropped on", () => {
-  const order = ["select", "key", "title", "status", "epic"];
-  expect(reorder(order, "epic", "title")).toEqual(["select", "key", "epic", "title", "status"]);
-  expect(reorder(order, "key", "epic")).toEqual(["select", "title", "status", "key", "epic"]);
-  expect(order).toEqual(["select", "key", "title", "status", "epic"]);
-});
-
-test("a column dropped on itself, or on one the order does not hold, stays where it is", () => {
-  const order = ["select", "key", "title"];
-  expect(reorder(order, "title", "title")).toEqual(order);
-  expect(reorder(order, "title", "claim")).toEqual(order);
-  expect(reorder(order, "claim", "title")).toEqual(order);
-});
-
 // B1: a `?status=` this bundle does not know is still the reader's filter, under its own text.
 test("an unknown status keeps its own text and its place in the picks", () => {
   const show = columnFilterSpec("status");
@@ -392,4 +400,68 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   const bare = writeUrl(new URLSearchParams(), state);
   expect(bare.get("sort")).toBe("-key");
   expect([...bare.keys()].some((key) => key.includes("advances."))).toBe(false);
+});
+
+// An unrelated write must leave the address's own value whole: the search box caps what the
+// reader types (`useTableAddress`'s `setSearch`), and the table rewrites every field on any
+// sort, group, filter or page change, so a cut on the way in would shorten a longer `?q=` a
+// link carried as soon as the reader pressed a header.
+test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
+  const long = "x".repeat(SEARCH_QUERY_MAX + 200);
+  const linked = new URLSearchParams(`q=${long}`);
+  expect(readUrl(linked).search).toBe(long);
+  const sorted = writeUrl(linked, { ...readUrl(linked), sorting: [{ id: "key", desc: true }] });
+  expect(sorted.get("q")).toBe(long);
+  const paged = writeUrl(sorted, { ...readUrl(sorted), page: 2 });
+  expect(paged.get("q")).toBe(long);
+  // The same under a prefix, which is what the priorities page's work tables write.
+  const prefixed = new URLSearchParams(`w.q=${long}`);
+  expect(readUrl(prefixed, "w").search).toBe(long);
+  expect(writeUrl(prefixed, { ...readUrl(prefixed, "w"), page: 1 }, "w").get("w.q")).toBe(long);
+});
+
+// A table read in pages opens in the server's own order, which its link leaves out as it leaves
+// out Queue on every other table, and a sort the reader picks travels as on every table.
+test("a table read in pages opens in the server's order, and its link names only another sort", () => {
+  expect(readUrl(new URLSearchParams(), "w", SERVER_ORDER).sorting).toEqual([]);
+  expect(readUrl(new URLSearchParams(), "w").sorting).toEqual(defaultView.sorting);
+  const opened = readUrl(new URLSearchParams(), "w", SERVER_ORDER);
+  expect(writeUrl(new URLSearchParams(), opened, "w", SERVER_ORDER).get("w.sort")).toBeNull();
+  const sorted = { ...opened, sorting: [{ id: "key", desc: true }] };
+  const link = writeUrl(new URLSearchParams(), sorted, "w", SERVER_ORDER);
+  expect(link.get("w.sort")).toBe("-key");
+  expect(readUrl(link, "w", SERVER_ORDER).sorting).toEqual([{ id: "key", desc: true }]);
+  // Queue, every other table's default, is a sort of its own on this one.
+  const queued = { ...opened, sorting: defaultView.sorting };
+  expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
+});
+
+// The rule a table read in pages draws its first page by: only a view that shows exactly what its
+// read answers, in the server's order, on a page that starts within the rows in, draws before the
+// whole read is in.
+test("only a view its read answers in the server's order draws before the whole read is in", () => {
+  const opened = { ...defaultView, sorting: [] };
+  // The first page of 200 rows is in.
+  const rowsIn = 200;
+  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
+  // The read of every issue applies no status filter, so only a view with none is its own.
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
+  // The fourth page of 50 rows is the last one the 200 rows in fill; the fifth starts past them.
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  // Every sort, grouping, search, other filter, picked set of issues or page past the rows in
+  // waits.
+  const waits = [
+    { ...opened, sorting: [{ id: "key", desc: true }] },
+    { ...opened, sorting: defaultView.sorting },
+    { ...opened, grouping: ["epic"] },
+    { ...opened, search: "rank" },
+    { ...opened, filters: [...opened.filters, { id: "assignee", value: ["ada"] }] },
+    { ...opened, filters: [{ id: "status", value: ["todo"] }] },
+    { ...opened, selection: { keys: new Set(["CORE-1"]), label: "Picked" } },
+    { ...opened, page: 4 },
+    { ...opened, page: 9 },
+  ];
+  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
 });

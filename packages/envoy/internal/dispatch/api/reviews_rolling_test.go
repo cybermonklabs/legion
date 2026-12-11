@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,6 +60,54 @@ func appendPreviousReleaseReviewEvent(t *testing.T, ctx context.Context, tx pgx.
 	return appended
 }
 
+// releaseBeforeCarriesVersionReview writes a review in tx exactly as the release before migration
+// 20261130181700 does (docs.QueueReview's statements before they named carries_version): the
+// review row, whose insert names no carries_version, then its artifact.* event, whose payload, a
+// map and not this release's model.ArtifactReviewEventPayload, holds no carries_version key, then
+// the digest the insert's trigger wrote copied into that payload and the event's sequence written
+// onto the row. It returns the row's id.
+func releaseBeforeCarriesVersionReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, actor model.Actor, reason *string) string {
+	t.Helper()
+	actorJSON, err := json.Marshal(actor)
+	if err != nil {
+		t.Fatalf("encode the review actor: %v", err)
+	}
+	id := uuid.NewString()
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`, id, artifact.ID, version, state, docs.ReviewKindPerson, actorJSON, reason, nil); err != nil {
+		t.Fatalf("insert the release before's review: %v", err)
+	}
+	eventType := "artifact.approved"
+	if state == "changes_requested" {
+		eventType = "artifact.changes_requested"
+	}
+	event := model.Event{IssueKey: artifact.IssueKey, Type: eventType, Actor: actor, Payload: map[string]any{
+		"artifact_id": artifact.ID, "name": artifact.Name, "version": version, "kind": docs.ReviewKindPerson,
+		"actor": actor, "reason": reason, "ask_id": nil,
+	}}
+	if artifact.IssueKey == nil {
+		event.ArtifactID = &artifact.ID
+	}
+	if _, err := broker.Append(ctx, tx, event); err != nil {
+		t.Fatalf("append the release before's %s: %v", eventType, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update events set payload = payload || jsonb_build_object(
+			'content_sha256', review.content_sha256,
+			'content_sha256_source', review.content_sha256_source)
+		from artifact_reviews review
+		where review.id = $1 and events.id = `+store.LatestEventID, id); err != nil {
+		t.Fatalf("record the release before's digest on %s: %v", eventType, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update artifact_reviews set event_seq = (select seq from events where id = `+store.LatestEventID+`)
+		where id = $1`, id); err != nil {
+		t.Fatalf("record the sequence of the release before's %s: %v", eventType, err)
+	}
+	return id
+}
+
 // reviewEventSeq is the review's event_seq, 0 when it carries none (the column's check refuses 0).
 func reviewEventSeq(t *testing.T, database *store.Store, reviewID string) int64 {
 	t.Helper()
@@ -77,6 +127,7 @@ func reviewEventSeq(t *testing.T, database *store.Store, reviewID string) int64 
 // The trigger reads an issue document's events on its issue and a project document's on the
 // document itself, so both owners are covered.
 func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testing.T) {
+	t.Parallel()
 	for _, owner := range []string{"issue document", "project document"} {
 		for _, order := range []struct {
 			name          string
@@ -154,11 +205,84 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 	}
 }
 
+// A review the release before carries_version writes while a rollout (or a rollback) runs both
+// releases names no carries_version, so its row takes the column's default, 0, which only such an
+// insert gets, and the insert trigger of migration 20261130181700 replaces it with the rule's
+// answer, the rule its back-fill fills earlier rows by. Alice approves version 1 and bob version 2
+// through this release; then, in one transaction, the release before writes three approvals of
+// alice's of version 3: (a) one whose reason is the restore's sentence whole, naming version 1,
+// which alice approved, reads carries_version 1; (b) one with no reason reads null; (c) one whose
+// reason is the same sentence naming version 2, which only bob approved, reads null. In the same
+// transaction this release's own insert (docs.QueueReview) names carries_version null for an
+// approval whose reason is (a)'s: it reads null, so the default and its trigger reach only an
+// insert that names no carries_version, and no reason's words set the field.
+func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "TEST", "A carry the release before writes", "A spec")
+	spec := issue.PrimaryArtifactID
+	reviewDocument(t, handler, spec, "alice", "approved", "")
+	reviseDocument(t, handler, spec, "A spec", "A second spec", 2)
+	reviewDocument(t, handler, spec, "bob", "approved", "")
+	reviseDocument(t, handler, spec, "A second spec", "A third spec", 3)
+	artifact := decodeBody[model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec, nil, "alice"))
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	carriesOne, carriesTwo := restoreSentence(1), restoreSentence(2)
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reviews' transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows := []struct {
+		name, id, carries string
+	}{
+		{name: "(a) the release before's whole sentence naming alice's approval", carries: "1",
+			id: releaseBeforeCarriesVersionReview(t, ctx, tx, deps.Events, artifact, 3, "approved", alice, &carriesOne)},
+		{name: "(b) the release before's approval with no reason", carries: "null",
+			id: releaseBeforeCarriesVersionReview(t, ctx, tx, deps.Events, artifact, 3, "approved", alice, nil)},
+		{name: "(c) the release before's whole sentence naming bob's approval alone", carries: "null",
+			id: releaseBeforeCarriesVersionReview(t, ctx, tx, deps.Events, artifact, 3, "approved", alice, &carriesTwo)},
+	}
+	own, _, err := writeReviewInTx(ctx, tx, deps.Events, artifact, 3, "approved", docs.ReviewKindPerson, alice, &carriesOne, nil)
+	if err != nil {
+		t.Fatalf("write this release's review: %v", err)
+	}
+	rows = append(rows, struct{ name, id, carries string }{name: "this release's insert naming carries_version null", id: own.ID, carries: "null"})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the reviews: %v", err)
+	}
+
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec+"/reviews", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list reviews: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	served := map[string]map[string]json.RawMessage{}
+	for _, review := range decodeBody[[]map[string]json.RawMessage](t, listed) {
+		id, err := strconv.Unquote(string(review["id"]))
+		if err != nil {
+			t.Fatalf("read a served review's id %s: %v", review["id"], err)
+		}
+		served[id] = review
+	}
+	for _, row := range rows {
+		review, found := served[row.id]
+		if !found {
+			t.Fatalf("%s: the reviews read lists no review %s: %s", row.name, row.id, listed.Body.String())
+		}
+		if got := carriesVersionOf(t, row.name, review); got != row.carries {
+			t.Errorf("%s reads carries_version %s, want %s", row.name, got, row.carries)
+		}
+	}
+}
+
 // The trigger gives a review the event its own transaction appended, and no other: two old-pod
 // reviews of one document, version and state, the first begun before the second and committed
 // after it, each get their own event's sequence, and a review whose transaction appended no event
 // stays without one whatever other transactions append.
 func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent reviews", "A spec")
 	artifact := decodeBody[model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
@@ -221,6 +345,7 @@ func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.
 // migration 0120, which no trigger sequenced). Matched by time alone, the review would take that
 // older event, the oldest one no review holds; it takes its own.
 func TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Same moment", "A spec")
 	artifact := decodeBody[model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
@@ -265,6 +390,7 @@ func TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMomen
 // state in one transaction, the first written in a released savepoint, with a rolled-back
 // savepoint's event between them, each take the event appended for it.
 func TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Savepoints", "A spec")
 	artifact := decodeBody[model.Artifact](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))

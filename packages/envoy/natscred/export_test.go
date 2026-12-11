@@ -20,7 +20,7 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
 			return nil, err
 		}
 		return &cipherclient.Token{AccessToken: token}, nil
-	}}
+	}, now: time.Now}
 	return credential.option(), credential.sign
 }
 
@@ -34,3 +34,7 @@ func SessionKeeper(run func(context.Context, func(context.Context, *cipherclient
 
 // PlaceholderJWT is the user JWT a session's CONNECT names.
 const PlaceholderJWT = placeholderJWT
+
+// ExpiryOf is when a platform identity token lapses, read from its 'exp' unverified, for the test
+// of what its refusals print.
+var ExpiryOf = expiryOf

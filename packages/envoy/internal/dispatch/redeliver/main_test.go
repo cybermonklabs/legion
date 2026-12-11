@@ -5,9 +5,20 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain drops the databases the harness clones (storetest.Main). Each harness starts a NATS
-// server of its own (testnats.Start), since testnats.Main, which the shared server needs, and
-// storetest.Main each run the package's tests themselves.
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
+//
+// It gives the package both harnesses: testnats.Main runs the tests and shuts down the one
+// NATS server they share, each test in a JetStream account of its own (openState), and
+// storetest.Run then drops the databases they cloned.
+//
+// The binary's App key (appKey) is made here too, before any test runs, so no test's own time
+// carries it. An error making it stays with the key, and fails each test whose harness asks for
+// it (newHarnessWithoutClient).
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	_, _ = appKey()
+	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+}

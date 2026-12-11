@@ -5,7 +5,7 @@
 // draw and what today's model holds are recorded in `issue-layout-seed.ts`'s doc comment.
 
 import type { Actor } from "../web/src/api/types";
-import { checkStanding } from "../web/src/features/issue-page/tree-drafts";
+import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -21,19 +21,17 @@ import {
   getIssueResults,
   patchIssue,
   putArchitectureSource,
-  putRepoProject,
   recordCheckResult,
   replyToCommentBlock,
   syncArchitectureSource,
 } from "./api";
-import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   checkBlockId,
   checkStateOf,
   checkText,
-  decisionHeadings,
-  decisionsDocument,
+  decisionBlockId,
+  decisionsPart,
   OPEN_QUESTION_BLOCK_ID,
   planDocument,
   rewordedCheckText,
@@ -102,7 +100,7 @@ function wantedState(state: SeededCheckState, repositoryInstalled: boolean): str
 
 /** Waits until every check of the issue reads the state its seeding implies, so a fixture that
  *  came out in four states fails here and not inside the test that reads the fifth. The state is
- *  read with the page's own rule (`checkStanding` in `web/src/features/issue-page/tree-drafts.ts`), so
+ *  read with the page's own rule (`checkStanding` in `web/src/features/issue-page/statement-rules.ts`), so
  *  the seed waits for what the page draws and never for a copy of that rule that has fallen
  *  behind it. With `only`, it waits for the checks seeded in that one state alone. */
 export async function awaitSeededCheckStates(
@@ -157,8 +155,8 @@ async function seedProjectSurroundings(issueKey: string, repository: string): Pr
       // branch heads: while this repository is installed a result recorded at it reads `older`
       // (`wantedState`), and once the App is installed on nothing, as `seedWholeIssue` leaves it,
       // it reads `unmarked`, drawn `Cannot tell`. A commit the repository holds nowhere at all is
-      // refused `400 RESULT_COMMIT_UNKNOWN`, so it is named here. The `after_merge` checks compare
-      // with the default branch, which holds the pull request's head.
+      // refused `400 RESULT_COMMIT_UNKNOWN`, so it is named here. The merged pull request makes
+      // HEAD_SHA both the final head for before-merge checks and the merge after-merge checks hold.
       branch_commits: { main: [HEAD_SHA] },
       commit_pulls: { [HEAD_SHA]: [PULL_NUMBER] },
       commits: [STRAY_SHA],
@@ -166,7 +164,14 @@ async function seedProjectSurroundings(issueKey: string, repository: string): Pr
       installation_id: 312,
       pull_requests: "read",
       pulls: {
-        [PULL_NUMBER]: { head_sha: HEAD_SHA, state: "open", title: `${issueKey} the redesign` },
+        [PULL_NUMBER]: {
+          head_sha: HEAD_SHA,
+          state: "closed",
+          merged: true,
+          merge_commit_sha: HEAD_SHA,
+          merged_at: new Date().toISOString(),
+          title: `${issueKey} the redesign`,
+        },
       },
     },
   });
@@ -175,7 +180,6 @@ async function seedProjectSurroundings(issueKey: string, repository: string): Pr
   if (source.last_error !== null) {
     throw new Error(`the component model did not import: ${source.last_error}`);
   }
-  await putRepoProject(repository, { default: false, project: PROJECT });
 }
 
 /** The sessions a seeded issue routes to, is claimed by and is subscribed by. A subscriber is a
@@ -195,16 +199,6 @@ export async function seedSessions(
       topics: [`notifications.dispatch.issue.${issueKey}.>`],
     }))
   );
-}
-
-/** The heading block of each decision, in document order: the block id
- *  `GET /api/v1/issues/{key}/decisions` answers each decision under. */
-async function decisionBlockIds(artifactId: string, count: number): Promise<string[]> {
-  const ids: string[] = [];
-  for (const heading of decisionHeadings(count)) {
-    ids.push(await blockId(artifactId, heading));
-  }
-  return ids;
 }
 
 /** One result per check, in the state `checkStateOf` names: a pass and a fail at the pull
@@ -276,7 +270,6 @@ export interface SeededSkeleton {
   readonly commentReplies: string[];
   readonly commentThreads: string[];
   readonly decisions: readonly string[];
-  readonly decisionsArtifactId: string;
   readonly key: string;
   readonly openQuestionAskId: string;
   readonly parentKey: string;
@@ -286,8 +279,8 @@ export interface SeededSkeleton {
 }
 
 /** One whole issue: a parent, every property the identity block draws, its children with one
- *  blocked and one done, its spec, Verification, plan and decisions documents, one result per
- *  check, its comment threads and two handoffs. */
+ *  blocked and one done, its spec with the planner's decisions in its `## Decisions` part, its
+ *  Verification and plan documents, one result per check, its comment threads and two handoffs. */
 export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededSkeleton> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   // `force` past the possible-duplicate guard: these titles are deliberately close to each other.
@@ -362,14 +355,25 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     asPlanner
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "All of them." });
-  const decisions = await createIssueArtifact(issue.key, {
-    content: decisionsDocument({
-      askRef: `dispatch://${issue.key}/ask/${answered.id}`,
-      count: shape.decisions,
-      issueKey: issue.key,
-    }),
-    name: "decisions.md",
-  });
+  // The planner's decisions, each a `decision` block of the spec's `## Decisions` part: Dispatch
+  // refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
+  await editArtifact(
+    specArtifactId,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: decisionsPart({
+            askRef: `dispatch://${issue.key}/ask/${answered.id}`,
+            count: shape.decisions,
+            issueKey: issue.key,
+          }),
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
   await recordSeededResults(issue.key, shape.checks, verification.artifact.id);
 
   const commentThreads: string[] = [];
@@ -402,8 +406,7 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     children: { blocked, done, keys: children },
     commentReplies,
     commentThreads,
-    decisions: await decisionBlockIds(decisions.artifact.id, shape.decisions),
-    decisionsArtifactId: decisions.artifact.id,
+    decisions: Array.from({ length: shape.decisions }, (_, index) => decisionBlockId(index + 1)),
     key: issue.key,
     openQuestionAskId: await awaitBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID),
     parentKey: parent.key,

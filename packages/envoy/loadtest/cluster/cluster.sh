@@ -4,13 +4,13 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
-#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 16|18
+#   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
-#                 [--browsertype-commit SHA]
+#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
-#       the newest first-parent ancestor that has one), a --pg-major other than the production
-#       repository's dispatch/main.go databaseVersion, an image tag that does not resolve to a
+#       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
+#       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
 #       checkout's git store does not hold; a dispatch tree without the stored-order command and
 #       no --stored-order-source, or with it and a --stored-order-source; a source without
@@ -18,22 +18,36 @@
 #       anchor; a build failure, naming the commits and the compiler's first error), and a
 #       --browsertype-commit that the git store does not hold, whose tree has no
 #       packages/envoy/loadtest/browsertype or whose built browsertype has no -protect or no
-#       -person flag (below), and a --pg-volume that is not a whole number of Gi
-#       or is above the 240Gi the namespace's quota leaves beside NATS's three 20Gi claims.
+#       -person flag (below), a loadgen that does not build or whose oidc-mint -h lists no
+#       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
+#       and Prebuilt binaries, below), a
+#       --pg-volume that is not a whole number of Gi
+#       or is above the 240Gi the namespace's quota leaves beside NATS's three 20Gi claims, a
+#       --dispatch-memory that is not a whole number of Gi from 1 to 96, and a session id that is
+#       no Kubernetes label value (The session label, below).
 #       Refuses with exit 2 while the lock ConfigMap
-#       dispatch-loadtest-lock exists. Then takes the lock, installs the copy (Postgres 16 CPU /
-#       60Gi on a --pg-volume data volume, default 100Gi, Dispatch 16 / 32Gi, listener 500m /
-#       512Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), builds
-#       loadgen and (with --browsertype-commit) a static browsertype of that commit for browser
-#       typing (below), starts the heartbeat and the sampler, and prints each copy container's
-#       requests and limits and the size of the Postgres data volume.
+#       dispatch-loadtest-lock exists. Then takes the lock, mints the copy's own token issuer
+#       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres 16 CPU /
+#       60Gi on a --pg-volume data volume, default 100Gi, Dispatch 16 / --dispatch-memory, default
+#       32Gi, which state.json keeps as dispatch_memory for every later render, listener 500m /
+#       512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 / 16Gi), checks that the
+#       listener admits Dispatch's token and takes a send's role mark from it, copies the
+#       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
+#       typing (below) that it built before the lock into the runner, starts the heartbeat and
+#       the sampler, and prints each copy container's requests and limits and the size of the
+#       Postgres data volume.
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
-#   cluster.sh step --namespace NS NAME FACTOR [--duration 10m] [--reads-only] [--typing
-#                   [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]]
+#   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
+#                   [--reads-only] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]]
+#                   [--open-docs M]
 #       Reset, then one loadgen run at FACTOR × (4 events/s, 60 requests/s) with the
 #       series-sessions count (--reads-only: 0 events), then the crash check, the stored-order
-#       check, cgroup-merge, tables. --typing adds browser typing (below).
+#       check, cgroup-merge, tables. --typing adds browser typing, and --open-docs M the
+#       open-documents drive beside the load (both below).
+#       --schedule changes the rate inside the window (loadgen run -schedule: each segment's
+#       factor multiplies FACTOR's rates, and the window is the segments' total, so it takes no
+#       --duration); summary.json then carries the recovery after the last drop.
 #       FACTOR may be fractional (8.5). Postgres's write-out counters (pg_stat_bgwriter, and
 #       pg_stat_checkpointer from Postgres 17) go into pg-stats-before.json and pg-stats-after.json.
 #   cluster.sh series --namespace NS [--duration 10m]   1x 2x 3x 5x 7x 10x, then 10x-reads, then
@@ -44,6 +58,8 @@
 #   cluster.sh db-size --namespace NS CPU MEMORY        Postgres resized to the Cloud SQL tier of
 #                                                       CPU and MEMORY (Gi), on the same PVC.
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA   Dispatch's image only, then a reset.
+#       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
+#       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -61,18 +77,36 @@
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
 #       template of the same seed dump is reused.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
-#                     [--typing-rate 5] [--typing-docs 20]]
+#                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
 #       after-work and loadgen codepaths beside the outage (11.1-13.8 cores, 13.8 GiB, the
 #       residual <run>/replay-residual.md: replay-residual.md's lines, then the seed check's anchors
 #       by placement rule and sign-flipped versions from <run>/replay-manifest.json). --typing
-#       adds browser typing (below).
+#       adds browser typing, and --open-docs M the open-documents drive beside the replay (both
+#       below).
+#   cluster.sh open-docs --namespace NS NAME --multiple M [--warmup 5m] [--duration 1h]
+#                        [--updates-per-minute 1]
+#       The open-documents drive alone (below), into steps/NAME: the reset, a container snapshot,
+#       loadgen open-docs in the drive's Job at M × the reading's documents in project LGD, a
+#       second snapshot and the crash check, then on this pod loadgen open-docs-series and
+#       open-docs-judge with the target M × the reading's rows: open-docs.json, open-docs.log,
+#       drive-cgroup.jsonl, series.json, judge.txt, open-docs-judge.json and REPORT.md. A drive
+#       exit status other than 0, and a drive that recorded none within its wait (wait_s) and
+#       needed the SIGTERM fallback, are open_docs reasons of step-failed.json. Its exit status is
+#       the judge's, once every file is written: 0 on a pass, 1 on a miss; a SIGTERM that ends the
+#       hold one cadence (15 s) or more before the window's end is a miss too. Refuses,
+#       before it touches the copy, an M that is not a whole number from 1 to 100, a --warmup
+#       that is not 0 or a whole number of s, m or h, a --duration that is not a whole number of
+#       them, an --updates-per-minute not above 0, a step directory that exists, and a pod whose
+#       metadata server names no GCP project.
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
 #       Every step in the order the steps ran (meta.json start): the cross-step STORED-ORDER.md
 #       (with each step's browser typing) and TABLES.md, loadgen curves into <run>/curves over
-#       every step but the phase replay's and those that ran browser typing, loadgen codepaths
-#       in each step directory (a replay step's beside the outage, as replay runs it); then each
+#       every step but the phase replay's, those that ran browser typing and those the
+#       open-documents drive ran in (the phase open-docs, and each step with an open-docs.json),
+#       loadgen codepaths in each step directory (a replay step's beside the outage, as replay
+#       runs it); then each
 #       phase's step directories, and the results (curves/, TABLES.md,
 #       STORED-ORDER.md, each step's CODEPATHS.md and codepaths.json), as zstd tar parts under
 #       24 MiB in <run>/upload/; with --upload-issue, each part goes to that Dispatch issue. A
@@ -99,6 +133,19 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #
+# The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
+# the bare runner pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
+# dispatch-loadtest/run=<run id> and dispatch-loadtest/role, so the compute spend accounting
+# (agent_spend) charges its cost to the session that ran up. The session is the first of
+# OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, the order this
+# repository's builds Jobs take for their own (up_session). up records it in state.json (session),
+# and every render of a manifest takes it from there, so the pods a later command of the run makes
+# (db-size's Postgres, redeploy's Dispatch) carry the session that ran up, whoever runs them. up
+# refuses, before it creates anything, a value that is no Kubernetes label value (at most 63
+# characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit),
+# naming the variable. With none of the three set (a person running cluster.sh by hand), up says
+# so in one note, state.json records session null, and no pod carries the label.
+#
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
 # renderer is the one Dispatch runs. A dispatch tree without the stored-order command
@@ -112,6 +159,16 @@
 # records dispatch_commit, built_from (the commit whose tree was built), overlay_source (or null),
 # overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
 # binary's sha256; up builds the checker before it takes the lock.
+#
+# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so two variables let
+# the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
+# static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
+# checks before the lock as it checks the one it builds (loadgen_mints).
+# LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
+# built from (above), which up copies in place of build_at_commit and redeploy installs as the
+# checker of the commit it deploys. up refuses, before it creates anything, a variable that names
+# no executable file. The caller vouches for the tree a prebuilt checker came from, so state.json
+# stored_order records prebuilt true beside the commits up was given.
 #
 # The stored-order check (INFRA-707's oracle): after each step's and each replay's loadgen run,
 # while Dispatch still runs, the runner runs the checker's `stored-order --since <meta.json
@@ -155,6 +212,60 @@
 # the last stored-order command. Its output goes into
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
+#
+# The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
+# documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
+# (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
+# its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the
+# copy's namespace, the Job drive (manifests/drive.yaml: 4 CPU / 8Gi, its container asleep until
+# the Job's deadline, the drive's warm-up and measured time and 30 minutes more), never in this
+# pod and never in the runner pod, so its CPU and memory are its own and no load's. cluster.sh
+# creates the Job, waits for its pod to run, copies the run's loadgen and the reading file into it
+# (kubectl cp), and starts loadgen open-docs there detached, as runner_start starts a runner job,
+# its output in /work/logs/drive.log. The copy's Dispatch agent token reaches it on that exec's
+# standard input, and the pod's sh writes it into /work/secrets/drive.<random>/dispatch-token
+# (mode 600, in a directory of mode 700 that the drive's own shell removes once the drive has
+# ended), so it is an argument of nothing there or here. While the Job runs, its container is
+# sampled as the role drive into the step directory's drive-cgroup.jsonl, never into the run's
+# cgroup.jsonl, whose every role cgroup-merge judges: a later step with no drive would have no
+# sample of it. The drive's report (/work/out/open-docs.json) and log come back into the step
+# directory as open-docs.json and open-docs.log, whatever its end, and only then is the Job
+# deleted, until its pod is gone; a command that exits while its drive runs ends the drive so
+# first. Alone (open-docs), the drive seeds its issues into LGD, the seed's smallest project, and
+# runs for its --warmup and --duration. Beside a step or a replay (--open-docs M), it starts after
+# the reset and before loadgen run, with a 5 min warm-up and a -duration of that load's warm-up,
+# window and grace and 10 min more, in LGD for a step and in the project of the replay bundle's
+# state.json for a replay; loadgen run starts only once the drive's log holds its holding line
+# (`open-docs: holding ...`). A drive that ends before it, or prints none within its warm-up and
+# 15 min more, fails the step (step-failed.json kind open_docs) with no load sent, its log named.
+# Once the load has ended the drive is sent SIGTERM (it closes its sockets and writes its
+# report), copied back and deleted, before the stored-order check; after that check loadgen
+# open-docs-series reads it over the load's window (meta.json window_start and window_end) and
+# open-docs-judge judges it, and a miss is a step failure of kind open_docs, never a silent pass.
+# open-docs-series reads the copy's access lines from Cloud Logging in this pod's GCP project,
+# which the metadata server names, never a committed name. REPORT.md sets out the series against
+# the target, each Dispatch process's peak against its limit, the drive's own peak from
+# drive-cgroup.jsonl, and the documents and sockets the drive held by the reading's size and
+# socket bands, beside the reading's own.
+#
+# Dispatch's identity at the copy's listener: the listener takes a send's role mark from
+# Dispatch's verified principal alone (ENVOY_DISPATCH_PRINCIPAL), and verifies Dispatch's token
+# against the issuer it discovers (ENVOY_OIDC_ISSUER). A listener that cannot read that issuer's
+# discovery document takes no mark from Dispatch: an older one exits, and a newer one starts and
+# answers that issuer's tokens 503 until it can read it. The namespace's NetworkPolicy lets the
+# copy's pods reach each other and DNS and nothing else, the cluster's own token issuer among the
+# rest, so up makes the copy's own issuer (mint_identity): loadgen oidc-mint generates a P-256 key
+# and signs Dispatch's token with it (iss http://oidc-issuer.<namespace>.svc:8080, sub
+# system:serviceaccount:<namespace>:default, aud ACCOUNT_TOKEN_AUDIENCE, living
+# ACCOUNT_TOKEN_LIFETIME), and keeps the private key in its memory alone. state.json keeps the
+# issuer (oidc_issuer), the key's public half (oidc_key) and the token (secrets.account_token);
+# manifests/oidc-issuer.yaml serves the discovery document and the key set inside the namespace,
+# and manifests/dispatch.yaml mounts the token from the run's Secret as Dispatch's
+# ENVOY_ACCOUNT_TOKEN_FILE. Once the copy is up, up checks that the listener admits that token and,
+# where its build reads role marks, takes a send's role mark from it (check_dispatch_identity), and
+# stops naming the listener's answer when it does not: the replay's role-routed issues need it.
+# The mint runs once the lock is taken, so up checks before the lock that the loadgen it will run
+# answers oidc-mint -sub (loadgen_mints), and the issuer it renders is this namespace's exact one.
 #
 # The Postgres data volume (up --pg-volume, default 100Gi; db-size keeps the same claim): a
 # replay with browser typing on the reference seed filled a 20Gi volume, and Postgres crash-looped
@@ -205,7 +316,11 @@
 # -t, and the copy's credentials written for a job, by runner_start -c and replay_checksum),
 # psql_write (through postgres_exec), runner_put (the kubectl cp into the runner), scale_to
 # (the deployments dispatch and listener) and runner_stop (a runner job sent SIGTERM, or
-# SIGKILL, by the pid it recorded). The guard fails closed: a read of the lock
+# SIGKILL, by the pid it recorded). The open-documents drive's Job is named drive in every run
+# too, so its create reads the lock the same way, and so does every write into its pod: drive_put
+# (the kubectl cp into it) and drive_exec (through copy_exec: the drive's start, with its token,
+# and its SIGTERM); its pod is found, and its Job deleted, by the run's label. The guard fails
+# closed: a read of the lock
 # that fails is tried LOCK_READ_TRIES times, LOCK_READ_RETRY_SECONDS apart, and once every try
 # has failed the caller stops and removes nothing, since a lock no read answered may name
 # another run; the note that says so carries kubectl's own words for that last failed read.
@@ -231,8 +346,9 @@
 #
 # No credential of the copy is an argument of anything, here or in the runner pod, where every
 # argument of every process is readable by every user of the machine (/proc/<pid>/cmdline). up
-# makes them (random_hex) and gives each to the jq that writes state.json as a file it reads
-# (--rawfile from a pipe), never as a value. The Dispatch agent token, the listener token and the
+# makes them (random_hex, and the token loadgen oidc-mint writes to a file of mode 600) and gives
+# each to the jq that writes state.json as a file it reads (--rawfile), never as a value. The
+# Dispatch agent token, the listener token and the
 # Postgres URL with its password reach the runner on the standard input of the kubectl exec that
 # starts the loadgen job reading them (runner_start -c, replay_checksum), whose sh writes them
 # into /work/secrets/<job>.<random>, a directory of mode 700 that one start alone claims (mkdir
@@ -243,7 +359,8 @@
 # an INT leaves it running with its job); loadgen refuses -token, -listener-token and a -pg that
 # sets a password outright (guard.go). Each manifest's credentials go into its sed script on sed's
 # standard input (render_manifest), the stored-order check takes its URL on standard input too
-# (STORED_ORDER_SCRIPT), and browser typing is given none.
+# (STORED_ORDER_SCRIPT), browser typing is given none, and the open-documents drive the Dispatch
+# agent token alone, on its start's standard input (DRIVE_START).
 #
 # Every subcommand needs --namespace (no default; a Legion pod's own namespace is builds), and
 # every kubectl call names it. Subcommands after up find the run from the lock's `run` and its
@@ -288,11 +405,20 @@ RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
+# The label that names the session that ran up on every pod of the copy (The session label, above).
+SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE_PREFIX=mirror.gcr.io/pgvector/pgvector:0.8.1-pg
+# PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+# Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
+# ENVOY_OIDC_AUDIENCE in manifests/listener.yaml, and its life. The life outlasts any run: the
+# runner pod, which every step needs, ends 12 h after up creates it (manifests/runner.yaml), and
+# the token verifies at no listener but this run's, the one that reads this run's key.
+ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
+ACCOUNT_TOKEN_LIFETIME=168h
 MANIFEST_TYPES='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
 # The copy containers the sampler reads and the crash check compares, by role (cgroup.go).
 SAMPLE_ROLES=(dispatch pprof postgres nats-0 nats-1 nats-2 listener runner)
@@ -305,6 +431,9 @@ PG_VOLUME_DEFAULT=100Gi
 PG_QUOTA_STORAGE_GI=300
 NATS_VOLUME_GI=60
 PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - NATS_VOLUME_GI))
+# Dispatch's memory request and limit when up is given no --dispatch-memory, and the one a
+# state.json that records no dispatch_memory renders.
+DISPATCH_MEMORY_DEFAULT=32Gi
 # The disk guard (pg_disk): the free space, as a percent of the volume, that a step needs before
 # it sends load and keeps while it does (LOADTEST_PG_DISK_MIN_FREE_PCT overrides it), and how
 # often the watcher reads the volume while the load runs. A step with less is a failed step
@@ -320,6 +449,10 @@ PG_DISK_POLL_SECONDS=30
 # the guard's 3 tries, the failure record, the kill in the runner and typing_stop's wait of up
 # to 120 s. Past this bound the watcher is stuck, and no path out of a step may hang on it.
 PG_DISK_STOP_SECONDS=300
+# Most watchers leave as soon as TERM ends their nap, so check sooner at first.
+# Count short naps because the harness's fake clock advances only on whole-second naps.
+PG_DISK_STOP_FINE_POLLS=20
+PG_DISK_STOP_FINE_SECONDS=0.05
 # The last reading of the volume (pg_disk_sample), in bytes, each empty when that read failed,
 # and the pid of the step's watcher while one runs, with the step it watches, for the line
 # pg_disk_watch_stop writes when it has to kill it.
@@ -381,6 +514,41 @@ TYPING_PEERS="" TYPING_RATE="" TYPING_DOCS=""
 TYPING_LIST=()
 TYPING_PLANNED=null
 TYPING_STEP=()
+# The open-documents drive (above): its Job's name, the reading file whose rows it holds open (and
+# where its pod holds it), and the project a step's and open-docs' drive seeds its issues into
+# (LGD, the seed's smallest: seed.go seedProjects). The Job's deadline is the drive's warm-up and
+# measured time and DRIVE_DEADLINE_SLACK_SECONDS more, for its seeding and its close. A drive
+# beside a load warms up for DRIVE_BESIDE_WARMUP and holds DRIVE_BESIDE_EXTRA_SECONDS past that
+# load's warm-up, window and grace. The wait for its pod gives the cluster DRIVE_POD_SECONDS to
+# schedule it (a node added for it, the image's pull); the wait for its holding line gives its
+# seeding DRIVE_HOLD_MARGIN_SECONDS beside the warm-up; the wait for its end after a SIGTERM gives
+# it DRIVE_STOP_GRACE_SECONDS to close its sockets and write its report; those waits poll every
+# DRIVE_POLL_SECONDS, and every DRIVE_STOP_POLL_SECONDS once the drive has been sent SIGTERM.
+# GCP_PROJECT_URL is the metadata server's answer for this pod's GCP project, whose Cloud Logging
+# open-docs-series reads the copy's access lines from.
+DRIVE_JOB=drive
+DRIVE_MIX=$here/../open-docs-2026-11-30.json
+DRIVE_MIX_POD=/work/open-docs-2026-11-30.json
+DRIVE_PROJECT=LGD
+DRIVE_DEADLINE_SLACK_SECONDS=1800
+DRIVE_BESIDE_WARMUP=5m
+DRIVE_BESIDE_EXTRA_SECONDS=600
+DRIVE_POD_SECONDS=900
+DRIVE_HOLD_MARGIN_SECONDS=900
+DRIVE_STOP_GRACE_SECONDS=300
+DRIVE_POLL_SECONDS=10
+DRIVE_STOP_POLL_SECONDS=1
+GCP_PROJECT_URL=http://metadata.google.internal/computeMetadata/v1/project/project-id
+# The drive of this command once its Job exists: the step directory it reports into (DRIVE_DIR,
+# empty while no Job of this command is up), its pod, the epoch second its Job's deadline expires
+# (DRIVE_ENDS_AT, counted from before its create), the pid of its sampling loop, its exit status
+# ("gone" when its pod disappeared, "timeout" when it recorded none), whether its end needed a
+# SIGTERM (DRIVE_TERMED, drive_finish) and the cached row count of DRIVE_MIX (DRIVE_ROWS).
+# A step's or a replay's --open-docs (open_docs_parse): OPEN_DOCS is its multiple (empty without
+# it), OPEN_DOCS_GCP the GCP project open-docs-series reads, and the step or the replay sets
+# OPEN_DOCS_PROJECT, the project its drive seeds into, and OPEN_DOCS_SECONDS, its -duration.
+DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS=""
+OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
 # What down deletes and then lists: the kinds of `kubectl get all` that the load-test Role may
 # read (it may not list replicationcontrollers, daemonsets, horizontalpodautoscalers or
 # cronjobs, so `get all` itself is refused), and the claims, ConfigMaps and Secrets.
@@ -396,6 +564,20 @@ TRANSIENT_RE='^(Error from server: error dialing backend: |The connection to the
 TRANSIENT_RETRY_SECONDS=5
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# now: the epoch second check_dispatch_identity, the drive's waits and deadline, and
+# replay_prepare_start_dispatch read their bounds by, and heartbeat_age a lock's age by.
+# cluster.test.sh replaces it with a clock that its fake sleep moves, so a long bound costs a test
+# no real second, and an age the test asserts is the age it wrote the lock at, however long a
+# loaded machine took between that write and this read.
+now() { printf %s "$EPOCHSECONDS"; }
+
+# timer_now WHAT: sets NOW to the second, $EPOCHSECONDS, that a bounded wait of a step's stop
+# (runner_wait, pg_disk_watch_stop) judges its bound by; each of those reads its clock only
+# through this, once per judgment, and WHAT says which wait reads it and what it judges. A test
+# that sources this file replaces it to keep each reading, so it holds a wait to its bound by the
+# wait's own clock rather than its own (cluster.test.sh's (dd) and (ee)).
+timer_now() { NOW=$EPOCHSECONDS; }
 
 # kube ARGS: kubectl in the copy's namespace, bounded by timeout (never --request-timeout, which
 # drops a pod's in-cluster config: kubernetes/kubernetes#93474). kube_for SECONDS ARGS: the same
@@ -433,7 +615,9 @@ kube_read() {
 }
 
 # valid KIND VALUE: VALUE has KIND's shape. Every value cluster.sh puts into a manifest, a URL or a
-# command passes one of these first.
+# command passes one of these first. An issuer is the copy's own alone, the one exact URL of the
+# namespace NS names (manifests/oidc-issuer.yaml): another namespace's would leave the copy's
+# listener verifying against keys outside its namespace.
 valid() {
   local re
   case $1 in
@@ -444,7 +628,9 @@ valid() {
     repo) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ;;
     image) re='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$' ;;
     hex) re='^[0-9a-f]{32,128}$' ;;
-    issuer) re='^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._/-]*)?$' ;;
+    issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://oidc-issuer.$NS.svc:8080" ]]; return ;;
+    b64url256) re='^[A-Za-z0-9_-]{43}$' ;;
+    jwt) re='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' ;;
     cpu) re='^[1-9][0-9]?$' ;;
     memory) re='^[1-9][0-9]{0,2}Gi$' ;;
     volume) re='^[1-9][0-9]{0,3}Gi$' ;;
@@ -457,10 +643,22 @@ valid() {
     issue) re='^[A-Z][A-Z0-9]*-[0-9]+$' ;;
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
+    label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
+    dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
+    drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
+    multiple) re='^([1-9][0-9]?|100)$' ;;
+    project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
+    gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
     *) die "valid: no kind $1" ;;
   esac
   [[ $2 =~ $re ]]
+}
+
+# positive_rate VALUE: true when VALUE is a decimal number above 0 with up to 4 integer and 3
+# fractional digits (typing --typing-rate, open-docs --updates-per-minute).
+positive_rate() {
+  [[ $1 =~ ^(0|[1-9][0-9]{0,3})(\.[0-9]{1,3})?$ ]] && awk -v r="$1" 'BEGIN { exit !(r > 0) }'
 }
 
 # duration_seconds D: a Go duration of one unit (90s, 10m, 1h), or 0, in seconds.
@@ -583,7 +781,7 @@ image_for_commit() {
       die "no image $ENVOY_IMAGE_REPO:$commit, and gh api could not read commit $c of $LEGION_REPO"
     [[ $c =~ ^[0-9a-f]{40}$ ]] || die "no image $ENVOY_IMAGE_REPO:$commit, and no first-parent ancestor of it on $LEGION_REPO within $i commits has one"
     if resolve_image "$ENVOY_IMAGE_REPO:$c" >/dev/null 2>&1; then
-      die "no image $ENVOY_IMAGE_REPO:$commit (images are built for main commits that touch packages/envoy, or by release-envoy-listener.yaml on a branch); the newest first-parent ancestor on $LEGION_REPO main that has one is $c: pass --dispatch-commit $c, or publish an image of $commit"
+      die "no image $ENVOY_IMAGE_REPO:$commit (a main commit that touches packages/envoy gets one on push, and a branch head once a run of release-envoy-listener.yaml on its branch ends green, pushed by image-candidate.yaml); the newest first-parent ancestor on $LEGION_REPO main that has one is $c: pass --dispatch-commit $c, or publish an image of $commit"
     fi
   done
   die "no image $ENVOY_IMAGE_REPO:$commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has one"
@@ -604,12 +802,21 @@ declare -A PLACEHOLDER_KIND=(
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
-  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex
+  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
+  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
+# The placeholders that are a label's whole value, on that label's own line
+# (`theorem.dev/omp-session: __OMP_SESSION__`): an empty value leaves the line out, as a run with
+# no session labels no pod with one, and any other value is written in double quotes, so YAML
+# reads it as the string a label value must be (123 and true are label values, which YAML would
+# read as a number and a boolean).
+LABEL_PLACEHOLDERS=" OMP_SESSION "
+
 # render_manifest FILE KEY=VALUE...: FILE with each __KEY__ replaced by its VALUE, which must have
-# the key's shape; dies when a placeholder is left. The sed script goes through stdin, so no
-# credential is on a command line.
+# the key's shape (a LABEL_PLACEHOLDERS key's empty value leaves its line out); dies when a
+# placeholder is left. The sed script goes through stdin, so no credential is on a command line.
 render_manifest() {
   local file=$1 kv key value kind script="" out left
   shift
@@ -617,10 +824,15 @@ render_manifest() {
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
+    if [[ $LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
+      script+="/__${key}__/d"$'\n'
+      continue
+    fi
     if ! valid "$kind" "$value"; then
-      [ "$kind" = hex ] && value='<redacted>'
+      case $kind in hex | jwt) value='<redacted>' ;; esac
       die "render: $key value '$value' is not a valid $kind"
     fi
+    [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
   done
   out=$(sed -f - "$file" <<<"$script")
@@ -629,21 +841,37 @@ render_manifest() {
   printf '%s\n' "$out"
 }
 
-# manifest_values: every placeholder's value from state.json, as KEY=VALUE lines.
+# manifest_values: every placeholder's value from state.json, as KEY=VALUE lines. A state.json
+# that records no session (session null, or a run up started before it recorded one) gives
+# OMP_SESSION an empty value, so no pod carries the session label; one that records no
+# dispatch_memory gives DISPATCH_MEMORY_DEFAULT. The drive's deadline is its caller's
+# (drive_create).
 manifest_values() {
-  jq -r '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+  # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
+  jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
-    "PG_VOLUME=\(.postgres.volume)",
+    "PG_VOLUME=\(.postgres.volume)", "DISPATCH_MEMORY=\(.dispatch_memory // $dispatch_memory)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
     "PG_WORK_MEM=\(.postgres.settings.work_mem)",
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
+    "ACCOUNT_JWT=\(.secrets.account_token)",
+    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
+}
+
+# require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
+# before the copy's own token issuer wrote. Such a state.json holds the cluster's https issuer and
+# no oidc_key and no account token, so no manifest of it renders again: db-size and redeploy, which
+# render one after they have scaled the copy down, would stop there with the copy left down.
+require_own_issuer() {
+  [ -n "$(state '.oidc_key.kid // empty')" ] ||
+    die "$CMD: run $RUN's state.json holds no oidc_key: a cluster.sh from before the copy served its own token issuer made it, so its manifests no longer render. Nothing was changed. Take it down and start a new run: cluster.sh down --namespace $NS, then cluster.sh up"
 }
 
 # apply_manifest NAME [KUBECTL ARGS...]: manifests/NAME rendered from state.json, applied
@@ -700,7 +928,7 @@ pg_tier() {
 # pass any-run, so that a --run of theirs neither compares nor reads the lock: collect, which
 # only reads the run's directory on this pod (cmd_collect, collect_run), and the daemons, whose
 # parent came through here already -- a lock read of theirs would be an API call with no retry
-# before they write the pidfile that start_daemon waits 5 s for, and a lock that names another
+# before they write the pidfile that start_daemon waits for, and a lock that names another
 # run ends the heartbeat at its patch's test op and the sampler with it. Then the run's directory
 # and state.json, which must name NS and, when it records one, this PID namespace
 # (pid_ns_check); then this command is registered as one that holds the run alive.
@@ -850,7 +1078,9 @@ loadgen_local() { LOADTEST_ROOT=$RUN_DIR "$LOADGEN" "$@"; }
 # JOB.<random>, so two starts of one job name, of this command or of another one of the run, never
 # share one. The three credentials are their -…-file forms, naming the files runner_start -c and
 # replay_checksum write there (RUNNER_CREDENTIALS), so no credential is an argument of kubectl here
-# or of anything in the runner pod.
+# or of anything in the runner pod. -metrics is the address manifests/dispatch.yaml gives
+# Dispatch as DISPATCH_METRICS_ADDR. If Dispatch serves nothing there, each sample has empty
+# metrics and the sampler records each scrape as a failed read.
 endpoints() {
   JOB_SECRETS=$RUNNER_SECRETS/$1.$(random_hex 8)
   [[ $JOB_SECRETS =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "the runner job name '$1' is not letters, digits, '.', '_' and '-' alone"
@@ -858,7 +1088,8 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }
 
@@ -955,12 +1186,12 @@ copy_is_ours() {
 # step_gone PID START: the process PID is gone, or is another process now (its start time is no
 # longer the START proc_start read when it was the step shell), or the run directory is gone. A
 # step killed outright (a SIGKILL, an OOM, a worker turn cut short) runs neither
-# pg_disk_watch_stop nor its EXIT trap, so what it left on this pod -- its disk watcher, and the
-# wait on its runner job, a command substitution the kill does not reach either -- would poll on
-# for ever. Step names, job names and pods repeat across runs, so such an orphan would later
-# record a failure in a dead step's directory or TERM a new run's job of the same name. Each poll
-# of pg_disk_watch and runner_wait asks this, and ends, recording nothing and stopping nothing,
-# once it is true.
+# pg_disk_watch_stop nor its EXIT trap, so what it left on this pod -- its disk watcher, the wait
+# on its runner job (a command substitution the kill does not reach either) and the drive's sampler
+# loop -- would poll on for ever. Step names, job names and pods repeat across runs, so such an
+# orphan would later record a failure in a dead step's directory, sample a later drive into an old
+# file, or TERM a new run's job of the same name. Each poll of pg_disk_watch, runner_wait and
+# sample_role_loop asks this, and ends once it is true.
 step_gone() {
   [ "$(proc_start "$1")" != "$2" ] || [ ! -d "$RUN_DIR" ]
 }
@@ -972,7 +1203,7 @@ heartbeat_age() {
     echo unknown
     return
   }
-  echo $(($(date -u +%s) - t))
+  echo $(($(now) - t))
 }
 
 # refuse_lock JSON: exit 2, naming the lock's holder and its heartbeat's age; past 15 min it is
@@ -1015,23 +1246,53 @@ kube_lock_take() {
 # ---- background daemons -------------------------------------------------------------------------------
 
 # start_daemon NAME: `cluster.sh _NAME` in a session of its own, so it outlives this command and
-# down stops it with its children by its process group. It writes its pidfile itself.
+# down stops it with its children by its process group. It writes its pidfile itself, and this
+# waits for whichever comes first, that pidfile or the daemon's end, with no count of naps: a
+# daemon a loaded machine is slow to start is still starting, not failed. setsid runs the daemon
+# in place, since this shell's background job leads no process group of its own, so $! is the
+# daemon itself; a daemon that has ended is gone or a zombie (pid_running). Job control is off for
+# the start (set +m, undone at return by local -): with it on, as SHELLOPTS=monitor or a sourcing
+# interactive shell gives it, the job would lead its own group, setsid would fork, and $! would be
+# a launcher that exits at once while its daemon lives on.
 start_daemon() {
-  local name=$1 i
+  local name=$1 daemon
+  local -
+  set +m
   setsid bash "$SELF" "_$name" --namespace "$NS" --run "$RUN" >>"$RUN_DIR/logs/$name.log" 2>&1 </dev/null &
-  for ((i = 0; i < 50; i++)); do
-    daemon_alive "$name" && return 0
+  daemon=$!
+  until daemon_alive "$name"; do
+    pid_running "$daemon" || {
+      daemon_alive "$name" && return 0
+      die "the $name daemon ended before this command saw its pidfile name it running; see $RUN_DIR/logs/$name.log"
+    }
     sleep 0.1
   done
-  die "the $name daemon did not start; see $RUN_DIR/logs/$name.log"
+}
+
+# pid_running PID: PID is a process that has not ended. A child that has ended stays a zombie,
+# which kill -0 still finds, until this shell reaps it. The 2>/dev/null comes before the read's
+# input, so bash's own message for a /proc/PID that is gone is silenced too.
+pid_running() {
+  local stat
+  read -r stat 2>/dev/null <"/proc/$1/stat" || return 1
+  stat=${stat##*) }
+  [ "${stat%% *}" != Z ]
+}
+
+# daemon_pid NAME: prints the pid that NAME's pidfile names when that is a live `cluster.sh _NAME`
+# of this run, and fails otherwise. It reads the pidfile once. A daemon removes its own pidfile when
+# it ends (the heartbeat's and the sampler's ends), so a second read can find no file.
+daemon_pid() {
+  local pid
+  pid=$(cat -- "$RUN_DIR/$1.pid" 2>/dev/null) || return 1
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN" || return 1
+  printf '%s\n' "$pid"
 }
 
 # daemon_alive NAME: NAME's pidfile names a live `cluster.sh _NAME` of this run.
 daemon_alive() {
-  local pid
-  pid=$(cat -- "$RUN_DIR/$1.pid" 2>/dev/null) || return 1
-  [[ $pid =~ ^[0-9]+$ ]] || return 1
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN"
+  daemon_pid "$1" >/dev/null
 }
 
 ensure_daemons() {
@@ -1046,8 +1307,7 @@ ensure_daemons() {
 
 stop_daemon() {
   local name=$1 pid i
-  if daemon_alive "$name"; then
-    pid=$(<"$RUN_DIR/$name.pid")
+  if pid=$(daemon_pid "$name"); then
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for ((i = 0; i < 100; i++)); do
       kill -0 "$pid" 2>/dev/null || break
@@ -1101,19 +1361,23 @@ SAMPLER_GRACE_CHECKS=2
 
 # The script each copy container runs under one long-lived kubectl exec: every 5 s, its cgroup v2
 # counters as "key value" lines, then "end". One exec per container for the whole run, not one per
-# sample, keeps the worker's CPU low; the worker stamps each sample with its own clock.
+# sample, keeps the worker's CPU low; the worker stamps each sample with its own clock. memory_max
+# is memory.max as the kernel writes it: the limit in bytes, or max for a container with none.
 # shellcheck disable=SC2016 # expanded by the container's sh
 SAMPLE_SCRIPT='while :; do
-  for f in cpu.stat cpu.max memory.current memory.stat; do [ -r "/sys/fs/cgroup/$f" ] || echo "error /sys/fs/cgroup/$f is not readable"; done
+  for f in cpu.stat cpu.max memory.current memory.stat memory.max; do [ -r "/sys/fs/cgroup/$f" ] || echo "error /sys/fs/cgroup/$f is not readable"; done
   grep -E "^(usage_usec|throttled_usec) " /sys/fs/cgroup/cpu.stat
   echo "cpu_max $(cat /sys/fs/cgroup/cpu.max)"
   echo "memory_current $(cat /sys/fs/cgroup/memory.current)"
   grep "^inactive_file " /sys/fs/cgroup/memory.stat
+  m=; read -r m </sys/fs/cgroup/memory.max; echo "memory_max $m"
   echo end
   sleep 5
 done'
 
 # role_target ROLE: the pod role label, the container and (NATS) the pod name of a sampled role.
+# drive, the open-documents drive's Job, is sampled only while that Job runs (drive_sample_start),
+# never by the sampler, whose roles are SAMPLE_ROLES.
 role_target() {
   T_POD=""
   case $1 in
@@ -1123,6 +1387,7 @@ role_target() {
     nats-[0-2]) T_ROLE=nats T_CONTAINER=nats T_POD=$1 ;;
     listener) T_ROLE=listener T_CONTAINER=envoy-listener ;;
     runner) T_ROLE=runner T_CONTAINER=runner ;;
+    drive) T_ROLE=drive T_CONTAINER=drive ;;
     *) die "no sampled role $1" ;;
   esac
 }
@@ -1157,15 +1422,15 @@ emit_error() {
   msg=${msg//\"/\\\"}
   msg=${msg//[$'\001'-$'\037']/ }
   sample_at
-  printf '{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"error":"%s"}\n' \
+  printf '{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"memory_max":"","error":"%s"}\n' \
     "$AT" "$1" "$2" "$3" "$msg" >>"$5"
 }
 
 # parse_samples ROLE POD CONTAINER OUT: SAMPLE_SCRIPT's blocks from stdin, one cgroupSample line
-# per block; a block missing a number is an error line. Returns when the stream ends or stays
-# silent for 30 s.
+# per block; a block missing a number, or whose memory.max is neither digits nor max, is an error
+# line. Returns when the stream ends or stays silent for 30 s.
 parse_samples() {
-  local role=$1 pod=$2 ctr=$3 out=$4 line usage="" thr="" cmax="" cur="" inact="" err=""
+  local role=$1 pod=$2 ctr=$3 out=$4 line usage="" thr="" cmax="" cur="" inact="" mmax="" err=""
   while IFS= read -r -t 30 line; do
     case $line in
       "usage_usec "*) usage=${line#* } ;;
@@ -1173,17 +1438,18 @@ parse_samples() {
       "cpu_max "*) cmax=${line#* } ;;
       "memory_current "*) cur=${line#* } ;;
       "inactive_file "*) inact=${line#* } ;;
+      "memory_max "*) mmax=${line#* } ;;
       "error "*) err+="${err:+; }${line#* }" ;;
       end)
         if [ -z "$err" ] && [[ $usage =~ ^[0-9]+$ && $thr =~ ^[0-9]+$ && $cur =~ ^[0-9]+$ && $inact =~ ^[0-9]+$ ]] &&
-          [[ $cmax =~ ^(max|[0-9]+)\ [0-9]+$ ]]; then
+          [[ $cmax =~ ^(max|[0-9]+)\ [0-9]+$ && $mmax =~ ^(max|[0-9]+)$ ]]; then
           sample_at
-          printf '{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"error":""}\n' \
-            "$AT" "$role" "$pod" "$ctr" "$usage" "$thr" "$cmax" "$cur" "$inact" >>"$out"
+          printf '{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"memory_max":"%s","error":""}\n' \
+            "$AT" "$role" "$pod" "$ctr" "$usage" "$thr" "$cmax" "$cur" "$inact" "$mmax" >>"$out"
         else
-          emit_error "$role" "$pod" "$ctr" "incomplete read: ${err:-usage_usec=$usage throttled_usec=$thr cpu.max=$cmax memory.current=$cur inactive_file=$inact}" "$out"
+          emit_error "$role" "$pod" "$ctr" "incomplete read: ${err:-usage_usec=$usage throttled_usec=$thr cpu.max=$cmax memory.current=$cur inactive_file=$inact memory.max=$mmax}" "$out"
         fi
-        usage="" thr="" cmax="" cur="" inact="" err=""
+        usage="" thr="" cmax="" cur="" inact="" mmax="" err=""
         ;;
     esac
   done
@@ -1210,6 +1476,20 @@ sample_role_once() {
   rm -f -- "$errf"
 }
 
+# sample_role_loop ROLE OUT [PID START]: sample ROLE into OUT in a loop until TERM (removing any
+# temp file sample_role_once holds) or, when PID and START are given, until step_gone says that
+# shell is gone (an open stream still ends with its pod).
+sample_role_loop() {
+  local role=$1 out=$2 pid=${3:-} start=${4:-} errf=""
+  trap '[ -z "${errf:-}" ] || rm -f -- "$errf"; exit 143' TERM
+  while [ -z "$pid" ] || ! step_gone "$pid" "$start"; do
+    # In an || context errexit is off inside, so no failed read ends the role's loop.
+    sample_role_once "$role" "$out" || true
+    [ -z "$pid" ] || ! step_gone "$pid" "$start" || break
+    sleep 5
+  done
+}
+
 # The sampler: one role loop per sampled container, each holding its own kubectl exec, until
 # sampler_wait says the run is over.
 cmd__sampler() {
@@ -1218,11 +1498,7 @@ cmd__sampler() {
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
   local role
   for role in "${SAMPLE_ROLES[@]}"; do
-    while :; do
-      # In an || context errexit is off inside, so no failed read ends the role's loop.
-      sample_role_once "$role" "$RUN_DIR/cgroup.jsonl" || true
-      sleep 5
-    done &
+    sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" &
   done
   sampler_wait
 }
@@ -1493,24 +1769,31 @@ pg_disk_watch() {
 
 # pg_disk_watch_stop: the step's disk watcher ended and reaped, with the nap it is in; nothing
 # when none runs, so every path out of a step may call it. A watcher that is acting takes the
-# TERM as a flag and leaves at the end of that act, so this waits PG_DISK_STOP_SECONDS for it --
-# longer than the longest act -- and then kills it, and the children of its act with it, so no
-# path out of a step hangs on a watcher that is stuck. The line it writes names the step, since
-# a watcher killed there left whatever it was doing in the copy half done.
+# TERM as a flag and leaves at the end of that act. This checks after short naps first, then
+# after whole-second naps, up to PG_DISK_STOP_SECONDS -- longer than the longest act. At the
+# bound it kills the watcher and the children of its act so no path out of a step hangs. The
+# line it writes names the step, since a watcher killed there left its work in the copy half done.
 pg_disk_watch_stop() {
-  local pid=$PG_DISK_WATCHER name=$PG_DISK_WATCH_STEP deadline kids=()
+  local pid=$PG_DISK_WATCHER name=$PG_DISK_WATCH_STEP deadline kids=() NOW fine_naps=0
   [ -n "$pid" ] || return 0
   PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
   kill -- "$pid" 2>/dev/null || true
-  deadline=$((EPOCHSECONDS + PG_DISK_STOP_SECONDS))
+  timer_now "stop $name term"
+  deadline=$((NOW + PG_DISK_STOP_SECONDS))
   while kill -0 -- "$pid" 2>/dev/null; do
-    if ((EPOCHSECONDS >= deadline)); then
+    timer_now "stop $name poll deadline=$deadline"
+    if ((NOW >= deadline)); then
       read -ra kids <"/proc/$pid/task/$pid/children" 2>/dev/null || true
       kill -KILL -- "$pid" "${kids[@]}" 2>/dev/null || true
       note "step $name: the disk watcher did not end within $PG_DISK_STOP_SECONDS s of its SIGTERM, so it was killed"
       break
     fi
-    sleep 1
+    if ((fine_naps < PG_DISK_STOP_FINE_POLLS)); then
+      sleep "$PG_DISK_STOP_FINE_SECONDS"
+      fine_naps=$((fine_naps + 1))
+    else
+      sleep 1
+    fi
   done
   wait "$pid" 2>/dev/null || true
 }
@@ -1630,6 +1913,98 @@ start_copy() {
 stop_copy() {
   scale_to dispatch 0
   scale_to listener 0
+}
+
+# loadgen_mints BIN: die, naming BIN, when its oidc-mint -h lists no -sub <subject>=<file>. up runs
+# it before the lock on the loadgen it will run: once the lock is taken up mints the copy's token
+# issuer with that loadgen (mint_identity), and one from before oidc-mint would stop up there, with
+# the lock taken and the namespace's objects to remove.
+loadgen_mints() {
+  local help
+  help=$("$1" oidc-mint -h 2>&1 || true)
+  [[ $help == *"-sub <subject>=<file>"* ]] ||
+    die "up: the loadgen up would run ($1) answers no 'oidc-mint -sub <subject>=<file>', which mints the copy's token issuer once the lock is taken; give a loadgen built from a tree that has loadgen oidc-mint"
+}
+
+# mint_identity: the copy's own token issuer and Dispatch's token of it (Dispatch's identity at the
+# copy's listener, above), from loadgen oidc-mint, into state.json: the key's public half, which
+# oidc-mint prints, under oidc_key, and Dispatch's token, which it writes to the file of mode 600
+# its -sub names (<subject>=<file>), under secrets.account_token. jq reads the token from that file
+# (--rawfile), never as an argument, and the file is removed once read.
+mint_identity() {
+  local token key
+  token=$(umask 077 && mktemp "$RUN_DIR/tmp/account-token.XXXXXX") || die "up: making a file for Dispatch's minted token failed"
+  if ! key=$(loadgen_local oidc-mint -issuer "$(state .oidc_issuer)" -audience "$ACCOUNT_TOKEN_AUDIENCE" \
+    -lifetime "$ACCOUNT_TOKEN_LIFETIME" -sub "system:serviceaccount:$NS:default=$token") ||
+    ! jq -e '[.kid, .x, .y] | all(type == "string")' <<<"$key" >/dev/null 2>&1; then
+    rm -f -- "$token"
+    die "up: loadgen oidc-mint failed, so the copy has no token issuer for its listener"
+  fi
+  # shellcheck disable=SC2016 # $key and $t are jq's variables
+  state_set '.oidc_key = ($key | {kid, x, y}) | .secrets.account_token = $t' --argjson key "$key" --rawfile t "$token"
+  rm -f -- "$token"
+  valid b64url256 "$(state '.oidc_key.kid // empty')" && valid b64url256 "$(state '.oidc_key.x // empty')" &&
+    valid b64url256 "$(state '.oidc_key.y // empty')" && valid jwt "$(state '.secrets.account_token // empty')" ||
+    die "up: loadgen oidc-mint answered no P-256 key id, point and token of the shapes the copy's issuer serves"
+  note "minted the copy's token issuer $(state .oidc_issuer) (key $(state .oidc_key.kid)) and Dispatch's token of it for system:serviceaccount:$NS:default, audience $ACCOUNT_TOKEN_AUDIENCE, living $ACCOUNT_TOKEN_LIFETIME"
+}
+
+# IDENTITY_PROBE_SCRIPT: what check_dispatch_identity runs in Dispatch's container, under its sh: a
+# send marked with the role -identity-probe, which no claim can name (internal/roles Valid), and
+# naming no target, on the token ENVOY_ACCOUNT_TOKEN_FILE names, to the listener ENVOY_URL names.
+# It prints the answer's body and then, on a line of its own, its status. The bearer reaches curl
+# on its standard input from printf, a shell builtin, so the token is on no command line.
+# shellcheck disable=SC2016 # expanded by the pod's sh
+IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |
+  curl -sS --max-time 10 -H @- -H "Content-Type: application/json" \
+    --data "{\"message\":\"identity probe\",\"role\":\"-identity-probe\"}" \
+    -w "\n%{http_code}" "$ENVOY_URL/v1/messages/send"'
+
+# check_dispatch_identity: the listener admits Dispatch's token, and takes a send's role mark from
+# it, which the replay's role-routed issues need. Dispatch's pod sends IDENTITY_PROBE_SCRIPT's send,
+# and every answer it can get is a refusal, so nothing is written. A token the listener did not
+# verify is a 401 before anything is read. A listener that takes role marks (cmd/listener
+# refuseRoleMark, main's #4387 on) then refuses another principal's mark 403 and, only once it has
+# taken the mark from Dispatch's principal, the role's name 400, naming the field role. A build
+# from before role marks reads no mark: it refuses the missing target 400, naming target_session,
+# which says it admitted the token and neither takes nor refuses the mark. A 503 is a listener
+# still starting (its readiness probe passes on /healthz's "starting", before /v1 serves) or one
+# that cannot read its issuer, so the send is made again every 3 s for IDENTITY_CHECK_SECONDS
+# before it counts. A listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes a send's
+# source dispatch from no one, so it refuses every send Dispatch makes, and Dispatch sends no direct
+# message through its send route (a message to a session that no store of the listener knows still
+# goes, since Dispatch publishes it on the session's subject itself, queueForUnknownSession): up
+# stops there, naming the setting and why, and makes no send.
+IDENTITY_CHECK_SECONDS=120
+check_dispatch_identity() {
+  local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
+  principal=$(kube get deployment listener -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
+    die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment listener) failed"
+  [ -n "$principal" ] ||
+    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
+  pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at the listener from"
+  # A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28)
+  # wrote nothing, so it is made again every 3 s until the deadline, as a 503 is.
+  while :; do
+    ran=1
+    answer=$(kube exec "$pod" -c envoy-dispatch -- sh -c "$IDENTITY_PROBE_SCRIPT") || ran=0
+    status=${answer##*$'\n'} body=${answer%$'\n'*}
+    if ((ran == 0)); then
+      (($(now) < deadline)) ||
+        die "the check of Dispatch's identity at the listener did not run in $pod within $IDENTITY_CHECK_SECONDS s (kubectl's or curl's words above)"
+      note "the check of Dispatch's identity at the listener did not run in $pod (kubectl's or curl's words above); trying again in 3 s"
+    elif [ "$status" != 503 ] || (($(now) >= deadline)); then
+      break
+    fi
+    sleep 3
+  done
+  if [ "$status" = 400 ] && jq -e '.expected == ["role"] and (.error | contains("-identity-probe"))' <<<"$body" >/dev/null 2>&1; then
+    note "the listener takes a send's role mark from Dispatch's token: $principal, issued by $(state .oidc_issuer)"
+  elif [ "$status" = 400 ] && jq -e '.expected == ["target_session"]' <<<"$body" >/dev/null 2>&1; then
+    note "the listener admits Dispatch's token ($principal, issued by $(state .oidc_issuer)); its build reads no send's role mark, so the replay's role-routed sends reach their targets unmarked"
+  else
+    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener still starting or one that cannot read its issuer. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
+  fi
 }
 
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
@@ -1799,7 +2174,9 @@ runner_stop() {
 # the run alive the heartbeat stops renewing the lock at its next pass -- rather than a step polling
 # on for an exit status nothing is left to record.
 runner_wait() {
-  local name=$1 deadline=$((EPOCHSECONDS + $2)) log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard
+  local name=$1 deadline log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard NOW
+  timer_now "wait $name start"
+  deadline=$((NOW + $2))
   # signal is the stop that falls due next (TERM, then KILL, then none once both left this pod),
   # and due is when it falls due: the deadline for the TERM, a grace after the TERM left for the
   # KILL. Each signal gets one grace from due before the wait gives up on it. Once both have left
@@ -1815,7 +2192,8 @@ runner_wait() {
       ((sent == 0)) || rc=timeout
       break
     fi
-    if [ -n "$signal" ] && ((EPOCHSECONDS >= due)); then
+    timer_now "wait $name poll signal=${signal:-none} due=$due"
+    if [ -n "$signal" ] && ((NOW >= due)); then
       guard=0
       runner_stop "$name" "$signal" || guard=$?
       case $guard in
@@ -1828,7 +2206,8 @@ runner_wait() {
           signal=""
         fi
         sent=1
-        due=$((EPOCHSECONDS + RUNNER_STOP_GRACE_SECONDS))
+        timer_now "wait $name sent"
+        due=$((NOW + RUNNER_STOP_GRACE_SECONDS))
         ;;
       1)
         note "job $name: the wait ends, sending no SIG$signal and giving no exit status"
@@ -1836,14 +2215,15 @@ runner_wait() {
         ;;
       2) note "job $name: no read of the lock answered, so the wait sends no SIG$signal at this poll; it reads the lock again at the next one" ;;
       *)
-        ((EPOCHSECONDS - due < RUNNER_STOP_GRACE_SECONDS)) || {
+        timer_now "wait $name unsent due=$due"
+        ((NOW - due < RUNNER_STOP_GRACE_SECONDS)) || {
           note "job $name: no SIG$signal reached the runner job within $RUNNER_STOP_GRACE_SECONDS s of when it fell due, because kubectl could not exec into the runner pod; the wait ends and gives no exit status"
           return 1
         }
         note "job $name: kubectl could not send the runner job its SIG$signal; the wait tries again at its next poll"
         ;;
       esac
-    elif [ -z "$signal" ] && ((EPOCHSECONDS >= due)); then
+    elif [ -z "$signal" ] && ((NOW >= due)); then
       note "job $name: no exit status was read from the runner pod within $RUNNER_STOP_GRACE_SECONDS s of the SIGKILL; the wait ends and gives no exit status"
       return 1
     fi
@@ -1866,6 +2246,14 @@ commit_source() {
 
 # tree_has COMMIT PATH: COMMIT's tree in this checkout's git store holds PATH.
 tree_has() { git -C "$REPO_DIR" cat-file -e "$1:$2" 2>/dev/null; }
+
+# prebuilt_valid VAR CMD: die, naming VAR and CMD, when VAR is set and names no executable regular
+# file (Prebuilt binaries, above); nothing when it is unset.
+prebuilt_valid() {
+  local path=${!1:-}
+  [ -z "$path" ] || { [ -f "$path" ] && [ -x "$path" ]; } ||
+    die "$2: $1='$path' names no executable file; build the binary first, or unset $1 to build it here"
+}
 
 # build_at_commit COMMIT PACKAGE OUT [SOURCE]: a static binary of COMMIT's Go package PACKAGE (a
 # path under packages/envoy, as ./cmd/dispatch) at OUT (an absolute path): `git archive` of this
@@ -1992,17 +2380,24 @@ stored_order_build() {
   else
     from=$commit what="dispatch commit $commit"
   fi
-  note "building the stored-order checker, envoy-dispatch (static) of $what"
-  if ! build_at_commit "$from" ./cmd/dispatch "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
+  if [ -n "${LOADTEST_CLUSTER_CHECKER:-}" ]; then
+    note "the stored-order checker: the prebuilt $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER), named as envoy-dispatch (static) of $what; nothing is built here"
+    install -m 755 -- "$LOADTEST_CLUSTER_CHECKER" "$CHECKER_TMP/envoy-dispatch" ||
+      die "up: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
+  else
+    note "building the stored-order checker, envoy-dispatch (static) of $what"
+  fi
+  if [ -z "${LOADTEST_CLUSTER_CHECKER:-}" ] && ! build_at_commit "$from" ./cmd/dispatch "$CHECKER_TMP/envoy-dispatch" "$source" 2>"$err"; then
     cat -- "$err" >&2
     first=$(grep -v -m1 -e '^#' -e '^[[:space:]]*$' "$err") || first="go build failed with no error line"
     die "up: the stored-order checker does not build (dispatch commit $commit, source commit ${source:-none}${checker:+, checker commit $checker}): $first"
   fi
   # shellcheck disable=SC2016 # $d, $b, $s, $f, $r, $m and $sha are jq's variables
   STORED_ORDER_STATE=$(jq -nc --arg d "$commit" --arg b "$from" --arg s "$source" --argjson f "$files" --arg r "$registry" \
-    --argjson m "$matches" --arg sha "$(sha256_of "$CHECKER_TMP/envoy-dispatch")" \
+    --argjson m "$matches" --arg sha "$(sha256_of "$CHECKER_TMP/envoy-dispatch")" --arg p "${LOADTEST_CLUSTER_CHECKER:-}" \
     '{dispatch_commit: $d, built_from: $b, overlay_source: (if $s == "" then null else $s end), overlay_files: $f,
-      registration: (if $r == "" then null else $r end), renderer_matches: $m, sha256: $sha}')
+      registration: (if $r == "" then null else $r end), renderer_matches: $m, sha256: $sha}
+      + (if $p == "" then {} else {prebuilt: true} end)')
   note "the stored-order checker's sha256 is $(jq -r .sha256 <<<"$STORED_ORDER_STATE"), renderer_matches $matches"
 }
 
@@ -2381,9 +2776,8 @@ typing_parse() {
   fi
   TYPING_PEERS=${OPT[typing-peers]:-2} TYPING_RATE=${OPT[typing-rate]:-5} TYPING_DOCS=${OPT[typing-docs]:-20}
   [[ $TYPING_PEERS =~ ^[1-9][0-9]{0,2}$ ]] || die "$CMD: --typing-peers '$TYPING_PEERS' is not a whole number from 1 to 999"
-  if ! [[ $TYPING_RATE =~ ^(0|[1-9][0-9]{0,3})(\.[0-9]{1,3})?$ ]] || ! awk -v r="$TYPING_RATE" 'BEGIN { exit !(r > 0) }'; then
+  positive_rate "$TYPING_RATE" ||
     die "$CMD: --typing-rate '$TYPING_RATE' is not a number of keystroke updates per second above 0 (for example 5 or 2.5)"
-  fi
   [[ $TYPING_DOCS =~ ^[1-9][0-9]{0,3}$ ]] || die "$CMD: --typing-docs '$TYPING_DOCS' is not a whole number from 1 to 9999"
   [ -n "$(state '.browsertype.commit // empty')" ] ||
     die "$CMD: --typing needs INFRA-707's browsertype, and up was given no --browsertype-commit; bring the copy up with --browsertype-commit <sha>"
@@ -2394,16 +2788,16 @@ typing_parse() {
 # least 100 updates and at least 10 versions checked); typing_plan_step warns under it.
 TYPING_MIN_VERSIONS=10
 
-# typing_plan_step NAME SEED_JSON SESSIONS K EVENTS WARMUP DURATION RNG_SEED: a load step's typing
-# documents, into TYPING_LIST, and their planned versions, into TYPING_PLANNED (an object of
-# artifact id to count, which browsertype.json records as planned_versions): the K documents that
-# `loadgen plan-docs` names, those the step's own in-window edits and uploads plan the most
-# versions for, most first, from the step's own flags (the ones run_step gives loadgen run), so
+# typing_plan_step NAME SEED_JSON SESSIONS K EVENTS WARMUP DURATION RNG_SEED [-schedule SCHEDULE]:
+# a load step's typing documents, into TYPING_LIST, and their planned versions, into TYPING_PLANNED
+# (an object from artifact id to count, which browsertype.json records as planned_versions). These
+# are the K documents that the step's own in-window edits and uploads plan the most versions
+# for, most first, from the step's own flags (the ones run_step gives loadgen run), so
 # browser typing types where the agent writes land. When the K-th document has fewer than
 # TYPING_MIN_VERSIONS planned versions, one warning line names the count and the step goes on.
 typing_plan_step() {
   local name=$1 k=$4 plan count
-  plan=$(loadgen_local plan-docs -json -seed "$2" -sessions "$3" -top "$k" -events "$5" -warmup "$6" -duration "$7" -rng-seed "$8") ||
+  plan=$(loadgen_local plan-docs -json -seed "$2" -sessions "$3" -top "$k" -events "$5" -warmup "$6" -duration "$7" -rng-seed "$8" "${@:9}") ||
     die "step $name: loadgen plan-docs failed; it names the documents browser typing types into"
   mapfile -t TYPING_LIST < <(jq -r '.[].artifact | strings' <<<"$plan")
   TYPING_PLANNED=$(jq -c 'map({key: .artifact, value: .versions}) | from_entries' <<<"$plan") ||
@@ -2550,6 +2944,521 @@ typing_stop() {
     + (if .exit == 0 and .errors == 0 then "" else "; a peer error is reported, not a step failure: \($name)/browsertype.txt" end)' "$dir/browsertype.json")"
 }
 
+# ---- the open-documents drive ---------------------------------------------------------------------
+
+# DRIVE_START: the drive pod's sh that starts loadgen open-docs ($2 on) detached, as runner_start
+# -c starts a runner job: /work/logs and /work/out made, then the copy's Dispatch agent token read
+# from its standard input into $1/dispatch-token (mode 600), in a directory of mode 700 that this
+# start alone claims (one mkdir, as RUNNER_CREDENTIALS claims one), by read and printf alone, so it
+# is an argument of no process there; then the drive, its output in /work/logs/drive.log, its pid
+# in drive.pid and its exit status in drive.rc. The shell that waits on the drive removes the
+# token's directory once the drive has ended, and on a HUP or TERM of its own
+# (RUNNER_SECRETS_CLEANUP); a claim, read or write that fails starts nothing and leaves no token.
+# shellcheck disable=SC2016 # expanded by the drive pod's sh
+DRIVE_START='secrets=$1; shift; mkdir -p /work/logs /work/out && rm -f /work/logs/drive.rc || exit 1; (umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && IFS= read -r v && printf "%s\n" "$v" >"$secrets/dispatch-token") || { rm -rf -- "$secrets"; exit 1; }; trap - HUP INT TERM; ( '"$RUNNER_SECRETS_CLEANUP"'cd /work || exit 1; "$@" >/work/logs/drive.log 2>&1 & child=$!; echo "$child" >/work/logs/drive.pid; wait "$child"; echo "$?" >/work/logs/drive.rc ) </dev/null >/dev/null 2>&1 &'
+
+# DRIVE_STATE_SCRIPT: what the drive's pod answers a poll with: "ended <exit status>" once the
+# drive has recorded one, "holding" once its log holds its holding line, else "starting".
+# shellcheck disable=SC2016 # expanded by the drive pod's sh
+DRIVE_STATE_SCRIPT='if [ -f /work/logs/drive.rc ]; then echo "ended $(cat /work/logs/drive.rc)"; elif grep -q "^open-docs: holding " /work/logs/drive.log 2>/dev/null; then echo holding; else echo starting; fi'
+
+# DRIVE_TERM_SCRIPT: the drive sent SIGTERM by the pid it recorded; it then closes its sockets and
+# writes its report. A drive that has ended already is no failure.
+# shellcheck disable=SC2016 # expanded by the drive pod's sh
+DRIVE_TERM_SCRIPT='pid=$(cat /work/logs/drive.pid 2>/dev/null) && kill -TERM "$pid" 2>/dev/null; exit 0'
+
+# drive_rows: the rows of the reading file, the documents of one multiple of it, cached in
+# DRIVE_ROWS so jq runs once per command.
+drive_rows() {
+  [ -n "$DRIVE_ROWS" ] || DRIVE_ROWS=$(jq '.rows | length' "$DRIVE_MIX")
+}
+
+# gcp_project: this pod's GCP project, from the metadata server, never a committed name:
+# open-docs-series reads the copy's access lines in that project's Cloud Logging. It fails on an
+# answer that is no project id.
+gcp_project() {
+  local project
+  project=$(curl -s --max-time 10 -H 'Metadata-Flavor: Google' "$GCP_PROJECT_URL") || return 1
+  valid gcp_project "$project" || return 1
+  printf '%s\n' "$project"
+}
+
+# die_no_gcp_project PREFIX: refuse a command that needs this pod's GCP project when the metadata
+# server gave none.
+die_no_gcp_project() {
+  die "$1: open-docs-series reads the copy's access lines in this pod's GCP project, which no read from the metadata server ($GCP_PROJECT_URL) gave; run cluster.sh from a pod of the cluster"
+}
+
+# drive_exec ARGS: ARGS in the drive's pod, for a call that writes or kills there (the drive's
+# start, with its token, and its SIGTERM), guarded by the lock (copy_exec).
+drive_exec() { copy_exec "$DRIVE_POD" drive "the drive's pod $DRIVE_POD" "$@"; }
+
+# drive_put FILE DEST: FILE copied into the drive's pod as DEST. A kubectl cp is no exec, so it
+# reads the lock itself, as runner_put does, and copies nothing once the lock names another run.
+drive_put() {
+  copy_is_ours "the drive's pod $DRIVE_POD" || {
+    note "refusing to copy $1 into the drive's pod $DRIVE_POD: the lock does not give this run the copy (above)"
+    return 1
+  }
+  kube cp "$1" "$DRIVE_POD:$2" -c drive >/dev/null || {
+    note "kubectl cp of $1 into the drive's pod $DRIVE_POD failed"
+    return 1
+  }
+}
+
+# drive_pod_wait: the drive's Job's running pod, found by the run's and the role's labels, into
+# DRIVE_POD, within DRIVE_POD_SECONDS of its create.
+drive_pod_wait() {
+  local deadline=$(($(now) + DRIVE_POD_SECONDS)) pod
+  while :; do
+    pod=$(find_pod drive 2>/dev/null) || pod=""
+    if [ -n "$pod" ]; then
+      valid pod "$pod" || {
+        note "the drive's Job runs a pod whose name '$pod' is not a pod name"
+        return 1
+      }
+      DRIVE_POD=$pod
+      return 0
+    fi
+    (($(now) < deadline)) || {
+      note "the drive's Job $DRIVE_JOB ran no pod within $DRIVE_POD_SECONDS s (kubectl -n $NS describe job $DRIVE_JOB says why)"
+      return 1
+    }
+    sleep 3
+  done
+}
+
+# drive_sample_start: the drive's container sampled as the role drive, sample_role_once's way, in
+# the background until drive_sample_stop, into DRIVE_DIR/drive-cgroup.jsonl and never into the
+# run's cgroup.jsonl: cgroup-merge judges every role that file holds, and a later step with no
+# drive would have no sample of this one.
+drive_sample_start() {
+  local out=$DRIVE_DIR/drive-cgroup.jsonl shell_pid=$BASHPID shell_start
+  shell_start=$(proc_start "$shell_pid")
+  sample_role_loop drive "$out" "$shell_pid" "$shell_start" &
+  DRIVE_SAMPLER=$!
+}
+
+# drive_sample_stop: the drive's sampling ended, with the kubectl exec or the nap it is in.
+drive_sample_stop() {
+  local pid=$DRIVE_SAMPLER kids=()
+  [ -n "$pid" ] || return 0
+  DRIVE_SAMPLER=""
+  read -ra kids 2>/dev/null <"/proc/$pid/task/$pid/children" || true
+  kill -TERM -- "$pid" "${kids[@]}" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# drive_create DIR SECONDS: the drive's Job (manifests/drive.yaml from state.json's values, its
+# deadline SECONDS), reporting into the step directory DIR, its pod running (drive_pod_wait) and
+# sampled (drive_sample_start). The Job is named drive in every run, so the lock is read first.
+drive_create() {
+  local dir=$1 seconds=$2 values=() job ends_at
+  mapfile -t values < <(manifest_values)
+  job=$(render_manifest "$MANIFESTS/drive.yaml" "${values[@]}" "DRIVE_DEADLINE=$seconds") || return 1
+  copy_is_ours "the drive's Job $DRIVE_JOB" || {
+    note "refusing to create the drive's Job $DRIVE_JOB: the lock does not give this run the copy (above)"
+    return 1
+  }
+  ends_at=$(($(now) + seconds))
+  kube create -f - <<<"$job" >/dev/null || {
+    note "kubectl create of the drive's Job $DRIVE_JOB (manifests/drive.yaml) failed; if a killed command left a drive Job behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=drive"
+    return 1
+  }
+  DRIVE_DIR=$dir DRIVE_ENDS_AT=$ends_at
+  drive_pod_wait || return 1
+  note "the drive's Job $DRIVE_JOB runs pod $DRIVE_POD, until its deadline of $seconds s"
+  drive_sample_start
+}
+
+# drive_start NAME MULTIPLE PROJECT WARMUP DURATION RATE: the run's loadgen and the reading file
+# copied into the drive's pod, then loadgen open-docs started there detached (DRIVE_START) on the
+# copy's Dispatch at its Service, holding MULTIPLE × the reading's documents, seeded into PROJECT,
+# for WARMUP and DURATION, each socket typing RATE updates a minute, with the copy's Dispatch agent
+# token on the exec's standard input. Its report goes to /work/out/open-docs.json.
+drive_start() {
+  local name=$1 multiple=$2 project=$3 warmup=$4 duration=$5 rate=$6 token secrets
+  drive_put "$LOADGEN" /work/loadgen || return 1
+  drive_exec chmod 755 /work/loadgen || {
+    note "chmod of /work/loadgen in the drive's pod failed"
+    return 1
+  }
+  drive_put "$DRIVE_MIX" "$DRIVE_MIX_POD" || return 1
+  secrets=$RUNNER_SECRETS/drive.$(random_hex 8)
+  token=$(state .secrets.dispatch_token) || token=""
+  valid hex "$token" || {
+    note "$STATE holds no Dispatch agent token of the copy's shape"
+    return 1
+  }
+  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
+    -multiple "$multiple" -mix "$DRIVE_MIX_POD" -project "$project" -token-file "$secrets/dispatch-token" \
+    -warmup "$warmup" -duration "$duration" -updates-per-minute "$rate" -out /work/out <<<"$token" || {
+    note "open-docs $name: the drive was not started in its pod $DRIVE_POD"
+    return 1
+  }
+  drive_rows
+  note "open-docs $name: loadgen open-docs started in $DRIVE_POD: $multiple × the $DRIVE_ROWS documents of ${DRIVE_MIX##*/} in project $project, warm-up $warmup, measured $duration, $rate updates a minute on each socket"
+}
+
+# drive_state: the drive pod's answer to DRIVE_STATE_SCRIPT, a read; "gone" when it gave no answer
+# and the pod is no longer a running pod of this run, or empty when the pod is still there or the
+# lookup failed.
+drive_state() {
+  local got pod
+  got=$(kube_read exec "$DRIVE_POD" -c drive -- sh -c "$DRIVE_STATE_SCRIPT" 2>/dev/null) || got=""
+  if [ -z "$got" ] && pod=$(find_pod drive "$DRIVE_POD" 2>/dev/null) && [ -z "$pod" ]; then
+    echo gone
+    return 0
+  fi
+  printf '%s' "$got"
+}
+
+# drive_wait_holding NAME SECONDS: until the drive's log holds its holding line (`open-docs:
+# holding ...`, which it prints once every socket is synced, or at its warm-up's end with what it
+# holds), at most SECONDS. A drive that ends first ends the wait, which then names its log; so does
+# a wait that reaches its bound, or a pod that is gone.
+drive_wait_holding() {
+  local name=$1 deadline=$(($(now) + $2)) got
+  while :; do
+    got=$(drive_state)
+    case $got in
+      holding)
+        note "open-docs $name: the drive holds its documents; the load starts"
+        return 0
+        ;;
+      "ended "*)
+        note "open-docs $name: the drive ended (exit ${got#ended }) before it held its documents; its log: $DRIVE_DIR/open-docs.log"
+        return 1
+        ;;
+      gone)
+        note "open-docs $name: the drive's pod $DRIVE_POD is gone before it held its documents"
+        DRIVE_POD=""
+        return 1
+        ;;
+    esac
+    (($(now) < deadline)) || {
+      note "open-docs $name: the drive printed no holding line within $2 s; its log: $DRIVE_DIR/open-docs.log"
+      return 1
+    }
+    sleep "$DRIVE_POLL_SECONDS"
+  done
+}
+
+# drive_wait_end SECONDS [POLL]: the drive's exit status once it has recorded one, at most SECONDS
+# (polled every POLL seconds, default DRIVE_POLL_SECONDS); "gone" at once when its pod is no longer
+# running, or "timeout" past the bound.
+drive_wait_end() {
+  local seconds=$1 poll=${2:-$DRIVE_POLL_SECONDS} deadline got
+  deadline=$(($(now) + seconds))
+  while :; do
+    got=$(drive_state)
+    if [[ $got =~ ^ended\ ([0-9]+)$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+    if [ "$got" = gone ]; then
+      echo gone
+      return 0
+    fi
+    (($(now) < deadline)) || {
+      echo timeout
+      return 0
+    }
+    sleep "$poll"
+  done
+}
+
+# drive_copy_back: the drive's log (/work/logs/drive.log) and its report (/work/out/open-docs.json)
+# into DRIVE_DIR as open-docs.log and open-docs.json, whatever the drive's end: a drive that failed
+# leaves its log and whatever report it wrote. Each is a read (kube_read), and one that fails is
+# said.
+drive_copy_back() {
+  drive_copy_file /work/logs/drive.log "$DRIVE_DIR/open-docs.log"
+  drive_copy_file /work/out/open-docs.json "$DRIVE_DIR/open-docs.json"
+}
+
+# drive_copy_file FROM TO: the drive pod's FROM into TO, which a read that fails leaves as it was.
+drive_copy_file() {
+  if kube_read exec "$DRIVE_POD" -c drive -- cat "$1" >"$2.tmp" 2>/dev/null; then
+    mv -- "$2.tmp" "$2"
+  else
+    rm -f -- "$2.tmp"
+    note "copying $1 back from the drive's pod $DRIVE_POD failed: the drive wrote none, or the read failed"
+  fi
+}
+
+# drive_delete: the drive's sampling stopped, then its Job deleted by the run's and the role's
+# labels (this run's by construction, as down's delete is), until its pod is gone (at most 300 s).
+# A delete that fails is said, and down removes the Job with the run.
+drive_delete() {
+  local deadline pods
+  drive_sample_stop
+  if kube delete job -l "$RUN_LABEL=$RUN,$ROLE_LABEL=drive" --ignore-not-found --wait=false >/dev/null; then
+    deadline=$((EPOCHSECONDS + 300))
+    while :; do
+      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=drive" -o name) || pods="(kubectl get failed)"
+      [ -n "$pods" ] || break
+      ((EPOCHSECONDS < deadline)) || {
+        note "the drive's pod is still there 300 s after its Job was deleted: $(tr '\n' ' ' <<<"$pods")"
+        break
+      }
+      sleep 3
+    done
+  else
+    note "kubectl delete of the drive's Job $DRIVE_JOB failed; cluster.sh down --namespace $NS removes it with the run"
+  fi
+  DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT=""
+}
+
+# drive_finish NAME SECONDS [term]: the drive ended, copied back (drive_copy_back) and its Job
+# deleted (drive_delete). With term it is sent SIGTERM first and given DRIVE_STOP_GRACE_SECONDS to
+# end; without, its own end is waited for SECONDS, and past that it is sent SIGTERM and given the
+# grace. A pod that is gone skips the SIGTERM, the grace and the copy back. DRIVE_RC is its exit
+# status, "gone" when its pod disappeared, or "timeout" when it recorded none; DRIVE_TERMED is 1
+# when, without term, its own end did not come within SECONDS and it was sent SIGTERM.
+drive_finish() {
+  local name=$1 seconds=$2 how=${3:-} pod
+  DRIVE_RC=timeout DRIVE_TERMED=""
+  if [ -n "$DRIVE_POD" ]; then
+    [ "$how" = term ] || DRIVE_RC=$(drive_wait_end "$seconds")
+    if [ "$DRIVE_RC" = timeout ]; then
+      if [ "$how" != term ]; then
+        DRIVE_TERMED=1
+        note "open-docs $name: the drive recorded no exit status within $seconds s, so it is sent SIGTERM"
+      fi
+      if drive_exec sh -c "$DRIVE_TERM_SCRIPT" >/dev/null; then
+        DRIVE_RC=$(drive_wait_end "$DRIVE_STOP_GRACE_SECONDS" "$DRIVE_STOP_POLL_SECONDS")
+      elif pod=$(find_pod drive "$DRIVE_POD" 2>/dev/null) && [ -z "$pod" ]; then
+        DRIVE_RC=gone
+      else
+        note "open-docs $name: the drive was not sent its SIGTERM (above)"
+        DRIVE_RC=$(drive_wait_end "$DRIVE_STOP_GRACE_SECONDS" "$DRIVE_STOP_POLL_SECONDS")
+      fi
+    fi
+    case $DRIVE_RC in
+      gone) note "open-docs $name: the drive's pod $DRIVE_POD is gone with no exit status recorded; its Job is deleted all the same" ;;
+      timeout) note "open-docs $name: the drive recorded no exit status within $DRIVE_STOP_GRACE_SECONDS s of its SIGTERM; its Job is deleted all the same" ;;
+      *) note "open-docs $name: the drive ended with exit status $DRIVE_RC" ;;
+    esac
+    [ "$DRIVE_RC" = gone ] || drive_copy_back
+  fi
+  drive_delete
+}
+
+# drive_at_exit: an EXIT trap's part: a drive whose Job this command created and has not deleted
+# is sent SIGTERM, copied back and deleted (drive_finish), so no drive outlives the command that
+# started it; nothing once it has been.
+drive_at_exit() {
+  [ -n "$DRIVE_DIR" ] || return 0
+  drive_finish "${DRIVE_DIR##*/}" 0 term || true
+}
+
+# The jq program of REPORT.md, over the drive's series ($s), its report ($d), the reading file
+# ($m), its own samples ($c) and judge.txt ($judge): the judge's lines, the series against the
+# target, each Dispatch process's peak against its limit, the drive's own peak against its limit,
+# and each of the reading's size and socket bands (a size band from its min to below its max, a
+# socket band from its min to its max) beside the documents the drive held in it, by their stored
+# size and the sockets (callers) it opened to each.
+# shellcheck disable=SC2016 # jq's program
+DRIVE_REPORT_JQ='def n: if . == null then "-" else tostring end;
+  def pct($a; $b): if $a == null or $b == null or $b == 0 then "-" else "\($a * 10000 / $b | round / 100)%" end;
+  def inband($v): .min <= $v and (.max == null or (if .by == "size" then $v < .max else $v <= .max end));
+  $s[0] as $s | $d[0] as $d | $m[0] as $m
+  | ([$d.sockets[] | {doc, caller}] | group_by(.doc) | map({key: .[0].doc, value: (map(.caller) | unique | length)}) | from_entries) as $open
+  | [$d.documents[] | {bytes: .stored_bytes, sockets: ($open[.id] // 0)}] as $held
+  | [$c[] | select(.error == "" and .memory_current != null and .inactive_file != null)
+      | . + {ws: (.memory_current - .inactive_file)}] as $mem
+  | "# Open documents: \($name)",
+    "",
+    "Run \($run), namespace \($ns): loadgen open-docs held \($multiple) × the \($m.rows | length) documents of the reading `\($mix)` (its peak: \($m.peak.documents) documents and \($m.peak.sockets) sockets at \($m.peak.at)) open on the copy of Dispatch, a target of \($target) documents. Verdict: \($verdict) (`judge.txt`, `open-docs-judge.json`).",
+    "",
+    "## The judge",
+    "",
+    "```",
+    ($judge | rtrimstr("\n")),
+    "```",
+    "",
+    "## Open documents against the target",
+    "",
+    "Measured from \($s.measured.from) to \($s.measured.to), a reading each \($s.cadence_s.documents) s (`series.json`).",
+    "",
+    "| Reading | Documents of the drive | All documents | Of the target |",
+    "| --- | --- | --- | --- |",
+    ($s.documents[] | "| \(.at) | \(.drive | n) | \(.all | n) | \(pct(.drive; $target)) |"),
+    "",
+    "## Each Dispatch process: its peak against its limit",
+    "",
+    "| Process | Ended | Peak working set (bytes) | Limit (bytes) | Of the limit | At |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ($s.processes[] | ([.readings[] | select(.working_set != null)] | max_by(.working_set)) as $p
+      | "| \(.name) | \(.ended) | \($p.working_set | n) | \(if $p.limit == null then ($p.limit_text // "-") else $p.limit end) | \(pct($p.working_set; $p.limit)) | \($p.at | n) |"),
+    "",
+    "## The memory of the drive",
+    "",
+    (if $mem == [] then "The container of the drive gave no good sample (`drive-cgroup.jsonl`)."
+      else ($mem | max_by(.ws)) as $p
+        | "The container of the drive (`drive-cgroup.jsonl`, \($mem | length) good samples of \($c | length)): peak working set \($p.ws) bytes of its limit of \($p.memory_max // "-") (\(if ($p.memory_max // "" | test("^[0-9]+$")) then pct($p.ws; $p.memory_max | tonumber) else "no limit" end)) at \($p.at)." end),
+    "",
+    "## The mix held beside the reading",
+    "",
+    "Each band of the reading `\($mix)`: its documents and sockets, the same × \($multiple), and the documents the drive held in it by their stored size, with the sockets it opened to each (`open-docs.json`).",
+    "",
+    "| Band | Reading documents | Reading sockets | × \($multiple) documents | × \($multiple) sockets | Held documents | Held sockets |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ($m.bands[] | . as $b
+      | [$held[] | (if $b.by == "size" then .bytes else .sockets end) as $v | select($v != null and ($b | inband($v)))] as $in
+      | "| \(.by): \(.label) | \(.documents) | \(.sockets | n) | \(.documents * $multiple) | \(if .sockets == null then "-" else .sockets * $multiple end) | \($in | length) | \($in | map(.sockets) | add // 0) |")'
+
+# drive_report NAME DIR MULTIPLE TARGET: DIR/REPORT.md (DRIVE_REPORT_JQ) from DIR's series.json,
+# open-docs.json, drive-cgroup.jsonl, judge.txt and open-docs-judge.json's verdict, and the reading
+# file.
+drive_report() {
+  local name=$1 dir=$2 verdict
+  verdict=$(jq -r '.verdict // empty' "$dir/open-docs-judge.json" 2>/dev/null) || verdict=""
+  if jq -nr --slurpfile s "$dir/series.json" --slurpfile d "$dir/open-docs.json" --slurpfile m "$DRIVE_MIX" \
+    --slurpfile c <(cat -- "$dir/drive-cgroup.jsonl" 2>/dev/null || true) --rawfile judge <(cat -- "$dir/judge.txt" 2>/dev/null || true) \
+    --arg name "$name" --arg run "$RUN" --arg ns "$NS" --arg mix "${DRIVE_MIX##*/}" --argjson multiple "$3" --argjson target "$4" \
+    --arg verdict "${verdict:-none, open-docs-judge wrote no open-docs-judge.json}" "$DRIVE_REPORT_JQ" >"$dir/REPORT.md.tmp"; then
+    mv -- "$dir/REPORT.md.tmp" "$dir/REPORT.md"
+  else
+    rm -f -- "$dir/REPORT.md.tmp"
+    return 1
+  fi
+}
+
+# drive_verdict NAME DIR GCP MULTIPLE [-from T -to T]: on this pod, loadgen open-docs-series over
+# the drive's report DIR/open-docs.json, Dispatch's samples in the run's cgroup.jsonl, the copy's
+# access lines in the Cloud Logging of GCP project GCP (this namespace and run) and DIR's two
+# container snapshots, over the window given (a load's) or else the drive's own; then loadgen
+# open-docs-judge of that series against the target MULTIPLE × the reading's rows, and REPORT.md
+# (drive_report), all into DIR. It returns 0 on a pass, 1 on a miss and 2 with no verdict (no
+# report, or a series or a judge that failed otherwise), each said.
+drive_verdict() {
+  local name=$1 dir=$2 gcp=$3 multiple=$4 target rc=0
+  shift 4
+  drive_rows
+  target=$((multiple * DRIVE_ROWS))
+  if [ ! -f "$dir/open-docs.json" ]; then
+    note "open-docs $name: the drive wrote no report (open-docs.json), so it has no series and no verdict"
+    return 2
+  fi
+  if ! loadgen_local open-docs-series -cgroup "$RUN_DIR/cgroup.jsonl" -role dispatch -drive "$dir/open-docs.json" \
+    -project "$gcp" -namespace "$NS" -run "$RUN" -snapshot-before "$dir/containers-before.tsv" \
+    -snapshot-after "$dir/containers-after.tsv" "$@" -out "$dir"; then
+    note "open-docs $name: loadgen open-docs-series failed (above), so the drive has no series and no verdict"
+    return 2
+  fi
+  loadgen_local open-docs-judge -series "$dir/series.json" -target "$target" -out "$dir" || rc=$?
+  drive_report "$name" "$dir" "$multiple" "$target" || note "open-docs $name: writing $dir/REPORT.md failed"
+  case $rc in
+    0)
+      note "open-docs $name: the judge passes the drive against the target $target ($dir/REPORT.md)"
+      return 0
+      ;;
+    1)
+      note "open-docs $name: the judge names a miss against the target $target ($dir/judge.txt, $dir/REPORT.md)"
+      return 1
+      ;;
+    *)
+      note "open-docs $name: loadgen open-docs-judge ended with exit status $rc, so the drive has no verdict"
+      return 2
+      ;;
+  esac
+}
+
+# open_docs_parse: a step's or a replay's --open-docs from OPT into OPEN_DOCS (empty without it),
+# refused before anything is touched unless it is a whole number from 1 to 100; with it, the GCP
+# project open-docs-series reads into OPEN_DOCS_GCP (gcp_project), refused when there is none.
+open_docs_parse() {
+  OPEN_DOCS=${OPT[open-docs]:-} OPEN_DOCS_GCP=""
+  [ -n "$OPEN_DOCS" ] || return 0
+  valid multiple "$OPEN_DOCS" || die "$CMD: --open-docs '$OPEN_DOCS' is not a whole number from 1 to 100"
+  OPEN_DOCS_GCP=$(gcp_project) || die_no_gcp_project "$CMD: --open-docs"
+}
+
+# drive_beside_start NAME DIR: with --open-docs (OPEN_DOCS), the drive's Job beside the step's
+# load, after its reset and before its loadgen run: loadgen open-docs at multiple OPEN_DOCS in
+# OPEN_DOCS_PROJECT, warming up for DRIVE_BESIDE_WARMUP and measuring OPEN_DOCS_SECONDS, and the
+# wait for its holding line (the warm-up and DRIVE_HOLD_MARGIN_SECONDS). A drive that does not hold
+# is ended (drive_finish) and the step fails with kind open_docs, its load never sent.
+drive_beside_start() {
+  local name=$1 dir=$2 warmup
+  [ -n "$OPEN_DOCS" ] || return 0
+  warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
+  if drive_create "$dir" $((warmup + OPEN_DOCS_SECONDS + DRIVE_DEADLINE_SLACK_SECONDS)) &&
+    drive_start "$name" "$OPEN_DOCS" "$OPEN_DOCS_PROJECT" "$DRIVE_BESIDE_WARMUP" "${OPEN_DOCS_SECONDS}s" 1 &&
+    drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS)); then
+    return 0
+  fi
+  [ -z "$DRIVE_DIR" ] || drive_finish "$name" 0 term
+  record_failure "$dir" open_docs "" "the open-documents drive did not hold its documents before the load (above; its log is ${dir##*/}/open-docs.log), so the step sent no load"
+  return 1
+}
+
+# drive_beside_stop NAME: after the step's load, its drive sent SIGTERM (the load has ended: it
+# closes its sockets and writes its report), copied back and its Job deleted (drive_finish); a
+# drive that did not end with exit status 0 is a step failure of kind open_docs.
+drive_beside_stop() {
+  local name=$1 dir=$DRIVE_DIR
+  [ -n "$dir" ] || return 0
+  drive_finish "$name" 0 term
+  [ "$DRIVE_RC" = 0 ] || record_failure "$dir" open_docs "" "loadgen open-docs ended with exit status $DRIVE_RC after its SIGTERM (see open-docs.log)"
+}
+
+# drive_beside_verdict NAME DIR: with --open-docs, the drive's series over the load's window
+# (meta.json window_start and window_end) and the judge's verdict on it, into DIR (drive_verdict).
+# A miss, and a series or a judge that gave no verdict, is a step failure of kind open_docs, never
+# a silent pass.
+drive_beside_verdict() {
+  local name=$1 dir=$2 from="" to="" rc=0
+  [ -n "$OPEN_DOCS" ] || return 0
+  {
+    read -r from
+    read -r to
+  } < <(jq -r '(.window_start // ""), (.window_end // "")' "$dir/meta.json" 2>/dev/null) || true
+  if ! valid rfc3339 "$from" || ! valid rfc3339 "$to"; then
+    record_failure "$dir" open_docs "" "meta.json holds no RFC 3339 window_start and window_end, so the drive's series has no measured window and no verdict"
+    return 0
+  fi
+  drive_verdict "$name" "$dir" "$OPEN_DOCS_GCP" "$OPEN_DOCS" -from "$from" -to "$to" || rc=$?
+  case $rc in
+    0) ;;
+    1) record_failure "$dir" open_docs "" "loadgen open-docs-judge names a miss of the drive beside the load (judge.txt, REPORT.md)" ;;
+    *) record_failure "$dir" open_docs "" "the drive beside the load has no verdict: its report, its series or its judge failed (above)" ;;
+  esac
+}
+
+# open_docs_run NAME MULTIPLE WARMUP DURATION RATE: open-docs (see the header), into steps/NAME.
+# It returns the judge's status, 0 on a pass and 1 on a miss, and dies when there is no verdict.
+open_docs_run() {
+  local name=$1 multiple=$2 warmup=$3 duration=$4 rate=$5 dir=$RUN_DIR/steps/$1 gcp seconds wait_s verdict=0
+  [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
+  [ -f "$RUN_DIR/seed.json" ] || die "no $RUN_DIR/seed.json: cluster.sh seed first (the drive seeds its issues into the seed's project $DRIVE_PROJECT)"
+  gcp=$(gcp_project) || die_no_gcp_project open-docs
+  seconds=$(($(duration_seconds "$warmup") + $(duration_seconds "$duration") + DRIVE_DEADLINE_SLACK_SECONDS))
+  ensure_daemons
+  mkdir -p -- "$dir" "$RUN_DIR/phases"
+  printf '%s\n' "$name" >>"$RUN_DIR/phases/open-docs"
+  drive_rows
+  note "open-docs $name: the drive alone at multiple $multiple, the target $((multiple * DRIVE_ROWS)) documents, in project $DRIVE_PROJECT"
+  reset_copy "$dir/reset.json"
+  container_snapshot "$dir/containers-before.tsv"
+  trap drive_at_exit EXIT
+  drive_create "$dir" "$seconds" || die "open-docs $name: the drive's Job did not start (above)"
+  drive_start "$name" "$multiple" "$DRIVE_PROJECT" "$warmup" "$duration" "$rate" || die "open-docs $name: the drive did not start (above)"
+  wait_s=$((DRIVE_ENDS_AT - $(now) - DRIVE_STOP_GRACE_SECONDS - 60))
+  ((wait_s > 0)) || wait_s=0
+  drive_finish "$name" "$wait_s"
+  [ -z "$DRIVE_TERMED" ] ||
+    record_failure "$dir" open_docs "" "loadgen open-docs recorded no exit status within $wait_s s, so it was sent SIGTERM, which can end its hold inside its measured window (see open-docs.log)"
+  [ "$DRIVE_RC" = 0 ] || record_failure "$dir" open_docs "" "loadgen open-docs ended with exit status $DRIVE_RC (see open-docs.log)"
+  container_snapshot "$dir/containers-after.tsv"
+  crash_check "$dir/containers-before.tsv" "$dir/containers-after.tsv" "$dir"
+  drive_verdict "$name" "$dir" "$gcp" "$multiple" || verdict=$?
+  ((verdict != 2)) || die "open-docs $name: the drive has no verdict (above); its files are in $dir"
+  return "$verdict"
+}
+
 # ---- steps ----------------------------------------------------------------------------------------
 
 # The jq program that turns the run's pods into one line per sampled container: role, pod,
@@ -2663,11 +3572,24 @@ save_pod_logs() {
   wait "${pids[@]}" || true
 }
 
-# run_step NAME FACTOR DURATION READS_ONLY PHASE: one step (see the header), into steps/NAME; with
-# --typing (TYPING), browser typing into typing_plan_step's documents, the ones its own loadgen
-# run plans the most versions for.
+# run_step NAME FACTOR DURATION READS_ONLY PHASE [SCHEDULE]: one step (see the header), into
+# steps/NAME; with --typing (TYPING), browser typing into typing_plan_step's documents, the ones its
+# own loadgen run plans the most versions for; with --open-docs (OPEN_DOCS), the open-documents
+# drive beside its load, in DRIVE_PROJECT. With SCHEDULE (loadgen run -schedule), DURATION is
+# ignored: the window is the schedule's total.
 run_step() {
-  local name=$1 factor=$2 duration=$3 reads=$4 phase=$5
+  local name=$1 factor=$2 duration=$3 reads=$4 phase=$5 schedule=${6:-}
+  local scheduled=()
+  if [ -n "$schedule" ]; then
+    [[ $schedule =~ ^[0-9]+(\.[0-9]+)?x:[1-9][0-9]*(s|m|h)(,[0-9]+(\.[0-9]+)?x:[1-9][0-9]*(s|m|h))*$ ]] ||
+      die "--schedule '$schedule' is not <factor>x:<duration>,... with whole s, m or h durations"
+    local segment total=0
+    for segment in ${schedule//,/ }; do
+      total=$((total + $(duration_seconds "${segment#*:}")))
+    done
+    duration=${total}s
+    scheduled=(-schedule "$schedule")
+  fi
   valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
   if ! valid factor "$factor" || ! awk -v f="$factor" 'BEGIN { exit !(f > 0) }'; then
     die "factor '$factor' is not a number above 0"
@@ -2685,7 +3607,7 @@ run_step() {
   if [ -n "$TYPING" ]; then
     [ "$events" != 0 ] ||
       die "step $name: --typing with --reads-only has no agent write to choose the typed documents by; run it without --reads-only"
-    typing_plan_step "$name" "$RUN_DIR/seed.json" "$sessions" "$TYPING_DOCS" "$events" "$warmup" "$duration" "$rng_seed"
+    typing_plan_step "$name" "$RUN_DIR/seed.json" "$sessions" "$TYPING_DOCS" "$events" "$warmup" "$duration" "$rng_seed" "${scheduled[@]}"
     typing_chosen "$name"
   fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"
@@ -2701,15 +3623,19 @@ run_step() {
   runner_put "$dir/copy-meta.json" "/work/meta/$name.json"
 
   endpoints "step-$name"
+  local step_seconds=$((30 + $(duration_seconds "$duration") + 20))
+  # A drive beside the load (--open-docs) holds through the load's warm-up (30 s), window and grace
+  # (20 s), and DRIVE_BESIDE_EXTRA_SECONDS more.
+  OPEN_DOCS_PROJECT=$DRIVE_PROJECT OPEN_DOCS_SECONDS=$((step_seconds + DRIVE_BESIDE_EXTRA_SECONDS))
   # -heap-samples: the step's heap-live series, which CURVES.md and TREND.md show. A step measures
   # the copy's capacity, not one build's CPU against another's, so the heap profile Dispatch
   # writes every 15 s is worth its cost here; a replay, which is compared on Dispatch's CPU, runs
   # without it (run_replay).
-  run_in_runner "$name" "$dir" "step-$name" $((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS)) \
+  run_in_runner "$name" "$dir" "step-$name" $((step_seconds + RUNNER_RUN_SLACK_SECONDS)) \
     /work/loadgen run -allow-foreign -name "$name" -out "/work/steps/$name" \
     -seed /work/seed.json -copy-meta "/work/meta/$name.json" -build-commit "$(state .dispatch_commit)" \
     -events "$events" -sessions "$sessions" -requests "$requests" -duration "$duration" \
-    -warmup "$warmup" -grace 20s -rng-seed "$rng_seed" -heap-samples "${ENDPOINTS[@]}"
+    -warmup "$warmup" -grace 20s -rng-seed "$rng_seed" -heap-samples "${scheduled[@]}" "${ENDPOINTS[@]}"
   note "step $name done: $dir"
 }
 
@@ -2803,10 +3729,12 @@ runner_copy_back() {
 }
 
 # step_at_exit: the EXIT trap run_in_runner sets before the step's load: the step's disk watcher
-# ended and its browser typing stopped, so neither outlives the step that started it.
+# ended, its browser typing stopped and its open-documents drive ended, so none outlives the step
+# that started it.
 step_at_exit() {
   pg_disk_watch_stop
   typing_stop_at_exit
+  drive_at_exit
 }
 
 # run_in_runner NAME DIR JOB SECONDS CMD...: a step's loadgen run CMD as the runner job JOB (at
@@ -2818,13 +3746,16 @@ step_at_exit() {
 # Postgres's write-out counters before and after it
 # (pg-stats-before.json, pg-stats-after.json) and, with --typing, browser typing from just before
 # it (typing_start) until the stored-order command ends (typing_stop, and at the latest when the
-# step ends); then the
+# step ends); with --open-docs, the open-documents drive from before it, holding its documents
+# before the load starts (drive_beside_start, which fails the step with no load sent when the
+# drive does not), until the load has ended (drive_beside_stop); then the
 # after-work of every step: DIR/pg-disk.json, /work/steps/NAME copied back into DIR (and cleared
 # in the runner by the copy back itself; one that failed is a step failure, kind copy_back, and
 # leaves the files in the runner, while a heap.txt that alone did not come back is a note and
 # DIR/heap-missing.txt, not a failure: the step is whole without it), the crash
 # check, the container logs, a non-zero exit recorded, the stored-order check while Dispatch still
-# runs (one that dies leaves the step going), cgroup-merge and tables.
+# runs (one that dies leaves the step going), the drive's verdict (drive_beside_verdict),
+# cgroup-merge and tables.
 run_in_runner() {
   local name=$1 dir=$2 job=$3 seconds=$4 started rc readings=$2/.pg-disk.jsonl
   local shell_pid=$BASHPID shell_start
@@ -2839,12 +3770,17 @@ run_in_runner() {
   fi
   pg_stats "$dir/pg-stats-before.json"
   started=$(utc_now)
+  drive_beside_start "$name" "$dir" || {
+    pg_disk_write "$dir" "$readings"
+    return 1
+  }
   typing_start "$name" "$dir" "$seconds"
   runner_start -c "$JOB_SECRETS" "$job" "$@"
   pg_disk_watch "$name" "$dir" "$job" "$readings" "$shell_pid" "$shell_start" &
   PG_DISK_WATCHER=$! PG_DISK_WATCH_STEP=$name
   rc=$(runner_wait "$job" "$seconds" "$dir" "$shell_pid" "$shell_start")
   pg_disk_watch_stop
+  drive_beside_stop "$name"
   pg_disk_sample "$readings" || true
   pg_disk_write "$dir" "$readings"
   pg_stats "$dir/pg-stats-after.json"
@@ -2858,6 +3794,7 @@ run_in_runner() {
   [ "$rc" = 0 ] || record_failure "$dir" loadgen_exit "" "loadgen run ended with exit status $rc (see run.log and loadgen.out)"
   go_on "step $name: the stored-order check" stored_order_check "$name" "$dir"
   go_on "step $name: stopping browser typing" typing_stop "$name" "$dir"
+  go_on "step $name: the open-documents drive's verdict" drive_beside_verdict "$name" "$dir"
   loadgen_local cgroup-merge "$dir" "$RUN_DIR/cgroup.jsonl" || note "step $name: loadgen cgroup-merge failed"
   loadgen_local tables "$dir" || note "step $name: loadgen tables failed"
 }
@@ -3076,6 +4013,79 @@ wait_block_index() {
   note "block-index backfill done after $((EPOCHSECONDS - started)) s"
 }
 
+# replay_prepare_start_dispatch SECONDS: scale Dispatch to 1 on the restored replay seed and wait
+# for its rollout within SECONDS. A replay seed at migration 114 whose project names no
+# default_assignee makes migration 20261111210103_projects_default_assignee_not_null refuse once
+# migration 0116_project_default_assignee adds the column. While waiting for the rollout, once the
+# column exists and any project's default_assignee is null, apply that migration's own repair once
+# (naming the projects and the login) and delete the crash-looping pod so it starts again at once,
+# then wait for the rollout within the remaining bound. A seed with no people row dies naming the
+# migration's message.
+replay_prepare_start_dispatch() {
+  local seconds=$1 deadline col missing login rem
+  copy_is_ours "deployment dispatch" ||
+    die "refusing to scale deployment dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
+  kube scale deployment dispatch --replicas 1 >/dev/null || die "kubectl could not scale deployment dispatch to 1"
+  deadline=$(($(now) + seconds))
+  while :; do
+    if kube rollout status deployment/dispatch --timeout=5s >/dev/null 2>&1; then
+      return 0
+    fi
+    col=$(psql_at dispatch "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'default_assignee'" 2>/dev/null) || col=""
+    if [ "$col" = 1 ]; then
+      missing=$(psql_at dispatch "select string_agg(key, ', ' order by key) from projects where default_assignee is null" 2>/dev/null) || missing=""
+      if [ -n "$missing" ]; then
+        login=$(psql_at dispatch "select lower(email) from people order by email limit 1") ||
+          die "replay-prepare: reading people for migration 20261111210103 repair failed"
+        [ -n "$login" ] ||
+          die "replay-prepare: 20261111210103 refuses: no issue of these project(s), and no person who created them, names somebody who has signed in, so they name no default assignee: $missing; and the seed's people table has no row to name"
+        psql_write dispatch "update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null" >/dev/null ||
+          die "replay-prepare: setting projects.default_assignee on project(s) $missing failed"
+        note "replay-prepare: filled null projects.default_assignee on project(s) $missing with $login (migration 20261111210103_projects_default_assignee_not_null repair)"
+        copy_is_ours "deployment dispatch's pod" ||
+          die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
+        kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
+          note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
+        rem=$((deadline - $(now)))
+        ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+        kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
+          die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+        return 0
+      fi
+    fi
+    (($(now) < deadline)) ||
+      die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+    sleep 3
+  done
+}
+
+# replay_prepare_move_ids: the restored replay seed's id map and anchors under the names loadgen
+# reads. replay-seed writes them as public.loadtest_replay_ids and public.loadtest_replay_anchors,
+# the tables loadgen run -source replay, replay-check-seed and the replay's browser typing read; an
+# older seed dump holds them as loadtest.replay_ids and loadtest.replay_anchors, and the replay
+# stops at once on it. Such
+# a seed (loadtest.replay_ids and no public.loadtest_replay_ids) has both tables moved into public
+# under those names in one transaction, which drops the schema loadtest too unless it holds
+# anything else, and one note names the tables. Their columns and primary keys (kind, logged_id)
+# are the ones replay-seed creates. A seed with the public names is left as it is.
+replay_prepare_move_ids() {
+  local old sql gone left
+  old=$(psql_at dispatch "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null") ||
+    die "replay-prepare: reading where the restored seed keeps its id map failed"
+  [ "$old" = t ] || return 0
+  sql='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
+  sql+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
+  # shellcheck disable=SC2016 # SQL's dollar quotes
+  sql+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+  psql_write dispatch "$sql" >/dev/null ||
+    die "replay-prepare: moving the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
+  gone=$(psql_at dispatch "select to_regnamespace('loadtest') is null") ||
+    die "replay-prepare: reading whether the schema loadtest is left failed"
+  left='kept the schema loadtest, which holds other objects'
+  [ "$gone" != t ] || left='dropped the schema loadtest, which held nothing else'
+  note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
+}
+
 # replay_prepare_run MANIFEST FROM_DIR: replay-prepare (see the header), on a manifest that its
 # caller has checked (replay_manifest_valid, replay_seed_refusal).
 replay_prepare_run() {
@@ -3131,6 +4141,7 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
+  replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
   # The listener first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the
@@ -3139,7 +4150,7 @@ replay_prepare_run() {
   nats_purge
   scale_to listener 1
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
-  scale_to dispatch 1 1800
+  replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
   check_stream_replicas
   local schema
@@ -3214,10 +4225,11 @@ replay_codepaths() {
 
 # run_replay NAME FROM TO PHASE: one replay step (see the header), into steps/NAME; with --typing
 # (TYPING), browser typing into typing_docs_replay's documents, mapped through the reset
-# database's public.loadtest_replay_ids. It gives loadgen run no -heap-samples: the replay is
-# compared on Dispatch's CPU over the window, and Dispatch writes any heap profile the harness
-# asks for, so the heap of a replay is read at the window's edges alone (heap-start.pprof,
-# heap-end.pprof).
+# database's public.loadtest_replay_ids; with --open-docs (OPEN_DOCS), the open-documents drive
+# beside the replay, in the project of the replay bundle's state.json. It gives loadgen run no
+# -heap-samples: the replay is compared on Dispatch's CPU over the window, and Dispatch writes any
+# heap profile the harness asks for, so the heap of a replay is read at the window's edges alone
+# (heap-start.pprof, heap-end.pprof).
 run_replay() {
   local name=$1 from=$2 to=$3 phase=$4 window
   valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
@@ -3228,6 +4240,14 @@ run_replay() {
   local dir=$RUN_DIR/steps/$name rec=$RUN_DIR/replay-prepared.json
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   { [ -f "$rec" ] && [ -f "$RUN_DIR/replay/bundle/bundle.meta.json" ]; } || die "no prepared replay ($rec and the bundle): cluster.sh replay-prepare first"
+  if [ -n "$OPEN_DOCS" ]; then
+    OPEN_DOCS_PROJECT=$(jq -r '.project // empty' "$RUN_DIR/replay/bundle/state.json" 2>/dev/null || true)
+    valid project "$OPEN_DOCS_PROJECT" ||
+      die "replay $name: --open-docs seeds the drive into the replay bundle's project, and $RUN_DIR/replay/bundle/state.json names none"
+    # The drive holds through the replay's warm-up (30 s), window and grace (20 s), and
+    # DRIVE_BESIDE_EXTRA_SECONDS more.
+    OPEN_DOCS_SECONDS=$((30 + window + 20 + DRIVE_BESIDE_EXTRA_SECONDS))
+  fi
   ensure_daemons
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/$phase"
@@ -3351,20 +4371,25 @@ pack_results() {
 
 # collect_run [ISSUE]: the cross-step outputs, with every step in the order the steps ran:
 # STORED-ORDER.md over every step directory, TABLES.md over the steps that wrote summary.json,
-# loadgen curves over every step directory but the phase replay's and those that ran browser
-# typing (browsertype.json: the curves run without it) into <run>/curves, and loadgen
-# codepaths in each step directory that holds summary.json (a step that wrote none has no profile;
+# loadgen curves over every step directory but the phase replay's, those that ran browser typing
+# (browsertype.json: the curves run without it) and those the open-documents drive ran in (the
+# phase open-docs, and each step with an open-docs.json, whose load ran beside the drive's) into
+# <run>/curves, and loadgen codepaths in each step directory that holds summary.json (a step that
+# wrote none has no profile;
 # a replay step's as replay_codepaths runs it); then each phase's tar and the results tar. A
 # failure is reported, the rest still runs, and collect_run returns 1. Every command here runs on
 # this pod (loadgen, tar, dispatch artifact) and none reaches the copy, which is why collect may
 # read a run the lock does not name (cmd_collect).
 collect_run() {
-  local issue=${1:-} ran=() names=() curve_dirs=() replays=" " d p rc=0
+  local issue=${1:-} ran=() names=() curve_dirs=() replays=" " drives=" " d p rc=0
   [ ! -f "$RUN_DIR/phases/replay" ] || replays+="$(tr '\n' ' ' <"$RUN_DIR/phases/replay")"
+  [ ! -f "$RUN_DIR/phases/open-docs" ] || drives+="$(tr '\n' ' ' <"$RUN_DIR/phases/open-docs")"
   steps_in_run_order
   for d in "${DIRS[@]}"; do
     if [ -f "$d/summary.json" ]; then ran+=("$d") names+=("${d##*/}"); fi
-    if [[ $replays != *" ${d##*/} "* ]] && [ ! -f "$d/browsertype.json" ]; then curve_dirs+=("$d"); fi
+    if [[ $replays != *" ${d##*/} "* && $drives != *" ${d##*/} "* ]] && [ ! -f "$d/browsertype.json" ] && [ ! -f "$d/open-docs.json" ]; then
+      curve_dirs+=("$d")
+    fi
   done
   if stored_order_table "${DIRS[@]}"; then
     note "wrote $RUN_DIR/STORED-ORDER.md over ${#DIRS[@]} steps, in the order they ran"
@@ -3444,7 +4469,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3461,11 +4486,30 @@ up_exit() {
   fi
 }
 
+# up_session: RUN_SESSION, the session that runs up, which every pod of the copy names in its
+# SESSION_LABEL label (The session label, above): the first of OMP_SESSION_ID,
+# DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, named in one note. Dies, naming
+# the variable, on a value that is no Kubernetes label value, which no pod could carry; empty,
+# after one note that says so, when none of the three is set.
+up_session() {
+  local name
+  RUN_SESSION=""
+  for name in OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID; do
+    [ -n "${!name:-}" ] || continue
+    valid label_value "${!name}" ||
+      die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit), and every pod of the copy names the session that runs up in its $SESSION_LABEL label; set $name to the session's id, or unset it"
+    RUN_SESSION=${!name}
+    note "the copy's pods carry $SESSION_LABEL=$RUN_SESSION ($name), so the compute spend accounting charges their cost to that session"
+    return 0
+  done
+  note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
+}
+
 # up_run: up from OPT (also all's first phase).
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
-  local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT}
+  local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
   PRODUCTION_REPO=${OPT[production-repo]:-}
   local tool
   for tool in kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64; do
@@ -3477,12 +4521,14 @@ up_run() {
     die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
   ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
     die "up: --pg-volume $pg_volume is more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which NATS's three claims take ${NATS_VOLUME_GI}Gi)"
+  valid dispatch_memory "$dispatch_memory" ||
+    die "up: --dispatch-memory '$dispatch_memory' is not a whole number of Gi from 1 to 96 (for example 21Gi; default $DISPATCH_MEMORY_DEFAULT): Dispatch's memory request and limit"
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
-    16 | 18) ;;
-    "") die "up: --pg-major is required: 16 or 18, production's Postgres major" ;;
-    *) die "up: --pg-major '$major' is not 16 or 18" ;;
+    18) ;;
+    "") die "up: --pg-major is required: 18, production's Postgres major" ;;
+    *) die "up: --pg-major '$major' is not 18, the only major with a pinned pgvector-textsearch image" ;;
   esac
   [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
   valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
@@ -3490,7 +4536,10 @@ up_run() {
   valid pod "$HOLDER_POD" || die "up: this pod's name '$HOLDER_POD' is not a pod name"
   valid uid "${POD_UID:-}" || die "up: POD_UID ('${POD_UID:-}') is not a pod uid; the lock names its holder's uid (a Legion pod sets POD_UID)"
   valid issue "${LEGION_ISSUE:-}" || die "up: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the lock names it (a Legion pod sets LEGION_ISSUE)"
+  up_session
   stored_order_args "$commit" "$so_source" "$so_checker"
+  prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
+  prebuilt_valid LOADTEST_CLUSTER_CHECKER up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
@@ -3509,10 +4558,9 @@ up_run() {
   fi
 
   # Every image by digest, before anything is created.
-  local dispatch_image listener_image pg_image socat_image runner_image nats_images
+  local dispatch_image listener_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")
   listener_image=$(resolve_image "$listener_ref") || die "up: the listener image does not resolve"
-  pg_image=$(resolve_image "$PG_IMAGE_PREFIX$major") || die "up: the Postgres image does not resolve"
   socat_image=$(resolve_image "$SOCAT_IMAGE") || die "up: the pprof sidecar image does not resolve"
   runner_image=$(resolve_image "$RUNNER_IMAGE") || die "up: the runner image does not resolve"
   nats_images=$(nats_manifest_images) || die "up: manifests/nats.yaml names an image that does not resolve"
@@ -3531,6 +4579,18 @@ up_run() {
     [[ $bt_help == *-person* ]] ||
       die "up: browsertype of commit $bt_commit has no -person flag: Dispatch admits only the identity service's person into a document room (sjawhar/legion#2541), so a driver that connects with the copy's agent token types nothing; give a commit of INFRA-707's driver at or after 67ac05a4, which takes -person and -identity-header"
   fi
+  # loadgen too, before the lock: once the lock is taken up mints the copy's token issuer with its
+  # oidc-mint (mint_identity), so a loadgen that does not build, or answers no oidc-mint -sub, is
+  # refused with nothing taken (loadgen_mints), a prebuilt one (LOADTEST_CLUSTER_LOADGEN) as well.
+  if [ -n "${LOADTEST_CLUSTER_LOADGEN:-}" ]; then
+    note "loadgen: the prebuilt $LOADTEST_CLUSTER_LOADGEN (LOADTEST_CLUSTER_LOADGEN), the run's; nothing is built here"
+    install -m 755 -- "$LOADTEST_CLUSTER_LOADGEN" "$CHECKER_TMP/loadgen" ||
+      die "up: copying the prebuilt loadgen $LOADTEST_CLUSTER_LOADGEN (LOADTEST_CLUSTER_LOADGEN) failed"
+  else
+    note "building loadgen (static), the run's"
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
+  fi
+  loadgen_mints "$CHECKER_TMP/loadgen"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -3540,14 +4600,11 @@ up_run() {
   register_command
   mv -- "$CHECKER_TMP/envoy-dispatch" "$STORED_ORDER_BIN" || die "moving the stored-order checker into $STORED_ORDER_BIN failed"
   [ -z "$bt_commit" ] || mv -- "$CHECKER_TMP/browsertype" "$BROWSERTYPE_BIN" || die "moving browsertype into $BROWSERTYPE_BIN failed"
+  mv -- "$CHECKER_TMP/loadgen" "$LOADGEN" || die "moving loadgen into $LOADGEN failed"
   checker_tmp_remove
-  # The cluster's ServiceAccount token issuer, which the copy's listener verifies Dispatch's
-  # projected token against (manifests/listener.yaml, __OIDC_ISSUER__): Dispatch makes a send for a
-  # role route on that identity alone, and the replay's role-routed issues send them.
-  local oidc_issuer
-  oidc_issuer=$(kube get --raw /.well-known/openid-configuration | jq -r '.issuer // empty') ||
-    die "up: reading the cluster's ServiceAccount token issuer (GET /.well-known/openid-configuration) failed"
-  valid issuer "$oidc_issuer" || die "up: the cluster names its token issuer '$oidc_issuer', which is not an https URL"
+  # The copy's own token issuer, inside the namespace, since the namespace's pods reach nothing
+  # outside it, the cluster's own issuer among the rest (mint_identity, manifests/oidc-issuer.yaml).
+  local oidc_issuer=http://oidc-issuer.$NS.svc:8080
   local tier
   tier=$(pg_tier 16 60)
   tier=$(jq -c --arg v "$pg_volume" '. + {volume: $v}' <<<"$tier")
@@ -3558,19 +4615,20 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
+    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
-    --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
+    --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
+      session: (if $session == "" then null else $session end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
-      image_sources: {listener: $listener_ref}, postgres: $tier, stored_order: $stored_order, browsertype: null,
+      image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
   chmod 600 "$STATE"
   start_daemon heartbeat
 
-  note "building loadgen (static) into $LOADGEN"
-  (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$LOADGEN" ./loadtest) || die "go build of loadgen failed"
+  mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables
     state_set '.browsertype = {commit: $c, sha256: $s}' --arg c "$bt_commit" --arg s "$(sha256_of "$BROWSERTYPE_BIN")"
@@ -3580,6 +4638,7 @@ up_run() {
   apply_manifest secrets.yaml.tmpl
   apply_manifest postgres.yaml
   apply_manifest nats.yaml
+  apply_manifest oidc-issuer.yaml
   apply_manifest listener.yaml
   apply_manifest dispatch.yaml
   apply_manifest runner.yaml create -f -
@@ -3587,7 +4646,10 @@ up_run() {
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
   kube_for 960 wait --for=condition=Ready pod/runner --timeout=900s >/dev/null || die "the runner was not ready within 15 min"
+  kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
+    die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
   start_copy
+  check_dispatch_identity
   put_loadgen
   put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
   [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
@@ -3669,13 +4731,16 @@ seed_run() {
 }
 
 cmd_step() {
-  parse "namespace run duration typing-peers typing-rate typing-docs" "reads-only typing" "$@"
+  parse "namespace run duration schedule typing-peers typing-rate typing-docs open-docs" "reads-only typing" "$@"
   positional 2 "NAME FACTOR"
   use_run
   typing_parse
+  open_docs_parse
   local reads=false
   [ -z "${OPT[reads-only]:-}" ] || reads=true
-  run_step "${POS[0]}" "${POS[1]}" "${OPT[duration]:-10m}" "$reads" steps
+  [ -z "${OPT[schedule]:-}" ] || [ -z "${OPT[duration]:-}" ] ||
+    die "step: --schedule sets the window, so give it without --duration"
+  run_step "${POS[0]}" "${POS[1]}" "${OPT[duration]:-10m}" "$reads" steps "${OPT[schedule]:-}"
 }
 
 cmd_series() {
@@ -3701,6 +4766,7 @@ cmd_db_size() {
   valid cpu "${POS[0]}" || die "db-size: CPU '${POS[0]}' is not a whole number of cores"
   valid memory "${POS[1]}" || die "db-size: MEMORY '${POS[1]}' is not a whole number of Gi (for example 15Gi)"
   use_run
+  require_own_issuer
   ensure_daemons
   resize_postgres "${POS[0]}" "${POS[1]%Gi}"
 }
@@ -3712,6 +4778,8 @@ cmd_redeploy() {
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
   valid commit "$commit" || die "redeploy: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
+  require_own_issuer
+  prebuilt_valid LOADTEST_CLUSTER_CHECKER redeploy
   image=$(image_for_commit "$commit")
   ensure_daemons
   # shellcheck disable=SC2016 # $c and $i are jq's variables
@@ -3719,7 +4787,14 @@ cmd_redeploy() {
   scale_to dispatch 0
   apply_manifest dispatch.yaml
   note "Dispatch now runs $image (commit $commit)"
-  if [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
+  if [ -n "${LOADTEST_CLUSTER_CHECKER:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_CHECKER" "$STORED_ORDER_BIN" ||
+      die "redeploy: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
+    # shellcheck disable=SC2016 # $c and $s are jq's variables
+    state_set '.stored_order = {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null,
+      renderer_matches: true, sha256: $s, prebuilt: true}' --arg c "$commit" --arg s "$(sha256_of "$STORED_ORDER_BIN")"
+    note "the stored-order checker is now the prebuilt $LOADTEST_CLUSTER_CHECKER, named as dispatch commit $commit's (sha256 $(state .stored_order.sha256))"
+  elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
     note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so each step's stored-order.json records renderer_matches false"
   fi
   if db_exists dispatch_seed; then
@@ -3758,18 +4833,36 @@ cmd_replay_prepare() {
 }
 
 cmd_replay() {
-  parse "namespace run from to typing-peers typing-rate typing-docs" "typing" "$@"
+  parse "namespace run from to typing-peers typing-rate typing-docs open-docs" "typing" "$@"
   positional 1 "NAME"
   use_run
   typing_parse
+  open_docs_parse
   run_replay "${POS[0]}" "${OPT[from]:-0}" "${OPT[to]:-39m}" replay
+}
+
+# open-docs: the open-documents drive alone (see the header); its flags are refused before the
+# run is read, and open_docs_run refuses the rest before it touches the copy.
+cmd_open_docs() {
+  parse "namespace run multiple warmup duration updates-per-minute" "" "$@"
+  positional 1 "NAME"
+  local name=${POS[0]} multiple=${OPT[multiple]:-} warmup=${OPT[warmup]:-5m} duration=${OPT[duration]:-1h} rate=${OPT[updates-per-minute]:-1}
+  valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
+  [ -n "$multiple" ] || die "open-docs: --multiple is required: how many times the drive holds the reading's documents open, a whole number from 1 to 100"
+  valid multiple "$multiple" || die "open-docs: --multiple '$multiple' is not a whole number from 1 to 100"
+  valid offset "$warmup" || die "open-docs: --warmup '$warmup' is not 0 or a whole number of s, m or h"
+  valid duration "$duration" || die "open-docs: --duration '$duration' is not a whole number of s, m or h"
+  positive_rate "$rate" ||
+    die "open-docs: --updates-per-minute '$rate' is not a number of updates per minute above 0 (for example 1 or 0.5)"
+  use_run
+  open_docs_run "$name" "$multiple" "$warmup" "$duration" "$rate"
 }
 
 # status: the lock, the run (its PID namespace and its hold), its daemons and its pods.
 cmd_status() {
   parse "namespace run" "" "$@"
   positional 0 "no positional arguments"
-  local lock run=${OPT[run]:-} name hold
+  local lock run=${OPT[run]:-} name hold pid
   lock=$(kube_lock_get)
   if [ -n "$lock" ]; then
     jq -r '.data | "lock: run \(.run), holder pod \(."holder-pod") (uid \(."holder-uid"), issue \(.issue)), started \(.started), heartbeat \(.heartbeat)"' <<<"$lock"
@@ -3796,7 +4889,7 @@ cmd_status() {
       printf 'hold: expired at %s (%s s ago)\n' "$(hold_at "$hold")" "$((EPOCHSECONDS - hold))"
     fi
     for name in heartbeat sampler; do
-      if daemon_alive "$name"; then printf '%s: running (pid %s)\n' "$name" "$(<"$RUN_DIR/$name.pid")"; else printf '%s: not running\n' "$name"; fi
+      if pid=$(daemon_pid "$name"); then printf '%s: running (pid %s)\n' "$name" "$pid"; else printf '%s: not running\n' "$name"; fi
     done
   else
     printf 'run %s has no directory in %s on this pod\n' "$run" "$CLUSTER_ROOT"
@@ -3843,7 +4936,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
@@ -3950,6 +5043,7 @@ main() {
     redeploy) cmd_redeploy "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;
     replay) cmd_replay "$@" ;;
+    open-docs) cmd_open_docs "$@" ;;
     collect) cmd_collect "$@" ;;
     status) cmd_status "$@" ;;
     down) cmd_down "$@" ;;

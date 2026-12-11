@@ -16,8 +16,8 @@ import (
 
 // refusalCodes are the codes of the step write's and the plan write's refusals that no retry
 // changes. Each is stated once, in packages/contracts (the STEP_*_CODE and PLAN_*_CODE constants of
-// src/dispatch-tools.ts), and generated into internal/contracts: Dispatch's routes answer them from
-// there, and the Legion daemon, a Go module of its own, reads them through
+// src/dispatch-tools-constants.ts), and generated into internal/contracts: Dispatch's routes answer
+// them from there, and the Legion daemon, a Go module of its own, reads them through
 // github.com/sjawhar/envoy/steprecord and ends an outbox row on them.
 var refusalCodes = []string{
 	contracts.StepInputCode,
@@ -39,6 +39,7 @@ const generatedContracts = "../contracts/generated.go"
 // Dispatch refuses for good, or a stand-in answers a code no Dispatch sends. Name the generated
 // constant instead (contracts.* in the envoy module, steprecord.* in the daemon's).
 func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *testing.T) {
+	t.Parallel()
 	var offences []string
 	for _, root := range refusalCodeRoots {
 		found, read := refusalCodeCopies(t, root, generatedContracts, refusalCodes)
@@ -59,6 +60,7 @@ func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *
 // that holds the code, and the generated file. The planted source is built from the generated
 // constants, so this file holds no literal of a code of its own.
 func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	planted := strings.Join([]string{
 		"package planted",

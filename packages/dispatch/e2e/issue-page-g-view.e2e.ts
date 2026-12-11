@@ -1,3 +1,6 @@
+/** @stack real its rows seed long planner replies through the server, three of them taller than the
+ *  view, and read where the drawn page lays them out as it jumps, on the new page the reader's
+ *  stored preference turns on */
 import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";

@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -21,10 +24,12 @@ import (
 // branch confirms the conflict, which R0 then decides on with the base's rules this read carries,
 // and MERGEABLE releases the first read.
 //
-// Each attempt first reads the issue and its pull request record in one transaction
-// (issueRecord), and finishes the row without reading GitHub, with one line naming why, once the
-// pull request is not open at the row's head or the record no longer holds the row's first read,
-// of that head and made at the row's FirstReadAt (conflictReadLeft): a later read already
+// Each attempt first reads, in one read-only transaction, the issue and the row of the pull request
+// the payload names by its repository and number, whichever task's it is
+// (record.Store.PullRequestRowByNumber, record.ConflictConfirm.RepoOf), a row of another issue read
+// as none, and finishes the row without reading GitHub, with one line naming why, once the pull
+// request is not open at the row's head or the record no longer holds the row's first read, of
+// that head and made at the row's FirstReadAt (conflictReadLeft): a later read already
 // confirmed or released it, a new head left it behind, or it was released and a later read of the
 // same head made a newer first read with a row of its own, and a second read of it would decide
 // nothing. Otherwise it reads the pull request once, bounded by issueRead as the per-issue read
@@ -37,13 +42,15 @@ import (
 // on attempts, each making at most one read. When the last attempt's read failed or still
 // answered UNKNOWN, the row applies intake.ConflictConfirmDone (Unread for a failed read), naming
 // the first read by its head and its time, which releases that first read so that the next read
-// that finds the head conflicting starts the two reads again, and then hands the head to the
-// runtime's merge-state reader to follow as it follows a climb that ended on `unknown`
-// (queueMergeStateFollow, followMergeState, dispatch://INFRA-4374 R4). Without those reads the
-// record would read whatever the last attempt left for as long as GitHub takes, and nothing would
-// read the head again until its next event. A last read that failed starts them too, since the
-// record then follows GitHub no better. Their CONFLICTING answer is applied as every read's is, so
-// it records a first conflicting read of the head and queues a new row of this kind.
+// that finds the head conflicting starts the two reads again, and then hands the pull request, as
+// this attempt read the record (on the base GitHub's answer names, when it answered: followed), to
+// the runtime's merge-state reader to follow as it follows a climb that ended on `unknown`
+// (queueMergeStateFollow, the reads of its base's batch, followBase, dispatch://INFRA-4374 R4),
+// with no read of the record between the two. Without those reads the record would read whatever
+// the last attempt left for as long as GitHub takes, and nothing would read the head again until
+// its next event. A last read that failed starts them too, since the record then follows GitHub
+// no better. Their CONFLICTING answer is applied as every read's is, so it records a first
+// conflicting read of the head and queues a new row of this kind.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the
@@ -52,11 +59,24 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil || r.queueMergeStateFollow == nil {
 		return errors.New("conflict confirm executor has no read of a pull request from GitHub")
 	}
-	issue, pr, err := issueRecord(ctx, r.pool, r.records, row.Issue)
-	if err != nil {
-		return err
+	var issue *record.Issue
+	var pr *record.PullRequest
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || issue == nil {
+			return err
+		}
+		if pr, err = r.records.PullRequestRowByNumber(ctx, tx, payload.RepoOf(issue.GitHubRepo), payload.Number); err != nil {
+			return err
+		}
+		if pr != nil && pr.Issue != row.Issue {
+			pr = nil
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the record of %s: %w", row.Issue, err)
 	}
-	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head}
+	attributes := []any{"row", row.ID, "issue", row.Issue, "repo", payload.Repo, "pullRequest", payload.Number, "head", payload.Head}
 	if left := conflictReadLeft(issue, pr, payload); left != "" {
 		r.log.Info("outbox conflict confirm finished without a read", append(attributes, "why", left)...)
 		return nil
@@ -68,11 +88,14 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 	readAt := r.now().UTC()
 	attributes = append(attributes, "attempt", attempt, "attempts", mergeStateLadderReads)
 	if failed == nil {
-		attributes = append(attributes, "mergeable", string(pull.mergeability()), "mergeState", string(pull.mergeState()), "readHead", pull.Head.SHA)
-		if err := r.applyMergeability(ctx, github, *pr, pull, readAt, fmt.Sprintf("conflict-confirm:%s:%d:%d", row.Issue, row.ID, attempt)); err != nil {
+		applied, err := r.applyMergeability(ctx, github, *pr, pull, readAt, fmt.Sprintf("conflict-confirm:%s:%d:%d", row.Issue, row.ID, attempt))
+		if err != nil {
 			return fmt.Errorf("apply the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
-		if pull.mergeability() != record.MergeabilityUnknown {
+		// What was applied decides, which is GitHub's later GraphQL answer when the REST read
+		// answered `blocked` and MERGEABLE (applyMergeability).
+		attributes = append(attributes, "mergeable", string(applied.Mergeable), "mergeState", string(applied.MergeState), "readHead", applied.HeadSHA)
+		if applied.Mergeable != record.MergeabilityUnknown {
 			r.log.Info("outbox conflict confirm: GitHub answered; the workflow decides on the answer", attributes...)
 			return nil
 		}
@@ -93,10 +116,11 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 		r.log.Info("outbox conflict confirm: GitHub answered unknown at the last attempt; the first read is released and the merge state reads follow the head", attributes...)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("conflict-confirm-done:%s:%d", row.Issue, row.ID),
-		intake.ConflictConfirmDone{Issue: row.Issue, Number: payload.Number, Head: payload.Head, FirstReadAt: payload.FirstReadAt, Unread: failed != nil}, r.handlers...); err != nil {
-		return fmt.Errorf("apply the end of the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
+		intake.ConflictConfirmDone{Issue: row.Issue, Repo: pr.Repo, Number: payload.Number, Head: payload.Head, FirstReadAt: payload.FirstReadAt, Unread: failed != nil}, r.handlers...); err != nil {
+		return fmt.Errorf("apply the end of the second read of %s's pull request %s#%d: %w", row.Issue, pr.Repo, payload.Number, err)
 	}
-	r.queueMergeStateFollow(row.Issue, payload.Head)
+	follow := followed(*pr, pull)
+	r.queueMergeStateFollow(&follow)
 	return nil
 }
 
@@ -126,9 +150,7 @@ func conflictReadLeft(issue *record.Issue, pr *record.PullRequest, payload recor
 	case issue == nil:
 		return "the issue is not recorded"
 	case pr == nil:
-		return "the record holds no pull request for the issue"
-	case pr.Number != payload.Number:
-		return fmt.Sprintf("the record holds pull request #%d for the issue", pr.Number)
+		return fmt.Sprintf("the record holds no pull request #%d for the issue", payload.Number)
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case pr.HeadSHA != payload.Head:

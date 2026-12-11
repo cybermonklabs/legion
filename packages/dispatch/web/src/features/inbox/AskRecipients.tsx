@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 
 import {
   api,
@@ -8,14 +8,19 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -23,6 +28,10 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
+
+/** What the card says where the read of its recipients after an Unfollow or an Unsubscribe has
+ *  not settled once its hold ran out, before the reason (`useReadBound`). */
+const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -124,8 +133,8 @@ export interface Reach {
   unknownRoute: boolean;
 }
 
-/** The card's `Reaches N` toggle, `Reaches N + route (unknown)` while a role route's reach is
- *  unknown, so the count never reads as the route reaching nobody. */
+/** The routing list's heading, `Reaches N`, or `Reaches N + route (unknown)` while a role route's
+ *  reach is unknown, so the count never reads as the route reaching nobody. */
 export function reachLabel({ count, unknownRoute }: Pick<Reach, "count" | "unknownRoute">): string {
   return unknownRoute ? `Reaches ${count} + route (unknown)` : `Reaches ${count}`;
 }
@@ -202,7 +211,9 @@ type Confirming =
   | { kind: "subscriber"; sessionId: string };
 
 /**
- * Every session the server routes this ask's answer and replies to, under `Reaches N`: the
+ * Every session the server routes this ask's answer and replies to, under a `Reaches N` heading,
+ * in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so the list is
+ * one click away and takes no line of the card itself: the
  * ask's followers (every session that wrote to the ask, minus any that unfollowed); then the
  * session holding the issue's claim, under `via claim`, and the session the issue's route reaches,
  * under `via route` (`via route (role:<name>)` for a role's holder; the bare `role:<name>`,
@@ -220,11 +231,20 @@ type Confirming =
  * a subscriber's Unsubscribe each confirm first, name what still reaches the session (a
  * subscription, the claim or the route, or that a role route nobody is known to hold may, while
  * its reach is unknown), and then cut the route that actually delivers; the claim and route rows
- * have no control, since both change on the issue. A subscriber whose only matching topic is
- * wider than this owner (e.g. `notifications.dispatch.>`) names that topic and has no control,
- * as the header's Subscribed agents panel does. When the subscribers fetch fails, the card says
- * so with a retry - the shared refilling notice while Envoy's agent list refills - and counts
- * nobody, instead of passing the follower count off as the whole set.
+ * have no control, since both change on the issue. Every Unfollow is held from the press that
+ * confirms one until the commit after its write's answer, and every Unsubscribe the same way
+ * (`useHeldThroughAnswer`), never disabled: the dialog hands the focus back to the one that
+ * opened it, which keeps it, and a press of a held one opens nothing. A write stays pending
+ * until the read its landing starts has answered, which is the read that takes the session's
+ * chip away, so the pressed control stays held until it goes with its chip. That wait has a
+ * bound of its own, the request deadline (`useReadBound`): a read the network does not answer,
+ * as offline, lets the controls go then, and the card says
+ * why its recipients are not read. A subscriber whose only matching topic is wider than this
+ * owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the header's
+ * Subscribed agents panel does. While the subscribers fetch is out, the heading reads
+ * `Recipients` and counts nobody, since the subscribers it would add are not read yet. When the
+ * fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
+ * list refills - and counts nobody, instead of passing the follower count off as the whole set.
  */
 export function AskRecipients({
   askId,
@@ -240,15 +260,19 @@ export function AskRecipients({
   const subscription = ownerSubscription(owner);
   // The subscribers endpoints need the `person` scope, which a signed-in browser holds; the card
   // only asks once the sign-in read says the principal is a user, so nothing without the scope
-  // cycles on a 403.
-  const human = useIsHuman();
+  // cycles on a 403. A card far off the screen in a long list (`ReferenceReadsHeld`) reads both
+  // as the cache holds them and follows neither until it comes near: every ask of the largest
+  // issue's Conversation would observe them.
+  const subscribed = !useContext(ReferenceReadsHeld);
+  const human = useIsHuman({ subscribed });
+  const readsSubscribers = subscription !== undefined && human;
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
   // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
   // while rather than refetched on every mount and focus; the event feed's invalidation still
   // refreshes it.
   const subscribersQuery = useQuery({
-    enabled: subscription !== undefined && human,
+    enabled: readsSubscribers,
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
@@ -257,9 +281,13 @@ export function AskRecipients({
       return subscription.list();
     },
     staleTime: 30_000,
+    subscribed,
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
+  // Inside `NoTooltips` no row sets a `title`: a session's id and a wide subscription's reason
+  // are tooltips, which that surface draws none of.
+  const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -268,11 +296,15 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  // `Reaches N` counts nobody from a subscriber read that failed: it says nothing of how many
-  // there are, and the card says why instead.
-  const counted = !subscribersQuery.isError;
+  // `Reaches N` waits on the subscriber read when one runs: until it answers, the count would be
+  // of the followers, the claimant and the route alone, short of the subscribers it then adds.
+  // It holds back on a read that failed too, which says nothing of how many there are, and the
+  // card says why instead. With no read to run, it counts at once every recipient the card has:
+  // an ask on neither an issue nor a document has no subscribers to read. The sign-in check
+  // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
+  // only for a signed-in person.
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
-  const [open, setOpen] = useState(false);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
   // (`removedEvenIfGone`). Each press carries the ask, or the owner's subscription, it is of:
@@ -280,13 +312,31 @@ export function AskRecipients({
   // and a host may draw one card for one ask after another, so the Retry of a press the reader
   // stopped, and what its landing reads again, are of that press's ask, not of the one the card
   // shows.
+  // Each write stays pending through the read its landing starts, for the request deadline at
+  // the most (`useReadBound`): an Unfollow through the read of the ask's thread, which lists its
+  // followers, and an Unsubscribe through the read of the owner's subscribers. Each read has one
+  // hold for every card of it, and `unsettled` is why such a read has not settled once its hold
+  // ran out, until it settles or the next write of the same read lands. The read waits on a fetch
+  // the network had already paused too (`invalidateWaitingForPaused`), which the bound ends as
+  // well. The hold is the press's the write began under (`pressOfWrite`), never a later press of
+  // the reader's on the card.
+  const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
+  const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
+    "subscribers",
+    subscription?.id,
+  ]);
+  const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
   const unfollow = useKeyedWrite({
     method: "DELETE",
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
-    onSuccess: (_result, press) =>
-      queryClient.invalidateQueries({ queryKey: ["ask-thread", press.askId] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, press, writePress: WritePress) =>
+      holdUnfollowThrough(
+        invalidateWaitingForPaused(queryClient, ["ask-thread", press.askId]),
+        writePress
+      ),
   });
   const unsubscribe = useKeyedWrite({
     method: "DELETE",
@@ -304,9 +354,15 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
-    onSuccess: (_result, press) =>
-      queryClient.invalidateQueries({ queryKey: ["subscribers", press.subscription?.id] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, press, writePress: WritePress) =>
+      holdUnsubscribeThrough(
+        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
+        writePress
+      ),
   });
+  const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
+  const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
 
   if (
     followers.length === 0 &&
@@ -344,100 +400,95 @@ export function AskRecipients({
   };
 
   return (
-    <section aria-label="Recipients" className="mt-2">
-      <DisclosureToggle
-        expanded={open}
-        label={counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-        onToggle={() => setOpen((shown) => !shown)}
-        textClassName={textMutedOnSurface}
-      />
-      {!open ? null : (
+    <section aria-label="Recipients">
+      <h3 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
+        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+      </h3>
+      {followers.length === 0 ? null : (
+        <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
+          {followers.map((follower) => (
+            <li className={sessionChipClassName} key={follower.session_id}>
+              <span title={tooltips ? follower.session_id : undefined}>
+                <AgentName sessionId={follower.session_id} storedTitle={undefined} />
+              </span>
+              <button
+                className={sessionRemoveButtonClassName}
+                {...heldPress(unfollowHeld, () =>
+                  setConfirming({ kind: "follower", sessionId: follower.session_id })
+                )}
+                type="button"
+              >
+                Unfollow
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {issueRows.length === 0 ? null : (
+        <ul aria-label="Via claim or route" className="mt-2 flex flex-wrap gap-2">
+          {issueRows.map((row) => (
+            <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
+              {row.reaches ? (
+                <span title={tooltips ? row.id : undefined}>
+                  <AgentName sessionId={row.id} storedTitle={undefined} />
+                </span>
+              ) : (
+                <span title={tooltips ? row.id : undefined}>{row.id}</span>
+              )}
+              <span className="text-xs italic">{row.via}</span>
+              {row.reachUnknown ? (
+                <RouteReachUnknownMarker />
+              ) : row.reaches ? null : (
+                <UnreachableRouteMarker
+                  issue={{
+                    route: row.id,
+                    route_holder: null,
+                    route_status: routeStatus,
+                    route_status_reason: null,
+                  }}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {subscribers.length === 0 ? null : (
         <>
-          {followers.length === 0 ? null : (
-            <ul aria-label="Followers" className="mt-1 flex flex-wrap gap-2">
-              {followers.map((follower) => (
-                <li className={sessionChipClassName} key={follower.session_id}>
-                  <span title={follower.session_id}>
-                    <AgentName sessionId={follower.session_id} storedTitle={undefined} />
-                  </span>
+          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <ul
+            aria-label={`Via ${subscription?.noun} subscription`}
+            className="mt-1 flex flex-wrap gap-2"
+          >
+            {subscribers.map((subscriber) => (
+              <li className={sessionChipClassName} key={subscriber.session_id}>
+                <span title={tooltips ? subscriber.session_id : undefined}>
+                  <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
+                </span>
+                {subscriber.removable ? (
                   <button
                     className={sessionRemoveButtonClassName}
-                    disabled={unfollow.isPending}
-                    onClick={() =>
-                      setConfirming({ kind: "follower", sessionId: follower.session_id })
-                    }
+                    {...heldPress(unsubscribeHeld, () =>
+                      setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
+                    )}
                     type="button"
                   >
-                    Unfollow
+                    Unsubscribe
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {issueRows.length === 0 ? null : (
-            <ul aria-label="Via claim or route" className="mt-1 flex flex-wrap gap-2">
-              {issueRows.map((row) => (
-                <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
-                  {row.reaches ? (
-                    <span title={row.id}>
-                      <AgentName sessionId={row.id} storedTitle={undefined} />
-                    </span>
-                  ) : (
-                    <span title={row.id}>{row.id}</span>
-                  )}
-                  <span className="text-xs italic">{row.via}</span>
-                  {row.reachUnknown ? (
-                    <RouteReachUnknownMarker />
-                  ) : row.reaches ? null : (
-                    <UnreachableRouteMarker
-                      issue={{
-                        route: row.id,
-                        route_holder: null,
-                        route_status: routeStatus,
-                        route_status_reason: null,
-                      }}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {subscribers.length === 0 ? null : (
-            <>
-              <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
-              <ul
-                aria-label={`Via ${subscription?.noun} subscription`}
-                className="mt-1 flex flex-wrap gap-2"
-              >
-                {subscribers.map((subscriber) => (
-                  <li className={sessionChipClassName} key={subscriber.session_id}>
-                    <span title={subscriber.session_id}>
-                      <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
-                    </span>
-                    {subscriber.removable ? (
-                      <button
-                        className={sessionRemoveButtonClassName}
-                        disabled={unsubscribe.isPending}
-                        onClick={() =>
-                          setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
-                        }
-                        type="button"
-                      >
-                        Unsubscribe
-                      </button>
-                    ) : (
-                      <span
-                        className="text-xs italic"
-                        title={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}
-                      >
-                        via {subscriber.via}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+                ) : (
+                  <span
+                    className="text-xs italic"
+                    title={
+                      tooltips
+                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
+                        : undefined
+                    }
+                  >
+                    via {subscriber.via}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
         </>
       )}
       {subscribersQuery.isError ? (
@@ -470,6 +521,13 @@ export function AskRecipients({
           />
         </div>
       ) : null}
+      {unsettled === undefined ? null : (
+        <div className="mt-2">
+          {/* A read of the recipients that outlived its hold: the card says why, with no Retry,
+              since the read is still out and draws the recipients once it answers. */}
+          <QueryError message={`${RECIPIENTS_NOT_LOADED} ${unsettled}.`} />
+        </div>
+      )}
       {confirming === undefined ? null : confirming.kind === "follower" ? (
         // Unfollowing cuts the follower route only: a session that is also the claimant, the
         // route session, or subscribed to the owner still hears the ask, and the card then shows

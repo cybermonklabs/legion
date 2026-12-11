@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legionbench",
+    srcs = [
+        "delivery.go",
+        "infra.go",
+        "legionbench.go",
+        "standin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/linearhistory",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/textversions",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "legionbench_test",
+    srcs = ["load_test.go"],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":legionbench"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+    ],
+)

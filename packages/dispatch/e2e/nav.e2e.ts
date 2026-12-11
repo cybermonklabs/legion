@@ -1,3 +1,5 @@
+/** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
+ *  seeds, and the row asserts the exact set of requests the page makes of that server */
 import { createAsk, createIssue, createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -38,8 +40,9 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   // The sidebar must never fan out per issue. The one sanctioned per-issue request on the
-  // Inbox is each ask card's `GET /issues/{key}/subscribers` (`AskRecipients`, for `Reaches N`),
-  // which is the card's, not the navigation's, so the recorder leaves it out.
+  // Inbox is an ask card's `GET /issues/{key}/subscribers` (`AskRecipients`, for `Reaches N`),
+  // which the card makes once the popover beside its asker's name is opened: the card's, not
+  // the navigation's, so the recorder leaves it out.
   const issueRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -75,6 +78,32 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     // the navigation's one read stands alone.
     await expect.poll(() => issueRequests).toEqual(["?pinned=true"]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
+  } finally {
+    await context.close();
+  }
+});
+
+// The Layout rule (`web/src/AGENTS.md`), point 2: a project's name with no break in it wraps
+// inside its rail entry, so the rail never scrolls sideways and the entry's count keeps its place.
+test("a project name with no break in it wraps inside its rail entry", async ({ browser }) => {
+  const name = `Platform${"Infrastructure".repeat(5)}`;
+  await createProject({ key: "LONG", name });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    const navigation = page.getByRole("navigation", { name: "Navigation" });
+    const words = navigation.locator('a[href="/projects/LONG"]').getByText(name, { exact: true });
+    await expect(words).toBeVisible();
+    const read = await words.evaluate((element) => ({
+      fits: element.scrollWidth <= element.clientWidth + 1,
+      railFits: (() => {
+        const rail = element.closest("nav");
+        return rail !== null && rail.scrollWidth <= rail.clientWidth + 1;
+      })(),
+    }));
+    expect(read).toEqual({ fits: true, railFits: true });
   } finally {
     await context.close();
   }

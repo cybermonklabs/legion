@@ -1,0 +1,2 @@
+# The tar-check: line of `sh tar-check.sh --imports /out/tar` in the tar stage of packages/daemon/docker/worker.Dockerfile, on its static GNU tar 1.35+dfsg-4ubuntu0.4, captured from the worker-image build log https://github.com/cybermonklabs/legion/actions/runs/46677016518/job/142750989566 (head 841b54b7c669)
+tar-check: imports PASS

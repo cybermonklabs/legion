@@ -3,22 +3,24 @@ package approval_test
 import (
 	"context"
 	"crypto/ecdsa"
-	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // privProject is the private project of the page's project tests: ada owns it and its access
@@ -28,20 +30,23 @@ const privProject = "PRIV"
 // projectRig is newRig with a Dispatch stand-in holding PRIV, served to the request machine and
 // the enrollment, and two secrets of PRIV beside the rig's four: PRIV_SECRET, ada's and human
 // tier, which ada approves; PRIV_SHARED, shared and human tier, which anyone signed in may approve
-// by owner and tier.
-func projectRig(t *testing.T) (*rig, *projectaccesstest.Server) {
+// by owner and tier. profiles, each one entry's JSON, are the rig's profiles file, none for none.
+func projectRig(t *testing.T, profiles ...string) (*rig, *projectaccesstest.Server) {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privProject: {Visibility: "private", Owner: ada, Listed: []string{ben}},
 	}, nil)
-	tagged := func(name, owner string) secrets.LocalSecret {
+	tagged := func(name, owner string) memory.Secret {
 		s := policytest.Secret(name, owner, policy.TierHuman, strings.ToLower(name)+"-v1")
 		s.Tags[policy.TagProject] = privProject
 		return s
 	}
 	r := newRig(t, func(s *rigSetup) {
-		s.secrets = []secrets.LocalSecret{tagged("PRIV_SECRET", ada), tagged("PRIV_SHARED", policy.OwnerShared)}
+		s.secrets = []memory.Secret{tagged("PRIV_SECRET", ada), tagged("PRIV_SHARED", policy.OwnerShared)}
 		s.projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+		if len(profiles) > 0 {
+			s.profiles = policytest.KindsFile(profiles...)
+		}
 	})
 	return r, dispatch
 }
@@ -71,7 +76,7 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 	}
 	current := r.machine.Audience
 	r.machine.Audience = elsewhere
-	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "", nil)
+	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "")
 	r.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)
@@ -98,6 +103,33 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the page of %s does not say %q:\n%s", p.recordID, want, got)
 		}
+	}
+}
+
+// TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource: PRIV_SHARED_READ, a profile of
+// PRIV_SHARED under a name of its own, belongs to PRIV as its source does. The page of a request
+// for it, from a session naming PRIV, says its project is PRIV, private and named by the session,
+// as TestTheApprovalPageShowsAPrivateSecretsProject's page says of PRIV_SECRET; and carol, outside
+// PRIV, who may approve the profile by owner and tier, gets the 404 an id no record has, as for
+// PRIV_SHARED (TestAnOutsiderSeesNoPrivateRequest).
+func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
+	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": "example"}`)
+	enrollmentID, key := r.benSession(t, "ben-profile-box")
+	r.nameProjects(t, enrollmentID, privProject)
+	profiled := r.request(t, enrollmentID, key, "rotate the shared key", nil, "", "PRIV_SHARED_READ")
+	wikiSession, wikiKey := r.benSession(t, "ben-profile-wiki-box")
+	visible := r.request(t, wikiSession, wikiKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
+
+	owner := r.browser(t)
+	owner.SignIn(t, profiled.recordID, person(ada))
+	if got, want := pageText(t, owner.Page(t, profiled.recordID).Body), "Project of PRIV_SHARED_READ PRIV, private, which the session names"; !strings.Contains(got, want) {
+		t.Errorf("the page of %s does not say %q:\n%s", profiled.recordID, want, got)
+	}
+
+	outsider := r.browser(t)
+	outsider.SignIn(t, visible.recordID, person(carol))
+	if res := outsider.Get(t, "/approve/"+profiled.recordID); res.Status != http.StatusNotFound || !strings.Contains(pageText(t, res.Body), "No such request") {
+		t.Errorf("carol's page of %s = %d:\n%s\nwant the 404 an id no record has", profiled.recordID, res.Status, pageText(t, res.Body))
 	}
 }
 
@@ -308,6 +340,74 @@ func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 	}
 }
 
+// TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest: ben's page prints his
+// request for PRIV_SHARED, from a session naming PRIV, beside his request for the untagged
+// SHARED_SECRET while Dispatch answers. Dispatch's project routes then go down, its person route
+// still answering ben a full member, and he approves all he was shown. The profile check of the
+// approval (approval.Page.profilesMoved) reads each record's names and profiles without asking
+// Dispatch, so the POST answers 303: the untagged request is granted, and the PRIV_SHARED one is
+// decided by nobody and stays pending, its outcome saying only that it is unavailable, as
+// TestADispatchOutageShowsOnlyItsRequestAsUnavailable's request naming an issue does. An outage
+// is no error of the broker's, so no line of the POST is an error line. An outage of the person
+// route too leaves even the untagged request pending, since an approval asks what kind of member
+// the session's person is (TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable).
+func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	up := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		privProject: {Visibility: "private", Owner: ada, Listed: []string{ben}},
+	}, nil)
+	access := &projectaccesstest.Swappable{}
+	access.Serve(up)
+	r := newRig(t, func(s *rigSetup) {
+		shared := policytest.Secret("PRIV_SHARED", policy.OwnerShared, policy.TierHuman, "priv-shared-not-a-secret")
+		shared.Tags[policy.TagProject] = privProject
+		s.secrets = []memory.Secret{shared}
+		s.projects = access
+	})
+	plainSession, plainKey := r.benSession(t, "ben-plain-box")
+	plain := r.request(t, plainSession, plainKey, "rotate the wiki key", nil, "", "SHARED_SECRET")
+	taggedSession, taggedKey := r.benSession(t, "ben-tagged-box")
+	r.nameProjects(t, taggedSession, privProject)
+	tagged := r.request(t, taggedSession, taggedKey, "rotate the shared key", nil, "", "PRIV_SHARED")
+
+	b := r.browser(t)
+	b.SignIn(t, plain.recordID, person(ben))
+	all, label := approveAll(t, b.Page(t, plain.recordID).Body)
+	if label != "Approve all 2 shown" {
+		t.Fatalf("ben's page offers %q; want both requests shown while Dispatch answers", label)
+	}
+	down := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
+	down.SetProjectsDown(true)
+	access.Serve(down)
+	logged := len(capture.Records())
+
+	res := b.FromPage(t, "/approve", all)
+	// Errorf, not Fatalf: a POST that answers otherwise is still checked for its error line below,
+	// and the page it lands on is read only when it answered the redirect.
+	if res.Status != http.StatusSeeOther {
+		t.Errorf("approve all while Dispatch is down = %d, want 303:\n%s", res.Status, pageText(t, res.Body))
+	}
+	if state := r.state(t, plain.recordID); state != "approved" {
+		t.Errorf("the untagged request = %s, want approved: Dispatch is asked nothing for it", state)
+	}
+	// Read from its rows: the rig's requirePending reads the record through ReadRecord, which asks
+	// the down Dispatch for PRIV_SHARED's project.
+	if pending, grants := r.count(t, `select count(*) from requests where record_id = $1 and state = 'pending'`, tagged.recordID), r.grants(t, tagged.recordID); pending != 1 || grants != 0 {
+		t.Errorf("the PRIV_SHARED request has %d pending request rows and %d grants; want it still pending with none", pending, grants)
+	}
+	if res.Status == http.StatusSeeOther {
+		landed := b.Get(t, res.Header.Get("Location"))
+		if text := pageText(t, landed.Body); landed.Status != http.StatusOK || !strings.Contains(text, tagged.recordID+": unavailable: "+unansweredNote) {
+			t.Errorf("the page approve all lands on = %d; want 200 with the PRIV_SHARED request's outcome %q:\n%s", landed.Status, unansweredNote, text)
+		}
+	}
+	if down.Calls() == 0 {
+		t.Fatal("the down Dispatch was never asked: the test is blind")
+	}
+	requireNoErrorLine(t, "approve all while Dispatch is down", capture.Records()[logged:])
+}
+
 // TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable: ben's page prints his request, and
 // then Dispatch stops answering altogether, its person route included. His approval is refused,
 // since the broker cannot learn whether ben is a restricted member, and the request stays
@@ -362,16 +462,15 @@ func TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable(t *testing.T) {
 }
 
 // stalledKinds is a projectaccess.Access whose member-kind reads, once stall is set, Dispatch never
-// answers: each waits until its caller's context ends, and records how long that context had left.
-// A read whose context has no deadline would wait as long as its caller, so it is answered at once
-// with an error and counted as unbounded, which the row reads as the fault. Until stall is set,
-// and for every other question, it answers as answers does.
+// answers: each says it arrived on asked, whose buffer holds one, and then waits until its
+// caller's context ends. It reads no deadline of that context, since a context of a
+// clocktest.Fake reports its parent's deadline and never its own: the row reads the read's bound
+// from what is armed on the page's clock instead. Until stall is set, and for every other
+// question, it answers as answers does.
 type stalledKinds struct {
-	answers   projectaccess.Access
-	stall     atomic.Bool
-	mu        sync.Mutex
-	unbounded int
-	bounds    []time.Duration
+	answers projectaccess.Access
+	stall   atomic.Bool
+	asked   chan struct{}
 }
 
 func (s *stalledKinds) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -386,15 +485,10 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 	if !s.stall.Load() {
 		return s.answers.MemberKind(ctx, person)
 	}
-	deadline, bounded := ctx.Deadline()
-	s.mu.Lock()
-	if !bounded {
-		s.unbounded++
-		s.mu.Unlock()
-		return "", errors.New("stalledKinds: a member-kind read with no deadline")
+	select {
+	case s.asked <- struct{}{}:
+	default:
 	}
-	s.bounds = append(s.bounds, time.Until(deadline))
-	s.mu.Unlock()
 	<-ctx.Done()
 	return "", ctx.Err()
 }
@@ -402,13 +496,16 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 // TestTheApprovalPageReadsTheMemberKindWithinItsBound: the page reads the signed-in person's
 // member kind before it reads any record, and one call to Dispatch may take longer than a person
 // waits on a page (projectaccess's requestTimeout), so that read has a bound of its own,
-// projectaccess.RelayedReadBound. ben's page prints his request while Dispatch answers; once
-// Dispatch stops answering his member-kind read, the page answers 503 saying it could not ask,
-// and every member-kind read it made had no more than that bound to run.
+// projectaccess.RelayedReadBound, on the page's clock. ben's page prints his request while
+// Dispatch answers; once Dispatch stops answering his member-kind read, that read's bound is
+// armed exactly RelayedReadBound past the page clock's present, and once the row moves the clock
+// there the page answers 503 saying it could not ask.
 func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
+	start := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+	reads := clocktest.New(start)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
-	stalled := &stalledKinds{answers: projectaccess.New(stand.URL, stand.Account, nil)}
-	r := newRig(t, func(s *rigSetup) { s.projects = stalled })
+	stalled := &stalledKinds{answers: projectaccess.New(stand.URL, stand.Account, nil), asked: make(chan struct{}, 1)}
+	r := newRig(t, withPageClock(reads), func(s *rigSetup) { s.projects = stalled })
 	session, key := r.benSession(t, "ben-stalled-box")
 	req := r.request(t, session, key, "rotate the wiki key", nil, "", "SHARED_SECRET")
 	b := r.browser(t)
@@ -416,19 +513,43 @@ func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 	b.Page(t, req.recordID)
 	stalled.stall.Store(true)
 
-	got := b.Get(t, "/approve/"+req.recordID)
-	if text := pageText(t, got.Body); got.Status != http.StatusServiceUnavailable || !strings.Contains(text, kindUnreadNote) {
-		t.Fatalf("ben's page while Dispatch does not answer = %d; want 503 saying %q:\n%s", got.Status, kindUnreadNote, text)
+	// The page is opened off the test goroutine, which moves the page's clock once the read's
+	// bound is armed on it. It goes over the rig's own client with the browser's session cookie,
+	// so the whole route (the mux, the answer recorder, the session) is in the row, and under
+	// t.Context(), so a wait below that fails ends the request, and with it the stalled read,
+	// before t's cleanups close the server and the database.
+	get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, r.url+"/approve/"+req.recordID, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	stalled.mu.Lock()
-	defer stalled.mu.Unlock()
-	if stalled.unbounded != 0 || len(stalled.bounds) == 0 {
-		t.Fatalf("the page asked %d member-kind reads with no deadline and %d with one; want at least one, each bounded", stalled.unbounded, len(stalled.bounds))
+	get.AddCookie(&http.Cookie{Name: "__Host-broker-session", Value: b.Cookie(t, "__Host-broker-session")})
+	type opened struct {
+		res ciphertest.Response
+		err error
 	}
-	for _, bound := range stalled.bounds {
-		if bound > projectaccess.RelayedReadBound {
-			t.Fatalf("the page read a member kind with %s to run; want no more than %s", bound, projectaccess.RelayedReadBound)
+	answered := make(chan opened, 1)
+	go func() {
+		res, err := r.srv.Client().Do(get)
+		if err != nil {
+			answered <- opened{err: err}
+			return
 		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		answered <- opened{ciphertest.Response{Status: res.StatusCode, Header: res.Header, Body: string(body)}, err}
+	}()
+	testwait.Receive(t, "ben's member-kind read to reach the Dispatch that does not answer", stalled.asked)
+	// A read with no bound of its own arms nothing on the page's clock, and one with another bound
+	// arms another moment: either fails this wait, naming what was armed.
+	reads.AwaitArmedAt(t, "the page's member-kind read's bound, projectaccess.RelayedReadBound on the page's clock", start.Add(projectaccess.RelayedReadBound))
+	reads.Advance(projectaccess.RelayedReadBound)
+	got := testwait.Receive(t, "ben's page, once the page's clock reached his member-kind read's bound", answered)
+	if got.err != nil {
+		t.Fatalf("GET /approve/%s: %v", req.recordID, got.err)
+	}
+	checkPageHeaders(t, get, got.res)
+	if text := pageText(t, got.res.Body); got.res.Status != http.StatusServiceUnavailable || !strings.Contains(text, kindUnreadNote) {
+		t.Fatalf("ben's page while Dispatch does not answer = %d; want 503 saying %q:\n%s", got.res.Status, kindUnreadNote, text)
 	}
 }
 

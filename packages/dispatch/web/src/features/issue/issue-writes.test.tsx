@@ -1,24 +1,34 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one repeated identical selection
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
 import type { IssueStatus } from "../project/board-model";
 import { useBoardMoves } from "../project/board-moves";
-import { projectIssuesQueryKey } from "../project/issue-filters";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { IssuePage } from "./IssuePage";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const issue: IssueDetails = {
   route_status: null,
@@ -50,6 +60,7 @@ const issue: IssueDetails = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -73,6 +84,8 @@ const issue: IssueDetails = {
   resolved_repo: null,
   status: "todo",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Review the spec",
   updated_at: "2026-09-09T00:00:00Z",
@@ -110,9 +123,6 @@ function stubIssueApi() {
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
-  // The header reads the project's repository mappings at once for an issue that resolves to
-  // none, as this one does; a project that maps none shows no repository item.
-  const listRepoProjects = spyOn(api, "listRepoProjects").mockResolvedValue([]);
   // The Spec tab's requirements and the header's component line read these for the issue under
   // test; both answer the API's empty shape, which is what this fixture's issue has.
   const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
@@ -144,7 +154,6 @@ function stubIssueApi() {
       getMyState.mockRestore();
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();
-      listRepoProjects.mockRestore();
       patchIssue.mockRestore();
     },
   };
@@ -156,9 +165,13 @@ async function openTitleEditor(): Promise<HTMLInputElement> {
     return existing;
   }
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("heading", { level: 1 }));
+  await user.click(await screen.findByRole("button", { name: "Edit title" }));
   return (await screen.findByLabelText("Issue title")) as HTMLInputElement;
 }
+
+// A row that reads alice's identity keeps Details open for her once it opens it; each row starts
+// with it closed.
+afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openRouteEditor(): Promise<HTMLInputElement> {
   const existing = screen.queryByLabelText("Message route");
@@ -166,6 +179,7 @@ async function openRouteEditor(): Promise<HTMLInputElement> {
     return existing;
   }
   const user = userEvent.setup();
+  await openIssueDetails(user);
   await user.click(await screen.findByRole("button", { name: /Messages default to/ }));
   return (await screen.findByLabelText("Message route")) as HTMLInputElement;
 }
@@ -178,6 +192,7 @@ test("IssuePage keeps an unsaved route draft when a stale refetch arrives", asyn
   patchIssue.mockImplementationOnce(() => firstSave.promise);
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
     let route = await openRouteEditor();
     let saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -258,6 +273,7 @@ test("IssuePage keeps a route cleared while the previous save was still in fligh
   patchIssue.mockImplementationOnce(() => firstSave.promise);
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
     let route = await openRouteEditor();
     let saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -300,6 +316,7 @@ test("IssuePage keeps the document and a route draft across a save response", as
   const { unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
     let route = await openRouteEditor();
     await user.click(route);
@@ -334,6 +351,7 @@ test("IssuePage ignores a stale route refetch after a newer successful save", as
   const staleRefetch = deferred<IssueDetails>();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
     let route = await openRouteEditor();
     let saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -382,7 +400,9 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
   patchIssue.mockImplementationOnce(() => firstSave.promise);
 
   try {
-    await user.click(await screen.findByRole("heading", { level: 1, name: "Review the spec" }));
+    await user.click(
+      await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
+    );
     let title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
     await user.clear(title);
     await user.click(title);
@@ -395,7 +415,7 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
 
     // Blur exits click-to-edit mode; re-enter it to start a second, still-unsaved edit
     // before the first save's response arrives.
-    await user.click(await screen.findByRole("heading", { level: 1, name: "A" }));
+    await user.click(await screen.findByRole("button", { description: "A", name: "Edit title" }));
     title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
     await user.clear(title);
     await user.click(title);
@@ -470,15 +490,20 @@ test("IssuePage ignores same-task duplicate route saves", async () => {
 });
 
 test("IssuePage ignores a same-task duplicate status save", async () => {
+  const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const { unmount } = renderIssuePage();
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    // The same selection delivered twice in one task is what the guard under test ignores, and
-    // user-event's `selectOptions` cannot deliver a selection the control already holds.
-    fireEvent.change(status, { target: { value: "backlog" } });
-    fireEvent.change(status, { target: { value: "backlog" } });
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    await user.click(status);
+    const backlog = within(panelOf(status)).getByRole("option", { name: "Backlog" });
+    // The same pick delivered twice in one task is what the guard under test ignores, and a
+    // user-event press of the row closes the list before a second one can reach it.
+    act(() => {
+      fireEvent.click(backlog);
+      fireEvent.click(backlog);
+    });
 
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt);
@@ -494,9 +519,11 @@ test("IssuePage submits the selected priority through the issue mutation", async
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = (await screen.findByLabelText("Priority of CORE-1")) as HTMLSelectElement;
-    expect([...priority.options].map((option) => option.value)).toEqual(["", "0", "1", "2", "3"]);
-    await user.selectOptions(priority, "0");
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    await user.click(priority);
+    const list = within(panelOf(priority)).getByRole("listbox");
+    expect(rows(list)).toEqual(["✓Unset", "P0", "P1", "P2", "P3"]);
+    await user.click(within(list).getByRole("option", { name: "P0" }));
 
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
@@ -515,13 +542,13 @@ test("IssuePage keeps an optimistic priority selection while its save is pending
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = (await screen.findByLabelText("Priority of CORE-1")) as HTMLSelectElement;
-    await user.selectOptions(priority, "0");
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    await pickIn(user, () => priority, "P0");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
 
-    expect(priority.value).toBe("0");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 P0");
 
     await act(async () => {
       save.resolve({ ...issue, priority: 0 });
@@ -541,19 +568,20 @@ test("IssuePage restores the previous priority after a failed save", async () =>
   const { unmount } = renderIssuePage();
 
   try {
-    const priority = (await screen.findByLabelText("Priority of CORE-1")) as HTMLSelectElement;
-    await user.selectOptions(priority, "0");
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    await pickIn(user, () => priority, "P0");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
-    expect(priority.value).toBe("0");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 P0");
 
     act(() => {
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority.value).toBe("");
-    expect(priority.disabled).toBe(false);
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    expect(priority).not.toHaveAttribute("aria-disabled");
+    expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {
     unmount();
     restore();
@@ -796,14 +824,14 @@ test("IssuePage drains a title draft after a different issue write settles", asy
   const { unmount } = renderIssuePage();
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    await user.selectOptions(status, "backlog");
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
 
-    // The status select takes focus when it is used, which would blur (and submit) an open title
-    // editor as a click does in a browser; open the editor after that write is away.
+    // The Status takes focus when it is used, which would blur (and submit) an open title editor
+    // as a click does in a browser; open the editor after that write is away.
     const title = await openTitleEditor();
     await user.clear(title);
     await user.click(title);
@@ -832,9 +860,9 @@ test("IssuePage does not submit a route that was typed but never saved", async (
   const { unmount } = renderIssuePage();
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
     const route = await openRouteEditor();
-    await user.selectOptions(status, "backlog");
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -860,7 +888,9 @@ test("IssuePage retries an unchanged failed title draft", async () => {
   const { unmount } = renderIssuePage();
 
   try {
-    await user.click(await screen.findByRole("heading", { level: 1, name: "Review the spec" }));
+    await user.click(
+      await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
+    );
     const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
     await user.clear(title);
     await user.click(title);
@@ -967,8 +997,8 @@ test("IssuePage retries a failed drained title before sending the queued route",
   const { unmount } = renderIssuePage();
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    await user.selectOptions(status, "backlog");
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -1709,7 +1739,7 @@ test("IssuePage sends a refused title no second time as a status pick lands afte
     });
     await screen.findByText("Could not update this issue.");
 
-    await user.selectOptions(await screen.findByLabelText("Status"), "backlog");
+    await pickIn(user, () => screen.getByRole("button", { name: pickNamed("Status") }), "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -1796,8 +1826,8 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
   const { queryClient, unmount } = renderIssuePage();
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    await user.selectOptions(status, "backlog");
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -1823,6 +1853,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
     route = await openRouteEditor();
     expect(route.value).toBe("role:b");
     await user.clear(route);
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1855,17 +1886,19 @@ test("IssuePage mounts the header without reading who has signed in until the as
   ]);
   const { unmount } = renderIssuePage();
   try {
-    const control = await screen.findByRole("combobox", { name: "Assignee of CORE-1" });
+    const control = await screen.findByRole("button", { name: pickNamed("Assignee of CORE-1") });
     await screen.findByRole("heading", { level: 1 });
     expect(listUsers).not.toHaveBeenCalled();
     // Focus has no user-event form; the control is reached for, never pressed.
     fireEvent.focus(control);
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(
-        [...(control as HTMLSelectElement).options].map((option) => option.textContent)
-      ).toContain("bob")
-    );
+    // The list draws its options only while it stands open.
+    await userEvent.setup().click(control);
+    expect(
+      await within(
+        await screen.findByRole("listbox", { name: "Assignee of CORE-1 options" })
+      ).findByRole("option", { name: "bob" })
+    ).toBeTruthy();
   } finally {
     unmount();
     restore();
@@ -1879,6 +1912,7 @@ test("IssuePage saves a parent from the header's parent editor", async () => {
   const { unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1907,6 +1941,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
   const { unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1948,6 +1983,7 @@ test("IssuePage keeps a parent draft cleared while its write is out as that writ
   const { queryClient, unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1987,6 +2023,7 @@ test("IssuePage clears the parent with an empty editor save", async () => {
   const { unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Edit parent issue" }));
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     expect(parent.value).toBe("CORE-9");
@@ -2018,6 +2055,7 @@ test("IssuePage renders the server's reason inline when a parent save is refused
   const { unmount } = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -2051,7 +2089,9 @@ test("IssuePage says what Retry does after a title save the reader stopped", asy
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   try {
-    await user.click(await screen.findByRole("heading", { level: 1, name: "Review the spec" }));
+    await user.click(
+      await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
+    );
     const title = (await screen.findByLabelText("Issue title")) as HTMLInputElement;
     await user.clear(title);
     await user.click(title);
@@ -2085,6 +2125,7 @@ test("IssuePage says what saving the parent again does after a save the reader s
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     await user.click(await screen.findByLabelText("Parent"));
     await user.paste("CORE-9");
@@ -2143,13 +2184,13 @@ test("a board move then a header status change land in press order after an outa
     </QueryClientProvider>
   );
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
+    const status = await screen.findByRole("button", { name: pickNamed("Status") });
     let moved: Promise<void> | undefined;
     act(() => {
       moved = moveCard?.("CORE-1", "in_progress", 0);
     });
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await user.selectOptions(status, "backlog");
+    await pickIn(user, () => status, "Backlog");
     up = true;
     act(() => {
       window.dispatchEvent(new Event("online"));

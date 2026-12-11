@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -52,8 +53,8 @@ func systemPath(path string) string { return filepath.Join(roleSystemRoot, path)
 // writes them back out (roleCoverFlags), and both namespaces are built from the paths it names
 // (RoleCover.replaced). What the one table guarantees is that both command lines write and read
 // the same directories. A directory added to it is still several edits: its field here, its row
-// of roleCoverFlags, its value in roleCoverFor and in the probe's cover (CheckRoleNamespaces),
-// and its row of RoleCover.replaced.
+// of roleCoverFlags, its value in roleCoverFor and in the layout LayOutRole makes, and its row of
+// RoleCover.replaced.
 type RoleCover struct {
 	RolesDir   string `json:"rolesDir"`
 	Home       string `json:"home"`
@@ -63,10 +64,10 @@ type RoleCover struct {
 
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
 // is named by, what an error calls it, the help the flag prints, the default the worker image
-// lays out, and where the directory sits in the value. `legion launcher role-init` and `legion
-// launcher volume-trim-delete` register their cover from it (RoleCoverFlags) and the command line
-// of each is written from it (RoleCover.flags), so a directory one is told and the other is not
-// is a directory neither command can be given.
+// lays out, and where the directory sits in the value. `legion launcher role-init`,
+// `volume-trim-delete`, `workspace-read` and `pack-refs` register their cover from it
+// (RoleCoverFlags) and the command line of each is written from it (RoleCover.flags), so a
+// directory one is told and another is not is a directory none of them can be given.
 var roleCoverFlags = []struct {
 	flag, what, usage string
 	def               func() string
@@ -74,7 +75,7 @@ var roleCoverFlags = []struct {
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
-		usage: "the container-level per-role root: each role's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<role>",
+		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it",
 		def:   func() string { return "" },
 		at:    func(c *RoleCover) *string { return &c.RolesDir },
 	},
@@ -151,8 +152,9 @@ func roleCoverFor(rolesDir string) RoleCover {
 }
 
 // roleReplacementKind is what a role's own mount namespace puts at one of the paths it replaces.
-// The deleter puts an empty filesystem at every one of them instead, except the one proc, which
-// it mounts as a role's is (containDeletions).
+// The deleter puts an empty filesystem at every one of them instead, except a gVisor pod's proc,
+// which it mounts as a role there has it; a microVM pod's deleter has an empty filesystem there
+// too (containDeletions).
 type roleReplacementKind int
 
 const (
@@ -169,11 +171,13 @@ const (
 	// message queues (privateTerminals, privateQueues).
 	roleTerminals
 	roleQueues
-	// roleProc is a procfs of the namespace's own PID namespace, which shows its own processes
-	// and nothing of the container's.
+	// roleProc is, in a gVisor pod, a procfs of the namespace's own PID namespace, which shows its
+	// own processes and nothing of the container's. A microVM pod's role has no PID namespace of
+	// its own, and role-init leaves the container's /proc at this path (prepareRoleNamespace).
 	roleProc
 	// roleHidden is a directory the role is given nothing of: an empty filesystem over the
-	// container's own, which is what the deleter puts at every path of this list but /proc.
+	// container's own, which is what the deleter puts at every path of this list but a gVisor
+	// pod's /proc.
 	roleHidden
 )
 
@@ -189,8 +193,8 @@ type roleReplacement struct {
 	// directory, which role-init makes before it binds it (prepareRoleNamespace). Every other
 	// source is under the roles directory, where the pod mounts it.
 	inHomes bool
-	// carried holds every mount strictly under path — an operator's volume under /tmp, say —
-	// aside and binds it back on top of what the role is given there (carryOver).
+	// carried holds every mount strictly under path that a path reaches — an operator's volume
+	// under /tmp, say — aside and binds it back on top of what the role is given there (carryOver).
 	carried bool
 	// optional is a path the image need not have: the role is given nothing there and the
 	// deleter has nothing to cover. A path the image has that neither can replace is a refusal.
@@ -200,13 +204,14 @@ type roleReplacement struct {
 // replaced is every path of an issue pod's roles container that a role's own mount namespace
 // replaces with something of the role's, in the order role-init makes them: every bind whose
 // source is under the roles directory before the cover goes over it, and the namespace's own
-// /proc last. prepareRoleNamespace walks this list to build a role's namespace and
-// containDeletions walks it to build the deleter's, so neither holds a list of its own. A
-// temporary(...) path added here is given to a role and covered for the deleter in one edit:
+// /proc last, which a microVM pod's role-init leaves as the container's (prepareRoleNamespace).
+// prepareRoleNamespace walks this list to build a role's namespace and containDeletions walks it
+// to build the deleter's, so neither holds a list of its own. A temporary(...) path added here is
+// given to a role and covered for the deleter in one edit:
 // role-init makes its source under the role-homes directory. A fixed(...) path also needs the
 // volume the pod mounts at its source under each role's directory (runtime/sandbox/podkind.go,
-// launcherContainer), since role-init refuses a required source it cannot find; the probe makes
-// that source from this list (CheckRoleNamespaces).
+// launcherContainer), since role-init refuses a required source it cannot find; a layout of
+// LayOutRole's makes that source from this list.
 //
 // Every path in it is a directory. The two names a role's namespace replaces that are not are
 // left to the code that replaces them: /dev/ptmx, which opens into the role's own
@@ -283,8 +288,8 @@ func eachReplaced(cover RoleCover, replace func(roleReplacement, string) error) 
 
 // requiredUnder is every path of the list (replaced) under root that the image must have: each
 // directory a layout rooted at root holds for a namespace of the cover's to be built over it, since
-// the walk refuses a required path it cannot find (eachReplaced). The probe lays its own out with
-// it (CheckRoleNamespaces), and so does a test that builds a layout of its own.
+// the walk refuses a required path it cannot find (eachReplaced). LayOutRole lays one out with it,
+// and so does a test that builds a layout of its own.
 func (c RoleCover) requiredUnder(root string) []string {
 	var paths []string
 	for _, replaced := range c.replaced() {
@@ -297,17 +302,93 @@ func (c RoleCover) requiredUnder(root string) []string {
 
 // RoleInitConfig is `legion launcher role-init`'s resolved flags: the cover its namespace is built
 // over, the role whose namespaces this process is the init of and the generation it runs, the pipe
-// it writes the shim's own wait status to, and the shim argv it runs as its child.
+// it writes the shim's own wait status to, the shim argv it runs as its child, and whether the pod
+// runs in a GKE Sandbox microVM.
 type RoleInitConfig struct {
 	RoleCover
 	Role       string   `json:"role"`
 	Generation uint64   `json:"generation"`
 	StatusFD   int      `json:"statusFd"`
 	Argv       []string `json:"argv"`
+	// MicroVM is the launcher's own Config.MicroVM (--microvm on role-init's command line,
+	// MicroVMFlag): the generation runs in a user, mount and IPC namespace of its own with no PID
+	// namespace of its own (roleNamespaceAttr), keeps the container's /proc, and puts its home
+	// layer on a memory filesystem of its own (privateHome). Unset, role-init is a gVisor pod's.
+	MicroVM bool `json:"microVM"`
 	// Stdout and Stderr are the launcher's own, which the shim inherits, so one container's log
 	// carries every role's output behind its own prefix.
 	Stdout io.Writer `json:"-"`
 	Stderr io.Writer `json:"-"`
+}
+
+// MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
+// volume-trim-delete`, `legion launcher workspace-read` and `legion launcher pack-refs` are each
+// told a microVM pod by: the pod builder renders it on a microVM pod's launcher (runtime/sandbox's
+// microVMLauncher), the launcher writes it on each of its subcommands' command lines from
+// Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch, packLaunch), and all five
+// commands register it under this name with MicroVMFlagUsage, the subcommands beside their cover
+// (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not register.
+const (
+	MicroVMFlag      = "microvm"
+	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+)
+
+// launcherUIDMap reports whether text, the whole of a /proc/self/uid_map, is the map of the
+// one-uid user namespace the launcher clones a microVM pod's role-init into (roleNamespaceAttr):
+// exactly one line, `0 <id> 1`, its own uid 0 over one uid outside. It is what a microVM role-init
+// refuses to run without, in place of a gVisor role-init's check that it is PID 1, since in a
+// microVM pod it is no init. The machine's own user namespace maps `0 0 4294967295`, and a role's
+// shim runs in a namespace that maps `1000 0 1` (runRoleShim), so a role-init run by hand in the
+// container, or by a role's agent, refuses. Columns are split on whitespace, since the kernel pads
+// them.
+func launcherUIDMap(text string) bool {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) != 1 {
+		return false
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) != 3 || fields[0] != "0" || fields[2] != "1" {
+		return false
+	}
+	_, err := strconv.ParseUint(fields[1], 10, 32)
+	return err == nil
+}
+
+// requireLauncherNamespace refuses, naming command, unless this process runs in the one-uid user
+// namespace the launcher's clone makes (launcherUIDMap): requireLaunched's check in a microVM pod.
+// The refusal quotes the map it read, each line's columns one space apart.
+func requireLauncherNamespace(command string) error {
+	body, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil {
+		return fmt.Errorf("%s: read this process's user namespace map: %w", command, err)
+	}
+	if launcherUIDMap(string(body)) {
+		return nil
+	}
+	var lines []string
+	for line := range strings.Lines(string(body)) {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			lines = append(lines, strings.Join(fields, " "))
+		}
+	}
+	return fmt.Errorf("%s: runs only under the launcher, which clones it into a user namespace of its own that maps one uid, `0 <uid> 1`; this process's /proc/self/uid_map reads %q",
+		command, strings.Join(lines, "; "))
+}
+
+// requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
+// it: role-init, the cache trimmer's deleter, the launcher's workspace read and the init of the git
+// lock sweep's pack each make this check before they mount anything, so none run by hand mounts
+// anything or starts anything. Told it runs in a microVM pod (microVM, MicroVMFlag), where it is
+// no init, it refuses unless it runs in the one-uid user namespace the launcher's clone makes
+// (requireLauncherNamespace); otherwise unless it is the init of a PID namespace of its own.
+func requireLaunched(command string, microVM bool) error {
+	if microVM {
+		return requireLauncherNamespace(command)
+	}
+	if os.Getpid() != 1 {
+		return fmt.Errorf("%s: not the init of a PID namespace of its own", command)
+	}
+	return nil
 }
 
 // roleStatusFD is the descriptor role-init writes the shim's wait status to: the launcher's one
@@ -315,27 +396,30 @@ type RoleInitConfig struct {
 const roleStatusFD = 3
 
 // roleNamespaceDrain bounds the wait role-init gives a role whose shim exited on its own: the
-// span between the SIGTERM it sends over the role's namespace and the SIGKILL that ends the
-// namespace, which is the only time anything the role left running has to finish what it was
-// doing. Two seconds, because what the wait is there for is a git or a jj whose index or
-// operation lock is held across a write of a few files, which it finishes in milliseconds, and
-// the wait ends the moment the namespace is empty, so the bound is paid only by a process that
-// ignores SIGTERM or hangs on it. It is a constant and no flag of role-init and no setting of the
-// pod, so no deployment can set it to a span that holds the launcher's next generation up.
+// span between the SIGTERM it sends to every process of the role and the SIGKILL that ends them —
+// a gVisor role's namespace with its init, a microVM role's descendants one by one — which is the
+// only time anything the role left running has to finish what it was doing. Two seconds, because
+// what the wait is there for is a git or a jj whose index or operation lock is held across a
+// write of a few files, which it finishes in milliseconds, and the wait ends the moment the role
+// has no process left, so the bound is paid only by a process that ignores SIGTERM or hangs on
+// it. It is a constant and no flag of role-init and no setting of the pod, so no deployment can
+// set it to a span that holds the launcher's next generation up.
 //
 // It costs the role's next generation nothing the daemon waits on: the launcher reads the status
 // pipe and only then waits on role-init (manager.wait), so the daemon learns the role's exit
-// before this wait begins, and only the generation's own teardown spends it.
+// before this wait begins, and only the generation's own teardown spends it. It also bounds how
+// long the launcher waits for a microVM role-init's output once role-init has exited
+// (newRoleProcess).
 const roleNamespaceDrain = 2 * time.Second
 
-// roleDrainBound is the bound runRoleShim's wait takes: roleNamespaceDrain, which nothing of the
-// product changes. It is a variable for role-init's test helper alone (TestRoleInitHelper), whose
-// drain row sets a bound no stall of its own rig reaches: under load the row's descendant can
-// take longer than two seconds to run the trap the row reads.
+// roleDrainBound is the bound the drain of role-init's teardown takes (endRoleProcesses):
+// roleNamespaceDrain, which nothing of the product changes. It is a variable for role-init's test
+// helper alone (TestRoleInitHelper), whose drain row sets a bound no stall of its own rig reaches:
+// under load the row's descendant can take longer than two seconds to run the trap the row reads.
 var roleDrainBound = roleNamespaceDrain
 
 // roleDrainEmptied and roleDrainBounded begin the line role-init logs when its wait over a role's
-// namespace ends (runRoleShim): the role's processes left on its SIGTERM, or the bound,
+// namespace ends (endRoleProcesses): the role's processes left on its SIGTERM, or the bound,
 // roleDrainBound, came first and the kill ends what is left. Each line goes on with the span
 // of the wait as role-init's own clock read it.
 const (
@@ -368,18 +452,21 @@ func (c RoleInitConfig) validate() error {
 	return nil
 }
 
-// RoleInit is `legion launcher role-init`: the init of one role generation's user, mount, PID and
-// IPC namespaces, which the launcher clones into them and nothing else ever runs. It hides every
-// other role's credentials and its own launcher token, binds the role's own directories back at
-// the fixed paths and the log of the pod's test database read-only beside them, gives the role a
-// private home overlay, its own config home, private temporary directories and its own
-// pseudo-terminals and message queues, starts the shim as its child in a nested user namespace as
-// the image's unprivileged user, forwards the launcher's stop to it, reaps the orphans the role
-// leaves, and reports the shim's own wait status. Every failure it can hit is this role's exit
-// and never the launcher's. stop ends at the launcher's stop: the context `legion`'s main ends on
-// SIGTERM or SIGINT, the signals it registers for in its first statement. Every error it returns
-// is a failure before the shim started, which `legion launcher role-init` exits
-// RoleInitSetupFailedExit for.
+// RoleInit is `legion launcher role-init`: the first process of one role generation's own
+// namespaces, which the launcher clones into them and nothing else ever runs. In a gVisor pod they
+// are a user, mount, PID and IPC namespace, and role-init is the init of the PID namespace; in a
+// microVM pod (cfg.MicroVM) they are a user, mount and IPC namespace, role-init runs in the
+// container's PID namespace as the child subreaper of the role's processes, and the role keeps
+// the container's /proc (roleNamespaceAttr). It hides every other role's credentials and its own
+// launcher token, binds the role's own directories back at the fixed paths and the log of the
+// pod's test database read-only beside them, gives the role a private home overlay, its own
+// config home, private temporary directories and its own pseudo-terminals and message queues,
+// starts the shim as its child in a nested user namespace as the image's unprivileged user,
+// forwards the launcher's stop to it, reaps the orphans the role leaves, and reports the shim's
+// own wait status. Every failure it can hit is this role's exit and never the launcher's. stop
+// ends at the launcher's stop: the context `legion`'s main ends on SIGTERM or SIGINT, the signals
+// it registers for in its first statement. Every error it returns is a failure before the shim
+// started, which `legion launcher role-init` exits RoleInitSetupFailedExit for.
 func RoleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := cfg.validate(); err != nil {
 		return err
@@ -387,14 +474,59 @@ func RoleInit(stop context.Context, cfg RoleInitConfig) error {
 	return roleInit(stop, cfg)
 }
 
-// CheckRoleNamespaces runs one role generation as an issue pod's launcher runs every role — its
-// role-init cloned into a user, mount, PID and IPC namespace of its own, which sets the namespaces
-// up and starts its shim in a nested user namespace as the image's unprivileged user — over a
-// layout of its own under dir, with shim as the shim's argv, and refuses unless the shim ran and
-// exited 0. `legion probe-image --role-namespaces` runs it in the daemon's probe pod, placed and
-// secured as every issue pod is, with dir on a disk volume as the role homes volume is and its
-// own `legion version` as the shim, so a runtime or node that refuses a role's namespaces or one
-// of the mounts role-init makes in them fails the daemon's boot rather than every role's start.
+// LayOutRole lays out under dir the layout one generation of role needs to run over a cover of its
+// own, outside an issue pod, and answers that cover: the roles directory, the home, the home mounts
+// directory and the fixed root at dir's roles, home, home-mounts and fixed, with every path under
+// them that a role's namespace must replace (RoleCover.replaced), role's own gh, private and state
+// directories under the roles directory, and the log of a test database under the roles directory
+// with its empty mount point under the fixed root. The home is an empty directory on dir's volume
+// and the home mounts directory carries no mount. CheckRoleNamespaces lays its probe out with it,
+// and so does the review clone's harness (reviewclonereplay), which runs a legion binary's real
+// role-init over it as the launcher runs one, so both run role-init over the same layout.
+func LayOutRole(dir, role string) (RoleCover, error) {
+	cover := RoleCover{
+		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
+		HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
+	}
+	// Every path of the layout a role's namespace replaces, which the image lays out for a role
+	// and dir holds here, and the source of every required bind of that list under the roles
+	// directory, which the pod mounts for a role: a path or a bind added to that list is made here
+	// too. Role-init makes the sources under the role-homes directory itself (inHomes). The
+	// image's own paths, which lie outside dir, are the machine's. The test database's directory
+	// holds the log below.
+	dirs := append(cover.requiredUnder(dir), testPGDir(cover.RolesDir))
+	own, homes := filepath.Join(cover.RolesDir, role), filepath.Join(cover.RolesDir, RoleHomesDir, role)
+	for _, replaced := range cover.replaced() {
+		if replaced.kind == roleBound && !replaced.optional && !replaced.inHomes {
+			dirs = append(dirs, replaced.from(own, homes))
+		}
+	}
+	for _, path := range dirs {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return RoleCover{}, err
+		}
+	}
+	// The test database's log and its mount point under the fixed root, an empty file as the
+	// image's is, laid out whether or not the deployment serves a test database: role-init binds
+	// the log wherever it finds it, so the probe proves the bind every role of a pod that serves
+	// one makes before that key is turned on (CheckRoleNamespaces).
+	for _, path := range []string{testPGLog(cover.RolesDir), filepath.Join(cover.FixedRoot, RoleTestPGLog)} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return RoleCover{}, err
+		}
+	}
+	return cover, nil
+}
+
+// CheckRoleNamespaces runs one role generation as a gVisor issue pod's launcher runs every role —
+// its role-init cloned into a user, mount, PID and IPC namespace of its own, which sets the
+// namespaces up and starts its shim in a nested user namespace as the image's unprivileged user —
+// over a layout of its own under dir, with shim as the shim's argv, and refuses unless the shim
+// ran and exited 0. `legion probe-image --role-namespaces` runs it in the daemon's probe pod,
+// placed and secured as every issue pod is, with dir on a disk volume as the role homes volume is
+// and its own `legion version` as the shim, so a runtime or node that refuses a role's namespaces
+// or one of the mounts role-init makes in them fails the daemon's boot rather than every role's
+// start.
 // The layout is the cover role-init's flags name — the roles directory, the home, the home mounts
 // directory and the fixed root — with every path under it that a role's namespace must replace
 // (RoleCover.replaced), the one role's gh, private and state directories, and the log of a test
@@ -406,45 +538,17 @@ func RoleInit(stop context.Context, cfg RoleInitConfig) error {
 // memory filesystems, devpts and mqueue, the covers and its /proc; it does not make the overlay
 // over the image's own home, whose lower layer is on the container's root filesystem, bind a
 // home's volume back, or copy a config home (ownConfigHome). Those first run at a role's start in
-// an issue pod.
+// an issue pod. LayOutRole lays the layout out, for a role named probe.
 func CheckRoleNamespaces(dir string, shim ...string) error {
 	if len(shim) == 0 {
 		return errors.New("role namespaces: no shim argv")
 	}
 	const role = "probe"
-	cfg := RoleInitConfig{
-		RoleCover: RoleCover{
-			RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
-			HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
-		},
-		Role: role, Generation: 1, Argv: shim,
+	cover, err := LayOutRole(dir, role)
+	if err != nil {
+		return fmt.Errorf("role namespaces: make the probe's layout: %w", err)
 	}
-	// Every path of the probe's own layout a role's namespace replaces, which the image lays out
-	// for a role and dir holds for the probe, and the source of every required bind of that list
-	// under the roles directory, which the pod mounts for a role: a path or a bind added to that
-	// list is made here too. Role-init makes the sources under the role-homes directory itself
-	// (inHomes). The image's own paths, which lie outside dir, are the machine's. The test
-	// database's directory holds the log below.
-	dirs := append(cfg.requiredUnder(dir), testPGDir(cfg.RolesDir))
-	own, homes := filepath.Join(cfg.RolesDir, role), filepath.Join(cfg.RolesDir, RoleHomesDir, role)
-	for _, replaced := range cfg.replaced() {
-		if replaced.kind == roleBound && !replaced.optional && !replaced.inHomes {
-			dirs = append(dirs, replaced.from(own, homes))
-		}
-	}
-	for _, path := range dirs {
-		if err := os.MkdirAll(path, 0o755); err != nil {
-			return fmt.Errorf("role namespaces: make the probe's layout: %w", err)
-		}
-	}
-	// The test database's log and its mount point under the fixed root, an empty file as the
-	// image's is: the check runs whether or not the deployment serves a test database, so the
-	// bind every role of a pod that serves one makes is proven before that key is turned on.
-	for _, path := range []string{testPGLog(cfg.RolesDir), filepath.Join(cfg.FixedRoot, RoleTestPGLog)} {
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			return fmt.Errorf("role namespaces: make the probe's layout: %w", err)
-		}
-	}
+	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: shim}
 	var output bytes.Buffer
 	process, err := newRoleProcess(cfg, os.Environ(), &output, &output)
 	if err != nil {
@@ -468,18 +572,32 @@ func CheckRoleNamespaces(dir string, shim ...string) error {
 }
 
 // roleInitLaunch is the command line and the extra environment that run one generation's
-// role-init: this binary's own hidden subcommand. A test replaces it with its re-entrant helper.
+// role-init: this binary's own hidden subcommand, with MicroVMFlag in a microVM pod. A test
+// replaces it with its re-entrant helper.
 var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
 	}
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
+	if cfg.MicroVM {
+		argv = append(argv, "--"+MicroVMFlag)
+	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),
 		"--status-fd", strconv.Itoa(cfg.StatusFD), "--",
 	)
 	return append(argv, cfg.Argv...), nil, nil
+}
+
+// RoleInitArgv is the command line roleInitLaunch runs one generation's role-init with for cfg,
+// which the test of `legion launcher role-init` reads back through that command (cmd/legion): a
+// flag written here that the command does not register would end every generation with
+// role-init's usage, and no case of this package can see that, since a test binary is not
+// `legion` and its cases re-enter their own helper instead.
+func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
+	argv, _, err := roleInitLaunch(cfg)
+	return argv, err
 }
 
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.
@@ -491,9 +609,9 @@ func overlaps(a, b string) bool {
 // RoleInitSubcommand is `legion launcher`'s hidden subcommand, the one the launcher runs itself.
 const RoleInitSubcommand = "role-init"
 
-// roleProcess is one generation's role-init: the command that is the init of the role's new
-// namespaces, the pipe it writes the shim's own wait status to, and, in an issue pod's container,
-// the prefixed writers of the generation's own output, which its wait flushes.
+// roleProcess is one generation's role-init: the command that is the first process of the role's
+// new namespaces, the pipe it writes the shim's own wait status to, and, in an issue pod's
+// container, the prefixed writers of the generation's own output, which its wait flushes.
 type roleProcess struct {
 	cmd    *exec.Cmd
 	status *os.File
@@ -502,9 +620,13 @@ type roleProcess struct {
 }
 
 // newRoleProcess builds a generation's role-init over cfg, with env the generation's environment
-// and stdout and stderr the role's own prefixed writers.
+// and stdout and stderr the role's own prefixed writers. A microVM role-init's wait reads its
+// output for at most roleNamespaceDrain once role-init has exited: a process of the role that
+// outlives role-init, which no PID namespace ends with it there, holds role-init's stdout and
+// stderr, and the launcher's sweep that ends such a process runs once that wait has returned
+// (manager.wait).
 func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) (*roleProcess, error) {
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(cfg.MicroVM)
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +644,9 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{write}
 	cmd.SysProcAttr = attr
+	if cfg.MicroVM {
+		cmd.WaitDelay = roleNamespaceDrain
+	}
 	return &roleProcess{cmd: cmd, status: read, write: write}, nil
 }
 
@@ -534,6 +659,28 @@ func (p *roleProcess) start() error {
 		_ = p.status.Close()
 	}
 	return err
+}
+
+// RoleNamespaceAttr is the clone a gVisor pod's launcher starts each generation's role-init with
+// (roleNamespaceAttr, newRoleProcess): a user, mount, PID and IPC namespace of its own, the
+// caller's uid and gid mapped to root inside them with setgroups off, in a process group of its
+// own. The review clone's harness (reviewclonereplay) starts a legion binary's real role-init with
+// it, so that role-init runs in the namespaces the launcher gives every role.
+func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }
+
+// CompiledOnPath is the first executable named name on PATH that is a compiled program
+// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers. The
+// reviewer's role-init takes the git and jj of its provision by it (roleWorkspace), and the review
+// clone's harness (reviewclonereplay) takes its own by it, so the harness runs the git and jj
+// role-init runs.
+func CompiledOnPath(name string) string {
+	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
+	for _, tool := range found {
+		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
+			return tool.Path
+		}
+	}
+	return ""
 }
 
 // parseStatus reads the wait status role-init wrote to its status pipe: the shim's own, so the

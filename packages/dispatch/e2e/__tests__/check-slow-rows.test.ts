@@ -43,6 +43,30 @@ for (const scheme of ["light", "dark"]) {
 }
 `;
 
+const aliasSource = `import { expect, test } from "@playwright/test";
+import { stubbed } from "./stub/stub-test";
+
+const paneTest = stubbed(async () => ({ rows: 2 }));
+const servedTest = test.extend<{ rig: string }>({ rig: "served" });
+
+// SLOW(>=2s): the reading pane draws a whole document before the first key.
+paneTest("j from the pane keeps the focus on a row", async ({ page }) => {
+  await page.goto("/");
+});
+
+paneTest("k from the pane keeps the focus on a row", async ({ page }) => {
+  await page.goto("/");
+});
+
+// SLOW(>=2s): the rig serves every address before the page reads one.
+servedTest(
+  "a served address opens its own page",
+  async ({ page }) => {
+    await page.goto("/");
+  }
+);
+`;
+
 // A5: a marker above a `test.describe(` is the block's, so every row of that block carries it -
 // including the second one, which the marker does not sit directly above.
 test("a marker above a describe marks every row of that block, and nothing after it", () => {
@@ -115,6 +139,63 @@ test("a finger drives the board", async ({ page }) => {
   const other = judge([row("board.e2e.ts", 3, { title: "a mouse drags a card" })], markers, 2_000);
   expect(other.unmarked.map((slow) => slow.title)).toEqual(["a mouse drags a card"]);
   expect(other.stale).toEqual([...markers]);
+});
+
+// TypeScript says what a comment is, not the start of a line. A spec that quotes a spec in a
+// template literal, as this file's own fixtures do, holds lines that begin `// SLOW(>=2s):` and
+// mark no row; a block comment between a real marker and its call is a comment like a `//` line.
+test("a marker line inside a template literal is the template's text, not a marker", () => {
+  const source = `import { expect, test } from "@playwright/test";
+
+const quoted = \`
+// SLOW(>=2s): a marker this file only quotes.
+test("a quoted row", async () => {});
+\`;
+
+// SLOW(>=2s): a real finger, step by step.
+/* The board is seeded once for the row below. */
+test("a finger drives the board", async ({ page }) => {
+  await page.goto(quoted);
+});
+`;
+  expect(markersIn("board.e2e.ts", source)).toEqual([
+    {
+      file: "board.e2e.ts",
+      kind: "test",
+      line: 8,
+      reason: "a real finger, step by step.",
+      target: 10,
+      targetEnd: 10,
+      title: "a finger drives the board",
+    },
+  ]);
+});
+
+test("a marker above a call of a test alias the file defines marks that row", () => {
+  const markers = markersIn("pane.stub.e2e.ts", aliasSource);
+  const pane = row("pane.stub.e2e.ts", 8, { title: "j from the pane keeps the focus on a row" });
+  const served = row("pane.stub.e2e.ts", 17, { title: "a served address opens its own page" });
+  expect(judge([pane, served], markers, 2_000).unmarked).toEqual([]);
+  expect(markers).toMatchObject([
+    { kind: "test", line: 7, target: 8, title: "j from the pane keeps the focus on a row" },
+    { kind: "test", line: 16, target: 17, targetEnd: 17 },
+  ]);
+  expect(markers[1].title).toBeUndefined();
+});
+
+test("a slow row of a test alias with no marker above it is still a failure", () => {
+  const verdict = judge(
+    [
+      row("pane.stub.e2e.ts", 8, { title: "j from the pane keeps the focus on a row" }),
+      row("pane.stub.e2e.ts", 12, { title: "k from the pane keeps the focus on a row" }),
+      row("pane.stub.e2e.ts", 17, { title: "a served address opens its own page" }),
+    ],
+    markersIn("pane.stub.e2e.ts", aliasSource),
+    2_000
+  );
+  expect(verdict.unmarked.map((slow) => slow.line)).toEqual([12]);
+  expect(verdict.stale).toEqual([]);
+  expect(verdict.markersUsed).toBe(2);
 });
 
 // A5's first half: a row that takes the threshold or more and names no reason fails the check,

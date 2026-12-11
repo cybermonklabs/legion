@@ -69,13 +69,6 @@ ACTOR=fixture-actor
 runner_temp="$work/runner-temp"
 mkdir -p "$runner_temp" "$work/payloads" "$work/bin"
 
-# The curl the cases run, first on their PATH: the real one with `--retry-max-time 1` after the
-# arguments the helper wrote, which is the bound the header above explains. It first writes those
-# arguments down, one per line, appending, into $curl_arguments, which run_mirror empties: a case
-# reads there that no argument of any call held the push credential or the push token.
-# While the file $forwarding_curl exists, it is a curl whose redirects keep every header, as
-# .github/scripts/ci-tools.test.sh's stand-in is in that mode and for the reason that file gives:
-# a call with `-L` gets `--location-trusted` too.
 real_curl=$(command -v curl)
 curl_arguments="$work/curl-arguments"
 forwarding_curl="$work/forwarding-curl"
@@ -421,7 +414,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$state/blobs" "$state/manifests" "$state/flags" \
     "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
-  # The helper that script sources, beside it, as it is beside it in the repository.
   ln -s "$helper_script" "$root/.github/scripts/ci-tools.sh"
   : > "$log"
   printf 'registry: %s\n\ntools:\n' "$REGISTRY" > "$root/.github/ci-tools.yaml"
@@ -474,7 +466,6 @@ run_mirror() {
 # case states the order of what the run wrote as one string.
 requests() { grep "^$1" "$log" | tr '\n' ' ' || true; }
 
-# temporary_files: what the script left under RUNNER_TEMP, which is nothing on every path.
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
 echo "case: a row the package holds"
@@ -539,8 +530,6 @@ check "read the blob back after the push" \
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a fill the package did not keep"
-# The asset answered and the pushes were accepted, and the blob is not there. That is a defect of
-# the fill and never an outage, so it reddens the run.
 fixture fill-does-not-land whole
 : > "$state/flags/blob-head-404"
 run_mirror
@@ -706,7 +695,7 @@ printf 'a manifest\n' > "$state/manifests/$WHOLE_TAG"
 run_mirror
 check "fails" "$(is "$status" 1)"
 check "naming the row and the word" \
-  "$(contains "$out" "^::error::ci-tools: odd: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi and pulumi-releases\$")"
+  "$(contains "$out" "^::error::ci-tools: odd: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases\$")"
 check "stops at that row, after the row before it was read" \
   "$(contains "$out" "^held whole sha256:$WHOLE ($WHOLE_TAG)\$")"
 check "says of no row that it needs no copy" "$(is "$(contains "$out" 'needs no copy')" false)"

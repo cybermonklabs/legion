@@ -34,6 +34,7 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 // child's architect's start: the outbox retries the failed claim, which resumes the session file
 // it recorded rather than spawning a fresh agent, on the same claim with its budgets zeroed.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
+	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	rig.written("release", childAt("todo", 2))
@@ -79,6 +80,10 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect before its child's next phase start = %s, want still failed", again.State)
 	}
 
+	// The death and the refused relaunch filled the architect's hour of failed launches, and the
+	// workflow's start of the next phase does not clear it, so that
+	// phase starts after the hour.
+	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())
 	child := readIssue(t, rig.pool, doorChild)
 	rig.apply("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),

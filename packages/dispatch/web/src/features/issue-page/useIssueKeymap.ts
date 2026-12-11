@@ -1,7 +1,9 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { type IssueTab, parseIssuePath } from "../refs/routes";
+import { placeInView } from "../doc/readers-place";
+import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
@@ -42,7 +44,7 @@ const SETTLING_FRAMES = 20;
 function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   const whole = found.getBoundingClientRect().height <= window.innerHeight;
   const shown = whole ? found : takes;
-  shown.scrollIntoView({ block: whole ? "start" : "center" });
+  placeInView(shown, { block: whole ? "start" : "center" });
   bringOnScreen(shown);
   return shown;
 }
@@ -94,23 +96,40 @@ function toggled(key: string, view: Preset, active: Preset): string {
 }
 
 /**
- * The chords of the view row, which are the `t` table of the spec's Design section for the five
+ * The chords of the view row, which are the `t` table of the spec's Design section for its
  * views. Each one opens an address and puts the focus in what that address draws.
  *
- * `t s`, `t k`, `t p` and `t d` toggle the Spec, Verification, Plan and Decisions views, and
- * `t c` is the conversation, the page with every view off; each leaves the focus in the
- * outline. A label names what the chord does on this page, in the view row's own names
- * (`PRESET_NAMES`).
+ * `t w` toggles Dashboard (dispatch://INFRA-5702/spec#b-r-new-page), and `t t` Threads
+ * (dispatch://INFRA-5704/spec#b-r-control); neither draws an outline, so each leaves the focus
+ * where it was. `t s`, `t k`, `t p` and `t d` toggle the Spec, Verification, Plan and Decisions
+ * views, and `t c` is the conversation, the page with every view off; each leaves the focus in
+ * the outline. A label names what the chord does on this page, in the view row's own names
+ * (`PRESET_NAMES`). The table is exported for the inventory of the places that write
+ * Conversation's address (`issue-address.test.ts`).
  */
-const CHORDS: readonly {
+export const CHORDS: readonly {
   keys: string;
   label: string;
   /** The address the chord opens from the view on. */
   path: (key: string, active: Preset) => string;
-  part: keyof typeof PARTS;
-  /** What names the binding, which is the tab the address was that tab's. */
-  tab: IssueTab;
+  /** The part the chord puts the focus in, where the address draws one. */
+  part?: keyof typeof PARTS;
+  /** What names the binding: the tab the address was that tab's, or Threads, which no tab of
+   *  today's page is, so `IssueTab` and the tabs today's page binds stay as they are. */
+  tab: IssueTab | "threads";
 }[] = [
+  {
+    keys: "t w",
+    label: `Turn ${PRESET_NAMES.dashboard} on or off`,
+    path: (key, active) => toggled(key, "dashboard", active),
+    tab: "dashboard",
+  },
+  {
+    keys: "t t",
+    label: `Turn ${PRESET_NAMES.threads} on or off`,
+    path: (key, active) => toggled(key, "threads", active),
+    tab: "threads",
+  },
   {
     keys: "t s",
     label: `Turn the ${PRESET_NAMES.spec} filter on or off`,
@@ -151,22 +170,37 @@ const CHORDS: readonly {
 ];
 
 /**
- * The `issue` scope of the new issue page, and the chords of its view row in it.
+ * The `issue` scope of the new issue page, the chords of its view row in it, and the selection
+ * bar's `q` and `d` (`threads/quote-reply.ts`).
  *
  * The scope is the issue page: the page's other keys bind into this same scope as the parts that
  * draw what they act on land, and none pushes a scope of its own.
+ *
+ * The bar shows over the words of a text a reader may quote - an entry of a thread's opened
+ * record, a thread's card or an ask's card in Details, which is no dialog beside the page from
+ * the phone's width up, so its keys are this scope's (`MarginSheet`'s `drawer`) - and its two
+ * keys act wherever it shows them, the focus on the page or in Details: `q` quotes the words in
+ * a reply, and `d` defines an ask's words. The tree's own `q` stands down while they are
+ * selected (`useTreeKeymap.ts`'s `tree-question`), as the Inbox's list keys stand down while a
+ * card's apply, so no press fires two bindings. An ask card holding the focus takes both first,
+ * in its own scope (`ask-card-keys.ts`); the phone's Details is a dialog, which registers the two
+ * in its own scope (`useDialog`).
  */
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  // The view the address has on, which a view's chord toggles from.
+  const { hash, pathname, search } = useLocation();
+  // The view the address has on, which a view's chord toggles from: the issue's own address is
+  // Dashboard's unless it names a node or words, so the whole address is read.
   const route = parseIssuePath(pathname);
   const active =
-    route === undefined ? "conversation" : issueAddress(route, "", "", undefined).preset;
+    route === undefined ? "conversation" : issueAddress(route, search, hash, undefined).preset;
   useKeymapScope("issue");
+  useSelectionBarKeys("issue");
   useKeymap(
     "issue",
     CHORDS.map(({ keys, label, part, path, tab }) => ({
+      // A chord opens an address and leaves the focus in what it drew.
+      effect: "moves the reader" as const,
       id: `tab-${tab}`,
       keys,
       label,
@@ -175,7 +209,7 @@ export function useIssueKeymap(issueKey: string): void {
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
         // unmounted with it - a view draws its rows at another depth than the outline does.
-        requestAnimationFrame(() => reachPart(part));
+        if (part !== undefined) requestAnimationFrame(() => reachPart(part));
       },
     }))
   );

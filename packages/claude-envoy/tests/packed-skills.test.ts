@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { memoryRoot } from "@legion/test-fixtures/temporary-directories"
 
 // What the first tarball of this package held: no package/skills member at all. skills/<name> is
 // a link into the repository's skills/, `bun pm pack` packs a link as nothing, and so every
@@ -79,13 +79,19 @@ async function links(copy: string): Promise<Record<string, string | null>> {
   return found
 }
 
-/** What every entry of a checkout's skills/ links to: the tracked links, as they stand there. */
 function tracked(): Record<string, string> {
   return Object.fromEntries(skillNames.map((name) => [name, `../../../skills/${name}`]))
 }
 
+// The scratch makes about 16,300 entries (two listings of 8,000 files each, `longListing`), so it
+// goes on the memory root (`memoryRoot`): on the shared disk of a loaded dev box one of those
+// listings once took 203.7 s against its row's 60 s. One run held at most 5,032 KiB there, so it
+// asks for six runs of 6 MiB, the runs that may share a host, as the dispatch e2e scratch does;
+// with less free it stays under `TMPDIR`. A run killed before its afterAll leaves its 5 MiB there.
 beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "claude-envoy-packed-skills-"))
+  scratch = await mkdtemp(
+    join(memoryRoot({ need: 6 * 6 * 2 ** 20 }), "claude-envoy-packed-skills-"),
+  )
   skillNames = (await readdir(join(packageRoot, "skills"))).sort()
   packageCopy = await copyPackage("packed")
   // As a checkout and a pack under umask 0002 leave them, the umask a systemd user unit runs
@@ -104,18 +110,16 @@ beforeAll(async () => {
 
 // The rm of every copy and tarball takes seconds on a loaded host (619 to 3,251 ms at a load of
 // 1,298), past Bun's 5 s default for a hook when this file runs alone. Its verdict is the rm's own
-// success; 60 s is the package script's --timeout, here a hang guard that decides no verdict.
+// success; 60 s is this hook's own hang guard, which decides no verdict.
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-/** The tarball's members, one name a line. */
 async function members(tar: string): Promise<string[]> {
   const listed = await ran(["tar", "-tzf", tar], scratch)
   return listed.stdout.split("\n").filter((line) => line.length > 0)
 }
 
-/** <dir>/package packed as a tarball of its own, for the tarballs the check must refuse. */
 async function packDirectory(name: string): Promise<string> {
   const tar = join(scratch, `${name}.tgz`)
   await ran(["tar", "-czf", tar, "-C", join(scratch, name), "package"], scratch)
@@ -294,7 +298,6 @@ test("a prepack refused by a files pattern it cannot set the modes of leaves eve
 
 test("a prepack whose chmod fails after the swap puts every link back", async () => {
   const copy = await copyPackage("chmod-fails")
-  // A chmod first on PATH that fails: the prepack's last step, after every link is swapped.
   const shims = join(scratch, "chmod-fails-shims")
   await mkdir(shims)
   await Bun.write(join(shims, "chmod"), "#!/bin/sh\necho planted chmod failure >&2\nexit 1\n")

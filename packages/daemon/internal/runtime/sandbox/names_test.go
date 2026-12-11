@@ -11,13 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A Sandbox is named for its issue: each role suffix is stripped before the token becomes a
-// DNS-1123 label. The locator golden pins the short case, whose claim token carries an upper-case
-// issue key.
+// A Sandbox is named for its issue: the token's role is cut off (claim.Token.Cut), a role with a
+// "-" of its own included, before the token becomes a DNS-1123 label, and a string that is no role
+// claim's token is named whole. The locator golden pins the short case.
 func TestSandboxNameIsTheIssueAsALabel(t *testing.T) {
+	t.Parallel()
 	for token, want := range map[claim.Token]string{
-		"legion-omp-LEGION-208-tester":       "legion-omp-legion-208",
+		"legion-omp-legion-208-tester":       "legion-omp-legion-208",
 		"legion-legion-legion-208-architect": "legion-legion-legion-208",
+		"legion-acme-acme-1-code-checker":    "legion-acme-acme-1",
 		"-legion_x..LEGION--9-merger-":       "legion-x-legion-9-merger",
 	} {
 		if got := SandboxName(token); got != want {
@@ -29,6 +31,7 @@ func TestSandboxNameIsTheIssueAsALabel(t *testing.T) {
 // Past 63 characters the name keeps a readable prefix and ends in 8 hex of the issue token's
 // sha256. Role siblings name the same Sandbox, while different issues remain distinct.
 func TestSandboxNameOfALongTokenIsAnIssuePrefixAndHash(t *testing.T) {
+	t.Parallel()
 	long := claim.Token("legion-" + strings.Repeat("averyverylongprojectname", 3) + "-legion-208-implementer")
 	sibling := claim.Token("legion-" + strings.Repeat("averyverylongprojectname", 3) + "-legion-208-reviewer")
 	issueToken := strings.TrimSuffix(string(long), "-implementer")
@@ -49,6 +52,7 @@ func TestSandboxNameOfALongTokenIsAnIssuePrefixAndHash(t *testing.T) {
 // from the Sandbox's `issue` template (`<template>-<sandbox>`), and what the issue's pod mounts.
 // Every role claim of the issue names the same claim, and the controller's claim its own.
 func TestIssueClaimNameIsTheControllersClaimName(t *testing.T) {
+	t.Parallel()
 	for token, want := range map[claim.Token]string{
 		rootToken:       "issue-legion-legion-legion-208",
 		workerToken:     "issue-legion-legion-legion-208",

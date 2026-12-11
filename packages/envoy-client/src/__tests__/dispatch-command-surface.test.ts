@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -16,18 +17,31 @@ import {
   askReadBody,
   checkResultRecordedBody,
   commentBody,
+  constraintBody,
   coverageBody,
+  deployBody,
+  findingBody,
   handoffBody,
   ISSUE,
   issueBody,
   issueResultsBody,
+  LENS,
+  lensBody,
+  lensesBody,
   messageBody,
+  nodeStateBody,
   OTHER_UUID,
   planReviewBody,
   plansBody,
+  pointerBody,
+  premortemReportBody,
   prioritiesBody,
+  projectBody,
+  proposedBody,
   reviewBody,
+  riskBody,
   SESSION,
+  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -35,7 +49,7 @@ import {
 import { fakeSearchResponse } from "./fake-search-response";
 
 /**
- * The surface every Dispatch command presents: for each command `dispatchToolSpecs` names, what
+ * The surface every spec command presents: for each command `dispatchToolSpecs` names, what
  * one valid call sends and prints, and what each refusal `argumentProblems` and
  * `ownerConflictProblems` can give it prints. The record is the golden file
  * `fixtures/command-surface.json`, so that the record taken before `executeDispatchTool` is split
@@ -141,6 +155,10 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v1/agents":
       return response([]);
+    case "POST /api/v1/deploys":
+      return response({ deploy: deployBody() }, 201);
+    case "GET /api/v1/deploys":
+      return response({ repo: "acme/widgets", deploys: [deployBody()] });
     // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
     // the recorded lines are the server's numbers rather than this client's.
     case "GET /api/v1/limits":
@@ -156,6 +174,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v1/lenses":
+      return response(lensesBody());
     // The Inbox's two lists, both empty: every line the summary prints from a row carries the
     // row's own age, which the record must not date against the wall clock.
     case "GET /api/v1/inbox":
@@ -224,6 +244,24 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "handoffs") return response([]);
     if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (segments[4] === "handoffs") return response(handoffBody());
+    if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
+    if (rest === "risks" && method === "POST") return response(riskBody(), 201);
+    if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
+    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
+    if (segments[4] === "nodes" && segments[6] === "findings") {
+      return response(findingBody("The cache doubles the write path's cost."), 201);
+    }
+    if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
+    if (segments[4] === "nodes" && segments[6] === "state") {
+      return response(nodeStateBody("live", "proposed"));
+    }
+    if (segments[4] === "nodes" && segments[6] === "settle") {
+      return response(nodeStateBody("proposed", "settled"));
+    }
+    if (rest === "proposed") return response(proposedBody());
+    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
+      return response(premortemReportBody());
+    }
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
@@ -231,6 +269,33 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
+    // The issue's spec, covered by a root of The Spec and holding no text that breaks its form,
+    // as `getArtifactSpecForm` answers it.
+    if (rest === "spec-form") {
+      return response({
+        artifact_id: ARTIFACT_ID,
+        name: "spec.md",
+        version: 1,
+        in_scope: true,
+        scope: "covered",
+        plays: "spec",
+        root: "DSP-100",
+        texts: {
+          statement: 2,
+          claim: 0,
+          procedure: 0,
+          failing_example: 0,
+          name: 0,
+          purpose: 1,
+          definition: 0,
+        },
+        findings: [],
+        findings_total: 0,
+        finding_lines: [],
+        terms: [],
+        refuses_approval: false,
+      });
+    }
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
     if (rest === "versions/2/reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
@@ -242,7 +307,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
           ask: askBody(),
           artifact_id: ARTIFACT_ID,
           version: 1,
-          approval: { state: "awaiting", latest_version: 1, version: 1 },
+          approval: { state: "awaiting", latest_version: 1, version: 1, carries_version: null },
         },
         201
       );
@@ -259,19 +324,50 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
       });
     }
+    if (rest === "answer") {
+      return response({
+        ...askBody(),
+        state: "answered",
+        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+      });
+    }
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
     if (rest === "" || rest === "resolve") return response(commentBody());
+    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
+  }
+  if (segments[2] === "messages" && segments.length >= 4) {
+    if (rest === "") return response(messageBody());
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
+    if (rest === "delivery-rank") {
+      return response({
+        project: segments[3],
+        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
+        read_at: AT,
+      });
+    }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
+    // call sent.
+    if (rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
+      return response(
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
+      );
+    }
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
+    if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
   throw new Error(`unexpected request: ${route}`);
 }
@@ -342,11 +438,14 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];
-  const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const target = new URL(String(url));
-    requests.push(recordRequest(String(url), init));
-    return answerFor(init?.method ?? "GET", target.pathname, init?.body);
-  };
+  // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
+  const fetchImpl = keyedLayer(
+    async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(recordRequest(String(url), init));
+      return answerFor(init?.method ?? "GET", target.pathname, init?.body);
+    }
+  );
   const run = await executeDispatchTool({
     tool,
     args,
@@ -421,9 +520,44 @@ const refusals: readonly RefusalCase[] = [
     args: { ask: commentRef, kind: "retracted", reason: "A newer question supersedes this one." },
   },
   {
+    tool: "dispatch_answer",
+    call: "ask that is not an ask reference",
+    args: { ask: commentRef, options: ["Ship"], edited_at: "null" },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is no whole id",
+    args: { ask: "01234567", options: ["Ship"], edited_at: "null" },
+  },
+  {
     tool: "dispatch_follow",
     call: "ask that is not an ask reference",
-    args: { ask: commentRef, action: "follow" },
+    args: { ask: commentRef },
+  },
+  {
+    tool: "dispatch_follow",
+    call: "both an ask and a comment",
+    args: { ask: UUID, comment: OTHER_UUID },
+  },
+  {
+    tool: "dispatch_follow",
+    call: "neither an ask nor a comment",
+    args: {},
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "both an ask and a comment",
+    args: { ask: UUID, comment: OTHER_UUID },
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "neither an ask nor a comment",
+    args: {},
   },
   {
     tool: "dispatch_resolve_comment",
@@ -544,6 +678,23 @@ const refusals: readonly RefusalCase[] = [
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
   },
+  {
+    tool: "dispatch_pointer",
+    call: "retarget with no from",
+    args: { issue: ISSUE, node: LENS, kind: "has_kind", action: "retarget", to: "botec" },
+  },
+  {
+    tool: "dispatch_pointer",
+    call: "from beside an append",
+    args: {
+      issue: ISSUE,
+      node: LENS,
+      kind: "has_kind",
+      action: "append",
+      from: "trade-off",
+      to: "botec",
+    },
+  },
 ];
 
 function compare(left: RecordedRun, right: RecordedRun): number {
@@ -552,7 +703,7 @@ function compare(left: RecordedRun, right: RecordedRun): number {
 }
 
 describe("the Dispatch command surface", () => {
-  test("records every command and every refusal it can give", async () => {
+  test("records every spec command and every refusal it can give", async () => {
     const runs: RecordedRun[] = [];
     for (const spec of dispatchToolSpecs) {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));

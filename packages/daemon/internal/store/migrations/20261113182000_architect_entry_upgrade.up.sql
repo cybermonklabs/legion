@@ -66,28 +66,12 @@
 -- entry 2, which is above what the claim was given.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
+-- .down.sql file exists — so the way back is the one transaction that closes the header of
+-- 20261114061900_phase_entry_verbatim, the newest of the four migrations of contract 146, run with
+-- the daemon stopped and before the one the phase entry's own header carries
 -- (20261111225552_phase_entry.up.sql). It is the way back of this migration, of
 -- 20261113181500_architect_stalled_notices, of 20261114020537_claim_entry_handshake and of
--- 20261114061900_phase_entry_verbatim, whose headers carry the same block, and docs/kubernetes.md
--- carries it as the step an operator runs before the phase entry's.
---
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases drop column if exists entry_verbatim;
---   delete from schema_version where version = 20261114061900;
---   alter table claims drop column if exists handshake_entry;
---   alter table claims drop column if exists handshake_generation;
---   alter table claims drop column if exists handshake_queued_at;
---   alter table claims drop column if exists handshake_confirmed_at;
---   delete from schema_version where version = 20261114020537;
---   delete from schema_version where version = 20261113182000;
---   delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
---   drop table if exists architect_stalled_notices;
---   delete from schema_version where version = 20261113181500;
---   commit;
---   SQL
+-- 20261114061900_phase_entry_verbatim.
 --
 -- The run prints BEGIN, ALTER TABLE, DELETE 1, four ALTER TABLEs, DELETE 1, DELETE 1, DELETE <n>
 -- for the wakes it drops, DROP TABLE, DELETE 1 and COMMIT. A rerun prints BEGIN, a NOTICE that the
@@ -162,6 +146,8 @@
 -- workflow.Engine.StartArchitect), which is the right outcome for such a root and is not
 -- what the fill is for. A rollback and its roll-forward are no such window: the roll-forward runs
 -- this fill again over every root standing then.
+--
+-- It carries no way back of its own: the way back of 20261114061900_phase_entry_verbatim undoes it.
 
 -- The row: entry 1 for the architect of each tree root the daemon holds a claim of. The columns
 -- with no default of their own (0004_record.up.sql) take what the daemon itself writes for a row

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,12 +65,13 @@ const latestPrimaryVersion = `(
 	where a.issue_key = i.key and a.is_primary
 )`
 
-// taskProgressDrift is the issues whose stored task count is not the count of their primary
+// TaskProgressDrift is the issues whose stored task count is not the count of their primary
 // document's latest version: never counted (every row the migration that added these columns
 // found), versioned by a server that wrote no count (a build predating LEGION-542), or whose
 // latest version was written while another writer held the issue's owner lock. The predicate is a
-// plain read, so it waits on nothing.
-const taskProgressDrift = `i.tasks_version is distinct from ` + latestPrimaryVersion
+// plain read, so it waits on nothing. The issue read at a cut reads it too, through the shadows
+// (api's tasksAtTheCutStatement), so that read and the reconciliation never disagree.
+const TaskProgressDrift = `i.tasks_version is distinct from ` + latestPrimaryVersion
 
 // taskProgressBatch is how many issues one reconciliation transaction counts; between batches the
 // pool is free for requests.
@@ -79,15 +80,22 @@ const taskProgressBatch = 50
 // The boot retries: taskProgressBootRetries is how many more passes RunTaskProgressReconciliation
 // runs after the boot pass while drift it could not lock remains, the first
 // taskProgressBootRetryFirst after the boot pass, each later one waiting twice as long as the one
-// before, never more than taskProgressBootRetryCeiling.
+// before, never more than taskProgressBootRetryCeiling (taskProgressBootBackoff). Six retries from
+// one second wait 63 s in all, so a writer that holds an issue for up to about a minute after the
+// boot still sees it counted in this process's life; the ceiling bounds a retry's wait should the
+// count or the first wait grow, and is never reached by the six.
 const (
 	taskProgressBootRetries      = 6
 	taskProgressBootRetryFirst   = time.Second
 	taskProgressBootRetryCeiling = time.Minute
 )
 
+// taskProgressBootBackoff is the boot retries' schedule, read by the wait the last retry used
+// (Next): taskProgressBootRetryFirst doubling up to taskProgressBootRetryCeiling.
+var taskProgressBootBackoff = retry.Backoff{Base: taskProgressBootRetryFirst, Cap: taskProgressBootRetryCeiling}
+
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
-// stored task count is not its latest version's (taskProgressDrift), in batches, so an issue
+// stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
 // nobody has edited since the columns were added shows its progress. It runs no timer after that:
 // every version write records its count in its own transaction (RecordTaskProgress,
 // RecordTaskProgressMarkdown), in this build and in the build a deploy replaces, so nothing makes
@@ -99,37 +107,40 @@ const (
 // so a spec the Proof schema refuses elsewhere - a table row wider than its header - is still
 // counted; an issue whose spec the reader cannot read at all is logged and counted as holding
 // none, so one broken document does not hold the rest back. It returns once no drift is left, the
-// retries are spent, or ctx ends.
+// retries are spent, or ctx ends. Its waits, and those of each pass, run on the service's clock
+// (Deps.Clock).
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
-	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
-}
-
-func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry time.Duration) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return
 	}
-	wait := firstRetry
+	var wait time.Duration
 	for range taskProgressBootRetries {
-		select {
-		case <-ctx.Done():
+		wait = taskProgressBootBackoff.Next(wait)
+		if s.clock.Sleep(ctx, wait) != nil {
 			return
-		case <-time.After(wait):
 		}
 		if !s.ReconcileTaskProgress(ctx) {
 			return
 		}
-		wait = min(2*wait, taskProgressBootRetryCeiling)
 	}
-	slog.Warn("dispatch: issue task progress reconciliation left drift it could not lock to the next start")
+	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock to the next start")
 }
 
 // taskProgressPassRetries is how many failed or short batches one reconciliation pass retries
-// before it gives up, and taskProgressRetryBackoffStep the wait before the first retry,
-// multiplied by the retry's number.
+// before it gives up, the attempt'th retry waiting taskProgressPassBackoff's Ceiling(attempt):
+// taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
+// retry follows a batch that failed or that left rows another writer held, and the five wait
+// 3.4 s in all before the pass leaves what is left to the boot retries
+// (RunTaskProgressReconciliation).
 const (
 	taskProgressPassRetries      = 5
-	taskProgressRetryBackoffStep = 200 * time.Millisecond
+	taskProgressPassRetryFirst   = 200 * time.Millisecond
+	taskProgressPassRetryCeiling = time.Second
 )
+
+// taskProgressPassBackoff is how long a reconciliation pass waits before its attempt'th retry of a
+// failed or short batch, read by attempt (Ceiling(attempt)).
+var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
 // ReconcileTaskProgress runs one reconciliation pass: batches until no drift it can lock remains.
 // A full batch with drift left goes straight to the next batch, as a backfill of more than one
@@ -145,7 +156,7 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 			if ctx.Err() != nil {
 				return false
 			}
-			slog.Error("dispatch: reconcile issue task progress", "error", err)
+			s.log().Error("dispatch: reconcile issue task progress", "error", err)
 		}
 		counted += n
 		if err == nil && !remaining {
@@ -156,19 +167,17 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 		}
 		retries++
 		if retries > taskProgressPassRetries {
-			slog.Warn("dispatch: issue task progress reconciliation pass left drift",
+			s.log().Warn("dispatch: issue task progress reconciliation pass left drift",
 				"counted", counted)
 			driftLeft = true
 			break
 		}
-		select {
-		case <-ctx.Done():
+		if s.clock.Sleep(ctx, taskProgressPassBackoff.Ceiling(retries)) != nil {
 			return false
-		case <-time.After(time.Duration(retries) * taskProgressRetryBackoffStep):
 		}
 	}
 	if counted > 0 {
-		slog.Info("dispatch: reconciled issue task progress", "issues", counted)
+		s.log().Info("dispatch: reconciled issue task progress", "issues", counted)
 	}
 	return driftLeft
 }
@@ -196,7 +205,7 @@ func (s *Service) reconcileTaskProgressBatch(
 		want := taskProgressBatch - len(locked)
 		rows, err := tx.Query(ctx, `
 			select i.key from issues i
-			where `+taskProgressDrift+` and i.key > $2
+			where `+TaskProgressDrift+` and i.key > $2
 			order by i.key
 			limit $1
 		`, want, after)
@@ -235,7 +244,7 @@ func (s *Service) reconcileTaskProgressBatch(
 		       ), ''),
 		       `+latestPrimaryVersion+`
 		from issues i
-		where i.key = any($1::text[]) and `+taskProgressDrift+`
+		where i.key = any($1::text[]) and `+TaskProgressDrift+`
 		order by i.key
 	`, locked)
 	if err != nil {
@@ -271,8 +280,8 @@ func (s *Service) reconcileTaskProgressBatch(
 		// reader cannot read at all is counted as none.
 		counted, err := pmdoc.CountTasksMarkdown(issue.markdown)
 		if err != nil {
-			slog.Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
-				"issue", issue.key, "error", err)
+			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
+				"issue", issue.key, "error", LoggedError(err))
 			continue
 		}
 		progress[index] = counted
@@ -281,7 +290,7 @@ func (s *Service) reconcileTaskProgressBatch(
 	// once it commits; the pass asks again. The batch's own rows are left out, so the read comes
 	// before its writes and says the same as after them.
 	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from issues i where `+taskProgressDrift+` and i.key <> all($1::text[]))
+		select exists(select 1 from issues i where `+TaskProgressDrift+` and i.key <> all($1::text[]))
 	`, keysOf(batch, func(issue drifted) string { return issue.key })).Scan(&remaining); err != nil {
 		return 0, false, fmt.Errorf("check remaining task count drift: %w", err)
 	}

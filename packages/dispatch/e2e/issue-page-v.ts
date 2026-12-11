@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
 import { CONTROL_LABELS, type StatementState } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/tree-drafts";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createIssue,
   createIssueArtifact,
@@ -507,31 +507,6 @@ export function linkLook(link: Locator): Promise<LinkLook> {
   });
 }
 
-/**
- * A walk by Tab alone: each call presses Tab until the control it names holds the keyboard focus
- * and answers how many presses that took, and the walk presses at most `presses` times over all
- * its calls. So a row names the controls in the order Tab must reach them, and fails with the
- * message of the first one Tab does not reach in what is left of the presses.
- */
-export function tabWalk(
-  page: Page,
-  presses: number
-): (target: Locator, message: string) => Promise<number> {
-  let left = presses;
-  return async (target, message) => {
-    for (let pressed = 0; ; pressed += 1) {
-      // Tab moves the focus within the press itself, so one reading after each press is settled.
-      const reached = await target.evaluateAll((found) =>
-        found.some((element) => element === document.activeElement)
-      );
-      if (reached) return pressed;
-      expect(left, message).toBeGreaterThan(0);
-      left -= 1;
-      await page.keyboard.press("Tab");
-    }
-  };
-}
-
 // ---------------------------------------------------------------------------------------------
 // The whole issue's view once every read has answered, what the view draws of it before, and
 // its Verification document's blocks read refused.
@@ -787,11 +762,14 @@ export async function seedLinkedChecks(): Promise<LinkedChecksSeed> {
     }
     await pause(100);
   }
+  // A pass of a before_merge check states the negative control that would have caught its
+  // failure, which the record route requires of it (400 NEGATIVE_CONTROL_REQUIRED).
   await recordCheckResult(
     key,
     {
       check: LINKED_BLOCKS.check,
       commit: HEAD_SHA,
+      negative_control: "Dropped the check's links and the run failed.",
       observed: "1 passed",
       role: "tester",
       run: "bun run e2e -- e2e/issue-page-v.e2e.ts",

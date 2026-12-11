@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // installRig is a temp XDG config dir, a fake systemctl on PATH that appends its argv to a log
@@ -25,11 +29,14 @@ import (
 // --property=Job the unit's queued job from the calls log's .job file and nothing without one;
 // neither logs anything), and the helper socket path install checks for a running helper. Its
 // restart gives the unit a new main process, unless the calls log's .same-process marker exists;
-// with .fail-restart it exits 1, and with .slow-restart it sleeps 20 s, changing no process and
-// leaving job 7 queued for the unit, as systemd keeps the job of a client killed while it waits,
-// unless .no-queued-job exists. Its environment names a socket and a runtime directory of its
-// own, and runAs refuses to run install against any socket outside the rig's directory
-// (foreignSocket).
+// with .fail-restart it exits 1, and with .slow-restart its stand-in never answers on its own
+// or changes the main process, and ends when the test closes its lifetime. Tests seed .job
+// explicitly to model a job systemd keeps after its client is killed, independently of whether
+// the restart command starts. Each restart leaves .restarted; with
+// .fail-read-before-restart or .fail-read-after-restart, the read of the unit's main process
+// before or after a restart fails at once, exiting 1. Its environment names a socket and a
+// runtime directory of its own, and runAs refuses to run install against any socket outside the
+// rig's directory (foreignSocket).
 type installRig struct {
 	t      testing.TB
 	dir    string
@@ -47,11 +54,22 @@ func newInstallRig(t *testing.T) *installRig {
 	t.Helper()
 	// TMPDIR may sit behind a symlink; install writes the resolved path, so the rig's binary
 	// lives at one. The socket keeps the short unresolved path (unix socket paths are capped).
-	dir := shortTempDir(t)
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// install refuses a binary path, and a socket or other path the unit's Environment= lines
+	// name, that holds a character systemd would split or expand (needsEscaping): a guard on the
+	// unit it writes. So neither the rig's directory nor the path it resolves to holds one of
+	// them, wherever TMPDIR is and wherever it points.
+	var real string
+	dir := testtmp.WithoutAccepting(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"), needsEscaping, func(made string) error {
+		resolved, err := filepath.EvalSymlinks(made)
+		if err != nil {
+			return err
+		}
+		if strings.ContainsAny(resolved, needsEscaping) {
+			return fmt.Errorf("it resolves to %q, which holds one of %q", resolved, needsEscaping)
+		}
+		real = resolved
+		return nil
+	})
 	bin := filepath.Join(dir, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -63,17 +81,21 @@ func newInstallRig(t *testing.T) *installRig {
 	if err := os.WriteFile(r.pid, []byte("4100\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ \"$2\" = is-active ]; then read -r state < " + r.active + "; echo \"$state\"; exit 0; fi\n" +
-		"if [ \"$2\" = show ] && [ \"$3\" = --property=Job ]; then if [ -e " + r.calls + ".job ]; then read -r job < " + r.calls + ".job; echo \"$job\"; fi; exit 0; fi\n" +
-		"if [ \"$2\" = show ]; then read -r pid < " + r.pid + "; echo \"$pid\"; exit 0; fi\n" +
-		"echo \"$*\" >> " + r.calls + "\n" +
-		"if [ \"$2\" = restart ] && [ -e " + r.calls + ".fail-restart ]; then exit 1; fi\n" +
-		"if [ \"$2\" = restart ] && [ -e " + r.calls + ".slow-restart ]; then [ -e " + r.calls + ".no-queued-job ] || echo 7 > " + r.calls + ".job; exec /bin/sleep 20; fi\n" +
-		"if [ \"$2\" = restart ] && [ ! -e " + r.calls + ".same-process ]; then read -r pid < " + r.pid + "; echo $((pid + 1)) > " + r.pid + "; fi\n"
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+	q := shellword.Word
+	script := "#!/bin/sh\nif [ \"$2\" = is-active ]; then read -r state < " + q(r.active) + "; echo \"$state\"; exit 0; fi\n" +
+		"if [ \"$2\" = show ] && [ \"$3\" = --property=Job ]; then if [ -e " + q(r.calls+".job") + " ]; then read -r job < " + q(r.calls+".job") + "; echo \"$job\"; fi; exit 0; fi\n" +
+		"if [ \"$2\" = show ] && [ ! -e " + q(r.calls+".restarted") + " ] && [ -e " + q(r.calls+".fail-read-before-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = show ] && [ -e " + q(r.calls+".restarted") + " ] && [ -e " + q(r.calls+".fail-read-after-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = show ]; then read -r pid < " + q(r.pid) + "; echo \"$pid\"; exit 0; fi\n" +
+		"echo \"$*\" >> " + q(r.calls) + "\n" +
+		"if [ \"$2\" = restart ]; then : > " + q(r.calls+".restarted") + "; fi\n" +
+		"if [ \"$2\" = restart ] && [ -e " + q(r.calls+".fail-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = restart ] && [ -e " + q(r.calls+".slow-restart") + " ]; then " + systemctlSleep + "; fi\n" +
+		"if [ \"$2\" = restart ] && [ ! -e " + q(r.calls+".same-process") + " ]; then read -r pid < " + q(r.pid) + "; echo $((pid + 1)) > " + q(r.pid) + "; fi\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(r.exe, []byte("binary"), 0o755); err != nil {
+	if err := testexec.WriteFile(r.exe, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -94,19 +116,24 @@ func (r *installRig) run(args ...string) error {
 // running it when the socket install would reach is not the rig's own (foreignSocket).
 func (r *installRig) runAs(exe string, args ...string) error {
 	r.t.Helper()
+	return r.prepare(exe, args...)()
+}
+
+// prepare checks socket ownership and resets output on the test goroutine, before a caller
+// runs install either directly or on a worker that must not terminate the test.
+func (r *installRig) prepare(exe string, args ...string) func() error {
+	r.t.Helper()
 	if err := r.foreignSocket(); err != nil {
 		r.t.Fatal(err)
 	}
 	r.stdout.Reset()
-	return install(args, env(r.env), exe, &r.stdout)
+	return func() error { return install(args, env(r.env), exe, &r.stdout) }
 }
 
 // foreignSocket names the socket install would reach when that is an absolute path outside the
 // rig's directory, and is nil otherwise. install answers the helper there, drains it, and runs
 // the rig's systemctl, which restarts nothing; so a drain of the machine's own helper leaves it
-// refusing every registration on the box. That happened on 2026-11-16 (dispatch://INFRA-3950):
-// the rig named no XDG_RUNTIME_DIR, and a test that unset the socket drained
-// /run/user/<uid>/agent-secrets/helper.sock. A relative socket can reach no other user's
+// refusing every registration on the box. A relative socket can reach no other user's
 // directory and install refuses it before it calls any helper.
 func (r *installRig) foreignSocket() error {
 	cfg, err := loadConfig(env(r.env))
@@ -125,10 +152,10 @@ func (r *installRig) foreignSocket() error {
 
 // TestInstallRigRefusesASocketItDidNotCreate: install drains the helper on the socket it reaches,
 // and the rig's systemctl restarts nothing, so a rig that reached the machine's own helper would
-// leave it refusing every registration on the box (dispatch://INFRA-3950). The rig's own socket,
-// and the default socket under its own runtime directory, pass; the default a rig with no runtime
-// directory reaches, /run/user/<uid>/agent-secrets/helper.sock, and any other socket outside the
-// rig's directory, are refused, naming the socket.
+// leave it refusing every registration on the box. The rig's own socket and the default socket
+// under its own runtime directory pass; the default a rig with no runtime directory reaches,
+// /run/user/<uid>/agent-secrets/helper.sock, and any other socket outside the rig's directory,
+// are refused before install runs, naming the socket.
 func TestInstallRigRefusesASocketItDidNotCreate(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.foreignSocket(); err != nil {
@@ -473,6 +500,85 @@ func TestInstallDrainsAndRestartsAHelperWithNoSessions(t *testing.T) {
 	}
 }
 
+// TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails: systemctl's restart
+// answers success, and a read of the unit's main process, before or after it, fails. The restart
+// may well have replaced the helper install drained, so install's error names the read that
+// failed and says install could not tell whether the restart replaced the helper, never that the
+// helper was not restarted. Install sends undrain, which changes nothing on a new helper and lets
+// an old one take sessions again, except while a job for the unit is still queued, which the error
+// then names. An undrain the helper refused is an attempt, and the error says so rather than that
+// install sent it.
+func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *testing.T) {
+	const cannotTell = "systemctl --user restart agent-secrets-helper.service answered success, but install could not tell whether the restart replaced the helper it drained, since its main process could not be read "
+	// The read's own failure, as unitProperty wraps it: the command and how it ended.
+	const read = "systemctl --user show --property=MainPID agent-secrets-helper.service: exit status 1"
+	for _, tc := range []struct {
+		name, marker, want, ops string
+		queued, refuseUndrain   bool
+	}{
+		{name: "after the restart", marker: ".fail-read-after-restart", want: cannotTell + "after the restart: " + read + "; install sent it undrain", ops: "sessions,drain,undrain"},
+		{name: "before the restart", marker: ".fail-read-before-restart", want: cannotTell + "before the restart: " + read + "; install sent it undrain", ops: "sessions,drain,undrain"},
+		{name: "after the restart with job 7 queued", marker: ".fail-read-after-restart", queued: true, want: cannotTell + "after the restart: " + read, ops: "sessions,drain"},
+		{name: "after the restart with the undrain refused", marker: ".fail-read-after-restart", refuseUndrain: true, want: cannotTell + "after the restart: " + read + "; install attempted undrain, which failed", ops: "sessions,drain,undrain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInstallRig(t)
+			if err := os.WriteFile(r.calls+tc.marker, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.queued {
+				if err := os.WriteFile(r.calls+".job", []byte("7\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ops := r.scriptedHelper(t, func(op string) helper.Response {
+				if op == "undrain" && tc.refuseUndrain {
+					return helper.Response{Code: helper.CodeBadRequest, Error: "refused"}
+				}
+				return helper.Response{OK: true}
+			})
+			err := r.run("--url", "https://secrets.example")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "not restarted") {
+				t.Fatalf("install whose read of the main process %s failed: %v; want an error holding %q, never that the helper was not restarted", tc.name, err, tc.want)
+			}
+			if tc.queued && !strings.Contains(err.Error(), "job 7 for the unit is still queued, so install did not undrain the helper") {
+				t.Fatalf("install whose read failed while job 7 is queued: %v; want an error naming the queued job 7 and that install did not undrain the helper", err)
+			}
+			if got := strings.Join(*ops, ","); got != tc.ops {
+				t.Fatalf("ops asked: %q; want %q", got, tc.ops)
+			}
+			if calls := r.systemctlCalls(t); len(calls) != 3 || calls[2] != "--user restart agent-secrets-helper.service" {
+				t.Fatalf("systemctl calls: %q", calls)
+			}
+		})
+	}
+}
+
+// TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer: a read of the unit still running at
+// systemctlReadTimeout is killed, and its error names that bound rather than the kill. The fake
+// systemctl never answers, so the bound ends the read however slow the machine is.
+func TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer(t *testing.T) {
+	bin := t.TempDir()
+	child := newSystemctlChild(t)
+	// exec, so the kill at the bound reaches the process that holds the read's stdout.
+	if err := testexec.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\n"+systemctlSleep+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	previous := systemctlReadTimeout
+	systemctlReadTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { systemctlReadTimeout = previous })
+	done := child.start(t, func() error {
+		_, err := unitProperty("MainPID")
+		return err
+	})
+	err := testwait.Receive(t, "unitProperty MainPID to return at its read timeout", done)
+	const want = "systemctl --user show --property=MainPID agent-secrets-helper.service did not answer within 10ms"
+	if err == nil || err.Error() != want {
+		t.Fatalf("a read that never answers: %v; want %q", err, want)
+	}
+}
+
 // TestInstallNeverRestartsAHelperThatCannotDrain: a helper without the drain op cannot refuse a
 // register between install's check and the restart, so install lists its sessions (none here, or
 // two) and says to restart at a quiet moment, never restarting it itself.
@@ -583,7 +689,7 @@ func TestInstallRefusesAnEscapedURLWithoutNamingItsCredential(t *testing.T) {
 func TestInstallRefusesAnExecutablePathSystemdWouldSplit(t *testing.T) {
 	r := newInstallRig(t)
 	spaced := filepath.Join(filepath.Dir(r.exe), "my helper")
-	if err := os.WriteFile(spaced, []byte("binary"), 0o755); err != nil {
+	if err := testexec.WriteFile(spaced, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.runAs(spaced, "--url", "https://s"); err == nil || !strings.Contains(err.Error(), spaced) {
@@ -641,8 +747,7 @@ func TestInstallUndrainsWhenTheRestartFails(t *testing.T) {
 // TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess: systemctl's restart answers success
 // but the unit's main process is the one it was before, so the restart reached no process of the
 // helper install drained: install sends undrain, so that helper takes sessions again, and returns
-// an error saying the helper was not restarted. Before, install returned nil and left the helper
-// refusing every registration (dispatch://INFRA-3950).
+// an error saying the helper was not restarted.
 func TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess(t *testing.T) {
 	r := newInstallRig(t)
 	if err := os.WriteFile(r.calls+".same-process", nil, 0o644); err != nil {
@@ -661,21 +766,20 @@ func TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess(t *testing.T) {
 // TestInstallUndrainsWhenTheRestartOutlivesItsTimeout: a restart still running at its timeout
 // (helper.InstallRestartTimeout) is one install stops waiting for; with no job left queued for
 // the unit and its main process unchanged, install sends undrain and returns an error naming the
-// timeout, well before the restart would have returned.
+// timeout. The sleeper has no timer and never ends on its own, so it cannot exit before install's
+// timeout, and install returning proves that it stopped at its timeout. The named wait uses the
+// test's give-up; install is not timed, since a loaded machine can be slow to start its systemctl
+// reads.
 func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 	r := newInstallRig(t)
 	shortenRestartTimeout(t)
-	for _, marker := range []string{".slow-restart", ".no-queued-job"} {
-		if err := os.WriteFile(r.calls+marker, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(r.calls+".slow-restart", nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	ops := r.fakeHelper(t, nil)
-	started := time.Now()
-	err := r.run("--url", "https://secrets.example")
-	if took := time.Since(started); took > 10*time.Second {
-		t.Fatalf("install waited %s for a restart its timeout is 200ms", took)
-	}
+	child := newSystemctlChild(t)
+	done := child.start(t, r.prepare(r.exe, "--url", "https://secrets.example"))
+	err := testwait.Receive(t, "install to return at its restart timeout with no queued job", done)
 	if err == nil || !strings.Contains(err.Error(), "did not finish within 200ms") {
 		t.Fatalf("install whose restart outlived its timeout: %v; want an error naming the 200ms timeout", err)
 	}
@@ -685,18 +789,24 @@ func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 }
 
 // TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued: killing systemctl at the timeout
-// leaves systemd's restart job queued for the unit. An undrain then would let a session register
-// on the helper that job is about to stop, and lose its grants when it does, which is what the
-// drain is for; so install sends no undrain while a job for the unit is queued, says so, and
-// leaves the drain to end with the restart or at the helper's own bound.
+// leaves systemd's restart job queued for the unit. The test writes job 7 to .job before install
+// runs so the queued state holds even when cancellation precedes shell startup. An undrain then
+// would let a session register on the helper that job is about to stop, and lose its grants when
+// it does, which is what the drain is for; so install sends no undrain while a job for the unit
+// is queued, says so, and leaves the drain to end with the restart or at the helper's own bound.
 func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	r := newInstallRig(t)
 	shortenRestartTimeout(t)
 	if err := os.WriteFile(r.calls+".slow-restart", nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(r.calls+".job", []byte("7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ops := r.fakeHelper(t, nil)
-	err := r.run("--url", "https://secrets.example")
+	child := newSystemctlChild(t)
+	done := child.start(t, r.prepare(r.exe, "--url", "https://secrets.example"))
+	err := testwait.Receive(t, "install to return at its restart timeout with job 7 queued", done)
 	if strings.Join(*ops, ",") != "sessions,drain" {
 		t.Fatalf("ops asked: %q; want the running check and drain, and no undrain while job 7 is queued", *ops)
 	}

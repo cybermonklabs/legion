@@ -17,27 +17,36 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 )
 
-// The pod-local metadata endpoint, which an issue pod's launcher serves when the pod runs in a GKE
-// Sandbox microVM and the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`
-// (Config.Metadata). Under Workload Identity a pod gets its Google credential from the node's
-// metadata server, which a microVM's pod does not reach, so the launcher answers the paths Google's
-// clients read in that server's place and in its form (testdata/gke-metadata.json holds GKE's own
-// answers), and gets the access token it hands out the way GKE's server does: it exchanges the
-// pod's projected ServiceAccount token at Google's security token service.
+// The pod-local metadata endpoint, which the launcher of a pod that runs in a GKE Sandbox microVM
+// serves, an issue pod's roles container's or the project controller's pod's, when the deployment
+// sets `runtime.kubernetes.sandbox.microvm.metadata` (Config.Metadata). Under Workload Identity a
+// pod gets its Google credential from the node's metadata server, which a microVM's pod does not
+// reach, so the launcher answers the paths Google's clients read in that server's place and in its
+// form (testdata/gke-metadata.json holds GKE's own answers), and gets the access token it hands out
+// the way GKE's server does: it exchanges the pod's projected ServiceAccount token at Google's
+// security token service.
 //
-// MetadataAddress is where a pod's endpoint listens (MetadataConfig.listenAddress): on the loopback
-// every role shares, since a role has no network namespace of its own (role-init), and at a port
-// above 1024, since the pod runs as no root. MetadataHostVariable and MetadataIPVariable are where
-// Google's clients look for it: Go's compute/metadata and Python's google-auth read the first,
-// Node's gcp-metadata the second before the first. The launcher sets both, to the address it
-// listens at, in its own environment and on every generation it starts (metadataEnv).
-// WorkloadIdentityDirName is the directory the daemon mounts the projected token in, under the
-// roles directory, which every role's namespace covers (role-init), so no role reads the token
-// that the endpoint exchanges; WorkloadIdentityTokenFile is the token's file in it.
+// MetadataAddress is where a pod's endpoint listens (MetadataConfig.listenAddress): on the
+// container's loopback, which every role of an issue pod shares, since a role has no network
+// namespace of its own (role-init), and at a port above 1024, since the pod runs as no root.
+// MetadataHostVariable and MetadataIPVariable are where Google's clients look for it: Go's
+// compute/metadata and Python's google-auth read the first, Node's gcp-metadata the second before
+// the first. The launcher sets both, to the address it listens at, in its own environment and on
+// every generation it starts (metadataEnv).
+// WorkloadIdentityDirName is the directory in which the daemon mounts the projected token the
+// endpoint exchanges, and WorkloadIdentityTokenFile the token's file in it (Config.servedMetadata).
+// An issue pod mounts it under the roles directory, which every role's namespace covers
+// (role-init), so no role reads the token. The controller's pod, which has no roles directory,
+// mounts it under FixedRoot, where the controller's agent can read it: that gives the agent no
+// identity it lacks, since the endpoint hands it access tokens of the same Workload Identity
+// principal.
 const (
 	MetadataAddress           = "127.0.0.1:8169"
 	MetadataHostVariable      = "GCE_METADATA_HOST"
@@ -52,19 +61,39 @@ const (
 // answers; IdentityProvider is the cluster's identity provider,
 // `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
 // which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout and idleTimeout are a test's, which only this package's tests set: the zero value of
-// each is MetadataAddress, which a pod always listens on, the token the daemon mounts
-// (WorkloadIdentityDirName under the roles directory), Google's security token service,
-// metadataReadTimeout and metadataIdleTimeout. A test listens on a port of its own
-// (`127.0.0.1:0`), so no test holds the pod's, and names bounds short enough to wait out.
+// readTimeout, idleTimeout and tlsTimeouts are a test's, which only this package's tests set: the
+// zero value of each is MetadataAddress, which a pod always listens on, the token the daemon mounts
+// (WorkloadIdentityDirName under the roles directory in an issue pod's container and under
+// FixedRoot in the controller's pod: Config.servedMetadata), Google's security token service,
+// metadataReadTimeout, metadataIdleTimeout, and the exchange's record of a TLS handshake timeout
+// as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
+// test holds the pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider string
 	address, tokenFile, tokenURL   string
 	readTimeout, idleTimeout       time.Duration
+	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
+	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
+	// launcher's standard error.
+	tlsTimeouts tlstimeout.Recorder
 }
 
 // listenAddress is where the endpoint listens.
 func (c MetadataConfig) listenAddress() string { return cmp.Or(c.address, MetadataAddress) }
+
+// servedMetadata is the endpoint's configuration as this launcher serves it: Metadata, whose
+// token file, where no test names one, is the one the daemon mounts, WorkloadIdentityTokenFile in
+// WorkloadIdentityDirName under the roles directory in an issue pod's container, and under
+// FixedRoot in the controller's pod, the single-role form, which has no roles directory.
+func (c Config) servedMetadata() MetadataConfig {
+	metadata := *c.Metadata
+	dir := c.RolesDir
+	if dir == "" {
+		dir = FixedRoot
+	}
+	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(dir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
+	return metadata
+}
 
 // httpServer is the endpoint's HTTP server over handler, with a bound on each way a client could
 // hold a connection of the launcher's open: metadataReadTimeout to send a request, its line and
@@ -127,9 +156,10 @@ var accountScopes = []string{cloudPlatformScope, "https://www.googleapis.com/aut
 // and the roles then start told nothing (metadataEnv), rather than the pod failing its container
 // and every role it serves. Once it listens it names the address the listener bound in the
 // launcher's own environment, so the launcher's own Google clients (the session database's proxy,
-// which signs in as the pod) read the endpoint too.
-func serveMetadata(ctx context.Context, cfg Config, logf func(format string, args ...any)) (<-chan struct{}, string) {
-	metadata := *cfg.Metadata
+// which signs in as the pod) read the endpoint too. start starts the curl of the exchange's record
+// of a TLS handshake timeout (newMetadataServer).
+func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, logf func(format string, args ...any)) (<-chan struct{}, string) {
+	metadata := cfg.servedMetadata()
 	listener, err := net.Listen("tcp", metadata.listenAddress())
 	if err != nil {
 		logf("launcher: metadata: off reason=%v", err)
@@ -140,8 +170,7 @@ func serveMetadata(ctx context.Context, cfg Config, logf func(format string, arg
 		// A listener's address: Setenv refuses only a name or value holding '=' or NUL.
 		_ = os.Setenv(name, address)
 	}
-	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(cfg.RolesDir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
-	server := metadata.httpServer(newMetadataServer(ctx, metadata, logf))
+	server := metadata.httpServer(newMetadataServer(ctx, metadata, start, logf))
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -227,11 +256,24 @@ func metadataJSON(v any) []byte {
 	return encoded
 }
 
-func newMetadataServer(ctx context.Context, cfg MetadataConfig, logf func(format string, args ...any)) *metadataServer {
+// newMetadataServer is the endpoint's handler for cfg. Its exchange at Google's security token
+// service sends over http.DefaultTransport with a record of each `net/http: TLS handshake timeout`
+// it meets (tlstimeout.Transport), which the launcher writes to its standard error
+// (tlstimeout.Recorder.Record): the host, the phases of a fresh Go handshake and a curl handshake
+// to it, this process's CPU and the cgroup's, at most once a minute. start starts that curl: the
+// launcher's pidGuard's, since this process is its container's PID 1, which reaps every exited
+// child it does not hold.
+func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	accounts := []string{"default/", cfg.WorkloadPool + "/"}
 	slices.Sort(accounts)
+	record := cfg.tlsTimeouts
+	record.Client, record.Start = "legion", start
+	if record.Stderr == nil {
+		record.Stderr = os.Stderr
+	}
+	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &record)}
 	return &metadataServer{
-		ctx:       context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: exchangeTimeout}),
+		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
 		pool:      cfg.WorkloadPool,
 		audience:  "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
 		tokenFile: cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),

@@ -8,21 +8,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The Agent rows of GET /api/v1/me/replies: the statements each state reads them through, the
-// statement picker, the row read and the session names the page shows. The route itself, the Reply
-// rows and everything both halves share - the kinds, the states, the paging, the cursor and
-// listMyReplies, which merges the two - are api/replies.go's.
+// The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
+// reads them through, the statement picker, and the row read.
+// /api/v1 route's handler (v2_logs.go holds the /api/v2 one's), the Reply rows and everything both
+// halves share - the kinds, the states, the paging, the cursor and readMyReplies, which merges the
+// two - are api/replies.go's.
 //
-// It is a file of its own because the two halves share nothing but that route. A Reply row is a
+// It is a file of its own because the two halves share nothing but that read. A Reply row is a
 // user_threads row read through one of three partial indexes; an Agent row is built from the
 // messages themselves, one walk per root, under unread_replies.go's definition of an unread reply,
 // and the pair of them in one file ran to twelve hundred lines of which no reader needed both.
-// What the split costs is that a change to the answer's shape (model.MyReplyRow) touches two
+// What the split costs is that a change to the answer's shape (displaymodel.MyReplyRow) touches two
 // files, which is what the route's own comment on the two blocks already says of its two reads.
 
 // The Agent half of every Inbox state, read one root at a time.
@@ -269,8 +270,8 @@ var (
 
 // myAgentRowColumns is what a list read answers for one row, and myAgentRowsOrder the order the
 // Inbox's own two states answer in. The Dismissed view needs no order of its own: its roots are cut
-// in the order it answers in, and the route sorts the two kinds of row together (listMyReplies)
-// whatever order each half read them in.
+// in the order it answers in, and readMyReplies sorts the two kinds of row together whatever order
+// each half read them in.
 const myAgentRowColumns = `
 	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
@@ -284,8 +285,9 @@ const myAgentRowsOrder = `
 // own two states: both already read every root the state holds in order to order them, so the
 // count over that set is the window's and costs no second pass over the person's agent threads -
 // one of the two reads a badge refresh used to make, and the more expensive of them at a14's seed.
-// The Dismissed view takes no total at all (listMyReplies), which is what leaves its page free to
-// stop at the rows it answers.
+// The Dismissed view is counted by no statement (readMyReplies): /api/v1 answers the length of its
+// page as its total and /api/v2 answers null (listMyThreadsV2), which is what leaves its page free
+// to stop at the rows it answers.
 const myAgentCountedColumns = myAgentRowColumns + `,
 	       count(*) over ()::int as total`
 
@@ -334,20 +336,20 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 // readMyAgentRows reads one state's Agent rows under the parameters myRepliesPageArgs built, and
 // the state's own total when the query carries it (counted), which is the same number for every
 // row of the page and 0 when the page holds none - the read having matched no root at all, since
-// the route cuts the offset itself and the statement takes none. Their sessions are named once the
-// merged page is cut, by nameAgentSessions.
+// the route cuts the offset itself and the statement takes none. readMyReplies names the sessions
+// once the merged page is cut.
 func (s *server) readMyAgentRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]model.MyReplyRow, int, error) {
+) ([]displaymodel.MyReplyRow, int, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	defer rows.Close()
-	read := []model.MyReplyRow{}
+	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := model.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
 		var session, subject, body string
 		var author []byte
 		var repliedAt time.Time
@@ -366,8 +368,8 @@ func (s *server) readMyAgentRows(
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		row.Subject = contracts.OneLineSummary(subject)
-		row.Reply.FirstLine = contracts.OneLineSummary(body)
+		row.Subject = refs.FirstLine(subject, s.deps.Origins)
+		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
 		row.Unread = row.UnreadCount > 0
 		row.Session = &model.MyReplySession{ID: session}
 		read = append(read, row)
@@ -376,29 +378,4 @@ func (s *server) readMyAgentRows(
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	return read, total, nil
-}
-
-// nameAgentSessions names the session of every Agent row on the page. A session's name is the
-// newest title it stamped on anything it wrote (delivery.ResolveSessionTitles, the Delivery page's
-// own read), which outlives the session; one it never stamped is named by its id.
-func nameAgentSessions(ctx context.Context, tx pgx.Tx, rows []model.MyReplyRow) error {
-	sessions := []string{}
-	for _, row := range rows {
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
-		}
-	}
-	if len(sessions) == 0 {
-		return nil
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, tx, sessions)
-	if err != nil {
-		return fmt.Errorf("name my agent threads' sessions: %w", err)
-	}
-	for index := range rows {
-		if rows[index].Session != nil {
-			rows[index].Session.Name = delivery.SessionTitle(titles, rows[index].Session.ID)
-		}
-	}
-	return nil
 }

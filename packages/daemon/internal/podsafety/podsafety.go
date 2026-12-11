@@ -1,6 +1,6 @@
 // Package podsafety is what a Legion pod's Oh My Pi starts with beyond the operator's pod, and
 // nothing in it names a model, a provider, or a route, nor holds a repository's settings off. It is
-// three things. The baseline variables: two of the variables that place a pod's sessions
+// four things. The baseline variables: two of the variables that place a pod's sessions
 // (baseline), set on the agent where the pod leaves them unset — when Oh My Pi would otherwise
 // fill them from the working directory's .env — and never on the shim; the Sandbox runtime
 // refuses them, and OMP_SESSION_SQL_DSN_FILE, in the operator's pod (sandbox.CheckPod).
@@ -17,20 +17,22 @@
 // the probe's pod nor an issue's mounts a disk that outlives it, an issue pod's being the pod's
 // own ephemeral volume (the project controller's pod does mount one its Sandbox owns, and it is
 // told the database like every other role). The state-home
-// directory: the one Oh My Pi's state root resolves to under the role's XDG_STATE_HOME
+// directory: the one Oh My Pi's state root resolves to under the agent's XDG_STATE_HOME
 // (EnsureStateHome), made before Oh My Pi starts, since Oh My Pi reads the variable only where
-// that directory exists. And the scratch directories: each directory the runtime tells a role to
+// that directory exists. The scratch directories: each directory the runtime tells a role to
 // write what it writes without being told where — the temporary directory, the cache and data
 // homes, bun's install cache and the two Go caches (EnsureScratch) — made before Oh My Pi
-// starts, since a role told a temporary directory nothing created cannot run. Apply, the baseline
+// starts, since a role told a temporary directory nothing created cannot run. And the image's gh
+// extensions, linked into gh's extension directory under the data home, the one place gh reads
+// an extension from (EnsureGhExtensions). Apply, the baseline
 // alone, runs only in a pod, for a worker's shim (`legion worker-shim
 // --pod-safety`) and for the image probe (`legion probe-image --pod-safety`), which certifies the
-// baseline a worker's Oh My Pi starts on. The directories are the shim's alone: every role the
-// shim starts is told a state home of its own (sandbox.roleStateHome), which in an issue pod keeps
-// a role's browser broker lock apart from its siblings', and the issue's scratch on the issue's
-// volume, which holds all of those but the two Go caches beside it and which every role of the
-// pod is told the same of, while the probe pod runs one container, on the image's own
-// directories, and is told neither.
+// baseline a worker's Oh My Pi starts on. The directories are the shim's and never the probe's:
+// every agent the shim starts is told its slot's state home (sandbox.roleStateHome), which in an
+// issue pod keeps its browser broker lock apart from its siblings'. The issue's volume holds the
+// shared scratch, which every agent uses, and the two Go caches beside it. The probe pod runs one
+// container on the image's own directories and is told neither a state home nor the shared scratch.
+// A reviewer's role-init makes the scratch too, before its shim starts (EnsureScratch).
 //
 // Legion writes no settings overlay of its own. A role's PI_CONFIG_FILES is the operator's own
 // overlays with the role's own after them, composed by the runtime that starts the role
@@ -40,7 +42,9 @@
 package podsafety
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,7 +145,7 @@ func CheckOverlay(file string) error {
 // default one, but only when that directory already exists when Oh My Pi starts; otherwise they
 // fall back to the config root's `profiles/<profile>` (`$OMP_CONFIG_ROOT` when it names an
 // absolute directory, else `$HOME/$PI_CONFIG_DIR`, as ompdirs.StateRoot ports it), and a state
-// home the pod set to keep one role's browser broker lock apart from its siblings'
+// home the pod set to keep one agent's browser broker lock apart from its siblings'
 // (sandbox.roleStateHome) changes nothing. The directory is the one ompdirs answers
 // (ompdirs.StateRootCandidate), so the shim and the port cannot drift: the profile is OMP_PROFILE
 // where environ defines it, else PI_PROFILE, as Oh My Pi reads them, and a name Oh My Pi would
@@ -149,7 +153,7 @@ func CheckOverlay(file string) error {
 // state home then. Once made, ompdirs.StateRoot over environ, in the working directory the shim's
 // Oh My Pi inherits, must answer that directory; where it answers another — an honoured
 // PI_CODING_AGENT_DIR elsewhere turns Oh My Pi's XDG lookup off — this refuses, naming both,
-// rather than let the shim make a directory Oh My Pi ignores while every role's broker takes one
+// rather than let the shim make a directory Oh My Pi ignores while every agent's broker takes one
 // lock name.
 func EnsureStateHome(environ []string) error {
 	env := lookup(environ)
@@ -181,8 +185,8 @@ func EnsureStateHome(environ []string) error {
 // them: what sandbox.roleEnvironment tells a role to write in without being told where,
 // wherever on the issue's volume the runtime puts them — the issue's scratch for the temporary
 // directory, the cache and data homes and bun's install cache, the pair beside it for the two Go
-// caches, every one of them the same for every role of the pod — less XDG_STATE_HOME, which is
-// the role's own and EnsureStateHome's. The runtime is held to this list rather than to a copy
+// caches, every one of them the same for every slot of the pod — less XDG_STATE_HOME, which is
+// the agent's own and EnsureStateHome's. The runtime is held to this list rather than to a copy
 // of it (sandbox.TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes), so a directory the
 // runtime starts naming that the shim would never make is a test failure, not a role whose
 // temporary directory does not exist.
@@ -208,12 +212,32 @@ var ScratchVariables = []string{"TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GO
 // The shim is what makes them, not the kubelet: a subPath mount per directory would have the
 // kubelet create each one, but it would also contradict the rule that these paths sit on the issue
 // volume's own mount (sandbox.TestTheIssuesRolesShareOneScratchAndOneGoCachePair), ask the
-// kubelet for twelve directories — the four the issue's roles share, the two Go caches beside
-// them and a state home for each of the issue pod's six roles — and rest on an unproven
+// kubelet for a directory each — the four the issue's roles share, the two Go caches beside
+// them and a state home for each slot of the issue pod — and rest on an unproven
 // ownership behaviour: what mode a kubelet gives a nested sub-path directory it creates on a
 // fresh volume. The shim runs as the pod's own user, which can write the volume, and makes
 // exactly the directories the runtime told it to use, read from the same environment the agent
 // starts on, so the names cannot drift.
+//
+// A reviewer's role-init makes them too, before it starts the shim (internal/launcher's
+// roleWorkspace): the provisioning of the reviewer's own clone makes a directory in TMPDIR, and
+// the reviewer can be the first role a new issue pod starts, on a volume no shim has written yet.
+// It reads the environment it hands the shim and runs as the uid outside its namespaces that the
+// shim runs as, so the shim's own call finds every directory made and TMPDIR's bit cleared, and
+// changes nothing.
+//
+// TMPDIR is left without the set-group-ID bit. The issue's volume carries the pod's fsGroup, and
+// the kubelet's ownership change for it sets that bit on each of the volume's directories, so
+// Linux gives it to every directory made under one, whatever mode its maker asked for: a tool a
+// role runs that makes a directory 0700 in its TMPDIR, as test suites do, would find 02700
+// (OSSV-775, four mode assertions of OSS Verify's that fail there and pass under a 0700
+// temporary directory off the volume). Clearing the bit on TMPDIR, the one directory every
+// role's tools make their own directories directly under, gives those directories the mode
+// asked for. It is cleared on a TMPDIR this call makes and on one it finds, a retained volume's
+// from an earlier release; TMPDIR's access bits, its owner and its group stay as they are, and
+// so do its parent and the other directories of the set, which keep the volume's group as the
+// kubelet set it. A bit that cannot be cleared is a refusal naming the path, as a directory that
+// cannot be made is.
 func EnsureScratch(environ []string) error {
 	env := lookup(environ)
 	for _, name := range ScratchVariables {
@@ -223,6 +247,77 @@ func EnsureScratch(environ []string) error {
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("pod safety: make the directory %s names, %s: %w", name, dir, err)
+		}
+		if name != "TMPDIR" {
+			continue
+		}
+		if err := clearSetgid(dir); err != nil {
+			return fmt.Errorf("pod safety: clear the set-group-ID bit of the directory TMPDIR names, %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// clearSetgid removes the set-group-ID bit from dir's mode, where it is set, and changes nothing
+// else of it: its access bits, its set-user-ID and sticky bits, its owner and its group.
+func clearSetgid(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSetgid == 0 {
+		return nil
+	}
+	return os.Chmod(dir, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSticky))
+}
+
+// GhExtensionsDir is where the worker image installs the gh extensions it ships
+// (packages/daemon/docker/worker.Dockerfile's ARG GH_STACK_TOOL): one directory per extension,
+// named gh-<name> and holding the extension's executable under that same name, as gh lays out an
+// extension it installs itself. It is root's, so no role changes the copy its siblings run.
+const GhExtensionsDir = "/opt/legion/gh-extensions"
+
+// EnsureGhExtensions links each extension of shipped (GhExtensionsDir in a pod) into gh's own
+// extension directory under environ's XDG_DATA_HOME, `$XDG_DATA_HOME/gh/extensions/gh-<name>`.
+// gh looks for extensions there and nowhere else: under its data directory, which is
+// $XDG_DATA_HOME/gh where that is set (go-gh v2.13.0 pkg/config/config.go, DataDir; cli/cli
+// v2.98.0 pkg/cmd/extension/manager.go, list), and a role's data home is the issue's scratch
+// (sandbox.roleEnvironment), which starts empty in every pod, so without the link gh never sees
+// the image's copy and answers `gh stack` with its offer to install the extension. gh reads a
+// symbolic link there as a local extension, and runs `<link>/gh-<name>`.
+//
+// It runs after EnsureScratch, which makes the data home. An entry already at a link's path —
+// a sibling role's link, or an extension an agent installed itself — is left as it is, and a
+// sibling that links the same entry first is no refusal. A shipped directory that does not exist
+// (an image built before it shipped any), and an XDG_DATA_HOME unset, empty or relative, link
+// nothing, as EnsureScratch makes nothing for them. A link that cannot be made is a refusal naming
+// the extension and the path.
+func EnsureGhExtensions(environ []string, shipped string) error {
+	data := lookup(environ)["XDG_DATA_HOME"]
+	if data == "" || !filepath.IsAbs(data) {
+		return nil
+	}
+	entries, err := os.ReadDir(shipped)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("pod safety: read the image's gh extensions, %s: %w", shipped, err)
+	}
+	extensions := filepath.Join(data, "gh", "extensions")
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "gh-") {
+			continue
+		}
+		if err := os.MkdirAll(extensions, 0o700); err != nil {
+			return fmt.Errorf("pod safety: make gh's extension directory %s: %w", extensions, err)
+		}
+		link := filepath.Join(extensions, entry.Name())
+		if _, err := os.Lstat(link); err == nil {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(shipped, entry.Name()), link); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("pod safety: link the gh extension %s at %s: %w", entry.Name(), link, err)
 		}
 	}
 	return nil

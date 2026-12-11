@@ -11,6 +11,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
+import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type {
   DeliveryLeadTimeTiming,
   DeliveryPipelineResponse,
@@ -254,9 +255,9 @@ test("each card shows today's and the seven days' median and p90 with the succes
   const ci = card("pr_ci").innerHTML;
   expect(ci).toContain("PR CI");
   expect(ci).toContain(">22m<"); // today's median, 21.5
-  expect(ci).toContain("p90 93m · 120 runs");
+  expect(ci).toContain("p90 1.6h · 120 runs");
   expect(ci).toContain(">23m<"); // the week's median, 22.8
-  expect(ci).toContain("p90 95m · 1800 runs");
+  expect(ci).toContain("p90 1.6h · 1800 runs");
   expect(ci).toContain(">85%<");
   expect(ci).toContain("(102 of 120)");
   expect(ci).toContain("2400 cancelled in 7 days, not counted");
@@ -266,6 +267,19 @@ test("each card shows today's and the seven days' median and p90 with the succes
   expect(e2e).toContain("p90 59m · 9 runs");
   expect(e2e).toContain(">67%<");
   expect(e2e).toContain("(6 of 9)");
+});
+
+test("the Pipeline shows CI run median and p90 in minutes and hours", () => {
+  view({
+    ...PIPELINE,
+    pr_checks: {
+      ...PIPELINE.pr_checks,
+      run: timing({ "2026-10-02": { n: 2, median_minutes: 5, p90_minutes: 120 } }),
+    },
+  });
+  const ci = card("pr_ci").innerHTML;
+  expect(ci).toContain(">5.0m<");
+  expect(ci).toContain("p90 2.0h · 2 runs");
 });
 
 test("a stage with nothing timed today says n/a rather than zero", () => {
@@ -349,7 +363,7 @@ test("lists the slowest jobs in the server's order and the jobs that failed in t
   );
   expect(rows).toEqual(["build / unit", "infra / plan"]);
   const unit = slowest?.querySelector('[data-job="build / unit"]');
-  expect(unit?.innerHTML).toContain(">93m<"); // today's median 92.6 and the week's 93.1
+  expect(unit?.innerHTML).toContain(">1.6h<"); // today's median 92.6 and the week's 93.1
 
   const failing = document.querySelector<HTMLElement>('[data-section="failing-jobs"]');
   const row = failing?.querySelector('[data-failing-job="build / unit"]');
@@ -370,6 +384,18 @@ test("the failing-jobs note names the roll-up the server leaves out only by its 
   view();
   const note = document.querySelector('[data-section="failing-jobs"] p')?.textContent ?? "";
   expect(note).toContain("Every failed job but the roll-up job the settings name");
+});
+
+// Each failing job's row links its last failure's run, so that table's box takes no Tab stop of
+// its own (`TableShell`'s `holdsControls`); the slowest jobs' rows hold no control, so their box
+// keeps the browser's default.
+test("the failing jobs' box takes tabindex -1 for its links, and the slowest jobs' box takes none", () => {
+  view();
+  const box = (section: string) =>
+    document.querySelector(`[data-section="${section}"] ${TABLE_SHELL}`);
+  expect(box("failing-jobs")?.getAttribute("tabindex")).toBe("-1");
+  expect(box("slowest-jobs")).not.toBeNull();
+  expect(box("slowest-jobs")?.hasAttribute("tabindex")).toBe(false);
 });
 
 test("names the shown days in the header", () => {

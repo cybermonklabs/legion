@@ -5,11 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // repoProjectsDefaultVersion is the migration that adds a project's default repository and an
@@ -21,11 +21,9 @@ const repoProjectsDefaultVersion = 113
 // repository to a mapping of its project, is gone again: 20261112004945 drops it, and
 // TestMigrationLetsAnIssueNameAnyRepository proves that.
 func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", repoProjectsDefaultVersion-1, err)
-	}
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OTHER', 'Other');
 		insert into repo_projects (repo, project, created_by) values
@@ -71,34 +69,14 @@ func seedChain(t *testing.T, store *Store, project string, length int) {
 	}
 }
 
-// censusCount takes the pre-deploy census of the migrations through version, of which only
-// version is pending, and answers its count.
-func censusCount(t *testing.T, store *Store, version int) int64 {
-	t.Helper()
-	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, version), pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if len(report.Pending) != 1 || report.Pending[0].Count == nil {
-		t.Fatalf("census did not answer one count:\n%s", reportText(report))
-	}
-	return *report.Pending[0].Count
-}
-
 // An issue more than parentDepthCap (32) links below its root, which this release neither creates
-// nor reads, refuses the migration: the census counts it, so the pre-deploy gate refuses, and the
-// migration itself names the first 20 and the repair (detach a chain on the release still running)
-// and applies nothing.
+// nor reads, refuses the migration: the migration names the first 20 and the repair (detach a chain
+// on the release still running) and applies nothing.
 func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", repoProjectsDefaultVersion-1, err)
-	}
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "DEEP", 34) // DEEP-34 is 33 links below DEEP-1
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 1 {
-		t.Fatalf("census = %d, want 1: DEEP-34 alone sits more than 32 links below its root", got)
-	}
 	err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil {
 		t.Fatal("the migration applied over an issue 33 links below its root")
@@ -114,9 +92,6 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	}
 	// 25 issues past the cap: the refusal names the first 20 by project and number, and counts the rest.
 	seedChain(t, store, "WIDE", 57) // WIDE-34 through WIDE-57 sit more than 32 links down
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 25 {
-		t.Fatalf("census = %d, want 25", got)
-	}
 	err = store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion))
 	if err == nil || !strings.Contains(err.Error(), "25 issue(s)") || !strings.Contains(err.Error(), "DEEP-34, WIDE-34, WIDE-35") ||
 		!strings.Contains(err.Error(), "WIDE-52 and 5 more") || strings.Contains(err.Error(), "WIDE-53") {
@@ -124,18 +99,13 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 	}
 }
 
-// A chain whose deepest issue sits exactly 32 links below its root is within the cap: the census
-// answers 0 and the migration applies.
+// A chain whose deepest issue sits exactly 32 links below its root is within the cap: the
+// migration applies.
 func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", repoProjectsDefaultVersion-1, err)
-	}
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 0 {
-		t.Fatalf("census = %d, want 0", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)); err != nil {
 		t.Fatalf("migrate to %d over a 32-link chain: %v", repoProjectsDefaultVersion, err)
 	}
@@ -147,41 +117,30 @@ func isSQLState(err error, code string) bool {
 }
 
 // awaitMigrationLockWait waits until a backend of store's database other than the pool's own
-// poll waits on a lock: the migration, queued behind a writer's open transaction.
+// poll waits on a lock: the migration, queued behind a writer's open transaction. Its one bound is
+// the test binary's deadline less testwait's margin (testwait.Until).
 func awaitMigrationLockWait(t *testing.T, store *Store) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
 		var waiting int
 		if err := store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()
+			where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
 		`).Scan(&waiting); err != nil {
-			t.Fatalf("read pg_stat_activity: %v", err)
+			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the migration never waited on the writer's lock")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // A legacy release's create that commits while 0113 waits for its tables is counted: the
 // migration takes its tables' locks before it counts, so a row committed while it waits is in the
 // count, and an issue 33 links down refuses the migration as it would have before it began.
 func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", repoProjectsDefaultVersion-1, err)
-	}
+	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1, within the cap
-	if got := censusCount(t, store, repoProjectsDefaultVersion); got != 0 {
-		t.Fatalf("census = %d, want 0", got)
-	}
 	writer, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)
@@ -199,14 +158,10 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	select {
-	case err := <-applied:
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(err.Error(), "EDGE-34") {
-			t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (23514)", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the migration never finished after the writer committed")
+	err = testwait.Receive(t, "the migration to end once the writer committed", applied)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(err.Error(), "EDGE-34") {
+		t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (23514)", err)
 	}
 	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
 		t.Fatalf("schema version = %d, want %d", got, repoProjectsDefaultVersion-1)

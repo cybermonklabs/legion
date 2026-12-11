@@ -63,7 +63,7 @@ var workflowCredential = regexp.MustCompile(`(?:\brun:\s(?:.*[^:=\s])?\s+["']?|(
 // proxy variables agent-secrets puts that URL in (`-x`, `--proxy`, `--preproxy`, `--proxy1.0`,
 // `--socks4`, `--socks4a`, `--socks5`, `--socks5-hostname`), or a whole header
 // (`-H`, `--header`, `--proxy-header`). It is written case-sensitive, since `-D`, `-X`, `-B` and
-// `-e` are other flags; `--token-file`, `--github-token`, `--proxy-file` and `--header-file` are
+// `-e` are other flags; `--token-file`, gh's `--with-token`, `--proxy-file` and `--header-file` are
 // other flags too, and match nothing.
 var credentialFlag = regexp.MustCompile(`(?:^|[^\w-])(-u|--user|-U|--proxy-user|-d|--data|--data-binary|--data-raw|--data-urlencode|--data-ascii|--json|--post-data|-F|--form|--form-string|--url-query|--variable|--token|--oauth2-bearer|--pass|--proxy-pass|--tlspassword|--proxy-tlspassword|--ftp-account|-E|--cert|--proxy-cert|-b|--cookie|-x|--proxy|--preproxy|--proxy1\.0|--socks4|--socks4a|--socks5|--socks5-hostname|-H|--header|--proxy-header)(?:=|[ \t]+)`)
 
@@ -237,7 +237,7 @@ func (h held) expands(word string) bool {
 // that stands outside quotes and outside a `$(…)`, so a quoted body with blanks in it, or with a
 // `$(cat "…")` inside its quotes, is one word.
 func shellWord(s string) string {
-	var open []byte // each '\'', '"' or '(' this word is inside, innermost last
+	var open []byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		inner := byte(0)
@@ -351,15 +351,33 @@ const credentialCheckSelf = "packages/daemon/internal/textcheck/credential_argum
 
 // credentialTextFiles lists the repository's text files the check reads: every file git tracks,
 // and every untracked one it does not ignore, so a new file is read before it is added, but
-// docs/plans, docs/superpowers and this file.
+// docs/plans, docs/superpowers and this file. Under Bazel (TEST_SRCDIR is set) the test runs with
+// no checkout and no git: it walks the files its data declares (//:tree, every package's files),
+// which its runfiles hold at their paths from the repository root.
 func credentialTextFiles(t *testing.T, root string) []string {
 	t.Helper()
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
-	if err != nil {
-		t.Fatalf("list the repository's files with git ls-files: %v", err)
+	var listed []string
+	if underBazel() {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			listed = append(listed, filepath.ToSlash(rel))
+			return err
+		})
+		if err != nil {
+			t.Fatalf("list the files of the test's runfiles: %v", err)
+		}
+	} else {
+		out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		if err != nil {
+			t.Fatalf("list the repository's files with git ls-files: %v", err)
+		}
+		listed = strings.Split(string(out), "\x00")
 	}
 	var files []string
-	for _, rel := range strings.Split(string(out), "\x00") {
+	for _, rel := range listed {
 		if rel == "" || rel == credentialCheckSelf ||
 			strings.HasPrefix(rel, "docs/plans/") || strings.HasPrefix(rel, "docs/superpowers/") {
 			continue
@@ -369,13 +387,21 @@ func credentialTextFiles(t *testing.T, root string) []string {
 	return files
 }
 
+// underBazel is whether the test runs as a Bazel test, whose runfiles link each declared file.
+func underBazel() bool { return os.Getenv("TEST_SRCDIR") != "" }
+
 func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	var offences []string
 	read := map[string]int{}
 	for _, rel := range credentialTextFiles(t, root) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(path)
+		// A runfiles entry is a link to the file it declares, so under Bazel the stat follows it.
+		stat := os.Lstat
+		if underBazel() {
+			stat = os.Stat
+		}
+		info, err := stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // deleted in the working tree, not yet in the index
 		}
@@ -566,7 +592,8 @@ func TestTheCredentialMatcherCatchesEachSpellingAndPassesAnInputCurlReads(t *tes
 		`printf '%s' "$(field token)" | curl -sS --data-urlencode token@- "$url"`,
 		`  --token "$BROKER_AUDIENCE=$API_ACCOUNT=$ACCOUNT_TOKEN_FILE" \`,
 		`dev-airlock-stands enroll-pod --url "$URL" --token-file "$REGISTRAR_TOKEN_FILE"`,
-		`agent-secrets "$GITHUB_SECRET" --github-owner "$owner" --github-token -- sh -c 'exit 0'`,
+		`agent-secrets GITHUB_READ --target "$owner" -- sh -c 'exit 0'`,
+		`gh auth login --with-token <"$GH_TOKEN_FILE"`,
 		`python3 run_search.py --url http://127.0.0.1:8799 --token fixture-token --workers 8`,
 		`kubectl config set users.legion-daemon.tokenFile "$token_file"`,
 		`human -X POST "$url/api/v1/broadcasts" -H "Idempotency-Key: broadcast-$run"`,

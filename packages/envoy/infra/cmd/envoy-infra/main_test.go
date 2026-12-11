@@ -12,13 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // buildCLI builds this package's binary as name with the extra go build arguments args, and
 // returns its path.
@@ -51,7 +53,7 @@ func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	for _, c := range []struct{ binary, want string }{{stamped, "9.9.9\n"}, {local, "0.0.0-dev\n"}} {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.Command(c.binary, "--version")
-		cmd.Env = []string{"PATH=/usr/bin:/bin"} // no HOME, AWS_* or shared AWS files
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("%s --version: %v; stderr %q", c.binary, err, stderr.String())
@@ -62,8 +64,6 @@ func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	}
 }
 
-// noHub fails the test if a command opens a hub: only `envoy-infra routes record` and `check` read
-// one.
 func noHub(t *testing.T) routes.Opener {
 	return func(routes.Target) (routes.Source, error) {
 		t.Helper()
@@ -72,7 +72,6 @@ func noHub(t *testing.T) routes.Opener {
 	}
 }
 
-// noStore fails the test if a command opens a store: neither --version nor the usage reads one.
 func noStore(t *testing.T) seed.Stores {
 	return seed.Stores{seed.AWSSecretsManager: {Open: func(context.Context, string, string) (seed.Store, error) {
 		t.Error("a store was opened")
@@ -111,7 +110,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render or routes, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes or topology, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -142,8 +141,6 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
-// TestTheCommandKnowsBothStores: the stores main hands the seed command are AWS Secrets Manager and
-// GCP Secret Manager, as its usage error for another --store names them.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
@@ -155,9 +152,6 @@ func TestTheCommandKnowsBothStores(t *testing.T) {
 	}
 }
 
-// TestRoutesOpensTheHubItIsGiven: `envoy-infra routes` runs the routes command over the opener main
-// gives it, with the hub its flags name, and reports that opener's error; main's own opener is
-// routes.OpenKubectl.
 func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var opened routes.Target
@@ -175,7 +169,6 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
-// TestRenderPrintsToStdout: `envoy-infra render` runs the render command, which opens no store.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -217,12 +210,6 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// TestRenderNatsStartScriptWithACallout: the authorization file takes the callout and
-// privateProjects as core.Authorization spells them. With a callout the script's configuration
-// gains the auth_callout block, listing every keyed user's key, and no authorization timeout;
-// without one it is byte for byte the script the command printed before the callout existed. A
-// callout without an xkey is refused, and so are privateProjects beside a session user and beside
-// a service user granted more than an auth service needs, each named.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -295,10 +282,6 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	})
 }
 
-// TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting: an interrupt while PutSecretValue is in
-// flight cancels the call rather than killing the process, so generate ends as any write whose
-// answer never came does: exit 1, the public key it printed before the write, `version id:
-// unknown`, and the error telling the operator to check the secret.
 func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	const name = "example/envoy/nats-nkey-seed-example-host-a"
 	binary := buildCLI(t, "envoy-infra")
@@ -313,7 +296,7 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Versions": []}`))
 		case "secretsmanager.PutSecretValue":
 			close(putArrived)
-			select { // the write hangs until the client gives up on it, or the test ends
+			select {
 			case <-r.Context().Done():
 			case <-release:
 			}
@@ -332,12 +315,9 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-putArrived:
-	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Fatalf("PutSecretValue never arrived; stderr %q", stderr.String())
-	}
+	// The child is killed when the test ends: a failure of the wait below leaves it running.
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	testwait.Receive(t, "the PutSecretValue request the seed generate makes", putArrived)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}

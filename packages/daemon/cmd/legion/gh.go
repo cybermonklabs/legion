@@ -7,14 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,17 +21,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
 
 // runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
-// and their owners, as gh resolves them (ghTargetOf) and execs the real gh (LEGION_GH_PATH) as
-// `gh` with its arguments untouched and GH_CONFIG_DIR set to a gh directory under
+// and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
+// as gh with its arguments untouched and the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
-// (ghConfigDirFor), which is the owner's own — the one directory the bundle holds for that
+// (ghroute.DirFor), which is the owner's own — the one directory the bundle holds for that
 // account, whose token reaches every repository its installation holds — except for a
 // repository a configured rename moved to another owner, which is answered from the directory
 // of the owner holding it now. Every repository the command names is routed so, each on its own,
@@ -49,42 +48,60 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // naming an owner the bundle holds no directory for — an owner the role's App is not installed
 // on — and one naming a repository a pair moved to an owner the bundle holds no directory for are
 // refused, exit 2, naming why, and the real gh never runs: no token is ever sent for a repository
-// it cannot reach, but by one exception, R4 of dispatch://INFRA-3399 (ghTargetOf): a call that
-// writes nothing, names only owners the bundle holds no directory for and names no repository a
-// configured rename moves, in a working directory whose remotes name no github.com repository for
-// it, keeps GH_CONFIG_DIR, as a command naming no owner does. Under a GH_TOKEN or GITHUB_TOKEN,
-// which gh sends in place of any directory's token,
-// every command is refused the same way but these: the guard's own visibility reads, which run
-// with that token (ghVisibilityRead), the shared check's visibility read
-// (sharedCheckVisibilityRead), the exact `gh api rate_limit` (ghRateLimitRead) and `gh auth
-// git-credential`.
+// it cannot reach, but by one exception, R4 of dispatch://INFRA-3399 (ghroute.TargetOf): a call
+// that writes nothing, names only owners the bundle holds no directory for and names no
+// repository a configured rename moves, in a working directory whose remotes name no github.com
+// repository for it, keeps GH_CONFIG_DIR, as a command naming no owner does. Under a GH_TOKEN or
+// GITHUB_TOKEN, which gh sends in place of any directory's token, every command is refused the
+// same way but these: the guard's own visibility reads, which run with that token
+// (ghVisibilityRead), the shared check's visibility read (sharedCheckVisibilityRead) and its
+// fork-parent lookup (sharedCheckParentLookup), the exact `gh api rate_limit` (ghRateLimitRead)
+// and `gh auth git-credential`.
 //
-// ghTargetOf reads each command from gh's own help, which gh prints the same way until its
+// The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
+//
+// ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
 // each help it reads under the role's state directory and reads it from gh again only after such
-// a change (ghHelpKeep). The visibility reads named above and the rate-limit read are exact argv
-// and read no help at all.
+// a change (ghHelpKeep). The visibility reads and the fork-parent lookup named above and the
+// rate-limit read are exact argv and read no help at all.
 //
 // Before gh is handed anything, the leak guard reads the call (leakguard.GhCall): a call it
 // refuses, one whose checks could not be made to run, and one whose destination GitHub answers
-// 404 for, are refused here, exit 2, with the guard's own message, and gh never runs. A call that
-// writes nothing, by the rule ghWritesNothing
-// holds and under the shared check that rule was proven against (ghReadsProvenCheck), is read by
-// that check alone and gets no read of a repository's visibility and no private-name pass. Three
-// calls pass unchecked: `legion gh auth git-credential`, which answers above before any of this,
-// the exact `gh api rate_limit` (ghRateLimitRead), and the guard's own visibility reads
-// (ghVisibilityRead). The shared check's visibility read this command answers itself
-// (sharedCheckVisibilityRead), before it reads anything else of the call. gh runs the rate-limit
-// read, the guard's own visibility reads and each call the shared check alone read with no pager.
+// 404 for, are refused here, exit 2, with the guard's own message, and gh never runs. Its
+// private-name pass runs the deployment's rule file, the one LEGION_PRIVATE_NAME_RULES_FILE names;
+// where none is named, the guard runs the shared check alone, where the deployment runs one, and
+// reads no visibility, and this command prints nothing of it, since the daemon's boot has said
+// once that the deployment names no rule file. A call that writes nothing, by the rule ghroute
+// holds (ghroute.Target.WritesNothing) and under the shared check that rule was proven against
+// (ghroute.ReadsProvenCheckSHA256), is read by that check alone and gets no read of a
+// repository's visibility and no private-name pass. Four calls pass unchecked: `legion gh auth
+// git-credential`, which answers above before any of this, the exact `gh api rate_limit`
+// (ghRateLimitRead), the guard's own visibility reads (ghVisibilityRead), and the shared check's
+// fork-parent lookup (sharedCheckParentLookup), which this command answers with one run of the
+// real gh (answerParentLookup). This command's own guards, over a call and over the shared check's
+// own visibility read, which this command answers itself (sharedCheckVisibilityRead) before it
+// reads anything else of the call, run those reads with the real gh itself, routed as this command
+// routes them and handed what it would hand gh (ghGuardRead, ghVisibilityReadChild), so a guarded
+// call and that read each start one `legion gh`, not two; only a guard that runs `gh` from PATH,
+// such as one a `legion` of another build runs, reaches this command with them. gh runs the
+// rate-limit read, the guard's own visibility reads, the shared check's fork-parent lookup and
+// each call the shared check alone read with no pager.
 //
 // gh runs with an environment built from an allowlist (ghChildEnviron), never the caller's whole:
-// the proxy variables are kept, since a deployment that reaches GitHub through a proxy names it
+// the proxy variables are kept, less the secrets broker's airlock proxy and ALL_PROXY where gh
+// sends its directory's token inside an `agent-secrets` command (leakguard.TokenChildKeeps), since
+// a deployment that reaches GitHub through a proxy names it
 // there, but no trust store, no editor, browser or pager program, no repository that is not the
 // current directory's and no variable a later gh learns to read reaches it, so a proxy sees only
-// a TLS tunnel it cannot read, and no proxy a CA vouches for is the caller's to name. A gh
-// directory whose files route gh's requests by host, or name an alias of `help`, is refused
-// (ghConfigShape). An editor gh starts is a program that fails (ghNoEditor), and gh's telemetry is
-// off.
+// a TLS tunnel it cannot read, and no proxy a CA vouches for is the caller's to name. The one
+// exception is a directory whose token is the secrets broker's placeholder, inside an
+// `agent-secrets` command: only the airlock swaps that placeholder for the real token, so gh keeps
+// the airlock's proxy and the airlock's bundle (SSL_CERT_FILE and GIT_SSL_CAINFO), by which it and
+// the git it starts verify the airlock (ghChildKeeps). A gh directory whose files route gh's
+// requests by host, or name an alias of `help`, is refused (ghConfigShape). An editor gh starts is
+// a program that fails (ghNoEditor), and gh's telemetry is off.
 //
 // The git gh runs itself (a clone, a fetch of a fork's parent, `pr checkout`) authenticates
 // through the credential helper gh names after its own executable, GH_PATH: runGh sets it to the
@@ -94,7 +111,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // directory of its parent's or else its source's owner (forkUpstreamDir), and never with
 // GH_CONFIG_DIR's token merely because it is the default; when PATH's first gh
 // is no such wrapper it refuses. That git reads no configuration file but the repository's own
-// (ghChildForced), takes of the caller's GIT_CONFIG pairs only the runtime's own
+// (ghChildForced), takes of the caller's GIT_CONFIG pairs only the runtime's own and a reviewer's
 // (ghChildGitConfig), and gets http.sslVerify on; a repository whose own configuration names a
 // proxy, a certificate setting or another credential helper is refused (ghRepoGitConfigRefusal).
 // Each of the three variables is runtime-set and required; an unset one is refused, exit 2,
@@ -109,41 +126,71 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // call itself, is given leakguard.RunByRealGhVar, and a `legion gh` started under it refuses, exit
 // 2, so the help read that reached it fails and nothing runs again. The leak guard blanks the
 // variable for every child it runs (leakguard's Guard.env says why): a push a real gh makes reaches
-// the guard with it set, through git's pre-push hook, and the guard's visibility reads, which come
-// back through this command, are the guard's and not that gh's. Each such read runs its own real
-// gh under the variable again, so a real gh that leads back is still refused one start later, with
-// or without a caller's GH_TOKEN.
+// the guard with it set, through git's pre-push hook, and the guard's visibility reads, which
+// this command routes, are the guard's and not that gh's. Each such read runs its own real gh
+// under the variable again, whether the guard runs it itself (ghGuardRead) or it comes back
+// through this command, so a real gh that leads back is still refused one start later, with or
+// without a caller's GH_TOKEN.
 //
-// Everything this command starts before gh — the help reads (readGhHelp), and the leak guard's
-// children, the shared check and the visibility reads, which the guard starts under the context
-// it is given (leakguard's Guard.run) — runs in a process group of its own, which none of the
-// terminal's signals reach. So this command stops them itself: on a SIGINT or a SIGTERM, which
-// cancel its context (main's signal.NotifyContext), and on a SIGHUP, which it catches until it
-// hands over to runGhChild's own forwarding (hangupCancels). Such a signal ends the command with
-// 128+<signal> (endedBySignal), and gh is never started, as for a signal that came before
-// runGhChild's forwarding.
+// Everything this command starts before gh — the git reads of the repository's configuration and
+// remotes (ghRepoGitConfigRefusal, ghroute.ReadGitRemotes), the help reads (ghroute.ReadHelp), and
+// the leak guard's children, the shared check and the visibility reads, which the guard starts
+// under the context it is given (leakguard's Guard.run) — runs in a process group of its own,
+// which none of the terminal's signals reach. So this command stops them itself: on a SIGINT or a
+// SIGTERM, which cancel its context (main's signal.NotifyContext), and on a SIGHUP, which it
+// catches until it hands over to runGhChild's own forwarding (hangupCancels). Such a signal ends
+// the command with 128+<signal> (endedBySignal), and gh is never started, as for a signal that
+// came before runGhChild's forwarding. The gh of the shared check's fork-parent lookup, which this
+// command runs in place of runGhChild's (answerParentLookup), runs in a process group of its own
+// too, and such a signal stops it and ends the command the same way.
+//
+// A caller with a bound of its own, the capability report's `github` row, hands this command two
+// things of its own, and gh neither (ghChildKeeps names them not). LEGION_GH_STEP_FILE
+// (ghStepFileVar) names a file this command writes the step the call is in to, as each starts
+// (ghSteps): config from the start, help, the guard's check, visibility and rules
+// (leakguard.Options.OnStep), then gh. It is diagnostics alone: no value of it changes what the
+// call does or the status it exits with. LEGION_GH_DEADLINE (ghDeadlineVar) is the caller's
+// deadline, which the guard runs under, so it waits for no rate-limit reset the caller would not
+// see the end of.
+//
+// TLS handshakes belong to the request relay (ghRelays), which records its own timeouts.
+// The guard still reports the stalls of a gh it runs without a relay (guardTLSTimeout).
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
-	env := processEnvironment()
-	repo, commandPath, visibilitySource := "", "", ""
-	logCall := true
-	defer func() {
-		if logCall {
-			appendGhCallLog(env, repo, commandPath, visibilitySource, status)
-		}
-	}()
+	started := time.Now()
+	environ := ghRoutedEnviron(os.Environ())
+	env := environmentOf(environ)
+	steps := openGhSteps(env[ghStepFileVar], started)
+	defer steps.close()
+	// The step file is this call's alone. A `legion gh` this call starts inherits this process's
+	// environment (leakguard's Guard.base), and would write its own steps over this call's, so the
+	// name leaves the environment before anything starts. Two do: the guard's credential read,
+	// `gh auth git-credential get` from PATH (leakguard's Guard.ghToken), and the one the shared
+	// check's own visibility read reaches. The guard's visibility read starts none: it runs the
+	// real gh itself (ghGuardRead), with ghChildEnviron's environment, which drops the name. No
+	// caller of runGh reads the environment after it: runGh runs once, as this process's command.
+	_ = os.Unsetenv(ghStepFileVar)
+	environ = slices.DeleteFunc(environ, func(pair string) bool {
+		return strings.HasPrefix(pair, ghStepFileVar+"=")
+	})
+	steps.write(ghStepConfig)
+	call, err := newGhCall(env, stderr)
+	defer func() { call.end(status) }()
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return 2
+	}
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
 		return 0
 	}
-	for _, name := range []string{"LEGION_GH_PATH", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR"} {
-		if env[name] == "" {
-			fmt.Fprintf(stderr, "legion gh: %s is unset: a Legion pane or pod sets it, and nothing else runs this gh\n%s\n", name, ghUsage)
-			return 2
-		}
+	if err := ghUnsetRefusal(env); err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		fmt.Fprintln(stderr, ghUsage)
+		return 2
 	}
 	if len(args) >= 2 && args[0] == "auth" && args[1] == "git-credential" {
-		commandPath = "auth git-credential"
-		return runGitCredential(ctx, args[2:], stdout, stderr)
+		call.kind, call.command = ghKindCredential, "auth git-credential"
+		return runGitCredential(call.forkReads(ctx), args[2:], stdout, stderr)
 	}
 	// Everything this command starts from here until gh runs under beforeGh, which a SIGHUP
 	// cancels as well (hangupCancels): each runs in a process group of its own, which a closing
@@ -151,33 +198,44 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// one ends the command with its status rather than with the refusal its stopped work made.
 	beforeGh, stopHangup := hangupCancels(ctx)
 	defer stopHangup()
+	// guardTLS is what the guard's own gh read told of a stall of its TLS handshake
+	// (leakguard.Options.OnTLSTimeout, below). It is recorded once, when the call is over, after
+	// the real gh's own run, and never in the middle of the guard's work: the record's probes take
+	// up to their bound, and the guard's curl and ls-remote reads would wait for them. It is
+	// recorded under ctx, which a SIGINT or a SIGTERM ends, and such a signal during the record is
+	// the status the command ends with, whatever the call's was. beforeGh, which stopHangup has
+	// ended where gh ran, is read only for a signal that came before the record.
+	var guardTLS guardTLSTimeout
+	defer func() {
+		if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr, beforeGh); ok {
+			status = signal
+		}
+	}()
 	if read, ok := sharedCheckVisibilityRead(args, env); ok {
-		// The shared check's own read, which this command answers by the guard's rule. Like the
-		// guard's own reads, it is not logged as a wrapped call.
-		logCall = false
-		return answerVisibilityRead(beforeGh, read, stdout, stderr)
+		// The shared check's own read, which this command answers by the guard's rule, with a
+		// guard that runs its reads with the real gh (ghGuardRead of env). Like the guard's own
+		// reads, it is not logged as a wrapped call.
+		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr, call)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
-		fmt.Fprintf(stderr, "legion gh: the real gh %s ran `legion gh` again, so it is no real gh but a wrapper or shim that leads back to this one; set LEGION_GH_PATH to the real gh's install path\n", real)
+		ghroute.PrintRefusal(stderr, ghroute.ReentryRefusal(real))
 		return 2
 	}
-	gh := env["LEGION_GH_PATH"]
-	wrapper, err := ghWrapperPath()
+	gh, wrapper, err := ghRunnable(env)
 	if err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
+		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	if err := refuseLegionGhAsRealGh(gh); err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
-		return 2
+	if lookup, ok := sharedCheckParentLookup(args, env); ok {
+		// The shared check's fork-parent lookup, which this command answers with one run of the
+		// real gh and no guard (answerParentLookup). It stands after the reentry refusal and
+		// ghRunnable, and before anything reads gh's help or routes the call: its gh runs the
+		// call's own argv, so a real gh that leads back to this command meets the refusal above
+		// and starts no gh again. Like the shared check's visibility read, it is not logged as a
+		// wrapped call. gh writes this process's own descriptors, as runGhChild's gh does.
+		return answerParentLookup(beforeGh, started, environ, wrapper, args, lookup, os.Stdout, os.Stderr, call)
 	}
-	// gh reads the directory GH_CONFIG_DIR names for every help this reads, so it is judged before
-	// the first; the directory the command routes to is judged again before gh runs.
-	if err := ghConfigShape(env["GH_CONFIG_DIR"]); err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
-		return 2
-	}
-	helpEnv := ghChildEnviron(os.Environ(), map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
+	helpEnv := ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
 	rateLimitRead := ghRateLimitRead(args)
 	visibilityRead, isVisibilityRead := ghVisibilityRead(args, env)
 	// The repository the git gh runs works in is the current directory's, whatever the call: a
@@ -185,173 +243,230 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// The two exact reads run `gh api` on an endpoint with no placeholder, which starts no git at
 	// all, so they read none: each stays the one gh process the guard counts on.
 	if !rateLimitRead && !isVisibilityRead {
-		if err := ghRepoGitConfigRefusal(helpEnv); err != nil {
-			fmt.Fprintf(stderr, "legion gh: %v\n", err)
+		err := ghRepoGitConfigRefusal(beforeGh, helpEnv)
+		if status, ok := signalled(beforeGh); ok {
+			return status
+		}
+		if err != nil {
+			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
 	}
 	// What the call targets, and the gh directory it runs with, chosen here once for every call.
-	// The two exact reads go through no ghTargetOf, and so read no gh help: the resolver has
+	// The two exact reads go through no ghroute.TargetOf, and so read no gh help: the resolver has
 	// nothing of their argv to read.
-	var target ghTarget
+	var target ghroute.Target
 	switch {
 	case rateLimitRead:
 		// It names no repository, and runs with GH_CONFIG_DIR.
-		target.command = "api"
+		target.Command = []string{"api"}
 	case isVisibilityRead:
 		// The guard's own request. Its enclosing user call records the source of that request, so
-		// logging it again would count one wrapped call twice.
-		logCall = false
-		target.command = "api"
-		// Its token is that of the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, which
-		// ghVisibilityRead matched to the read's exact argv, routed by the one rule
-		// (ghConfigDirFor): a configured rename serves the repository from the `to` owner's
-		// directory, and the `from` owner's token cannot read it. The GraphQL read names its
-		// repository only in variables, so the variable is where its owner and name are read.
-		// Its argv names the host, `--hostname github.com`, so no GH_HOST sends it elsewhere.
-		//
-		// Under the caller's GH_TOKEN or GITHUB_TOKEN it keeps GH_CONFIG_DIR and is routed by
-		// nothing, because gh sends that token in place of any directory's: the bundle may hold
-		// no directory for the read's repository at all, and this routing would then refuse a
-		// read the caller's token can make, which is the second reason #4219 gives for running
-		// these reads under it (ghVisibilityRead).
-		//
-		// With no caller token, a read of a repository whose owner the bundle holds no directory
-		// for is refused below with leakguard.OwnerNotServedError's line (ownerGHConfigDir), and
-		// no gh runs. The guard reads exactly that refusal, and then reads the repository's
-		// visibility with no credential (leakguard.Guard.Visibility).
-		if ghCallerToken(env) == "" {
-			target.owner, target.repo = strings.ToLower(visibilityRead.Owner()), visibilityRead.Name()
-			target.dir, err = ghConfigDirFor(env["LEGION_GH_OWNERS_DIR"], target.owner, target.repo)
-		}
+		// logging it again would count one wrapped call twice. The gh directory it runs with, and
+		// the rest of what its gh is handed, are ghVisibilityReadChild's, below: the one function
+		// the guard of this command and of `legion leak-check` runs the same read with
+		// (ghGuardRead), so a read made here and a read made there never part.
+		call.kind = ghKindGuardRead
+		target.Command = []string{"api"}
 	default:
 		// Every repository the command names is routed through the bundle's own pick, and the
-		// command refused where they route to two directories (selectors.dir), before the guard
-		// reads anything of it. gh's help of each command on the way is read once per gh binary
-		// and kept for the calls after (ghHelpKeep).
+		// command refused where they route to two directories (ghroute.TargetOf), before the
+		// guard reads anything of it. gh's help of each command on the way is read once per gh
+		// binary and kept for the calls after, in the role's own state volume (ghHelpKeep).
 		ownersDir := env["LEGION_GH_OWNERS_DIR"]
-		target, err = ghTargetOf(args, env, newGhHelpKeep(beforeGh, gh, env, helpEnv).read, readGitRemotes,
-			func(owner, name string) (string, error) { return ghConfigDirFor(ownersDir, owner, name) })
+		// The git that reads the working directory's remotes runs with gh's own environment, so
+		// it routes by the repository and the configuration gh's git reads (ghChildEnviron), and
+		// under beforeGh, so a signal stops it with its process group.
+		remotes := func() ([]ghroute.Remote, error) {
+			return ghroute.ReadGitRemotes(beforeGh, ghChildEnviron(environ, nil))
+		}
+		steps.write(ghStepHelp)
+		target, err = ghroute.TargetOf(args, env, newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read, remotes,
+			func(owner, name string) (string, error) { return ghroute.DirFor(ownersDir, owner, name) })
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
+		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
 	// The directory gh will run with must not send its requests anywhere but github.com: a pane
 	// can write its own gh files between two of the daemon's refreshes (ghConfigShape).
 	if err := ghConfigShape(ghCallDir(env, target)); err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
+		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	commandPath = target.command
-	if target.owner != "" && target.repo != "" {
-		repo = target.owner + "/" + target.repo
+	call.command = strings.Join(target.Command, " ")
+	if target.Owner != "" && target.Repo != "" {
+		call.repository = target.Owner + "/" + target.Repo
 	}
+	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
+	relays := call.relays
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
 	// own gh-guard reads full argv, and a private name is refusable wherever it stands. The call's
 	// standard input goes with it, and whatever the guard read of it comes back to hand gh in
 	// this process's place (runGhChild).
 	//
-	// Three calls reach gh unchecked, each for a reason of its own. `legion gh auth
+	// Four calls reach gh unchecked, each for a reason of its own. `legion gh auth
 	// git-credential` is one: it returned above, before any of this, because it is git's
 	// credential protocol on standard input and standard output and reading that input would
 	// break it. The guard's own visibility reads (ghVisibilityRead) are another; the shared
 	// check's read returned above too, answered by this command itself (answerVisibilityRead).
 	// The exact `gh api rate_limit` GET reads no repository content and GitHub excludes it from
 	// the limit, so it is the third, answered before the command is read at all; a method or
-	// endpoint other than that exact argv stays guarded. Each is decided before a call that
-	// writes nothing: `auth git-credential` and the shared check's read return above, and
-	// ghCallModeOf takes the rate-limit read and the guard's own reads first, so none of them is
-	// ever taken for one.
+	// endpoint other than that exact argv stays guarded. The shared check's fork-parent lookup
+	// (sharedCheckParentLookup) is the fourth: the check's own read of the repository its push
+	// goes to, made from inside its scan, where a guard would run the check again; a call that
+	// differs from it by one word or one variable stays guarded. Each is decided before a call
+	// that writes nothing: `auth git-credential`, the shared check's read and its lookup return
+	// above, and ghCallModeOf takes the rate-limit read and the guard's own reads first, so none of
+	// them is ever taken for one.
 	//
-	// A call that writes nothing (ghWritesNothing, decided from the words it is typed with) is
-	// handed to the guard as one (leakguard.GhRequest.WritesNothing), with the sha256 of the
-	// shared check its rule was proven against, which this binary holds (ghReadsProvenCheck).
-	// Under that check the guard runs the check and nothing more, and says so
-	// (leakguard.GhAnswer.CheckedOnly), and the log line says checked-only; under any other it
+	// A call that writes nothing (ghroute.Target.WritesNothing, decided from the words it is
+	// typed with) is handed to the guard as one (leakguard.GhRequest.WritesNothing), with the
+	// sha256 of the shared check its rule was proven against, which this binary holds
+	// (ghProvenCheckSHA256). Under that check the guard runs the check and nothing more, and says
+	// so (leakguard.GhReadCheckedOnly), and the log line says checked-only; under any other it
 	// runs whole. The checker a role is told (leakguard.CheckerVar) plays no part in it. Every
-	// other call is guarded whole, the visibility read and the private-name pass included.
+	// other call is guarded whole, the visibility read and the private-name pass included, where
+	// the deployment names its rule file (LEGION_PRIVATE_NAME_RULES_FILE, leakguard.RulesFileVar).
+	// Where it names none, the guard runs the shared check alone, where one runs, reads no
+	// visibility and no file the call sends, and says so (leakguard.GhReadNoRules): the log line
+	// says no-rules, and standard error holds nothing of it, so that a script reading gh's output
+	// reads gh's alone.
 	//
 	// A *leakguard.Refusal, a *leakguard.SetupFailure and a *leakguard.NotFound each refuse the
 	// call: a check that did not run has cleared nothing, and neither has a visibility read GitHub
 	// answered 404. All three exit 2, this command's status for a refusal made before gh runs,
 	// which is what an unreadable command and an unset variable already exit with, and all three
-	// print the guard's own message, which never holds the text it refused.
+	// print the guard's own message. A refusal by the private-name rules shows, for each finding,
+	// the record, the rule's description, the text that matched and the line it stands on: the
+	// agent that runs this command wrote that text, so there is nothing in it to hide from the
+	// agent the refusal is shown to.
 	//
-	// The files the call would send go with it, read out of the parse above, which knew each
-	// option's arity from the leaf's own help (ghSentFiles): the guard reads the text of each,
-	// and needs no second reader of the argv for a call this command checked. So does whether
-	// the call sends its standard input as content, which the guard reads itself where no shared
-	// check runs to ask for it (leakguard.GhRequest.StdinSent).
+	// What the call would send goes with it, read out of the parse above, which knew each
+	// option's arity from the leaf's own help (ghroute.Target.Sent), as one answer
+	// (leakguard.GhRequest.Sent): the files, whose text the guard reads, so it needs no second
+	// reader of the argv for a call this command checked; the use the call makes of standard
+	// input, which says whether that input is a request body (`gh api --input -`, `gh
+	// workflow run --json`), the value of fields, or text GitHub stores as it stands, and where
+	// two options name it with different uses the parse hands none and the guard reads the input
+	// both ways; and whether the call sends its standard input as content at all, by which the
+	// guard reads that input as leakguard.GhRequest.Sent says.
 	var buffered []byte
-	checkedOnly := false
-	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.writesNothing)
+	// read is how much of the guard the call had (leakguard.GhRead), whole for a mode that runs
+	// no guard.
+	read := leakguard.GhReadWhole
+	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.WritesNothing)
 	switch mode {
 	case ghRateLimitCall:
 		// This read has no repository or body for the guard to inspect.
 	case ghVisibilityCall:
-		// This read is the guard's own, which the switch above routed: checking it would call
-		// the guard again.
+		// This read is the guard's own: checking it would call the guard again.
 	case ghReadCall, ghGuardedCall:
+		// The guard tells its three steps as it starts each; a call whose caller asked for none
+		// has a nil steps, whose write writes nothing.
+		guardEnv := call.openGuardFile(environ)
+		if guardEnv == nil {
+			guardEnv = environ
+		}
 		guard := leakguard.New(leakguard.Options{
-			OnVisibility: func(source leakguard.VisibilitySource) {
-				visibilitySource = string(source)
-			},
-			Curl: leakguardCurl,
+			OnVisibility: call.guardAnswered,
+			BeforeCurl:   call.curlRead(ghKindGuardRead),
+			OnStep:       steps.write,
+			OnTLSTimeout: guardTLS.told,
+			Curl:         leakguardCurl,
+			RoleState:    ghRoleStateBase,
+			GhRead:       ghGuardRead(env, relays, nil),
+			Env:          guardEnv,
 		})
-		answer, err := guard.GhCall(beforeGh, leakguard.GhRequest{
+		// The guard bounds its wait for a near rate-limit reset by its context's deadline
+		// (leakguard's Guard.waitFits), and beforeGh has none: a caller's own bound ends this
+		// process from outside. A caller that names its deadline (ghDeadlineVar) gives the guard
+		// that bound, so a wait that would end after it is not made and the visibility is read
+		// another way at once. The deadline is read as the guard starts, and one that has passed
+		// by then is no deadline (ghCallerDeadline), as an unset one is: a call is never refused
+		// for a deadline spent before its guard ran. One that passes while the guard runs stops
+		// the guard's children, as the caller's own kill at that moment does. A signal is still
+		// read off beforeGh alone.
+		guardCtx := beforeGh
+		if deadline, ok := ghCallerDeadline(env, time.Now()); ok {
+			var cancel context.CancelFunc
+			guardCtx, cancel = context.WithDeadline(beforeGh, deadline)
+			defer cancel()
+		}
+		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:          args,
 			Stdin:         os.Stdin,
-			Repo:          repo,
-			Files:         target.files,
-			StdinSent:     target.stdinSent,
+			Repo:          call.repository,
+			Sent:          target.Sent,
 			WritesNothing: mode == ghReadCall,
-			ProvenCheck:   ghReadsProvenCheck.sha256,
+			ProvenCheck:   ghProvenCheckSHA256,
 		})
+		call.readGuardFile()
+		call.guardRan(answer.Read, err)
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "legion gh: %v\n", err)
+			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
-		buffered, checkedOnly = answer.Stdin, answer.CheckedOnly
-		if checkedOnly {
-			visibilitySource = ghCheckedOnlyVisibility
+		buffered, read = answer.Stdin, answer.Read
+	}
+	// The guard's own visibility read runs the real gh, the gh directory its repository routes to
+	// and the environment that ghVisibilityReadChild answers, the function the guard of this
+	// command runs its own reads with (ghGuardRead): the two never part. Its record names the
+	// repository and the owner of that directory as that guard's read names them (guardReads).
+	var childEnv []string
+	if mode == ghVisibilityCall {
+		readChild, err := ghVisibilityReadChild(environ, wrapper, visibilityRead, relays)
+		if err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
 		}
-	}
-	dir := env["GH_CONFIG_DIR"]
-	// Every mode runs with the directory chosen once above: by ghTargetOf, through the one rule
-	// (ghConfigDirFor), refusing a command whose repositories route to two, and for the guard's
-	// visibility read by that rule for the repository its variable names. No mode picks a
-	// directory any other way.
-	if target.dir != "" {
-		dir = target.dir
-	}
-	if err := ghConfigShape(dir); err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
-		return 2
-	}
-	set := map[string]string{"GH_CONFIG_DIR": dir, "GH_PATH": wrapper, leakguard.RunByRealGhVar: gh}
-	// A call no private-name pass read runs no pager program: such a program runs with this call's
-	// token directory and could write what that pass never read. Its pager is cat, which gh reads
-	// as no pager (GH_PAGER outranks gh's config `pager`; gh starts a pager only when its standard
-	// output is a terminal). No call is given a browser, an editor or a pager from the caller's
-	// environment (ghChildEnviron); gh's config `browser` is left, because gh reads it only to open
-	// a page, which such a call never does: a leaf of ghReadLeaves opens one only under --web,
-	// which no read grammar names, so a call giving it is guarded whole (ghWritesNothing), and `gh
-	// api` opens none.
-	if mode == ghRateLimitCall || mode == ghVisibilityCall || checkedOnly {
-		set["GH_PAGER"] = "cat"
-	}
-	childEnv, err := withGitHubUseHTTPPath(ghChildEnviron(os.Environ(), set))
-	if err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
-		return 2
+		call.guardReads(visibilityRead, readChild.Env)
+		gh, childEnv = readChild.Program, readChild.Env
+	} else {
+		dir := env["GH_CONFIG_DIR"]
+		// Every other mode runs with the directory chosen once above, by ghroute.TargetOf,
+		// through the one rule (ghroute.DirFor), refusing a command whose repositories route to
+		// two. No mode picks a directory any other way.
+		if target.Dir != "" {
+			dir = target.Dir
+		}
+		if err := ghConfigShape(dir); err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
+		set := map[string]string{"GH_CONFIG_DIR": dir, "GH_PATH": wrapper, leakguard.RunByRealGhVar: gh}
+		// A call that went around the private-name pass — the rate-limit read and the guard's own
+		// visibility reads (ghVisibilityReadChild), which run no guard, and a call the shared check
+		// alone read (leakguard.GhReadCheckedOnly) — runs no pager program: such a program runs
+		// with this call's token directory and could write what that pass never read. Its pager is
+		// cat, which gh reads as no pager (GH_PAGER outranks gh's config `pager`; gh starts a pager
+		// only when its standard output is a terminal). A call guarded whole keeps gh's config
+		// `pager`, and so does a call the guard answered leakguard.GhReadNoRules: the deployment
+		// names no private-name rule, so there is no pass for it to go around, and what its pager
+		// could write no pass would have read either. No call is given a browser, an editor or a
+		// pager from the caller's environment (ghChildEnviron); gh's config `browser` is left,
+		// because gh reads it only to open a page, which such a call never does: a leaf ghroute
+		// reads as a read opens one only under --web, which no read grammar names, so a call
+		// giving it is guarded whole (ghroute.Target.WritesNothing), and `gh api` opens none.
+		if mode == ghRateLimitCall || read == leakguard.GhReadCheckedOnly {
+			set["GH_PAGER"] = "cat"
+		}
+		if childEnv, err = withGitHubUseHTTPPath(ghChildEnviron(environ, set)); err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
+		childEnv, err = relays.child(childEnv, ghKindRun)
+		if err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
 	}
 	// runGhChild arms a forwarding of its own, so the SIGHUP watch ends here, and a SIGHUP it took
 	// in its last moment, which nothing else will end the command on, is read after it ends.
@@ -359,7 +474,21 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if status, ok := signalled(beforeGh); ok {
 		return status
 	}
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr)
+	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
+	// GitHub nothing (ghRunWatchArgs).
+	if call.command == "run watch" {
+		var raised bool
+		if args, raised = ghRunWatchArgs(args); raised {
+			fmt.Fprintln(stderr, ghRunWatchNotice)
+		}
+	}
+	steps.write(ghStepGh)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, stderr, call)
+	relays.close()
+	if status != 0 {
+		relays.reportFailures()
+	}
+	return status
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -370,21 +499,26 @@ const (
 	// ghGuardedCall runs the whole guard: the shared check, the destination's visibility read
 	// and the private-name pass.
 	ghGuardedCall ghCallMode = iota
-	// ghReadCall is a call that writes nothing (ghWritesNothing): the guard runs the shared
-	// check alone where that check is the one the rule was proven against, and whole otherwise.
+	// ghReadCall is a call that writes nothing (ghroute.Target.WritesNothing): the guard runs the
+	// shared check alone where that check is the one the rule was proven against, and whole
+	// otherwise.
 	ghReadCall
 	// ghRateLimitCall is the exact `gh api rate_limit` (ghRateLimitRead), which runs no guard.
 	ghRateLimitCall
 	// ghVisibilityCall is one of the guard's own visibility reads, REST or GraphQL
-	// (ghVisibilityRead), which runs no guard, writes no line of the call log and takes the token
-	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set.
+	// (ghVisibilityRead), made by a guard that runs `gh` from PATH, such as one a `legion` of
+	// another build runs, which runs no guard, writes no line of the call log and takes the token
+	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set
+	// (ghVisibilityReadChild).
 	ghVisibilityCall
 )
 
 // ghCallModeOf is the mode of a call from what runGh read of it: whether it is the exact
 // rate-limit read, one of the guard's own visibility reads, and a call that writes nothing, in
 // that order. The shared check's own visibility read never reaches this: runGh answers it first
-// (sharedCheckVisibilityRead), as it answers `auth git-credential`.
+// (sharedCheckVisibilityRead), as it answers `auth git-credential`. Nor does the shared check's
+// fork-parent lookup, which runGh answers before it reads the command (sharedCheckParentLookup,
+// answerParentLookup).
 func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode {
 	switch {
 	case rateLimitRead:
@@ -397,84 +531,13 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 	return ghGuardedCall
 }
 
-const ghCallLogBytes = 1 << 20
-
-func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
-	state := env["XDG_STATE_HOME"]
-	if state == "" {
-		return
-	}
-	dir := filepath.Join(state, "legion-gh")
-	if !ghStateDir(dir, os.Getuid()) {
-		return
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, "calls.log.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return
-	}
-	defer lock.Close()
-	if err := lock.Chmod(0o600); err != nil {
-		return
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-
-	path := filepath.Join(dir, "calls.log")
-	log, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	if err := log.Chmod(0o600); err == nil {
-		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s visibility=%s status=%d\n",
-			time.Now().UTC().Format(time.RFC3339Nano),
-			ghCallLogValue(env["LEGION_ROLE"]),
-			ghCallLogValue(env["LEGION_ISSUE"]),
-			ghCallLogValue(repo),
-			ghCallLogValue(commandPath),
-			ghCallLogValue(visibility),
-			status,
-		)
-	}
-	_ = log.Close()
-	trimGhCallLog(path)
-}
-
-func ghCallLogValue(value string) string {
-	const max = 256
-	if len(value) > max {
-		value = value[:max]
-	}
-	return strconv.Quote(value)
-}
-
-func trimGhCallLog(path string) {
-	log, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer log.Close()
-	info, err := log.Stat()
-	if err != nil || info.Size() <= ghCallLogBytes {
-		return
-	}
-	if _, err := log.Seek(info.Size()-ghCallLogBytes, io.SeekStart); err != nil {
-		return
-	}
-	kept, err := io.ReadAll(io.LimitReader(log, ghCallLogBytes))
-	if err != nil {
-		return
-	}
-	if cut := bytes.IndexByte(kept, '\n'); cut >= 0 {
-		kept = kept[cut+1:]
-	}
-	ghReplaceFile(path, ".calls-", kept)
-}
-
 // ghVisibilityRead is the repository argv reads, and whether argv is one of the guard's own two
-// visibility reads. A pod's gh is `legion gh`, so checking either would recurse: they are the
-// guard's own visibility lookup. The REST read is:
+// visibility reads, made by a guard that runs `gh` from PATH: in a pod that gh is `legion gh`, so
+// checking either would recurse, since they are the guard's own visibility lookup. The guards of
+// `legion gh`, the one that answers the shared check's own read among them
+// (answerVisibilityRead), and of `legion leak-check` run them with the real gh itself
+// (ghGuardRead), and only a guard built elsewhere, such as one a `legion` of another build runs,
+// sends them here. The REST read is:
 //
 //	gh api --hostname github.com repos/<slug> --include --jq .visibility
 //
@@ -485,13 +548,13 @@ func trimGhCallLog(path string) {
 // argv without `--include`, is not one of them (sharedCheckVisibilityRead).
 //
 // runGh reads no gh help for these reads: their argv is exact, and their directory is the one the
-// repository the variable names routes to (ghConfigDirFor), or GH_CONFIG_DIR under a caller's
-// token.
+// repository the variable names routes to (ghroute.DirFor), or GH_CONFIG_DIR under a caller's
+// token, as ghVisibilityReadChild routes them, for runGh and for ghGuardRead alike.
 //
 // A caller's GH_TOKEN or GITHUB_TOKEN, which refuses every other call that reads the command
-// (ghTargetOf), does not refuse these reads. runGh runs them with that token, which gh sends in
-// place of any directory's token. That token, and not the bundle's directory for the repository
-// or its owner, is the credential of these reads on purpose:
+// (ghroute.TargetOf), does not refuse these reads. runGh runs them with that token, which gh
+// sends in place of any directory's token. That token, and not the bundle's directory for the
+// repository or its owner, is the credential of these reads on purpose:
 //
 //   - The guard reads a visibility under a caller's token for a write made with that token, such
 //     as a git push whose credential helper answers with GH_TOKEN. That token writes the
@@ -524,9 +587,9 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // gh is a child rather than this process exec'd into, as it was before the guard: the guard may
 // have read this process's standard input to check it, and exec cannot put those bytes back,
 // while a child can be handed them (buffered, nil where the guard read none and gh gets this
-// process's own standard input whole). Standard output and standard error are this process's
-// own descriptors, so gh's reading of its terminal — its colour, its spinner, its prompts — is
-// what an exec'd gh would have read.
+// process's own standard input whole). Standard output is this process's own descriptor, and so
+// is standard error where it is a terminal, so gh's reading of its terminal — its colour, its
+// spinner, its prompts — is what an exec'd gh would have read.
 //
 // This child is given no process group of its own (no procgroup.Configure), unlike every other
 // child of this module. gh is an interactive program — its pager and its editor read the
@@ -560,7 +623,10 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // signal it was, forwarded here or from the terminal, and gh ends on it and answers with its
 // own status, where the cancellation would kill gh outright, mid-clone, and answer with a
 // status nobody sent.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer) int {
+//
+// The relay observes requests without changing either output descriptor. The reporter starts
+// with gh, and the child retains the same terminal and signal behavior as an exec'd gh.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -601,28 +667,43 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		}
 		// A cancellation this command cannot name a signal for is no death a shell reads as a
 		// status: it is gh not started, and that is what it answers with.
-		fmt.Fprintf(stderr, "legion gh: run %s: %v\n", gh, cause)
+		ghroute.PrintRefusal(stderr, ghRunError(gh, cause))
 		return 1
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	call.startReporting()
 	if err := child.Start(); err != nil {
-		fmt.Fprintf(stderr, "legion gh: run %s: %v\n", gh, err)
+		ghroute.PrintRefusal(stderr, ghRunError(gh, err))
 		return 1
 	}
 	defer forwardTo(child.Process, signals)()
 	err := child.Wait()
-	if err == nil {
-		return 0
+	status, err := ghRunStatus(gh, err)
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
 	}
+	return status
+}
+
+// ghRunStatus is the status of a run of the real gh at gh that err, exec's answer to Wait, ended:
+// gh's own exit status, and with it nil; or, where err is no exit of gh's, 1 and the refusal naming
+// gh (ghRunError), which the caller prints. exec answers ErrWaitDelay only for a gh that exited 0
+// while something it started still held one of its streams WaitDelay later: gh's own status is 0.
+func ghRunStatus(gh string, err error) (int, error) {
 	var exited *exec.ExitError
-	if !errors.As(err, &exited) {
-		fmt.Fprintf(stderr, "legion gh: run %s: %v\n", gh, err)
-		return 1
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		return 0, nil
+	case errors.As(err, &exited):
+		return procgroup.ExitStatus(exited.ProcessState), nil
 	}
-	if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal())
-	}
-	return exited.ExitCode()
+	return 1, ghRunError(gh, err)
+}
+
+// ghRunError is the refusal of a run of the real gh at gh that err ended before gh answered: its
+// start refused, its wait failed, or a cancellation that is no signal before it started.
+func ghRunError(gh string, err error) error {
+	return fmt.Errorf("run %s: %w", gh, err)
 }
 
 // forwardTo sends each signal it reads from signals on to process, until the returned stop is
@@ -662,6 +743,45 @@ func forwardTo(process *os.Process, signals <-chan os.Signal) (stop func()) {
 		close(done)
 		<-forwarded
 	}
+}
+
+// ghRequiredVariables are the variables every `legion gh` call needs but a --help with no
+// LEGION_GH_PATH: each is runtime-set, and nothing else runs this gh.
+var ghRequiredVariables = []string{"LEGION_GH_PATH", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR"}
+
+// ghUnsetRefusal is the refusal of env, naming the first of ghRequiredVariables it leaves unset,
+// and nil where it sets them all. runGh prints it, and its usage after it; the guard's own
+// visibility read made through ghGuardRead is refused with it, as a `legion gh` started for that
+// read would refuse it.
+func ghUnsetRefusal(env map[string]string) error {
+	for _, name := range ghRequiredVariables {
+		if env[name] == "" {
+			return fmt.Errorf("%s is unset: a Legion pane or pod sets it, and nothing else runs this gh", name)
+		}
+	}
+	return nil
+}
+
+// ghRunnable is the real gh LEGION_GH_PATH names and the wrapper first on PATH, whose path gh's
+// git authenticates through (GH_PATH), each refused as runGh refuses it before it reads anything
+// of a call: no such wrapper first on PATH (ghWrapperPath), a LEGION_GH_PATH that is no real gh
+// (refuseLegionGhAsRealGh), and a GH_CONFIG_DIR whose files would route gh's requests elsewhere
+// or name an alias of `help` (ghConfigShape). gh reads the directory GH_CONFIG_DIR names for
+// every help runGh reads, so it is judged before the first; the directory a command routes to is
+// judged again before gh runs. The guard's own visibility read made through ghGuardRead is
+// refused by it the same way.
+func ghRunnable(env map[string]string) (gh, wrapper string, err error) {
+	gh = env["LEGION_GH_PATH"]
+	if wrapper, err = ghWrapperPath(); err != nil {
+		return "", "", err
+	}
+	if err := refuseLegionGhAsRealGh(gh); err != nil {
+		return "", "", err
+	}
+	if err := ghConfigShape(env["GH_CONFIG_DIR"]); err != nil {
+		return "", "", err
+	}
+	return gh, wrapper, nil
 }
 
 // ghWrapperScript is the `gh` wrapper both runtimes install first on PATH: a script whose one
@@ -723,513 +843,6 @@ func ghWrapperFile(path string) (bool, error) {
 	return isGhWrapper(file)
 }
 
-// ghTarget is what a gh command names: dir, the gh directory every selector of the command is
-// routed to (selectors.dir), and "" for a command naming no owner, whose token stays the one
-// GH_CONFIG_DIR already names; owner, the lowercased owner of the repository it acts on, "" where
-// the selectors named no owner or two; and repo, that repository's name keyed as gh reads a name
-// of it where every selector of the command named that one repository of that owner and "" where
-// they named more than one, where one named the owner alone, and where none named a repository
-// at all. command is the resolved command path with no arguments. files are the files the
-// command would send to GitHub as content (ghSentFiles), which the leak guard reads the text of,
-// and stdinSent whether it sends its standard input as content as well. writesNothing is whether
-// the call is in a read grammar (ghWritesNothing), so that under the shared check that rule was
-// proven against the guard runs that check alone for it (runGh's ghReadCall). Such a call sends
-// no file: no grammar names an option of ghSentFileOptions
-// (TestGhReadGrammarNamesEachOptionAsItsHelpDoes).
-type ghTarget struct {
-	dir, owner, repo string
-	command          string
-	files            []leakguard.GhFile
-	stdinSent        bool
-	writesNothing    bool
-}
-
-// ghSentFileOptions are the options of gh 2.98.0, by long name, whose value names a file gh
-// sends to GitHub as content: true where the whole value is the path, and false for `gh api`'s
-// --field, whose file is the `@<path>` half of a `<name>=@<path>` value. They are the same four
-// plus the field that leakguard's own table holds (its ghFileArgs), read here by their long
-// names because the leaf's own help has already said which option each argument is: a `-F` is
-// --body-file in `gh pr create`, --notes-file in `gh release create` and --field in `gh api`,
-// and a short cluster (`-dF <path>`) and an attached value (`-F=<path>`) are read as pflag
-// reads them.
-var ghSentFileOptions = map[string]bool{
-	"body-file":  true,
-	"notes-file": true,
-	"input":      true,
-	"from-file":  true,
-	"field":      false,
-}
-
-// ghSentFiles are the files the parsed command would send to GitHub as content, each named once
-// and each named by the option it came from, for the leak guard to read the text of
-// (leakguard.GhRequest.Files), and whether it sends its standard input as content as well. The
-// files are never nil, so a command that sends no file is a command the guard reads no file of,
-// rather than one it reads the argv of again with a table of its own.
-//
-// A value of `-`, and an `@-`, is standard input, which is no file to open: the guard reads it
-// through the shared check's own handshake, and reads it itself where no shared check runs
-// (leakguard.GhRequest.StdinSent). The options are read in the order their names sort, since a
-// parse holds each option's values together and not the argv's order across options, and a
-// report that named two files must name them the same way twice.
-func ghSentFiles(parsed ghArgs) (files []leakguard.GhFile, stdin bool) {
-	files = []leakguard.GhFile{}
-	for _, name := range slices.Sorted(maps.Keys(ghSentFileOptions)) {
-		whole := ghSentFileOptions[name]
-		for _, value := range parsed.values[name] {
-			path := value
-			if !whole {
-				_, after, found := strings.Cut(value, "=")
-				if !found || !strings.HasPrefix(after, "@") {
-					// A field given a literal value, and `gh project field-list --field <name>`,
-					// name no file.
-					continue
-				}
-				path = strings.TrimPrefix(after, "@")
-			}
-			if path == "-" {
-				stdin = true
-				continue
-			}
-			if path == "" {
-				continue
-			}
-			if slices.ContainsFunc(files, func(file leakguard.GhFile) bool { return file.Path == path }) {
-				continue
-			}
-			files = append(files, leakguard.GhFile{Option: "--" + name, Path: path})
-		}
-	}
-	return files, stdin
-}
-
-// ghCallerToken is the first of GH_TOKEN and GITHUB_TOKEN that env sets, in gh's own order,
-// and "" where env sets neither. gh sends that token in place of any gh directory's token.
-func ghCallerToken(env map[string]string) string {
-	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		if env[name] != "" {
-			return name
-		}
-	}
-	return ""
-}
-
-// ghTargetOf is the ghTarget of the gh command argv (gh's arguments, without `gh`), the zero
-// target when the command names no owner. It fails closed: whenever it cannot be certain which
-// gh directory the command needs it is an error, which names the argument it could not place, and
-// nothing is sent. `gh --version` alone, and a command whose last --help is true, name none,
-// since gh only prints.
-//
-// It reads the command as gh does, from gh's own help of each command on the way (help): the
-// path of subcommands down to the leaf the arguments run, every option's arity, and the arguments
-// the leaf's USAGE line names. A first word gh's own help does not list, a command that runs
-// another program (`gh copilot`, `gh extension exec`), and a word its parent's help lists as a gh
-// alias, whose expansion may name a repository of its own, or as an extension, which reads gh's
-// token itself, are errors before its help is read, since reading it could run them (ghWalk); so
-// is such a word as the target of `gh help`, which for an extension gh runs (ghHelpTarget), and a
-// word whose help is another command's that lists no such alias of its own. Before the leaf only
-// the inherited -R/--repo and --help/-h may come, read with the leaf's own options; anything else
-// there, a subcommand gh does not know, help that lists an option incompletely or not at all, an
-// option the leaf's help does not list or names a selector of in a way this does not know, and an
-// argument its USAGE has no place for or names in a way this does not know (ghSlotKinds) are
-// errors. The leaf's options are read with pflag's rules, and after `--` the rest are its
-// arguments, unless its USAGE passes them on (`gh repo clone <repository> [<directory>] [--
-// <gitflags>...]`).
-//
-// Every selector the leaf's help names counts: a `<repository>` (or another repository) argument,
-// before `--` or, for a leaf passing the rest on, the first after it; an `<owner>`; a URL argument
-// that is a github.com URL (through gh's pr finder, which reads any other URL, and OWNER/REPO#N,
-// as a branch of the command's own repository: only a pull request's URL names its repository); a
-// search `<query>`'s repo:/owner:/user:/org: qualifiers; `gh api`'s
-// endpoint (repos/<owner>/<repo>/…, repos/<owner>/, orgs/<owner>/, users/<owner>/, a search
-// endpoint's q) and a GraphQL query's owner variable (`-F owner=<login>`); and the options naming
-// a repository, an owner, a team or an issue by URL (ghOptionKinds). So does the command's own
-// repository when gh resolves it, because no argument names it and the leaf reads one, or
-// whatever names it for a leaf that reads every remote (fromOwnRepository): GH_REPO for a leaf
-// that reads it, gh api's :owner and {repo} placeholders among them, and otherwise the working
-// directory's git remotes (remotes), read as gh reads them: origin's fetch URL alone where the
-// leaf honours gh's default marker (honoursDefaultMarker) and `remote.origin.gh-resolved base`
-// makes origin's repository gh's own, and every github.com repository they name otherwise
-// (fromWorkingDirectory); a command naming no owner at all counts those too. Every repository
-// they name, and every owner one names alone — `orgs/<owner>/`, an owner:/org:/user: qualifier,
-// an `<owner>` argument, a team, a project, an owner option, since such a command reaches
-// whatever else of that owner's gh resolves — is routed through dirFor, the bundle's own pick
-// (ghConfigDirFor), and they must all route to one directory; two are an error (selectors.dir).
-// A call that writes nothing (ghWritesNothing, or a GraphQL query ghGraphQLQueryRead admits),
-// whose every item is an owner the bundle holds no directory for, which names no repository a
-// configured rename moves (dirFor answers one with the pair's own refusal, or routes it to the
-// `to` owner's directory) and whose working directory's remotes named no github.com repository
-// for it, runs with GH_CONFIG_DIR's directory, the one a command naming no owner runs with,
-// rather than being refused (R4 of dispatch://INFRA-3399);
-// every other call is routed and refused by the rule above. The target's writesNothing stays
-// ghWritesNothing's alone, which the guard's reading of the call rests on. The target's
-// repository is the one repository they all name, which is none where a selector names an owner
-// alone. A GraphQL query naming its repository otherwise, by a node id or in the query text,
-// names none gh could resolve. GH_HOST naming another host than github.com, where gh
-// would send no token of the bundle's, and a GH_TOKEN or GITHUB_TOKEN, which gh sends in place of
-// any directory's token, are errors.
-func ghTargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]ghRemote, error), dirFor func(owner, name string) (string, error)) (ghTarget, error) {
-	if host := env["GH_HOST"]; host != "" && !strings.EqualFold(host, "github.com") {
-		return ghTarget{}, fmt.Errorf("GH_HOST is %q, another host than github.com, so it sends no token; unset GH_HOST", host)
-	}
-	if name := ghCallerToken(env); name != "" {
-		return ghTarget{}, fmt.Errorf("%s is set, and gh sends it in place of the token of the owner the command targets, so it sends no token; unset %s", name, name)
-	}
-	walk := ghWalk{help: help}
-	var rest []string
-	var cmd *ghCommand
-	for i := 0; i < len(argv) && cmd == nil; i++ {
-		arg := argv[i]
-		switch {
-		case len(walk.path) == 0 && arg == "--version":
-			if len(argv) == 1 {
-				return ghTarget{}, nil
-			}
-			// gh reads a word after it as a command, an alias's or an extension's among them.
-			return ghTarget{}, cannotPlace(arg, "comes before the command's name, and only -R/--repo and --help may (gh's version is `gh --version` alone)", false)
-		case len(walk.path) == 0 && arg == "help":
-			return ghTarget{}, ghHelpTarget(argv[i+1:], help)
-		case arg == "-R" || arg == "--repo":
-			if i+1 == len(argv) {
-				return ghTarget{}, cannotPlace(arg, "has no value", false)
-			}
-			rest = append(rest, arg, argv[i+1])
-			i++
-		case strings.HasPrefix(arg, "--repo=") || (strings.HasPrefix(arg, "-R") && len(arg) > 2) ||
-			arg == "--help" || strings.HasPrefix(arg, "--help=") || arg == "-h":
-			// The leaf reads these as its own, in order with the rest of its arguments.
-			rest = append(rest, arg)
-		case strings.HasPrefix(arg, "-"):
-			return ghTarget{}, cannotPlace(arg, "comes before the command's name, and only -R/--repo and --help may", false)
-		default:
-			if err := walk.check(arg); err != nil {
-				return ghTarget{}, err
-			}
-			read, err := walk.read(arg)
-			if err != nil {
-				return ghTarget{}, err
-			}
-			if !read.group {
-				cmd = &read
-				rest = append(rest, argv[i+1:]...)
-			}
-		}
-	}
-	if cmd == nil {
-		// No leaf: `gh`, or a group alone, which prints its help.
-		return ghTarget{}, nil
-	}
-	parsed, err := cmd.parse(rest)
-	if err != nil || parsed.help {
-		return ghTarget{}, err
-	}
-	// A refused command only prints under --help, as any command does.
-	if err := ghRefusedCommand(cmd.path); err != nil {
-		return ghTarget{}, err
-	}
-	sel := selectors{api: cmd.isAPI()}
-	if err := sel.fromCommand(cmd, parsed); err != nil {
-		return ghTarget{}, err
-	}
-	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
-		return ghTarget{}, err
-	}
-	files, stdinSent := ghSentFiles(parsed)
-	command := strings.Join(cmd.path, " ")
-	writesNothing := ghWritesNothing(argv, cmd.path)
-	fallback := ""
-	if writesNothing || ghGraphQLQueryRead(argv) {
-		fallback = env["GH_CONFIG_DIR"]
-	}
-	dir, err := sel.dir(dirFor, fallback)
-	if err != nil {
-		return ghTarget{}, err
-	}
-	return ghTarget{dir: dir, owner: sel.onlyOwner(), repo: sel.onlyRepository(), command: command, files: files, stdinSent: stdinSent, writesNothing: writesNothing}, nil
-}
-
-// cannotPlace is ghTargetOf's refusal of an argument it cannot place: what it is and why, and how
-// to name the repository instead, which for gh api is its endpoint (it has no -R).
-func cannotPlace(arg, why string, api bool) error {
-	advice := "pass -R <owner>/<repo>"
-	if api {
-		advice = "name it in the endpoint, repos/<owner>/<repo>/…"
-	}
-	return fmt.Errorf("cannot tell which repository the command targets: %q %s, so it sends no token; %s", arg, why, advice)
-}
-
-// ghArgs is a leaf's arguments as pflag reads them: its positional arguments in order, every
-// value given each option, by long name, the last value given each boolean option but --help, by
-// long name, and whether gh only prints the leaf's help.
-type ghArgs struct {
-	positionals []string
-	values      map[string][]string
-	booleans    map[string]bool
-	help        bool
-}
-
-// parse reads args, the arguments of the leaf with its path taken out, as pflag does, refusing an
-// option the leaf's help does not list or does not say the arity of. --help is a boolean whose
-// last value decides; a -h no option of the leaf takes is pflag's request for help, which ends
-// the reading there. After `--` every argument is positional, but for a leaf whose usage passes
-// them on (`gh repo clone <repository> [<directory>] [-- <gitflags>...]`), where gh, as cobra
-// hands it every positional, takes the first one as the repository even after the dash and passes
-// the rest on: so the first argument after `--` is positional when none came before it. What such
-// a leaf passes on to git clone, every positional but its first, is judged whole
-// (ghCloneGitFlags).
-func (c *ghCommand) parse(args []string) (ghArgs, error) {
-	api, leaf := c.isAPI(), c.quoted()
-	parsed := ghArgs{values: map[string][]string{}, booleans: map[string]bool{}}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--":
-			rest := args[i+1:]
-			if c.passesGitFlags {
-				if err := ghCloneGitFlags(leaf, ghPassedOn(append(slices.Clone(parsed.positionals), rest...))); err != nil {
-					return ghArgs{}, err
-				}
-			}
-			if c.passthrough && len(parsed.positionals) > 0 {
-				rest = nil
-			} else if c.passthrough && len(rest) > 1 {
-				rest = rest[:1]
-			}
-			parsed.positionals = append(parsed.positionals, rest...)
-			return parsed, nil
-		case strings.HasPrefix(arg, "--"):
-			name, value, hasValue := strings.Cut(arg[2:], "=")
-			flag, ok := c.flags[name]
-			if !ok {
-				return ghArgs{}, cannotPlace(arg, "is no option "+leaf+"'s help lists", api)
-			}
-			if flag.uncertain {
-				return ghArgs{}, cannotPlace(arg, "is an option whose help does not say whether it takes a value", api)
-			}
-			if !hasValue {
-				switch {
-				case !flag.value:
-					value, hasValue = "true", true
-				case flag.optional:
-					// Its default, which names nothing.
-				case i+1 == len(args):
-					return ghArgs{}, cannotPlace(arg, "has no value", api)
-				default:
-					i++
-					value, hasValue = args[i], true
-				}
-			}
-			if hasValue {
-				if err := parsed.set(name, flag, value, arg, api); err != nil {
-					return ghArgs{}, err
-				}
-			}
-		case strings.HasPrefix(arg, "-") && arg != "-":
-			// pflag's shorthands, each in turn: `-f=value` gives any its value; a boolean or an
-			// optional value takes its default and leaves the rest of the word to the next
-			// shorthand; any other takes the rest of the word, or the next argument.
-			for shorts := arg[1:]; shorts != ""; {
-				short, rest := shorts[0], shorts[1:]
-				name, ok := c.shorts[short]
-				if !ok {
-					if short == 'h' {
-						parsed.help = true
-						return parsed, nil
-					}
-					return ghArgs{}, cannotPlace(arg, fmt.Sprintf("names -%c, which %s's help does not list", short, leaf), api)
-				}
-				flag := c.flags[name]
-				if flag.uncertain {
-					return ghArgs{}, cannotPlace(arg, "is an option whose help does not say whether it takes a value", api)
-				}
-				value, hasValue := "", true
-				switch {
-				case len(rest) > 1 && rest[0] == '=':
-					value, rest = rest[1:], ""
-				case !flag.value:
-					value = "true"
-				case flag.optional:
-					hasValue = false
-				case rest != "":
-					value, rest = rest, ""
-				case i+1 < len(args):
-					i++
-					value = args[i]
-				default:
-					return ghArgs{}, cannotPlace(arg, "has no value", api)
-				}
-				if hasValue {
-					if err := parsed.set(name, flag, value, arg, api); err != nil {
-						return ghArgs{}, err
-					}
-				}
-				shorts = rest
-			}
-		default:
-			parsed.positionals = append(parsed.positionals, arg)
-		}
-	}
-	if c.passesGitFlags {
-		if err := ghCloneGitFlags(leaf, ghPassedOn(parsed.positionals)); err != nil {
-			return ghArgs{}, err
-		}
-	}
-	return parsed, nil
-}
-
-// ghPassedOn is what gh hands git clone of a leaf's positionals: every one but the first, the
-// repository (cli/cli v2.104.0 pkg/cmd/repo/clone/clone.go:88, repo/fork/fork.go:114).
-func ghPassedOn(positionals []string) []string {
-	if len(positionals) == 0 {
-		return nil
-	}
-	return positionals[1:]
-}
-
-// ghCloneGitFlagTakes are the git clone flags a leaf passing `<gitflags>` on may hand it, each by
-// its exact spelling, with whether it takes a value: what the clone fetches (its depth, its
-// branches, its tags, a filter), how it is laid out (bare, a mirror, sparse, no checkout, the
-// remote's name) and how much it prints. None sets the clone's configuration, its template, its
-// submodules, or where its objects come from.
-var ghCloneGitFlagTakes = map[string]bool{
-	"--quiet": false, "-q": false, "--verbose": false, "-v": false, "--progress": false, "--no-progress": false,
-	"--single-branch": false, "--no-single-branch": false, "--no-tags": false, "--sparse": false,
-	"--no-checkout": false, "-n": false, "--bare": false, "--mirror": false,
-	"--depth": true, "--shallow-since": true, "--shallow-exclude": true,
-	"--branch": true, "-b": true, "--origin": true, "-o": true, "--filter": true,
-}
-
-// ghCloneGitFlags refuses what the leaf hands git clone (passed, ghPassedOn) unless it is, after a
-// directory gh takes as the clone's target when it comes first (cli/cli v2.104.0 git/client.go,
-// parseCloneArgs), only flags of ghCloneGitFlagTakes, each spelled exactly, a value-taking one
-// with its value as `--name=value` or as the next argument, which git takes whatever it says.
-// It is an allowlist because git clone's other flags hand the token on, and git takes any
-// unambiguous abbreviation of each: measured with git 2.43 under the environment `legion gh`
-// gives gh's git, `--config http.https://github.com/.sslVerify=false`, and the same spelled
-// `--conf`, sent a man-in-the-middle proxy the credential helper's token; `--recurse-submodules`
-// and `--recursive` clone every submodule with its own configuration; `--template` installs hooks
-// and configuration; `--reference` and `--separate-git-dir` take objects or the git directory from
-// a path the call names. A joined short flag (`-qn`, `-bmain`) and a stray argument are refused
-// too, so nothing reaches git that this has not read the way git reads it.
-func ghCloneGitFlags(leaf string, passed []string) error {
-	i := 0
-	if len(passed) > 0 && !strings.HasPrefix(passed[0], "-") {
-		i = 1
-	}
-	for ; i < len(passed); i++ {
-		arg := passed[i]
-		name, _, joined := strings.Cut(arg, "=")
-		takes, known := ghCloneGitFlagTakes[name]
-		switch {
-		case !known, joined && (!takes || !strings.HasPrefix(name, "--")):
-			return fmt.Errorf("%s hands %q to git clone, which takes only %s from a call: its other flags set the clone's configuration (--config), its hooks (--template), its submodules (--recurse-submodules) or where its objects come from (--reference), and git takes an abbreviation of any of them, so it sends nothing; clone without it, then run git in the clone", leaf, arg, ghCloneGitFlagList())
-		case takes && !joined:
-			if i+1 == len(passed) {
-				return fmt.Errorf("%s hands %q to git clone with no value, so it sends nothing", leaf, arg)
-			}
-			i++
-		}
-	}
-	return nil
-}
-
-// ghCloneGitFlagList is ghCloneGitFlagTakes' names, sorted, for a refusal to name.
-func ghCloneGitFlagList() string {
-	return strings.Join(slices.Sorted(maps.Keys(ghCloneGitFlagTakes)), ", ")
-}
-
-// set records value given the option name: --help's as a boolean; another boolean's as pflag
-// reads it (strconv.ParseBool), the last given deciding, and false for a value that is no boolean,
-// which gh refuses itself; any other's taking a value in the order given. An option of
-// ghRefusedOptions is refused first, naming the argument it came in.
-func (p *ghArgs) set(name string, flag ghFlag, value, arg string, api bool) error {
-	if why, refused := ghRefusedOptions[name]; refused {
-		return fmt.Errorf("%q %s, so it sends nothing", arg, why)
-	}
-	switch {
-	case name == "help":
-		help, err := strconv.ParseBool(value)
-		if err != nil {
-			return cannotPlace(arg, "gives --help a value that is no boolean", api)
-		}
-		p.help = help
-	case flag.value:
-		p.values[name] = append(p.values[name], value)
-	default:
-		p.booleans[name], _ = strconv.ParseBool(value)
-	}
-	return nil
-}
-
-// ghRefusedOptions are the options, by long name, `legion gh` refuses on any leaf, each with why:
-//
-//   - --editor (-e on `gh issue comment`, `gh issue create`, `gh pr comment` and `gh pr create`, at
-//     gh 2.98.0 and 2.104.0 alike) runs an editor program after the leak guard has read the call
-//     and posts whatever it wrote: gh picks the program from GH_EDITOR, gh's config `editor`, VISUAL
-//     or EDITOR, or else its own default (cmdutil.DetermineEditor), and asks GitHub for the issue
-//     before it runs it (pkg/cmd/pr/shared/commentable.go, CommentableRun), so no environment gh is
-//     given keeps the text from GitHub.
-//   - --attach, gh 2.104.0's, on eight leaves (`gh issue` and `gh pr` comment, create and edit,
-//     and `gh issue artifact create` and `edit`), uploads the file it names as an asset GitHub
-//     then serves: an image up to 10 MiB, an SVG's text among them, or a video up to 100 MiB
-//     (cli/cli v2.104.0 internal/attachments). It has no short spelling. The leak guard reads no
-//     such file.
-//   - --recurse-submodules, `gh pr checkout`'s, runs `git submodule update --init --recursive`
-//     after the checkout (cli/cli v2.104.0 pkg/cmd/pr/checkout/checkout.go:172-180), and that
-//     update fetches each submodule with the submodule's own configuration
-//     (.git/modules/<name>/config), which no check of this command reads: measured with git 2.43,
-//     a URL-scoped http.sslVerify=false there and the caller's proxy handed a man-in-the-middle
-//     proxy the token. No configuration turns an explicit update off, as ghForcedGitConfig turns
-//     off the recursion a fetch or a checkout would make by itself.
-var ghRefusedOptions = map[string]string{
-	"editor":             "runs an editor program after the leak guard has read the call and posts the text that program wrote, which the guard never read; write the text in --body or --body-file, which it reads",
-	"attach":             "uploads the file it names to GitHub, which the leak guard does not read; write the text in --body or --body-file, which the guard reads",
-	"recurse-submodules": "runs `git submodule update --init --recursive`, which fetches each submodule with the submodule's own git configuration, which `legion gh` does not read; check out without it, then run `git submodule update` yourself",
-}
-
-// ghRefusedCommands are the gh commands `legion gh` runs for nobody, by the path their help names,
-// each with why; a group's path refuses every command under it. None is a command a Legion role
-// runs.
-//
-//   - `gh agent-task` sends the token, as a bearer, to the Copilot API host GitHub's own answer
-//     names (cli/cli v2.104.0 pkg/cmd/agent-task/capi/client.go:74-79).
-//   - `gh auth login`, `logout`, `refresh` and `switch` write or swap the token the gh directory
-//     holds, which the daemon alone writes (ghconfig.WriteBundle): login takes one on standard input
-//     or from a browser, for any host; refresh fetches a new one; switch makes another account's
-//     the active one; logout removes it.
-//   - `gh auth setup-git` writes a credential helper into git's global configuration, which the
-//     git `legion gh` runs never reads (GIT_CONFIG_GLOBAL is /dev/null, ghChildForced), so git
-//     answers it "could not lock config file /dev/null"; a pane's own git authenticates through
-//     `legion git-credential`, which the runtime names on its command line.
-//   - `gh config set` writes the gh directory the call runs with, and gh 2.104.0 sends every API
-//     request for github.com, with its token, to the host its `api_host` key names; its
-//     `http_unix_socket` sends them through a socket; and gh writes a key it does not know all
-//     the same, a token's `oauth_token` among them.
-//   - `gh gist edit` opens an editor program by default and posts the text it wrote, which the
-//     leak guard never read (cli/cli v2.104.0 pkg/cmd/gist/edit/edit.go:302-326): the editor
-//     opens unless a file is named, and gh reads it whatever prompts allow.
-var ghRefusedCommands = map[string]string{
-	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
-	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
-	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
-	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",
-	"auth switch":    "makes another account's token the one the gh directory sends, which the daemon alone decides",
-	"auth setup-git": "writes git's global configuration, which the git `legion gh` runs never reads; a pane's git authenticates through `legion git-credential`, which the runtime sets",
-	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
-	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
-}
-
-// ghRefusedCommand is the refusal of path, a command's path as its help names it, when it is one
-// of ghRefusedCommands or under one, naming the refused command and why, and nil for any other.
-func ghRefusedCommand(path []string) error {
-	for n := len(path); n > 0; n-- {
-		refused := strings.Join(path[:n], " ")
-		if why, ok := ghRefusedCommands[refused]; ok {
-			return fmt.Errorf("`gh %s` %s, so it sends nothing", refused, why)
-		}
-	}
-	return nil
-}
-
 // refuseLegionGhAsRealGh refuses a LEGION_GH_PATH that is not an absolute path, and one that is
 // `legion gh` itself: a script of the wrapper's form (ghWrapperFile), the wrapper first on PATH
 // among them, which ghWrapperPath has already found to be one. Run as the real gh, a wrapper would
@@ -1248,53 +861,19 @@ func refuseLegionGhAsRealGh(gh string) error {
 	return nil
 }
 
-var ghHelpTimeout = 30 * time.Second
-
-// readGhHelp is the real gh's help of the command path, `gh <path> --help` (`gh --help` for
-// gh's own), run with env (runGh's ghChildEnviron of the caller's GH_CONFIG_DIR) and refused when
-// gh answers it with an error. runGh reads it through ghHelpKeep, which keeps what gh printed for
-// the calls after, and never a read that ctx ended. gh runs in a process group of its own, which
-// is stopped whole when the read outlives ghHelpTimeout or ctx ends (procgroup.Configure): a stop
-// that killed gh alone would leave whatever gh started running, reparented and unwaited for. That
-// group is not the terminal's, so none of the terminal's signals reach it, and ctx is how they do:
-// runGh's, which main cancels on a SIGINT or a SIGTERM and hangupCancels on a SIGHUP. It runs
-// under leakguard.RunByRealGhVar, so a gh that leads back to `legion gh` is refused there.
-func readGhHelp(ctx context.Context, gh string, env, path []string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, ghHelpTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gh, append(slices.Clone(path), "--help")...)
-	killed := procgroup.Configure(cmd)
-	cmd.Env = append(slices.Clone(env), leakguard.RunByRealGhVar+"="+gh)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		switch {
-		case killed() && errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return "", fmt.Errorf("gh did not answer its help within %s, and its process group was stopped", ghHelpTimeout)
-		case killed():
-			return "", fmt.Errorf("gh's help read was stopped, with its process group: %v", context.Cause(ctx))
-		}
-		return "", fmt.Errorf("gh answered its help with %v: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	if stdout.Len() == 0 {
-		return "", errors.New("gh printed no help")
-	}
-	return stdout.String(), nil
-}
-
 // ghRoutingKeys are the keys of a gh directory's files that send gh's requests, with the
 // directory's token, somewhere other than github.com: gh 2.104.0's api_host, read from a host's
 // block of hosts.yml, and http_unix_socket, read globally or per host. gh writes both with
-// `gh config set`, which ghRefusedCommands refuses, but a pane's user can write its own gh files
+// `gh config set`, which ghroute.TargetOf refuses, but a pane's user can write its own gh files
 // between two of the daemon's refreshes, which put them back a minute later at most
 // (ghconfig.WriteBundle, the runtimes' gitHubRefreshInterval).
 var ghRoutingKeys = []string{"api_host", "http_unix_socket"}
 
 // ghCallDir is the gh directory a call runs with: the one its repositories route to, or the
 // pane's own GH_CONFIG_DIR for a call that names none.
-func ghCallDir(env map[string]string, target ghTarget) string {
-	if target.dir != "" {
-		return target.dir
+func ghCallDir(env map[string]string, target ghroute.Target) string {
+	if target.Dir != "" {
+		return target.Dir
 	}
 	return env["GH_CONFIG_DIR"]
 }

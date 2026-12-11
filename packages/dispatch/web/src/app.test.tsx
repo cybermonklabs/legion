@@ -1,29 +1,40 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "./__tests__/fake-clock";
 import { graphNode } from "./__tests__/graph-fixture";
+import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
+import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
-// The Answers, document and project pages are lazy routes of the app, and the margin a lazy part
-// of its shell (`MarginColumn.tsx`, which mounts it on every route). A page module's first
-// compile is not what a wait is for, and a load a row starts and ends before lands in a later row
-// as React's report of a suspended resource outside `act`. So the modules are loaded here, with
-// the test file, and no row starts or waits for that load.
+import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
+// These route and shell modules load lazily in the app. The desktop shell row checks only the
+// layout, so it can unmount both renders before the issue route loads. React can then report the
+// completed import outside `act` in another row. Load these modules before any row mounts the app.
 import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
+import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import * as browserTimings from "./lib/browser-timings";
+import * as rum from "./lib/rum";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {
   const user = userEvent.setup();
@@ -68,7 +79,7 @@ test("signing out shows the sign-in page without a reload and ends the event fee
   );
 
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     // The shell is drawn once the draft stores have loaded for its person (`shellFor` in
     // `AuthGate`), a render after the sign-in check answers, and the event feed opens its socket
     // in the shell's own effect: so the socket is waited for, not read the moment the text shows.
@@ -136,13 +147,6 @@ function aliceWrite(
   return pressed;
 }
 
-/** The names of the writes this tab keeps across a reload. */
-function keptWrites(): string[] {
-  return Array.from({ length: window.sessionStorage.length }, (_, index) =>
-    window.sessionStorage.key(index)
-  ).filter((name): name is string => name?.startsWith("dispatch.write:") === true);
-}
-
 // W26. Someone else signs in from another tab of this browser: the session cookie is the browser's,
 // so this tab's writes would go out as bob. The other tab tells this one (`dispatch-sign-in`), it
 // reads who is signed in again, and every write alice pressed - one still being tried, one refused
@@ -187,7 +191,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
   );
   const otherTab = new BroadcastChannel("dispatch-sign-in");
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     const attempts: string[] = [];
     const out = aliceWrite(queryClient, attempts);
     const refused = aliceWrite(queryClient, attempts, true);
@@ -203,7 +207,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
 
     login = "bob";
     act(() => otherTab.postMessage("bob"));
-    await screen.findByText("Signed in as bob");
+    await screen.findByText(wholeText("Signed in as bob"));
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -266,7 +270,7 @@ test("a lapsed session keeps every write, and the same person's sign-in resumes 
   const rereadWhoAmI = () =>
     act(() => void queryClient.invalidateQueries({ queryKey: ["whoami"] }));
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     const keys: string[] = [];
     let up = false;
     let out: Promise<{ key: string } | null> = Promise.resolve(null);
@@ -318,7 +322,7 @@ test("a lapsed session keeps every write, and the same person's sign-in resumes 
     signedIn = true;
     up = true;
     await rereadWhoAmI();
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     expect(await out).toEqual({ key: "CORE-1" });
     expect(new Set(keys).size).toBe(1);
     expect(writesOf(queryClient).rows()).toMatchObject([
@@ -396,7 +400,7 @@ test("signing out asks first, then drops every write here and tells every other 
     return leaving.defaultPrevented;
   };
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     const attempts: string[] = [];
     const out = aliceWrite(queryClient, attempts);
     void aliceWrite(queryClient, attempts, true);
@@ -410,7 +414,7 @@ test("signing out asks first, then drops every write here and tells every other 
       "Sign out and discard 2 unsent changes?\n\n• CORE-1 set to done\n• CORE-2 set to done",
     ]);
     expect(logout).not.toHaveBeenCalled();
-    expect(screen.getByText("Signed in as alice")).toBeTruthy();
+    expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
     expect(writesOf(queryClient).rows()).toHaveLength(2);
     expect(keptWrites()).toHaveLength(2);
 
@@ -490,7 +494,7 @@ test("a sign-out in another tab drops that person's writes here", async () => {
     </MemoryRouter>
   );
   try {
-    await screen.findByText("Signed in as alice");
+    await screen.findByText(wholeText("Signed in as alice"));
     const attempts: string[] = [];
     const out = aliceWrite(queryClient, attempts);
     void aliceWrite(queryClient, attempts, true);
@@ -606,6 +610,7 @@ test("project routes render the project page and a project document route", asyn
       name: "Core",
       open_asks: 0,
       gated_steps: [],
+      proven_sessions: false,
     },
   ]);
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
@@ -650,6 +655,7 @@ test("project routes render the project page and a project document route", asyn
       markdown: "",
       token: "sha256:design-notes",
       version: null,
+      unsettled: true,
     }),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listArtifactComments").mockResolvedValue([]),
@@ -703,7 +709,86 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-test("the Inbox page links to the answers page, which renders at /answers", async () => {
+/** The address the router holds, which a row reads to assert the path it moved to. */
+const routerAddress = { pathname: "" };
+function RouterAddress(): null {
+  routerAddress.pathname = useLocation().pathname;
+  return null;
+}
+
+test("a change between two tabs of a project keeps the project page mounted, since one entry of ROUTES draws both paths", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const user = userEvent.setup();
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-10T00:00:00Z",
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      gated_steps: [],
+      proven_sessions: false,
+    },
+  ]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArchitectureSources = spyOn(
+    api,
+    "listProjectArchitectureSources"
+  ).mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    const tabs = screen.getByRole("tablist", { name: "Project" });
+    expect(routerAddress.pathname).toBe("/projects/CORE/issues");
+
+    await user.click(within(tabs).getByRole("tab", { name: "Documents" }));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/projects/CORE/documents"));
+    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
+    // The router moved from one path of the project's entry to another, and React kept the
+    // page's tree: the tab list is the very node drawn before the press, not a new page's.
+    expect(screen.getByRole("tablist", { name: "Project" })).toBe(tabs);
+  } finally {
+    view.unmount();
+    listProjectArchitectureSources.mockRestore();
+    getInbox.mockRestore();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    listProjectArtifacts.mockRestore();
+    listProjects.mockRestore();
+    whoAmI.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+test("the credentials alias renders and times the Inbox, but not machine login", async () => {
+  const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -731,6 +816,13 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
     rows: [],
     total: 0,
   });
+  const capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const identity = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const renderRoute = (path: string) =>
     render(
       <MemoryRouter initialEntries={[path]}>
@@ -743,19 +835,32 @@ test("the Inbox page links to the answers page, which renders at /answers", asyn
     );
 
   try {
-    const inbox = renderRoute("/");
+    const alias = "/credentials/record-old-broker";
+    const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(screen.getByRole("link", { name: "Answered by you" })).toHaveAttribute(
-      "href",
-      "/answers"
-    );
-    inbox.unmount();
-
-    const answers = renderRoute("/answers");
+    expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
+    const answers = screen.getByRole("link", { name: "Answered by you" });
+    expect(answers).toHaveAttribute("href", "/answers");
+    await user.click(answers);
     expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
     expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
-    answers.unmount();
+    expect(startView).toHaveBeenLastCalledWith("/answers");
+    inbox.unmount();
+
+    const machinePath = "/credentials/machine";
+    const machine = renderRoute(machinePath);
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(startView).toHaveBeenLastCalledWith(machinePath);
+    await user.click(screen.getByRole("link", { name: "Back to inbox" }));
+    await screen.findByRole("heading", { name: "Inbox" });
+    expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
+    machine.unmount();
   } finally {
+    browserTimings.identifyBrowserUser(undefined);
+    identity.mockRestore();
+    startView.mockRestore();
+    tracking.mockRestore();
+    capabilities.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
@@ -1028,7 +1133,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await screen.findByText("Signed in as alice");
+  await screen.findByText(wholeText("Signed in as alice"));
   return () => {
     view.unmount();
     liveSocketFor(queryClient).close();

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -79,11 +80,14 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// transactions counts the transactions a pool's connections begin.
+// transactions counts the read-write transactions a pool's connections begin. A read-only
+// transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
+// takes no fact lock and writes nothing.
 type transactions struct{ begun atomic.Int64 }
 
 func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
 	return ctx
@@ -102,9 +106,11 @@ type warnings = testlog.Buffer
 // Here a project runs 350 trees and keeps 10,000 records, its Postgres is a 3 ms round trip away,
 // and 5,000 events that are not Legion's wait on the stream with 50 of Legion's among them. The
 // daemon's consumer, with the handlers the daemon runs, drains them: every Legion event is applied
-// and every other one is acknowledged with no transaction. With LEGION_TEST_DRAIN_MEASURE=1 the
-// drain must also take under a minute from the first publish; the time is logged either way.
+// and every other one is acknowledged with no read-write transaction. With
+// LEGION_TEST_DRAIN_MEASURE=1 the drain must also take under a minute from the first publish; the
+// time is logged either way.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// requests bounds the row's own NATS requests (publishes, consumer info) by the row's deadline,
 	// the test binary's deadline less 30 s (testwait.Remaining), in place of the five seconds the
@@ -142,6 +148,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the drain's consumers"),
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {
 			asked.Add(1)
 			return true, nil
@@ -177,7 +185,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	var waiting uint64
 	var unread error
 	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
-		count, err := githubWaiting(requests, github)
+		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
 			return false
 		}
@@ -205,7 +213,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// deadline less 30 s (testwait.Remaining) and not by a span the handlers' store work must
 	// finish inside.
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		count, err := githubWaiting(requests, github)
+		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
 			return false
 		}
@@ -369,7 +377,7 @@ func drainPullRequestEvent(delivery string, number int, action, branch, head str
 	n := strconv.Itoa(number)
 	return drainWebhookEnvelope(delivery, drainSubjectPrefix+".pr."+n, "pr "+action+": "+drainRepo+"#"+n, map[string]string{
 		"kind": "pr", "action": action, "repo": drainRepo, "number": n, "title": "change " + n, "author": "someone",
-		"url": "https://github.com/" + drainRepo + "/pull/" + n, "head_sha": head, "head_ref": branch, "base_ref": "main",
+		"url": "https://github.com/" + drainRepo + "/pull/" + n, "head_sha": head, "head_ref": branch, "head_repo": drainRepo, "base_ref": "main",
 		"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": updated.Format(time.RFC3339), "body": "a change",
 	})
 }
@@ -421,21 +429,6 @@ func drainJSON(value any) []byte {
 		panic(err)
 	}
 	return data
-}
-
-// githubWaiting is the GitHub consumer's waiting messages, counted as the daemon's state counts
-// them (intake.ConsumerLag's Waiting: JetStream's NumPending plus NumAckPending), from one
-// CONSUMER.INFO the row bounds by its own deadline (requests). The daemon's own read,
-// Consumers.Lag, bounds that request by consumerLagBound, two seconds, and its oldest-message read
-// by consumerOldestBound, one second. Those bounds stay in the daemon: they keep its state route
-// from waiting on a NATS server that does not answer, which is that route's contract and not this
-// row's subject. Read through them, a NATS server the machine held 2.1 s failed this row.
-func githubWaiting(requests context.Context, github jetstream.Consumer) (uint64, error) {
-	info, err := github.Info(requests)
-	if err != nil {
-		return 0, fmt.Errorf("read the GitHub consumer's info: %w", err)
-	}
-	return info.NumPending + uint64(info.NumAckPending), nil
 }
 
 // lastFailure is how a wait's message names the last read that failed, or nothing when the last

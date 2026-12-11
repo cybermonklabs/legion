@@ -33,10 +33,11 @@
 # Any failure exits non-zero.
 #
 # The private-name check of the build is not here. Every job that runs this script runs
-# dependency code, so none holds the deployment's term list, which that check reads. A job of its
-# own runs it over the packed tarball's dist/ and legion/, the very bytes this script tars, after
-# the job that packed it: ci-job-claude-envoy.yaml's private-names and release.yaml's
-# claude_envoy_names.
+# dependency code, so none holds the deployment's term list, which that check reads.
+# ci-job-claude-envoy.yaml's claude-envoy job runs it public-only over the tarball it packs after
+# this script, its dist/ and legion/ the very bytes this script tars; release.yaml's
+# claude_envoy_names, a job of its own with the list, runs it over the tarball the release
+# publishes.
 #
 # Run from packages/claude-envoy: bun run verify-build <tar outside the repository>
 set -euo pipefail
@@ -47,12 +48,12 @@ set -euo pipefail
 }
 tar_file=$1
 
-package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+package_dir=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 repo_root=$(cd "$package_dir/../.." && pwd -P)
 
 # <tar>, made absolute from the caller's directory, must sit outside the repository, where jj
 # would record it.
-tar_dir=$(cd "$(dirname -- "$tar_file")" 2>/dev/null && pwd -P) || {
+tar_dir=$(CDPATH='' cd "$(dirname -- "$tar_file")" 2>/dev/null && pwd -P) || {
   echo "::error::verify-build.sh: the directory of $tar_file does not exist" >&2
   exit 2
 }

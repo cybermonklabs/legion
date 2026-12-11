@@ -25,6 +25,7 @@ interface Handed {
   readonly content: unknown;
   readonly deliverAs: CardDelivery;
   readonly identity: DedupeIdentity | undefined;
+  readonly dispatchMessageId?: string;
 }
 
 /**
@@ -79,9 +80,14 @@ function harness() {
     recordDelivered: async (session, identity) => {
       recorded.push({ session, identity });
     },
-    handCard: (content, deliverAs, identity) => {
+    handCard: (content, deliverAs, identity, dispatchMessageId) => {
       if (state.refuseHand) throw new Error("the host refused the card");
-      handed.push({ content, deliverAs, identity });
+      handed.push({
+        content,
+        deliverAs,
+        identity,
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+      });
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
     handNotice: (content) => {
@@ -394,6 +400,27 @@ describe("an inert card", () => {
     expect(handed).toEqual([]);
     expect(frames.waitsOnCard(frame)).toBe(false);
     expect(became).toEqual(["released"]);
+  });
+
+  // The live view draws a Dispatch message from Dispatch's store, so the agent stream leaves out
+  // the card that delivers it, which its `details` name (dispatch://INFRA-5271): a card held for a
+  // settled host still names it when it is handed.
+  test("held, is handed naming the Dispatch message it delivers, as one handed at once is", () => {
+    const { frames, state, handed, claim } = harness();
+    const held = dispatchFrame(1);
+    const atOnce = dispatchFrame(2);
+    state.settled = false;
+    frames.sendCard("s1", "late BTW", "inert", held, claim(held), "message-1");
+    expect(handed).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    frames.sendCard("s1", "card", "card", atOnce, claim(atOnce), "message-2");
+
+    expect(handed).toEqual([
+      { content: "late BTW", deliverAs: "inert", identity: held, dispatchMessageId: "message-1" },
+      { content: "card", deliverAs: "card", identity: atOnce, dispatchMessageId: "message-2" },
+    ]);
   });
 });
 
@@ -718,6 +745,128 @@ describe("a person's turn handed to the host", () => {
     expect(withdrawn).toEqual([]);
     expect(text.became).toEqual(["settled"]);
     expect(typed.became).toEqual(["settled"]);
+  });
+});
+
+describe("a person's turn withdrawn by Stop", () => {
+  test("an accepted turn never handed to the host is recorded and settled without awaiting a turn", async () => {
+    const { frames, state, recorded, withdrawn } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    await frames.withdrawUnhanded("m-1", { sessionID: "s1", identity: frame, claim });
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["settled"]);
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1" });
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("an unhanded withdrawal with no frame identity settles without a ledger write", async () => {
+    const { frames, recorded, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    await frames.withdrawUnhanded("m-1", { sessionID: "s1", identity: undefined, claim });
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("a turn removed before a throwing abort releases once without recording it", async () => {
+    const { frames, recorded, withdrawn } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.releaseTurn("m-1");
+    frames.releaseTurn("m-1");
+    await frames.turnWithdrawn("m-1");
+    frames.turnSubmitted("m-1");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["released"]);
+  });
+
+  test("a withdrawn turn leaves the turns it waits on, its claim settles and is never released, and the ledger records its frame", async () => {
+    const { frames, recorded } = harness();
+    const frame = dispatchFrame(1);
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.turnSubmitted("m-1");
+
+    await frames.turnWithdrawn("m-1");
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(became).toEqual(["settled"]);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    frames.releaseOtherSessions("s2");
+    expect(became).toEqual(["settled"]);
+  });
+
+  test("a later submit, write or handled completion of a withdrawn turn changes nothing", async () => {
+    const { frames, state, recorded, claim, claimState } = harness();
+    const frame = dispatchFrame(1);
+    frames.awaitTurn("m-1", {
+      sessionID: "s1",
+      identity: frame,
+      claim: claim(frame),
+      via: "typed",
+    });
+
+    // Stop also covers a host call that has not answered `prompt` yet.
+    await frames.turnWithdrawn("m-1");
+    frames.turnSubmitted("m-1");
+    state.matched = "m-1";
+    await frames.written({ role: "user", tag: "m-1", content: "late host completion" });
+    await frames.turnHandled("m-1");
+    await frames.turnWithdrawn("m-1");
+    await frames.turnWithdrawn("unknown");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+
+    expect(frames.typedTurns("s1")).toEqual([]);
+    expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+    expect(claimState(frame)).toBe("settled");
+  });
+
+  test("the typed turns still waiting for a session are listed, answered or not, and only that session's", async () => {
+    const { frames, claim } = harness();
+    for (const [n, sessionID, via] of [
+      [1, "s1", "typed"],
+      [2, "s2", "typed"],
+      [3, "s1", "text"],
+      [4, "s1", "typed"],
+      [5, "s1", "typed"],
+      [6, "s1", "typed"],
+    ] as const) {
+      const identity = dispatchFrame(n);
+      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity) });
+    }
+    frames.turnSubmitted("m-1");
+    frames.turnSubmitted("m-2");
+    frames.turnSubmitted("m-5");
+    await frames.turnHandled("m-5");
+    await frames.turnWithdrawn("m-6");
+    const card = dispatchFrame(7);
+    frames.sendCard("s1", "card", "card", card, claim(card), "m-7");
+
+    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
+    expect(frames.typedTurns("unknown")).toEqual([]);
+    // Reading the list neither consumes it nor includes a text fallback or a queued card.
+    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.waitsOnCard(card)).toBe(true);
   });
 });
 

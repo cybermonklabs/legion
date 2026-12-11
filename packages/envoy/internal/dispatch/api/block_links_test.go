@@ -26,16 +26,23 @@ func readBlockLinks(t *testing.T, handler http.Handler, from, to string) model.B
 	return decodeBody[model.BlockLinks](t, response)
 }
 
-// uploadIssueDocument uploads markdown as the issue document name and returns it, naming the
-// token of the version it replaces where the issue already holds that name.
-func uploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown string) model.Artifact {
+// issueDocumentUpload uploads markdown as the issue document name, naming the token of the
+// version it replaces where the issue already holds that name, and returns the response.
+func issueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
 	owner := "/api/v1/issues/" + key + "/artifacts"
 	fields := map[string]string{"name": name}
 	if base := uploadBaseNamed(t, handler, owner, name); base != nil {
 		fields["precondition"] = encodeUploadBase(t, base)
 	}
-	response := multipartRequest(t, handler, owner, fields, name, "text/markdown", []byte(markdown), "alice")
+	return multipartRequest(t, handler, owner, fields, name, "text/markdown", []byte(markdown), "alice")
+}
+
+// uploadIssueDocument uploads markdown as the issue document name (issueDocumentUpload) and
+// returns it.
+func uploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown string) model.Artifact {
+	t.Helper()
+	response := issueDocumentUpload(t, handler, key, name, markdown)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}
@@ -80,11 +87,12 @@ func compareBlockLinks(t *testing.T, stage string, got []model.BlockLink, want [
 	}
 }
 
-// A4: decisions.md has two blocks citing blocks of the spec, written in two versions, and the
-// spec has one block citing decisions.md's first block. The links from decisions.md to the spec
+// A4: rollout.md has two blocks citing blocks of the spec, written in two versions, and the
+// spec has one block citing rollout.md's first block. The links from rollout.md to the spec
 // are exactly its two, newest first, each dated by the version that wrote it; the links back are
 // exactly the spec's one.
 func TestBlockLinksListLinksFromBlocksOfOneDocumentToBlocksOfAnother(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	holdIt := ":::callout{#hold-it kind=\"note\" title=\"\"}\nHold it.\n:::"
@@ -93,57 +101,57 @@ func TestBlockLinksListLinksFromBlocksOfOneDocumentToBlocksOfAnother(t *testing.
 	specKey := issue.Key + "/spec"
 
 	shipParagraph := "Ship per " + specRef + "#b-ship%5Fit."
-	decisions := uploadIssueDocument(t, handler, issue.Key, "decisions.md",
+	rollout := uploadIssueDocument(t, handler, issue.Key, "rollout.md",
 		":::callout{#first_call kind=\"note\" title=\"\"}\nDecided.\n:::\n\n"+shipParagraph+"\n")
-	decisionsRef := "dispatch://" + issue.Key + "/artifact/" + decisions.Slug
-	decisionsKey := decisions.RefKey
-	decisionsV1 := latestVersion(t, database, decisions.ID)
+	rolloutRef := "dispatch://" + issue.Key + "/artifact/" + rollout.Slug
+	rolloutKey := rollout.RefKey
+	rolloutV1 := latestVersion(t, database, rollout.ID)
 	holdParagraph := "Hold per " + specRef + "#b-hold-it."
-	editIssueDocument(t, handler, issue.Key, decisions.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": holdParagraph}})
-	decisionsV2 := latestVersion(t, database, decisions.ID)
-	if decisionsV1.Number != 1 || decisionsV2.Number != 2 {
-		t.Fatalf("decisions.md versions = %d, %d, want 1, 2", decisionsV1.Number, decisionsV2.Number)
+	editIssueDocument(t, handler, issue.Key, rollout.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": holdParagraph}})
+	rolloutV2 := latestVersion(t, database, rollout.ID)
+	if rolloutV1.Number != 1 || rolloutV2.Number != 2 {
+		t.Fatalf("rollout.md versions = %d, %d, want 1, 2", rolloutV1.Number, rolloutV2.Number)
 	}
 
-	citeParagraph := "Spec cites " + decisionsRef + "#b-first%5Fcall."
+	citeParagraph := "Spec cites " + rolloutRef + "#b-first%5Fcall."
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "markdown": citeParagraph, "before": "Other paragraph."}})
 	specV2 := latestVersion(t, database, issue.PrimaryArtifactID)
 
-	decisionsBlocks := blockIDsByText(t, handler, decisions.ID)
-	shipFrom, holdFrom := decisionsBlocks[shipParagraph], decisionsBlocks[holdParagraph]
+	rolloutBlocks := blockIDsByText(t, handler, rollout.ID)
+	shipFrom, holdFrom := rolloutBlocks[shipParagraph], rolloutBlocks[holdParagraph]
 	citeFrom := blockIDsByText(t, handler, issue.PrimaryArtifactID)[citeParagraph]
 	if shipFrom == "" || holdFrom == "" || citeFrom == "" {
 		t.Fatalf("citing paragraphs' ids = %q, %q, %q, want each listed by GET …/blocks", shipFrom, holdFrom, citeFrom)
 	}
 
-	forward := readBlockLinks(t, handler, decisionsRef, specRef)
-	if forward.From.Kind != "artifact" || forward.From.ID != decisions.ID || forward.From.Ref != decisionsRef ||
+	forward := readBlockLinks(t, handler, rolloutRef, specRef)
+	if forward.From.Kind != "artifact" || forward.From.ID != rollout.ID || forward.From.Ref != rolloutRef ||
 		forward.To.Kind != "artifact" || forward.To.ID != issue.PrimaryArtifactID || forward.To.Ref != specRef {
-		t.Fatalf("documents = %#v, %#v, want decisions.md then the spec", forward.From, forward.To)
+		t.Fatalf("documents = %#v, %#v, want rollout.md then the spec", forward.From, forward.To)
 	}
-	compareBlockLinks(t, "decisions.md to the spec", forward.Links, []blockLink{
+	compareBlockLinks(t, "rollout.md to the spec", forward.Links, []blockLink{
 		{
 			Kind:         "mentions",
-			FromDocument: decisionsRef, FromID: decisionsKey + "#" + holdFrom, FromKind: "block", FromBlockID: holdFrom,
+			FromDocument: rolloutRef, FromID: rolloutKey + "#" + holdFrom, FromKind: "block", FromBlockID: holdFrom,
 			ToDocument: specRef, ToID: specKey + "#hold-it", ToKind: "block", ToBlockID: "hold-it",
-			CreatedVersion: 2, CreatedAt: decisionsV2.CreatedAt,
+			CreatedVersion: 2, CreatedAt: rolloutV2.CreatedAt,
 		},
 		{
 			Kind:         "mentions",
-			FromDocument: decisionsRef, FromID: decisionsKey + "#" + shipFrom, FromKind: "block", FromBlockID: shipFrom,
+			FromDocument: rolloutRef, FromID: rolloutKey + "#" + shipFrom, FromKind: "block", FromBlockID: shipFrom,
 			ToDocument: specRef, ToID: specKey + "#ship_it", ToKind: "block", ToBlockID: "ship_it",
-			CreatedVersion: 1, CreatedAt: decisionsV1.CreatedAt,
+			CreatedVersion: 1, CreatedAt: rolloutV1.CreatedAt,
 		},
 	})
 
-	backward := readBlockLinks(t, handler, specRef, decisionsRef)
-	if backward.From.ID != issue.PrimaryArtifactID || backward.To.ID != decisions.ID {
-		t.Fatalf("documents = %#v, %#v, want the spec then decisions.md", backward.From, backward.To)
+	backward := readBlockLinks(t, handler, specRef, rolloutRef)
+	if backward.From.ID != issue.PrimaryArtifactID || backward.To.ID != rollout.ID {
+		t.Fatalf("documents = %#v, %#v, want the spec then rollout.md", backward.From, backward.To)
 	}
-	compareBlockLinks(t, "the spec to decisions.md", backward.Links, []blockLink{{
+	compareBlockLinks(t, "the spec to rollout.md", backward.Links, []blockLink{{
 		Kind:         "mentions",
 		FromDocument: specRef, FromID: specKey + "#" + citeFrom, FromKind: "block", FromBlockID: citeFrom,
-		ToDocument: decisionsRef, ToID: decisionsKey + "#first_call", ToKind: "block", ToBlockID: "first_call",
+		ToDocument: rolloutRef, ToID: rolloutKey + "#first_call", ToKind: "block", ToBlockID: "first_call",
 		CreatedVersion: 2, CreatedAt: specV2.CreatedAt,
 	}})
 }
@@ -151,6 +159,7 @@ func TestBlockLinksListLinksFromBlocksOfOneDocumentToBlocksOfAnother(t *testing.
 // A document's blocks can link to one another: the links from a document to itself are those.
 // A document with none answers an empty list, never null.
 func TestBlockLinksListALinkWithinOneDocument(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -184,6 +193,7 @@ func TestBlockLinksListALinkWithinOneDocument(t *testing.T) {
 // Each end must name a document: a block, an issue or no reference at all is 400, and a document
 // that does not exist is 404.
 func TestBlockLinksRefuseAnEndThatIsNotADocument(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")

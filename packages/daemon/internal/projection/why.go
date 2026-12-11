@@ -25,10 +25,12 @@ import (
 // `admission.waiting` and `admission.blocked` are all filled and whose members of the line
 // carry the sentence already rendered for them (api.WaitingLineView.Reason); own are this
 // project's own records; running are the roots whose trees run (record.RunningRoots), which is
-// what says the work of an issue past its review is going on; stranded are the claims the
+// what says the work of an issue in accepting, retro or merging is going on; stranded are the claims the
 // daemon judges nothing will wake, handed to Project because this package may not read
-// internal/workflow; rows is the Dispatch mirror this pass judged the links from and
-// childWaits the children-first judgement it made (record.ChildWaitsOf).
+// internal/workflow; rows is the Dispatch mirror this pass judged the links from, and facts the
+// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf),
+// each tree's design gate by its root (Gates), which the design gate's sentence reads
+// (heldReason), and the slot rule the state is read under (Rule).
 //
 // The four states are read in one order, so no issue carries two answers: claim_stopped, then
 // waiting, then blocked, then unlisted. claim_stopped is first because its fact is about the
@@ -36,13 +38,15 @@ import (
 // the commonest question a reader brings. An issue that matches none of the four carries no
 // answer at all: an issue of `admission.active` whose worker is running, an issue at
 // phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
-// stands in that same list, and an issue whose work is running past its own review, which holds
-// no slot since dispatch://INFRA-2560 and so stands in none of the three lists that place an
-// issue, only in `admission.held` (atWorkPastReview). An issue at phase.Held that gave its slot
-// back to wait on another issue stands in the line and reads `waiting` (blockers.waitsOf). A
-// hold from a phase past the review keeps no slot (record.KeepsSlot, which reads
-// record.StandsAt), and no worker of such an issue runs, so it is in neither of those two and is
-// answered by the last arm.
+// stands in that same list, and an issue working in accepting, retro or merging with no slot
+// bound by the effective review approval of its head, which stands only in `admission.held`
+// (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot back to wait on another
+// issue stands in the line and reads `waiting` (blockers.waitsOf). A hold from accepting, retro
+// or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
+// worker and stands in neither the line nor `admission.active`, so the last arm answers it. An
+// issue of `admission.active` reads `waiting` instead where its next change's start waits for the
+// head of the merge the change's branch starts from (nextChangeStartWaitReason): no role of it
+// starts while no place has given that head, so its slot holds no work.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -62,7 +66,7 @@ import (
 // membership, and what a member of the line a link holds waits on where the links half names
 // nothing for it, the one fallback in this file (the waiting arm below).
 func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
-	rows map[string]blockers.Row, childWaits map[string]record.ChildWait,
+	rows map[string]blockers.Row, facts record.LineFacts,
 ) {
 	// The stranded claim each issue's answer names. The set reports two kinds of claim and no
 	// others (workflow.Stranded) — the worker of the issue's phase, and the tree's architect —
@@ -102,8 +106,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	// Each cycle the children-first judgement named, by the child whose own blocked_by link
 	// holds it under an ancestor (record.OpenChild.Cycle): the one fact of the three blocked
 	// fills a reader can get nowhere else.
-	cycles := make(map[string]string, len(childWaits))
-	for _, wait := range childWaits {
+	cycles := make(map[string]string, len(facts.ChildWaits))
+	for _, wait := range facts.ChildWaits {
 		for _, child := range wait.Open {
 			if child.Cycle != "" {
 				cycles[child.Key] = child.Cycle
@@ -162,7 +166,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// under `blocked`, then the links and children: heldSentences states the rule.
 			cycle := cycles[issue.Key]
 			if cycle == "" {
-				if reason, serves := heldWordReason(api.WhyBlocked, causes[issue.Key]); serves {
+				if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
 					why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
 					break
 				}
@@ -171,22 +175,41 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// children fill names them after the children it waits for, and the link fill is
 			// the whole of them.
 			links := blockers.Holds(rows, issue)
-			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, childWaits[issue.Key], links)}
+			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
-			// Neither the line nor `blocked` names it, so this arm reads out the two kinds
-			// that are working now before it names the rest unlisted: an issue holding one of
-			// the cap's slots, which `admission.active` names, and an issue whose work is
-			// running past its own review, which holds no slot and so stands in
-			// `admission.held` rather than in a list this pass reads (atWorkPastReview). Each
-			// carries no answer, because `why` answers for an issue that is not working now and
-			// both of these are.
+			// Neither the line nor `blocked` names it, so this arm reads out the kinds that
+			// are working now before it names the rest, and reads the close of a merged issue
+			// in verifying. The two working kinds carry no answer, because `why` answers for an
+			// issue that is not working now: an issue holding one of the cap's slots, which
+			// `admission.active` names, and an issue working in accepting, retro or merging with
+			// no slot bound by the effective review approval of its head, which stands in
+			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
+			// now is an issue whose next change's start waits for the head of the merge the
+			// change's branch starts from: it reads `waiting` while no place has given that head.
 			if _, placed := active[issue.Key]; placed {
+				reason := nextChangeStartWaitReason(issue)
+				if reason == "" {
+					continue
+				}
+				why = &api.WhyView{State: api.WhyWaiting, Reason: reason}
+				break
+			}
+			if atWorkInSlotlessPhase(issue, running, facts) {
 				continue
 			}
-			if atWorkPastReview(issue, running) {
-				continue
+			cause := causes[issue.Key]
+			// A merged issue in verifying, which no role works and which holds no slot, stands in
+			// none of the three lists: it waits for its close, and the sentence names the first
+			// thing the close waits for (closeWaitReason, over the view's closeWait). It reads
+			// this where its tree still runs. A parked or closed tree's word wins over it
+			// (treeStopped), the way an open link or child wins in the blocked arm above, so a
+			// reader of an issue whose tree will move nothing reads that word, which says so,
+			// rather than what the close waits for that nothing will reach.
+			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
+				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				break
 			}
-			reason, _ := heldWordReason(api.WhyUnlisted, causes[issue.Key])
+			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
 			why = &api.WhyView{State: api.WhyUnlisted, Reason: reason}
 		}
 		// An issue whose sentence renders nothing is served no `why` at all, rather than a state
@@ -200,20 +223,56 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	}
 }
 
+// treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
+// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
+// `why` reads such a word in place of a verifying issue's close, since the close waits on what the
+// tree will not reach and the word is what says so.
+func treeStopped(reason record.HeldReason) bool {
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
+}
+
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
 // where the issue's work stands, which claim stopped and the state it stopped in, and that
 // nothing will take it up again. The two fills are the two kinds of claim the stranded set
-// reports — the worker of the issue's phase, named by its role, and the tree's architect, whose
-// claim is the tree's rather than this issue's — and each names the state the set carries with
-// the claim rather than one read of its own: the set is the daemon's judgement, and a claim at
-// suspended, failed or retired that is not in it is waiting for a start the daemon has queued.
+// reports — the worker of the issue's phase and the tree's architect, whose claim is the tree's
+// rather than this issue's — and each names the state the set carries with the claim rather than
+// one read of its own: the set is the daemon's judgement, and a claim at suspended, failed or
+// retired that is not in it is waiting for a start the daemon has queued.
+//
+// The worker is named by api.ClaimNameInIssue: by its role where its token's agent is the role, and
+// by its role with its token beside it for any other claim of the role, such as a second agent
+// `implementer-2`.
 func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 	if stopped.Role == claim.RoleArchitect {
 		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
 			issue.Phase, stopped.State)
 	}
-	return fmt.Sprintf("Its phase is %s and the %s's claim is stranded at %s, so nothing will wake it.",
-		issue.Phase, stopped.Role, stopped.State)
+	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
+		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
+}
+
+// nextChangeStartWaitReason is the sentence of an issue whose next change's start waits for the
+// final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
+// condition is the one under which every start of the issue's roles carries the start at the
+// branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
+// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
+// whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
+// to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
+// no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
+// it left having merged nothing in the issue's own repository, starts its roles at no branch and
+// waits for nothing. The outbox's startMergedHead reads the same field, and writes any head GitHub
+// answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from then
+// on and `why` reads `waiting` only while no place has given one; the mark that the start at the
+// branch ran at the issue's generation ends the sentence as well.
+func nextChangeStartWaitReason(issue record.Issue) string {
+	start := issue.NextChangeStart
+	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation || !start.Merged() ||
+		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
+		return ""
+	}
+	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
+		"a head that the record names, or that a read of GitHub gives. The record names none.",
+		claim.IssueBranch(issue.Key), start.Number)
 }
 
 // blockedReason is the sentence of an issue something holds where it stands (api.WhyBlocked),
@@ -268,37 +327,36 @@ func linkReason(waitsOn []string) string {
 	return fmt.Sprintf("It waits on %s, which are not done.", englishIssues(waitsOn))
 }
 
-// atWorkPastReview is an issue whose work is running now in a phase past its own review:
-// accepting, where the architect that owns the issue reads the head the issue's worker built, its
-// retro, and its merge. Since dispatch://INFRA-2560 such an issue holds none of the cap's slots
-// (record.PhaseKeepsSlot), so `admission.active` does not name it and it reaches the last arm of
-// whyStates standing in none of the three lists that place an issue: the held list names it
-// instead, under the ladder's at_work where no earlier word is true of it (record.HeldAtWork).
+// atWorkInSlotlessPhase says whether an issue is working where its rule keeps no slot for it.
+// Under the daemon's own rule, such an issue stands in accepting, retro or merging with no
+// live binding, so it holds none of the cap's slots there (record.SlotRule.KeepsSlotAt).
+// `admission.active` does not name it and it reaches the last arm of whyStates standing in
+// none of the three lists that place an issue: the held list names it instead, under the
+// ladder's at_work where no earlier word is true of it (record.HeldAtWork).
+// This arm reads the rule the state is read under (record.LineFacts.InSlotlessPhase over facts).
+// If the rule still requires a slot for an issue that reaches this arm, the issue is served
+// `unlisted` instead.
 //
-// It is served no answer, which is the answer of every issue that is working now: holding a slot
-// and being at work were one thing until that change separated them, and the slot holder at work
-// carries none either. Served `unlisted` instead it would read a sentence of the held list about
-// an issue `why` exists to leave alone, and a reader of `why` would take an issue whose worker
-// runs for one that is not working. This arm is the one place `why` parts from the held list:
-// the list says where the issue stands, and `why` that nothing is to be answered for it.
+// An issue can be at work without holding a slot. `why` leaves both this issue and a slot
+// holder at work without an answer.
+// Serving `unlisted` instead would tell a reader that an issue whose worker runs is not
+// working. This arm is the one place `why` parts from the held list:
+// the list says where the issue stands, and `why` says nothing about it.
 //
-// The phase alone cannot say it, and that is what this reads the work for. The phases past the
-// review are the ones no slot is held through, so an issue standing in one of them is an issue
-// the cap has stopped counting, not an issue a worker is running: a member of a tree that has
-// stopped stands in exactly the same phase as a member of a tree that is working. The two terms
-// of work are the tree and the claim, which is the pair the measure of a stalled tree reads
-// (admit's tellStalledTrees, over record.RunningRoots and record.TreeQuiet.AtWork), and this
-// file reads each of them where it is already answered.
+// Holding no slot under the rule does not mean a worker is running: a member of a tree
+// that has stopped stands in exactly the same phase as a member of a tree that is working.
+// The two terms of work are the tree and the claim, which the measure of a stalled tree
+// reads (admit's tellStalledTrees, over record.RunningRoots and record.TreeQuiet.AtWork).
+// This file reads each of them where it is already answered.
 //
 // The tree is this arm's own term: running is the roots whose trees run (record.RunningRoots,
 // over record.TreeRuns), and nothing of a tree that does not run is being worked on, whatever
 // phase its members stand in. A root a person parked is the shape that proves it: its linger
 // suspends every claim of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
-// again until the root is admitted afresh. Such a member is served `unlisted` with its held
-// word's sentence, as it was before the phases past the review stopped holding a slot: the park
-// takes the slot of every member of the tree it stops back whatever the phase
-// (record.NeedsSlot), so such a member stood in none of the three lists then either.
+// again until the root is admitted afresh. A parked member that reaches this arm reads
+// `unlisted` with its held word's sentence because its tree does not run. Parking returns every
+// member's slot (record.NeedsSlot), so a parked member can reach this arm from any phase.
 //
 // The claim is the first arm's and is not read again here. A claim nothing will wake is the
 // daemon's own judgement (workflow.Stranded, which refuses a tree that does not run by this same
@@ -310,14 +368,14 @@ func linkReason(waitsOn []string) string {
 // would tell a reader the work had stopped.
 //
 // A held issue answers false here whatever phase its hold came from, which is the first term of
-// the pair below and not a reading of the raw phase: record.PastReview reads the phase a hold
-// came from (record.StandsAt), so an issue held from its retro stands past its review in every
+// the pair below and not a reading of the raw phase: the rule's complement reads the phase a hold
+// came from (record.StandsAt), so an issue held from its retro stands in its retro in every
 // rule the slot is judged by, and the term beside it is what puts the record's own `held` back
 // for this one question. A hold is what stops the work: no worker of a held issue runs, so it is
 // served `unlisted` with its held word's sentence — never at_work's, which the ladder refuses a
 // held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about.
-func atWorkPastReview(issue record.Issue, running map[string]struct{}) bool {
-	if issue.Phase == phase.Held || !record.PastReview(issue) {
+func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, facts record.LineFacts) bool {
+	if issue.Phase == phase.Held || !facts.InSlotlessPhase(issue) {
 		return false
 	}
 	_, runs := running[issue.Tree]
@@ -328,7 +386,9 @@ func atWorkPastReview(issue record.Issue, running map[string]struct{}) bool {
 // that `why` can serve, the states it serves the word under (states) and the sentence it serves
 // (sentence), rendered over heldBy, the issues of the row record.HeldList published for the
 // issue, joined by englishIssues. It is the one statement of the rule below; whyStates reads it
-// in both arms that serve a held word, through heldWordReason.
+// in both arms that serve a held word, through heldReason (heldWordReason). The design gate's
+// word is the one exception to the table's sentence: a tree whose root holds a step on an
+// ancestor's approval reads basisGateReason instead.
 //
 // The arms. A blocked issue (api.WhyBlocked) reads one of three sentences, in this order. First,
 // a child whose own blocked_by link holds it under an ancestor in its tree (a children-first
@@ -337,22 +397,24 @@ func atWorkPastReview(issue record.Issue, running map[string]struct{}) bool {
 // `admission.held` still names the held word beside it. Else, an issue whose word this table
 // serves under `blocked` reads that sentence rather than the sentence of the links or children
 // that hold it: closing those would not free it while that word stands, so `why` and
-// `admission.held` name one cause. The words served there are the six the ladder reads before
+// `admission.held` name one cause. Those served there are the words the ladder reads before
 // dispatch_blocker (record.HeldBefore), and a test holds the two lists equal. Else — the word is
 // dispatch_blocker, children_first or a later one, or the issue has no held row — it reads
 // blockedReason, whose own text names the links and children.
 //
 // An issue the record holds in the workflow that stands in none of the three lists that place
 // one (api.WhyUnlisted) reads its word's sentence under `unlisted`. Every word but
-// dispatch_blocker and children_first can reach that arm, and those two cannot, because every
-// issue the ladder gives either of them stands in `admission.blocked`. The state word is
-// `unlisted` and not `held`, because `held` is a phase of the workflow, whose issues the daemon
-// has started: one held from a phase that keeps a slot stands in `admission.active`, or in
-// `admission.waiting` while it waits on another issue (blockers.waitsOf). at_work has its entry,
-// and the issues that read that word stand past their review and are not held
-// (record.HeldAtWork); one whose work runs in a tree that runs is served no answer at all
-// (atWorkPastReview), so the entry is served only to a member past its review of a tree that
-// runs nothing.
+// dispatch_blocker, children_first and close_waits can reach that arm: dispatch_blocker and
+// children_first cannot because every issue the ladder gives either of them stands in
+// `admission.blocked`, and close_waits cannot because every issue the ladder gives it stands in
+// verifying, which whyStates answers `waiting` before it reads a held word (closeWaitReason). The
+// state word is `unlisted` and not `held`, because `held` is a phase of the workflow, whose issues
+// the daemon has started: one held from a phase that keeps a slot stands in `admission.active`, or
+// in `admission.waiting` while it waits on another issue (blockers.waitsOf).
+// at_work's entry is served to few issues: the issues that read at_work stand in accepting, retro
+// or merging and are not held (record.HeldAtWork), and one whose work runs in a tree that runs is
+// served no answer at all (atWorkInSlotlessPhase), so that entry is served only to a member in
+// accepting, retro or merging of a tree that runs nothing.
 //
 // The fallback is unclassified's sentence, the ladder's own last word, which says that no rule
 // of the held list names what the issue waits for. An unlisted issue whose word the table lacks,
@@ -368,7 +430,8 @@ func atWorkPastReview(issue record.Issue, running map[string]struct{}) bool {
 var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
-			"and the daemon starts no issue of that tree."
+			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
+			"in the last case that root's promotion ends this hold."
 	}},
 	record.HeldTreeParked: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is parked: " + heldBy + " stands in backlog or icebox, " +
@@ -386,13 +449,25 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "Its tree's root, " + heldBy + ", has handed work to a person, " +
 			"and the daemon starts no issue of that tree before that root resumes."
 	}},
+	record.HeldAwaitingChildren: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(string) string {
+		return "It waits on its open children: the daemon runs no phase of its own work, and holds the " +
+			"start it had, while a child of it is open."
+	}},
 	record.HeldDesignGate: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "The design gate of its tree stands shut: " + heldBy + " waits for a person's approval of each gated " +
 			"step's document at its current version, and the daemon starts no issue of that tree until it opens."
 	}},
 	record.HeldAcceptedAncestor: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "The daemon has accepted the reviewed head of " + heldBy + ", which stands above it, " +
-			"and nothing of its own work starts before that issue closes."
+		return "The daemon has accepted the head of " + heldBy + " that the last step of its task passed, and " + heldBy + " stands above it, " +
+			"so nothing of its own work starts while that issue stands in retro or merging."
+	}},
+	record.HeldChildrenBeforeRetro: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +
+			"while these issues beneath it are still in the workflow: " + heldBy + ". Its retro does not start while one of them is."
+	}},
+	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
+		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
+			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +
@@ -423,6 +498,60 @@ func heldWordReason(state api.WhyState, cause record.HeldIssue) (string, bool) {
 		entry = heldSentences[record.HeldUnclassified]
 	}
 	return entry.sentence(englishIssues(cause.HeldBy)), serves
+}
+
+// heldReason is the sentence of cause's held word under state, and whether the table serves the
+// word under state (heldWordReason). The design gate's word reads its own words instead for a tree
+// whose root holds a step on an ancestor's approval (basisGateReason), since the table's sentence
+// says that a person's approval of each gated step's document is what that root waits for.
+func heldReason(state api.WhyState, cause record.HeldIssue, gates map[string]record.TreeGate) (string, bool) {
+	reason, serves := heldWordReason(state, cause)
+	if serves && cause.Reason == record.HeldDesignGate && len(cause.HeldBy) == 1 {
+		if words := basisGateReason(cause.HeldBy[0], gates[cause.HeldBy[0]]); words != "" {
+			return words, true
+		}
+	}
+	return reason, serves
+}
+
+// basisGateReason is the sentence of the design gate's word for the tree of root, where root holds
+// a step the tree is gated on that stands open on an ancestor's approval or waits on an ancestor's
+// approval request (dispatch://INFRA-3320, R1 and R2); "" for a root that holds neither, which
+// reads the table's sentence. The steps are the ones the gate holds the tree's work on
+// (record.TreeGate.Required, over record.TreeSteps): the deployment's, in the order it names them,
+// and a Verification document the root registered beside a deployment that gates the spec alone,
+// which holds the tree as the spec does. Each is named with its own state: a step open on an
+// ancestor's approval names that approval and no person's approval of the root's document, and a
+// step that waits on an ancestor's request names that request. The sentence keeps the rule of
+// heldSentences: it says what is true now and what does not start the tree, and promises nothing.
+func basisGateReason(root string, gate record.TreeGate) string {
+	steps := gate.Required()
+	if !slices.ContainsFunc(steps, func(step record.DesignStep) bool { return gate.Rows[step].Basis != nil }) {
+		return ""
+	}
+	words := []string{"The design gate of its tree stands shut, and the daemon starts no issue of that tree until it opens."}
+	for _, step := range steps {
+		row, registered := gate.Rows[step]
+		switch {
+		case !registered:
+			words = append(words, fmt.Sprintf("No document of %s is registered for its %s step.", root, step))
+		case row.OnBasis():
+			// The basis version is the ancestor's latest version Dispatch reported the person's
+			// approval standing for, which can be above the version the person approved
+			// (record.GateBasis.Version), so the sentence names it as that.
+			words = append(words, fmt.Sprintf("The %s step of %s stands open on an ancestor's approval: a person's approval of the %s of %s stands for its version %d.",
+				step, root, step.Document(), row.Basis.Issue, row.Basis.Version))
+		case row.PendingOnBasis():
+			words = append(words, fmt.Sprintf("The %s step of %s waits on the ancestor's approval request %s, which asks a person to approve version %d of the %s of %s.",
+				step, root, row.Basis.Pending.Ask, row.Basis.Version, step.Document(), row.Basis.Issue))
+		case record.GateOpen(row):
+			words = append(words, fmt.Sprintf("The %s step of %s stands open on a person's approval.", step, root))
+		default:
+			words = append(words, fmt.Sprintf("The %s step of %s waits for a person's approval of its %s at version %d.",
+				step, root, step.Document(), row.LatestVersion))
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // englishIssues is a list of issue keys as a person writes it: `INFRA-123` alone,

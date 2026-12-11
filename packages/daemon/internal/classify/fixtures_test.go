@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -149,7 +150,7 @@ func sourceDirectory(t *testing.T) string {
 	if !ok {
 		t.Fatal("locate classifier test source")
 	}
-	return filepath.Dir(path)
+	return filepath.Dir(testcheckout.Runfile(path))
 }
 
 func replayFixture(function string, input json.RawMessage) ([]byte, error) {

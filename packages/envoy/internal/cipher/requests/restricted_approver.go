@@ -5,18 +5,20 @@
 // its own domain, shows them no request (DecidesSecrets) and asks the deciding person's member kind
 // too (ApplyDecision); and the routes Dispatch relays for its signed-in people show them no secret
 // request or grant as its approver, and let them end or dismiss none, whichever arm would make them
-// its approver: the record's or the grant's own login (a secret they own, or a grant the model
-// judge approved in their stead), record.AnyoneApprover (a shared secret), or a Google group the
-// group reader lists them in. Those routes are the pending list (PendingForApprover), the grant
-// list (GrantsForApprover), the revoke (RevokeByApprover) and the dismissal (Dismiss). Nor are they
-// an approver of a service's machine login, which is no person's own, whoever it waits on: a
-// legacy one, waiting on record.AnyoneApprover or on a person an older broker named, is on no list
-// of theirs and theirs to dismiss nowhere, and the machine package holds its deny to the same rule
-// (machine.Service.ApplyDecision). What is theirs as a person stays theirs, and asks Dispatch
-// nothing here: their own machine logins, which a person decides alone, and the grants of the
-// sessions that act for them now, which they end as the session's operator. Nothing else a list
-// holds is theirs: not a service pod's grant, and not a grant of a pod BROKER_POD_OPERATORS no
-// longer maps to them.
+// its approver. The pending list (PendingForApprover), the revoke (RevokeByApprover) and the
+// dismissal (Dismiss) have three such arms: the record's or the grant's own login (a secret they
+// own, or a grant the model judge approved in their stead), record.AnyoneApprover (a shared
+// secret), or a Google group the group reader lists them in. The grant list (GrantsForApprover)
+// selects by the person's own login and by a group alone, never by record.AnyoneApprover, and for
+// such a person by neither. Nor are they an approver of a service's machine login, which is no
+// person's own, whoever it waits on: a legacy one, waiting on record.AnyoneApprover or on a person
+// an older broker named, is on no list of theirs and theirs to dismiss nowhere, and the machine
+// package holds its deny to the same rule (machine.Service.ApplyDecision). What is theirs as a
+// person stays theirs, and asks Dispatch nothing here: their own machine logins, which a person
+// decides alone, and the grants of the sessions that act for them now, which they end as the
+// session's operator and which are all their grant list holds. No other grant is theirs: not a
+// grant that names them or their group as its approver, and not a grant of a pod
+// BROKER_POD_OPERATORS no longer maps to them.
 //
 // The member kind is asked through m.Projects (projectaccess.Restricted) on no transaction, and
 // only where an approver arm would admit the person, so a route that admits or refuses them on
@@ -34,12 +36,15 @@
 // person as its operator, asking Dispatch nothing; a grant on a session that acts for no person (a
 // service's pod, a person's pod BROKER_POD_OPERATORS no longer maps, or a machine's own session) is
 // ended through the broker by nobody but its named approver until Dispatch answers. A machine with
-// no client of Dispatch asks nothing, and every approver stands as before.
+// no client of Dispatch asks nothing, and every approver stands as the record names it. The
+// broker's client keeps each answer (projectaccess.Client.Keep), so while Dispatch does not answer
+// a person it last answered a full member reads as one, and stands as an approver on every route
+// above as while Dispatch answers; only a person kept restricted, or of whom no kind is kept, meets
+// the failure.
 package requests
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -60,9 +65,10 @@ func (m *Machine) restrictedPerson(ctx context.Context, person string) (bool, er
 // approvesSecrets reports whether login, the person a route Dispatch relays acts for, may stand as
 // a secret's approver: false for a person Dispatch calls a restricted member, and the
 // *projectaccess.MemberKindUncheckable restrictedPerson returns when that cannot be asked. The read
-// runs within projectaccess.RelayedReadBound, and one it cuts short is one Dispatch did not answer.
+// runs within projectaccess.RelayedReadBound on the machine's clock (Machine.Clock), and one it
+// cuts short is one Dispatch did not answer.
 func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := m.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	if err != nil {
@@ -74,9 +80,12 @@ func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, erro
 // approverStanding is what a route that may act as an approver read of its person's member kind
 // before its transaction (revokeApproves, dismissApproves): whether they may stand as an approver
 // of what the row is, and whether that is false because Dispatch calls them a restricted member,
-// whose refusal says so in its own words.
+// whose refusal says so in its own words. unchecked is true only for the revoke of the person a
+// grant names as its approver that goes ahead while Dispatch does not answer (revokeApproves):
+// they stand as its approver with their member kind unread, and the grant.revoked audit row says
+// so (revokeJudged).
 type approverStanding struct {
-	approves, restricted bool
+	approves, restricted, unchecked bool
 }
 
 // approvesAsReadBy is the approverStanding of approvesSecrets' answer.
@@ -129,7 +138,7 @@ var errRestrictedRevoker = projectaccess.NoApprover(ErrNotApprover, "a secret, s
 // returns when that cannot be asked. It reads as the page's decision does (ApplyDecision): not
 // asked afresh, from the client's cache while its answer is young, so the page and the decision
 // it offers read one answer; the page bounds the read (projectaccess.RelayedReadBound). A machine
-// with no client of Dispatch asks nothing, and everyone decides as before.
+// with no client of Dispatch asks nothing, and answers true for everyone.
 func (m *Machine) DecidesSecrets(ctx context.Context, login string) (bool, error) {
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	return err == nil && !restricted, err
@@ -152,7 +161,7 @@ func (m *Machine) listApprovesSecrets(ctx context.Context, login, list string) b
 		return approves
 	}
 	if ctx.Err() == nil && m.rowsUnansweredLogged.due("member kind "+login) {
-		slog.Warn(approverKindUnreadMessage, "list", list, "person", login, "error", err)
+		m.logger().Warn(approverKindUnreadMessage, "list", list, "person", login, "error", err)
 	}
 	return false
 }

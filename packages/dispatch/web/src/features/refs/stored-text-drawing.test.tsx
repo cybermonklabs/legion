@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -35,6 +35,8 @@ import { treeHead } from "./tree-fragment";
  * it.
  */
 let parses = 0;
+let engine: MarkdownEngine;
+let countedParse: Mock<MarkdownEngine["parse"]>;
 
 /** One fixture case: the stored text and the readings Go made of it. */
 interface Fixture {
@@ -60,28 +62,34 @@ function withQueries(children: ReactNode): ReactNode {
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
-  const engine = loadedEngine();
-  if (engine === undefined) {
+  const loaded = loadedEngine();
+  if (loaded === undefined) {
     throw new Error("the Markdown engine did not load");
   }
-  const own = engine.parse.bind(engine);
-  const counted: { parse: MarkdownEngine["parse"] } = engine;
-  counted.parse = (markdown, softBreaks) => {
-    parses += 1;
-    return own(markdown, softBreaks);
-  };
+  engine = loaded;
 });
 
 beforeEach(() => {
   parses = 0;
+  const own = engine.parse.bind(engine);
+  countedParse = spyOn(engine, "parse").mockImplementation((...args) => {
+    parses += 1;
+    return own(...args);
+  });
   setParseWorkerFactory(() => {
     throw new Error("a stored text was sent to the parse worker");
   });
 });
 
 afterEach(() => {
-  setParseWorkerFactory(undefined);
-  cleanup();
+  try {
+    setParseWorkerFactory(undefined);
+    cleanup();
+  } finally {
+    // Last, and even when a step above throws: the engine outlives this file, and every later
+    // file of the process parses with it.
+    countedParse.mockRestore();
+  }
 });
 
 test("MarkdownBody draws a stored text's tree and parses no markdown for it", () => {
@@ -121,12 +129,12 @@ test("useMarkdownHeadline takes the plain words of a tree and parses no markdown
   expect(parses).toBe(0);
 });
 
-test("a headline shortens a reference as a rendered body's link reads it", async () => {
+test("a headline writes a reference as a rendered body's link reads it before its title resolves", async () => {
   const body = stored("a-reference");
   const view = render(withQueries(<Headline max={100} tree={body.latest} />));
   await waitFor(() => {
     expect(view.container.querySelector("[data-headline]")?.textContent).toBe(
-      "Tracked as CORE-1 since Monday."
+      "Tracked as dispatch://CORE-1 since Monday."
     );
   });
   expect(parses).toBe(0);
@@ -162,7 +170,7 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
   expect(parses).toBe(0);
 });
 
-test("a hit inside a link's own words marks the whole link, whose title replaces them", async () => {
+test("a hit inside a reference's own words is drawn inside the reference, in the surface's class", async () => {
   // The snippet's own text cites `dispatch://CORE-1`, so the preview resolves that reference and
   // reads the issue's summary; without the spy that read reaches the network and the row fails on
   // it rather than on what it asserts (main's #2906 made a snippet's references its body's own).
@@ -188,9 +196,12 @@ test("a hit inside a link's own words marks the whole link, whose title replaces
         />
       )
     );
+    // The title has not come yet, so the reference draws the words with the server's mark
+    // where the server put it, over `CORE-1` and not the scheme; the title replaces them later.
     const mark = view.container.querySelector("mark");
     expect(mark?.className).toBe("hit");
-    expect(mark?.querySelector("[data-dispatch-ref]")).not.toBeNull();
+    expect(mark?.textContent).toBe("CORE-1");
+    expect(mark?.closest("[data-dispatch-ref]")?.textContent).toBe("dispatch://CORE-1");
     expect(parses).toBe(0);
     // The summary read the reference made is answered inside `act`, before the spy is let go.
     await act(async () => {

@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   hashKey,
   QueryClient,
@@ -6,21 +6,15 @@ import {
   type QueryKey,
   useQuery,
 } from "@tanstack/react-query";
-import {
-  act,
-  type RenderResult,
-  render,
-  renderHook,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, type RenderResult, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -28,7 +22,6 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureSource,
-  ArtifactApproval,
   Issue,
   IssueComponents,
   IssueDetails,
@@ -36,11 +29,6 @@ import type {
   UserState,
 } from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageStatusDoneText,
-  pageStatusIdleText,
-  pageStatusProgressText,
-} from "../../theme/classes";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import type { StepEntry } from "../issue/gated-steps";
@@ -49,23 +37,28 @@ import { IssueLabels, labelsControlName } from "../issue/IssueLabels";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, repoControlName } from "../issue/RepoControl";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { addPriorityControlName, IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses } from "../project/board-model";
+import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { narrowIssue } from "./issue-fixtures";
-import { statusGlyph, statusTone } from "./issue-status";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-import { StatusGlyph } from "./StatusGlyph";
 import {
   architecture,
   doc,
   draw,
   SPEC_ID,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
 import { issueUpdateLabel, statusPickOnly, useIssueHeaderWrites } from "./useIssueHeaderWrites";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** What the new issue page's header and Details share. */
 
@@ -249,80 +242,6 @@ test("issueUpdateLabel names each field by the page's word", () => {
   expect(issueUpdateLabel("CORE-1", {})).toBe("CORE-1 saved");
 });
 
-// The prototype's `.st-*` puts every status in one of three groups, each with its glyph and its
-// colour: done, the work that moves, and the rest, a status the board does not know among them.
-test("statusGlyph and statusTone give the prototype's three groups", () => {
-  expect([statusGlyph("done"), statusTone("done")]).toEqual(["✓", pageStatusDoneText]);
-  const moving = ["in_progress", "testing", "needs_review"];
-  for (const status of moving) {
-    expect([status, statusGlyph(status), statusTone(status)]).toEqual([
-      status,
-      "◐",
-      pageStatusProgressText,
-    ]);
-  }
-  const others = [
-    ...issueStatuses.filter((status) => status !== "done" && !moving.includes(status)),
-    "blocked",
-  ];
-  expect(others).toEqual(expect.arrayContaining(["triage", "icebox", "backlog", "todo", "retro"]));
-  for (const status of others) {
-    expect([status, statusGlyph(status), statusTone(status)]).toEqual([
-      status,
-      "○",
-      pageStatusIdleText,
-    ]);
-  }
-});
-
-// The page's typeface lacks ◐, which as text would be drawn in a face of the reader's own machine,
-// at that face's width; a shape is the same whatever the reader's fonts, so each group's glyph is
-// an inline svg with no text in it.
-test("StatusGlyph draws each status's shape as an inline svg with no text", () => {
-  const groups: [status: string, shapes: (string | null)[][]][] = [
-    ["done", [["path", "none", "currentColor"]]],
-    [
-      "in_progress",
-      [
-        ["circle", "none", "currentColor"],
-        ["path", "currentColor", null],
-      ],
-    ],
-    ["todo", [["circle", "none", "currentColor"]]],
-  ];
-  for (const [status, shapes] of groups) {
-    const view = render(createElement(StatusGlyph, { glyph: statusGlyph(status) }));
-    try {
-      const svg = view.container.firstElementChild;
-      expect({
-        elements: Array.from(view.container.children, (element) => element.tagName),
-        glyph: svg?.getAttribute("data-status-glyph"),
-        hidden: svg?.getAttribute("aria-hidden"),
-        shapes: Array.from(svg?.children ?? [], (shape) => [
-          shape.tagName,
-          shape.getAttribute("fill"),
-          shape.getAttribute("stroke"),
-        ]),
-        sized: svg?.classList.contains("size-[1em]"),
-        status,
-        text: svg?.textContent,
-        textElements: svg?.querySelectorAll("text").length,
-      }).toEqual({
-        elements: ["svg"],
-        glyph: statusGlyph(status),
-        hidden: "true",
-        shapes,
-        sized: true,
-        status,
-        text: "",
-        textElements: 0,
-      });
-    } finally {
-      view.unmount();
-    }
-  }
-});
-
 /** The project's one architecture source, so the components line draws its picker
  *  (`IssueComponentsLine.test.tsx`'s `source`, counting one component). */
 const architectureSource: ArchitectureSource = {
@@ -338,13 +257,13 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/legion",
 };
 
-// The new issue page's add menu reaches four of `main`'s controls by name, so each name is
-// `main`'s, and each of `main`'s controls answers to it.
-test("the four control names are main's", async () => {
+// The new issue page's add menu reaches four controls of today's pages by name, so each name is
+// the one the control has there - `main`'s for three, `CONTROL_LABELS.edit_priorities` for the
+// priorities' picker - and each control answers to it.
+test("the four control names are those of today's pages", async () => {
   expect(assigneeControlName("CORE-1")).toBe("Assignee of CORE-1");
   expect(repoControlName("CORE-1")).toBe("Repository of CORE-1");
   expect(componentsControlName("CORE-1", null)).toBe("Edit components of CORE-1");
-  expect(addPriorityControlName("CORE-1")).toBe("Add a priority to CORE-1");
 
   const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
     architectureSource,
@@ -377,12 +296,16 @@ test("the four control names are main's", async () => {
   );
   try {
     const scope = within(view.container);
-    expect(scope.getByRole("combobox", { name: "Assignee of CORE-1" })).toBeInTheDocument();
-    expect(scope.getByRole("combobox", { name: "Repository of CORE-1" })).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Assignee of CORE-1") })
+    ).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Repository of CORE-1") })
+    ).toBeInTheDocument();
     expect(
       await scope.findByRole("button", { name: "Edit components of CORE-1" })
     ).toBeInTheDocument();
-    expect(scope.getByRole("button", { name: "Add a priority to CORE-1" })).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: CONTROL_LABELS.edit_priorities })).toBeInTheDocument();
   } finally {
     view.unmount();
     sources.mockRestore();
@@ -440,6 +363,7 @@ test("labelsControlName names the labels control as it is drawn", () => {
   const view = draw(
     createElement(IssueLabels, {
       disabled: false,
+      externalLinks: [],
       issueKey: "CORE-1",
       labels: [],
       onSave: async () => undefined,
@@ -810,10 +734,11 @@ function entryOf(view: RenderResult, step: string): HTMLElement {
 
 /** Records the reader's every review as Dispatch answers an approval of `artifactId`. */
 function answerReviews(artifactId: string) {
-  return spyOn(api, "createArtifactReview").mockResolvedValue({
+  return answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -908,8 +833,8 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
 // approval's Approve draws its version, and its name says the version of the document. Naming
 // one document, each action is named by its words alone, as on `main`.
 test("ApprovalSteps names each document's actions when actionsOn holds two documents", async () => {
-  const awaiting: ArtifactApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
-  const stepsWith = (specApproval: ArtifactApproval): StepEntry[] => [
+  const awaiting: UncarriedApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
+  const stepsWith = (specApproval: UncarriedApproval): StepEntry[] => [
     { document: doc(SPEC_ID, "spec.md", specApproval), label: "Spec", step: "spec" },
     {
       document: doc(VERIFICATION_ID, "verification.md", awaiting),

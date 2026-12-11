@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -23,6 +23,7 @@ type iapRig struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
 	people   *testPeopleStore
+	clock    *clocktest.Fake
 	identity IAPIdentity
 }
 
@@ -32,8 +33,9 @@ func newIAPRig(t *testing.T) iapRig {
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	people := newTestPeopleStore(nil)
-	return iapRig{keys: keys, signing: signing, people: people, identity: IAPIdentity{
-		Verifier: oidc.NewIAPVerifier(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys")),
+	fake := clocktest.New(time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC))
+	return iapRig{keys: keys, signing: signing, people: people, clock: fake, identity: IAPIdentity{
+		Verifier: oidc.NewIAPVerifierOn(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
 		Rule:     DomainRule{Domain: "example.com"},
 		People:   people,
 	}}
@@ -43,7 +45,7 @@ func newIAPRig(t *testing.T) iapRig {
 // claims, signed by key.
 func (r iapRig) assertion(t *testing.T, key *oidctest.Key, hd string, change func(map[string]any)) string {
 	t.Helper()
-	now := time.Now()
+	now := r.clock.Now()
 	claims := map[string]any{
 		"iss":   oidc.IAPIssuer,
 		"aud":   iapAudience,
@@ -92,7 +94,7 @@ func TestIAPIdentityAdmitsAMemberAndRecordsThem(t *testing.T) {
 // IAP's, RS256, its person outside the domain, no iat) is refused for that, with a WARN line, as a
 // fresh one is.
 func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
-	var logged bytes.Buffer
+	var logged markedLog
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -103,7 +105,8 @@ func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
 	rsaSameKid := oidctest.NewKey(t, rig.signing.KeyID())
 	expired := func(change func(map[string]any)) func(map[string]any) {
 		return func(c map[string]any) {
-			c["iat"], c["exp"] = time.Now().Add(-20*time.Minute).Unix(), time.Now().Add(-10*time.Minute).Unix()
+			now := rig.clock.Now()
+			c["iat"], c["exp"] = now.Add(-20*time.Minute).Unix(), now.Add(-10*time.Minute).Unix()
 			if change != nil {
 				change(c)
 			}
@@ -179,7 +182,7 @@ func TestIAPIdentityAnswersAnUnreadableKeySetAsSignInUnavailable(t *testing.T) {
 // refused with exactly one WARN line, `reason=<class>`, of a bounded length, that holds no marker.
 // The control, IAP's own assertion for another audience, is refused the same way.
 func TestIAPIdentityLogsARefusalsClassAndNoneOfItsText(t *testing.T) {
-	var logged bytes.Buffer
+	var logged markedLog
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -204,7 +207,8 @@ func TestIAPIdentityLogsARefusalsClassAndNoneOfItsText(t *testing.T) {
 		}},
 		{"an expired forged iss", "issuer", "OLD-MARKER", forger, func(c map[string]any) {
 			c["iss"] = chosen("OLD-MARKER")
-			c["iat"], c["exp"] = time.Now().Add(-20*time.Minute).Unix(), time.Now().Add(-10*time.Minute).Unix()
+			now := rig.clock.Now()
+			c["iat"], c["exp"] = now.Add(-20*time.Minute).Unix(), now.Add(-10*time.Minute).Unix()
 		}},
 		{"control: IAP's assertion for another audience", "audience", "CONTROL-MARKER", rig.signing, func(c map[string]any) {
 			c["aud"] = chosen("CONTROL-MARKER")

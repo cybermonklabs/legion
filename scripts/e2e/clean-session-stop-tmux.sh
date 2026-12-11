@@ -117,13 +117,10 @@
 # takes a work directory of its own each time and inherits no DISPATCH_*, ENVOY_*, LEGION_*,
 # NATS_*, OMP*, PI_*, TMUX*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR, PGSERVICE or PGSERVICEFILE
 # variable of the caller's.
-# Several runs at once out of one jj checkout leave divergent commits behind, whatever that
-# checkout's own state. The build step reads the working copy with jj to report what it built
-# from (lib/built-from.sh), and jj snapshots the working copy at every read; the plugin pack
-# before it rewrites packages/<plugin>/package.json in place and puts it back (lib/pack-plugin.sh),
-# so each run has a window in which a tracked file differs. Two runs snapshotting that window at
-# once leave the checkout with divergent working-copy commits for someone to abandon by hand.
-# Commit the tree before the runs and expect to check `jj log` after them.
+# The build step reads the working copy with jj to report what it built from (lib/built-from.sh),
+# and jj snapshots the working copy at every read. The plugin pack writes nothing in the checkout
+# (lib/pack-plugin.sh packs a staged copy of the package), so it opens no window in which a tracked
+# file differs for several runs out of one jj checkout to snapshot at once.
 set -Eeuo pipefail
 
 # This script's own inputs are read first: the sweep below drops every variable of those families
@@ -150,7 +147,6 @@ done
 root=$(cd "$(dirname "$0")/../.." && pwd)
 check=setup
 timeout_hook=
-ok=
 ran=0
 passed=0
 selection=all
@@ -225,10 +221,11 @@ transcript_to "$evidence/transcript.log"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/clean-session-stop.$$.XXXXXXXX")
 # Every program the run execs from here on carries its mark, and the sweep in cleanup ends what
-# carries it and nothing else (marked_processes, lib/process-tree.sh); a start that clears its
-# environment (`env -i`) names the mark itself, and a fork of this shell that execs nothing carries
-# none and is stopped by its pid (run_marks' comment there). The transcript's tee, started above,
-# carries none, so it outlives the sweep and writes the run's last line.
+# carries it and nothing else (marked_processes, lib/process-tree.sh); a start that gives its
+# program exactly the settings it names (`env -i`, or a --setting list) names the mark itself, and a
+# fork of this shell that execs nothing carries none and is stopped by its pid (run_marks' comment
+# there). The transcript's tee, started above, carries none, so it outlives the sweep and writes the
+# run's last line.
 export LEGION_E2E_RUN=$work
 
 note() { echo "   $*"; }
@@ -241,8 +238,11 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
 
-# ---- the selection ------------------------------------------------------------------------------
 selected=()
 if [ -z "$wanted" ]; then
   for row in "${checks[@]}"; do selected+=("${row%% *}"); done
@@ -355,13 +355,13 @@ cleanup() {
   for name in "${!latencies[@]}"; do
     echo "   measured SIGKILL-to-gone latency, $name: ${latencies[$name]}"
   done
-  if [ -n "$ok" ] && [ "$ran" -eq "$passed" ] && [ "$status" -eq 0 ]; then
-    echo "clean session stop e2e: $ran checks ran, $passed passed — PASS ($selection, ${SECONDS}s, evidence: $evidence)"
-  else
-    [ "$status" -ne 0 ] || status=1
-    echo "clean session stop e2e: $ran checks ran, $passed passed — FAIL at $check ($selection, ${SECONDS}s, evidence: $evidence)" >&2
-  fi
-  exit "$status"
+  # The last line is lib/run-verdict.sh's: PASS only for a run that reached run_end, the script's
+  # last statement, with every check it ran passed. A failed check fails the run though it reached
+  # its end, since run_check goes on to the next check.
+  [ "$ran" -eq "$passed" ] || [ "$status" -ne 0 ] || status=1
+  run_verdict "$status" \
+    "clean session stop e2e: $ran checks ran, $passed passed — PASS ($selection, ${SECONDS}s, evidence: $evidence)" \
+    "clean session stop e2e: $ran checks ran, $passed passed — FAIL at $check ($selection, ${SECONDS}s, evidence: $evidence)"
 }
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
@@ -409,7 +409,7 @@ wait_until() {
 # ---- the listener's HTTP surface ------------------------------------------------------------------
 # api sets api_status and writes the body to $answer rather than printing either: a caller that read
 # the status out of a command substitution would lose the body with the subshell.
-api() { # api METHOD PATH
+api() {
   local method=$1 path=$2 slug
   slug=$(printf '%s' "$path" | tr -c '[:alnum:]' '_' | cut -c1-48)
   answer=$evidence/answers/$check$slug.$RANDOM.json
@@ -532,7 +532,6 @@ claim_pane_pid() {
   incarnation_pid "$inc"
 }
 
-# daemon_said PATTERN counts the daemon's log lines matching PATTERN.
 daemon_said() {
   local count
   count=$(grep -c -- "$1" "$evidence/logs/daemon.log" 2>/dev/null) || count=0
@@ -706,15 +705,14 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
-(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
 
 # The Oh My Pi profile every pane and the daemon's own boot gate run under: this checkout's two
 # plugins, packed as the release packs them and installed as the worker image installs them, under
 # a HOME of the run's own. The caller's native-module cache is linked in, so a fresh home downloads
 # nothing and the caller's own ~/.omp is neither written nor removed.
-natives=$HOME/.omp/natives
-[ -z "${XDG_DATA_HOME:-}" ] || [ ! -d "$XDG_DATA_HOME/omp" ] || natives=$XDG_DATA_HOME/omp/natives
+natives=$(omp_natives_dir)
 mkdir -p "$natives"
 ln -sfT "$natives" "$omp_home/.omp/natives"
 
@@ -725,7 +723,7 @@ profile_omp() {
     "$omp_bin" "$@")
 }
 
-install_plugin() { # install_plugin <pi-envoy|pi-legion>
+install_plugin() {
   local package=$1 tarball dest=$work/$1 name version
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" \
     2>"$evidence/logs/pack-$package.log") ||
@@ -797,11 +795,15 @@ nats_url=nats://127.0.0.1:$nats_port
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
 
 keep_port listener_keeper listener_port
-start_kept listener listener_keeper ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" \
-  ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-  ENVOY_MACHINE_ID="clean-session-stop-$$" ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$nats_url" \
-  ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon" \
-  ENVOY_SESSION_REAP_INTERVAL="$reap_interval" "$work/bin/envoy-listener"
+# Each setting is a --setting, so it is the listener's environment and nothing else's: its bearer
+# token is in no process's arguments, where every user of the machine would read it.
+listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
+  ENVOY_MACHINE_ID="clean-session-stop-$$" ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$nats_url"
+  ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon"
+  ENVOY_SESSION_REAP_INTERVAL="$reap_interval")
+setting_flags "${listener_settings[@]}"
+start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
 await_start listener "$listener_pid" 60 "the Envoy listener to serve" serving "$listener_port"
 note "the listener on 127.0.0.1:$listener_port judges records with a ${live_window} live window and a ${gone_horizon} gone horizon, against sessions that heartbeat every ${heartbeat_ms}ms"
 
@@ -988,4 +990,4 @@ for name in "${selected[@]}"; do
   run_check "$name"
 done
 check=summary
-ok=1
+run_end

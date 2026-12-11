@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -22,6 +23,7 @@ import (
 // record's own status with it. The status Dispatch last showed stays where it is: only a Dispatch
 // event or admission's own observation writes that, once the queued write echoes back.
 func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"))
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -42,6 +44,7 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 // since the record's own status already reads in_progress, which is why the repair enqueues its
 // row directly.
 func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"))
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -54,6 +57,7 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 // One case per rule the repair skips an issue by. Each of these issues differs from the status of
 // its phase, and each is left alone.
 func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
+	t.Parallel()
 	lingerUntil := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -112,7 +116,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		{name: "an issue whose status write is already queued", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"))
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
-			seedStatusWrite(t, pool, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""))
+			seedOutboxRow(t, pool, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""))
 		}, want: []statusRow{{"LEGION-208", "in_progress", "todo"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,6 +134,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 // would queue could never be written: the outbox writes a status only where Dispatch shows the
 // row's observed or target status, and a park the record holds is the park Dispatch shows.
 func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
 	for _, shown := range []string{"backlog", "icebox", "triage", "done"} {
 		t.Run(shown, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -145,6 +150,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 
 // The boot runs the repair too, so a write lost before a restart is queued again by the restart.
 func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Testing, "testing", "in_progress"))
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -156,11 +162,14 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 
 // The log is the only account of what the repair did: the daemon's state carries the record's own
 // status, not the status Dispatch last showed, and the repair adds no field to it. So every run
-// writes one line with its trigger, how many rows it queued, the issues it passed over and the
-// issues whose write is already on its way, and each repair writes a line of its own naming the
-// issue, the status recorded and the status written. A run that queues nothing writes its line
-// too, which is how a reader tells a quiet run from a run that never happened.
+// writes one line with its trigger, how many rows it queued, the issues it passed over, the issues
+// whose write is already on its way, the issues under an acceptance and the issues whose waiting
+// step's seed it waits for, and each repair writes a line of its own naming the issue, the status
+// recorded and the status written. A run that queues nothing writes its line too, which is how a
+// reader tells a quiet run from a run that never happened. Each list is asserted whole, empty ones
+// included, since the line is matched as a substring.
 func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"))
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -169,7 +178,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	// Its write is already queued, so it waits for the outbox rather than for the repair.
 	seedIssue(t, pool, repairIssue("LEGION-400", "LEGION-400", phase.Testing, "testing", "in_progress"))
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-400", Index: 1})
-	seedStatusWrite(t, pool, "LEGION-400", record.OrdinaryStatusWrite("testing", "in_progress", ""))
+	seedOutboxRow(t, pool, "LEGION-400", record.OrdinaryStatusWrite("testing", "in_progress", ""))
 
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
@@ -177,7 +186,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 
 	for _, want := range []string{
 		`msg="workflow: the status repair queues the status of the issue's phase" issue=LEGION-208 phase=implementing recorded=todo wrote=in_progress`,
-		`msg="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400]`,
+		`msg="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400] accepting=[] seeding=[]`,
 	} {
 		if !strings.Contains(logged.String(), want) {
 			t.Fatalf("the first run logged %q, want a line with %q", logged.String(), want)
@@ -189,13 +198,39 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	logged.Reset()
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
-	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]"`
+	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]" accepting=[] seeding=[]`
 	if !strings.Contains(logged.String(), want) {
 		t.Fatalf("the second run logged %q, want a line with %q", logged.String(), want)
 	}
 	if strings.Contains(logged.String(), "the status repair queues") {
 		t.Fatalf("the second run logged %q, want no repair line", logged.String())
 	}
+}
+
+// A sign_off holds its issue's lock as an acceptance from its read of Dispatch until its fact
+// commits, and between its retro write and that commit the record holds the issue in accepting
+// with Dispatch at retro: a status the repair would correct to needs_review, over the write the
+// fact is about to record. The repair leaves the issue alone while that acceptance is under way,
+// names it in the run line's accepting list, and repairs it once the acceptance is over.
+func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Accepting, "needs_review", "retro"))
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+	var logged bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine.cfg.IssueLocks = &issuelock.Locks{}
+
+	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	assertQueuedStatusWrites(t, pool)
+	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
+		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
+	}
+
+	accepted()
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
+	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "retro"})
 }
 
 // repairIssue is one issue of the status repair's tests: key, a member of tree, standing in at,
@@ -209,12 +244,12 @@ func repairIssue(key, tree string, at phase.Phase, status, shown string) record.
 // statusRow is one queued Dispatch status write, as the repair's tests read it back.
 type statusRow struct{ issue, status, observed string }
 
-// seedStatusWrite queues a Dispatch status write for issue, as a write the outbox has not finished.
-func seedStatusWrite(t *testing.T, pool *pgxpool.Pool, issue string, write record.StatusWrite) {
+// seedOutboxRow queues payload for issue, as a row the outbox has not finished.
+func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {
 	t.Helper()
-	row, err := record.NewOutboxRow(issue, write, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+	row, err := record.NewOutboxRow(issue, payload, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("build the queued status write of %s: %v", issue, err)
+		t.Fatalf("build the queued %s row of %s: %v", payload.OutboxKind(), issue, err)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
 }

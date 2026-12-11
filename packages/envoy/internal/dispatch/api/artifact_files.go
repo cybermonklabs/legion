@@ -3,23 +3,30 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
 // transaction (putUploadedFile), whether its row keeps the bytes too (fleetServesFilesFromRows),
-// and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
-// (artifacts.go) call them; the rows they read and write are theirs.
+// a version's download (serveFileVersion), and the refusal of a version whose row holds no bytes
+// that no store read can serve (bytelessVersionRefusal). Their callers own the rows they read and
+// write.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -27,73 +34,134 @@ import (
 //
 // The object goes first: the bytes (up to maxArtifactBlobSize) cross the network to a store whose
 // wait nothing here bounds, and the transaction takes a pooled connection and the owner's lock,
-// which every other writer of that issue queues behind. So the refusals that transaction makes
-// are made first, from the pool and locking nothing (refuseUploadBeforeItsObject; an issue that
-// is closed or missing is refused before the body is read, refuseUploadToAClosedIssue): nothing
-// deletes an object, and one a refused upload left would be named by no row. Deleting it on
-// refusal instead is not safe, since the store is keyed by the bytes' hash and another version,
-// or another upload in flight, can name the same object. The transaction's own checks still
-// decide: an upload this check passes that a concurrent write then makes refusable (another
-// upload taking its name with another kind, the issue closing), or whose insert fails, leaves an
-// object no row names, which a later upload of the same bytes reuses. The row records the hash
-// the object is keyed by, and the bytes too only while a live server process has no bucket
+// which every other writer of that issue queues behind. So the refusals that transaction makes are
+// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, the writer's check of
+// who writes an issue's Verification document among them, and refuseFileBase for a token the upload
+// names, against the version newestFileVersion reads; an issue that is closed or missing is refused
+// before the body is spooled or parsed, refuseUploadToAClosedIssue): nothing deletes an object,
+// and one a refused upload left would be named by no row. Deleting it on refusal instead is not
+// safe, since the store is keyed by the bytes' hash and another version, or another upload in
+// flight, can name the same object. The transaction's own checks still decide: an upload this
+// check passes that a concurrent write then makes refusable (another upload taking its name with
+// another kind, the issue closing, a role-holder publication), or whose insert fails, leaves an
+// object no row names, which a later upload of the same bytes reuses. The row records the hash the
+// object is keyed by, and the bytes too only while a live server process has no bucket
 // (fleetServesFilesFromRows).
-func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
+func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer specWriter, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
 	}
-	if err := s.refuseUploadBeforeItsObject(r.Context(), target, input.name, kind); err != nil {
-		s.writeHandlerError(w, err)
+	artifactID, err := s.refuseUploadBeforeItsObject(r.Context(), target, writer, input.name, kind, input.precondition != nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
+	if artifactID != "" && input.precondition != nil {
+		standing, err := newestFileVersion(r.Context(), s.deps.Store.Pool, kind, artifactID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
+			return false
+		}
+	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
-		slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
-		writeError(w, "FILE_STORE_UNAVAILABLE", http.StatusBadGateway, "the file store did not accept the upload")
+		// A request its client closed while the store wrote is no fault of the store's: its line
+		// says 499 and logs no ERROR line (accesslog.ClosedByClient), and it is answered as any other.
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
+		}
+		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
 		return false
 	}
 	return true
 }
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
-// storeArtifact's transaction would make of a file or image upload to target under name: a
-// project that does not exist, an artifact the name or slug finds whose kind is not kind, or a new
-// artifact whose name or reference key is past its bound. It reads as that transaction reads, so
-// the two refuse alike whenever nothing writes the owner's artifacts between them.
-func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, name, kind string) error {
+// storeArtifact's transaction would make of a file or image upload by writer to target under
+// name, in that transaction's order: a project that does not exist; for an artifact the name or
+// slug finds, an issue's role document's name or slug, behind the check of who writes an issue's
+// spec or Verification document (refuseFileUnderRoleName), then a retired one
+// (readRetiredDocumentRefusal), then one whose kind is not kind; for a new artifact, a name past
+// its bound, a name on an issue that is a decisions document's (decisionsAreNodes), a role
+// document's slug (refuseFileUnderRoleName), or a reference key past its bound; then the check of
+// who writes an issue's spec or Verification document (refuseSpecWriterOfDocument), which passes
+// a row of no issue without a read; and last a first upload naming a token (namesToken), which
+// storeArtifact's one statement of that rule refuses (uploadNoTokenRefusal). The writer check
+// judges the row the upload would store or replace as the transaction does: the row the name or
+// slug finds, or a new row with the slug nextArtifactSlug gives it and no role, since only a
+// document takes a role (documentRole) and a document writes no object (putUploadedFile). A file
+// is the issue's Verification document only by its slug (specWriterDocumentName), so a file named
+// verification.md, whose slug reads as that document's, is refused here before its object is
+// written: by the writer check where its writer may not write that document, and else as a file
+// under a role document's name. It reads as that transaction reads, so the two refuse alike
+// whenever nothing writes the owner's artifacts, or the issue's chain and its role holders,
+// between them; the transaction's checks still decide, under the owner's lock. With no refusal it
+// answers the id of the artifact the upload writes a version of, "" for a new one, for the check
+// of the token the upload names (refuseFileBase).
+func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, writer specWriter, name, kind string, namesToken bool) (string, error) {
 	pool := s.deps.Store.Pool
 	if target.IssueKey == nil && target.Session == "" {
 		if _, err := s.loadProject(ctx, pool, target.Project); err != nil {
-			return err
+			return "", err
 		}
 	}
 	artifact, err := lookupArtifactByNameOrSlug(ctx, pool, target, name)
-	if err == nil {
-		if artifact.Kind != kind {
-			return artifactKindMismatch(name, artifact, kind)
+	created := false
+	switch {
+	case err == nil:
+		if err := refuseFileUnderRoleName(ctx, pool, writer, target, kind, name, &artifact, ""); err != nil {
+			return "", err
 		}
-		return nil
+		if artifact.Retired {
+			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+		}
+		if artifact.Kind != kind {
+			return "", artifactKindMismatch(name, artifact, kind)
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", err
+	default:
+		if refusal := newArtifactNameRefusal(name); refusal != nil {
+			return "", refusal
+		}
+		if refusal := decisionsAreNodes(target, name); refusal != nil {
+			return "", refusal
+		}
+		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
+		if err != nil {
+			return "", err
+		}
+		if err := refuseFileUnderRoleName(ctx, pool, writer, target, kind, name, nil, slug); err != nil {
+			return "", err
+		}
+		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
+			return "", refusal
+		}
+		artifact = model.Artifact{IssueKey: target.IssueKey, Slug: slug, Name: name, Kind: kind}
+		created = true
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+	if err := refuseSpecWriterOfDocument(ctx, pool, writer, artifact); err != nil {
+		return "", err
 	}
-	if refusal := newArtifactNameRefusal(name); refusal != nil {
-		return refusal
+	if !created {
+		return artifact.ID, nil
 	}
-	slug, err := s.nextArtifactSlug(ctx, pool, target, name)
-	if err != nil {
-		return err
+	if namesToken {
+		return "", uploadNoTokenRefusal(name)
 	}
-	return newArtifactKeyRefusal(target, slug)
+	return "", nil
 }
 
 // fleetServesFilesFromRows reports whether any live server process (processes.Bucketless, read in
 // the upload's transaction) has no bucket: one started without DISPATCH_FILE_STORE_BUCKET, or one
 // of a build that predates the fleet columns (PredatesFleetColumns), which registers no file_store
-// and so reads as having none. Such a process serves a file only from its row, and answers 503
-// FILE_STORE_UNAVAILABLE for a row that holds no bytes, so while one is live an upload keeps its
-// bytes in its row as well as in the bucket. backfill-files moves them out once every process has
-// a bucket.
-func fleetServesFilesFromRows(ctx context.Context, db processes.Querier) (bool, error) {
+// and so reads as having none. Such a process serves a file only from its row, and answers 503 for
+// a row that holds no bytes (FILE_STORE_UNAVAILABLE on /api/v1, FILE_STORE_UNCONFIGURED on
+// /api/v2: apicode.FileStoreUnconfigured), so while one is live an upload keeps its bytes in its
+// row as well as in the bucket. backfill-files moves them out once every process has a bucket.
+func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, error) {
 	bucketless, err := processes.Bucketless(ctx, db)
 	if err != nil {
 		return false, err
@@ -123,21 +191,48 @@ const (
 // from `?download=true`) answers `no-cache` instead, so a browser asks again before each use of a
 // copy it holds and saves under the name of the moment: an older version's name gains its
 // `-v<number>` once a newer version arrives, which the year-long cache would hide. `private`
-// either way, since the route is authenticated and no shared cache may hold them. A document
-// version is not served here (getArtifactVersion).
+// either way, since the route is authenticated and no shared cache may hold them. A version that
+// stores Markdown is not served here (serveArtifactVersion).
+//
+// The answer's type is the version's stored type (versionAnswerType), but a JavaScript type, which
+// is answered as text/plain; charset=utf-8 with the same bytes: a browser runs an answer as a
+// script, a module or a worker only under a JavaScript type, and under the nosniff every answer
+// carries it refuses a script of any other type, so no answer of this server lets a person's
+// upload on Dispatch's origin pass the page policy's script-src 'self' (routes.pageReportPolicy).
+// The stored type is kept. A copy of a version address's answer that a browser stored under a
+// JavaScript type, from a build that sent one, is out of this server's reach: versionCacheControl
+// lets the browser use it for a year without asking. At the download address no-cache has the
+// browser ask again, and it is answered the text type.
+//
+// On /api/v1 the answer's ETag is the stored hash, bare, and the route reads no If-None-Match so
+// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash, filename and
+// the answer's type (versionETag), or of the hash of the row's own bytes where the row records
+// none, and a reader whose If-None-Match names it is answered 304 before the store is asked for
+// the object (versionNotModified).
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
+	cacheControl := versionCacheControl
+	if download {
+		cacheControl = downloadCacheControl
+	}
+	answerType := versionAnswerType(deref(contentType))
+	etag, tagged := deref(sha), sha != nil
+	if requestAPIVersion(r) == apiV2 && (sha != nil || content != nil) {
+		stored := etag
+		if sha == nil {
+			stored = files.SHA256(content)
+		}
+		etag, tagged = versionETag(stored, filename, answerType), true
+		if versionNotModified(w, r, etag, cacheControl) {
+			return
+		}
+	}
 	headers := func(length int64) {
-		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
-		if sha != nil {
-			w.Header().Set("ETag", *sha)
+		w.Header().Set("Content-Type", answerType)
+		if tagged {
+			w.Header().Set("ETag", etag)
 		}
-		if download {
-			w.Header().Set("Cache-Control", downloadCacheControl)
-		} else {
-			w.Header().Set("Cache-Control", versionCacheControl)
-		}
+		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)
 	}
@@ -146,14 +241,9 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		_, _ = w.Write(content)
 		return
 	}
-	if s.deps.Files == nil {
-		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
-		writeError(w, "FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "this file's bytes are in a store this server is not configured to read")
-		return
-	}
-	if sha == nil {
-		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
-		writeError(w, "FILE_MISSING", http.StatusInternalServerError, "this file's bytes cannot be found")
+	if s.deps.Files == nil || sha == nil {
+		refusal := s.bytelessVersionRefusal(artifactID, number, sha)
+		writeError(w, r, refusal.code, refusal.message)
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
@@ -162,11 +252,14 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			// The row names an object the bucket does not hold: not an outage a retry mends, a
 			// restore from the bucket's versioning.
 			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
-			writeError(w, "FILE_MISSING", http.StatusInternalServerError, "this file's bytes cannot be found")
+			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
-		slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
-		writeError(w, "FILE_STORE_UNAVAILABLE", http.StatusBadGateway, "the file store did not return this file")
+		// A request its client closed while the store opened the object, as putUploadedFile's.
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+		}
+		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return
 	}
 	defer object.Body.Close()
@@ -176,7 +269,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	// leaves the client short of Content-Length rather than whole.
 	if size != nil && object.Size != *size {
 		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
-		writeError(w, "FILE_MISSING", http.StatusInternalServerError, "this file's bytes cannot be found")
+		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
 	headers(object.Size)
@@ -189,17 +282,95 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 }
 
+// javaScriptTypes are the essences of the JavaScript MIME types, the types a browser runs as a
+// script (https://mimesniff.spec.whatwg.org/#javascript-mime-type).
+var javaScriptTypes = []string{
+	"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+	"text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+	"text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+	"text/x-ecmascript", "text/x-javascript",
+}
+
+// versionAnswerType is the Content-Type a file version stored under stored is answered with:
+// stored, or application/octet-stream for none, but text/plain; charset=utf-8 where any
+// comma-separated part of it has a JavaScript essence (javaScriptTypes), its type and subtype
+// lowercased with any parameter dropped. A part is read so, and not by mime.ParseMediaType alone,
+// because a browser takes the last valid type of a list and reads a malformed parameter leniently,
+// and a type stored before the upload's check could still be one.
+func versionAnswerType(stored string) string {
+	for part := range strings.SplitSeq(stored, ",") {
+		essence, _, _ := strings.Cut(part, ";")
+		if slices.Contains(javaScriptTypes, strings.ToLower(strings.TrimSpace(essence))) {
+			return "text/plain; charset=utf-8"
+		}
+	}
+	return cmp.Or(stored, "application/octet-stream")
+}
+
+// bytelessVersionRefusal is the refusal of a version whose row holds no bytes, where the row alone
+// says no read of a file store can serve it: no file store is configured (FileStoreUnconfigured,
+// 503 FILE_STORE_UNAVAILABLE on /api/v1 and FILE_STORE_UNCONFIGURED on /api/v2), or one is and the
+// row records no hash to read the object by (500 FILE_MISSING). It logs the row it refuses.
+func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *string) *apiError {
+	if s.deps.Files == nil {
+		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
+		return errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
+	}
+	slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+	return errorf(apicode.FileMissing, "this file's bytes cannot be found")
+}
+
+// versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends
+// for a file, an image or a document's Markdown download: the hex SHA-256 of stored, a newline,
+// filename, a newline and contentType, in double quotes. stored is a file version's SHA-256 in
+// hex, or the Markdown itself; contentType is the Content-Type the answer's 200 sends. The file
+// name is in the tag because the answer carries it: Content-Disposition names filename
+// (attachmentDisposition), and a rename, or a newer version that gives an older one its
+// -v<number> (versionFilename), changes it, so a reader who holds the bytes under the old name is
+// sent them again under the new one, not a 304. The type is in the tag because the answer carries
+// it too: an answer whose type changes, such as a JavaScript type this server answers as text
+// (versionAnswerType), is a new answer, and a reader who holds the old tag is sent it, not a 304.
+// The quotes make it an entity-tag (RFC 9110 §8.8.3), which is what If-None-Match names
+// (§13.1.2): a bare hash matches nothing there (ifNoneMatchMatches).
+func versionETag(stored, filename, contentType string) string {
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, stored)
+	_, _ = io.WriteString(hash, "\n")
+	_, _ = io.WriteString(hash, filename)
+	_, _ = io.WriteString(hash, "\n")
+	_, _ = io.WriteString(hash, contentType)
+	var sum [sha256.Size]byte
+	return quotedTag(hash.Sum(sum[:0]))
+}
+
+// versionNotModified answers a /api/v2 version read whose If-None-Match names tag 304 with no
+// body, under that ETag and cacheControl, the Cache-Control its 200 carries (RFC 9110 §15.4.5), and
+// reports whether it did. It sets no header where the field does not match, so an answer that
+// fails after it, such as a file store that does not answer, carries no validator of bytes it did
+// not send.
+func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheControl string) bool {
+	if !ifNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
+		return false
+	}
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.WriteHeader(http.StatusNotModified)
+	return true
+}
+
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the
-// header: the artifact's stored name, with `.md` added to a document's name that ends in no
-// Markdown extension, since a document downloads as its Markdown, and with `-v<number>` before
-// the extension of a version older than latest, so it does not take the latest version's name in
-// a folder. The extension starts at the last `.` after the first byte, so `.env` and `Makefile`
-// take the suffix at their end.
-func versionFilename(name, kind string, number, latest int) string {
+// header: the artifact's stored name, with `.md` added where the version is Markdown (markdown) -
+// a document's version, which downloads as its Markdown - and the name ends in no Markdown
+// extension, and with `-v<number>` before the extension of a version older than latest, so it does
+// not take the latest version's name in a folder. A version that stores a file's bytes keeps the
+// name as it is, the version a document holds from before an upload made it one included
+// (serveArtifactVersion). The extension starts at the last `.` after the first byte, so `.env` and
+// `Makefile` take the suffix at their end.
+func versionFilename(name string, markdown bool, number, latest int) string {
 	hasExtension := func(extension string) bool {
 		return len(name) >= len(extension) && strings.EqualFold(name[len(name)-len(extension):], extension)
 	}
-	if kind == "doc" && !hasExtension(".md") && !hasExtension(".markdown") {
+	if markdown && !hasExtension(".md") && !hasExtension(".markdown") {
 		name += ".md"
 	}
 	if number >= latest {

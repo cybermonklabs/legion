@@ -32,14 +32,16 @@ import (
 // none of the copy lag a direct get carries (GetFromLeader) applies.
 type streamMessageReads struct {
 	nats.KeyValue
-	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, which
-	// the reads go through.
+	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, or by
+	// the request wait of the client that owns the connection (WithRequestWait), which the reads go
+	// through.
 	js nats.JetStreamContext
 }
 
-// newStreamMessageReads wraps kv, a legacy handle on conn, to read with stream message gets.
-func newStreamMessageReads(conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+// newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
+// stream message gets.
+func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
+	js, err := conn.JetStream(nats.MaxWait(owner.jetStreamWait()))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
@@ -57,6 +59,12 @@ func (kv streamMessageReads) GetRevision(key string, revision uint64) (nats.KeyV
 	entry, _, err := kv.read(key, revision)
 	return entry, err
 }
+
+// readsDirectly is false (statedReads): Get and GetRevision send a get from the stream's leader
+// whatever the stream's AllowDirect, where the nats.go handle this wraps, built from that
+// AllowDirect, would send a direct get. So a read whose own request drew no answer takes the
+// refusal of that get, and of no direct get (readsDirect).
+func (streamMessageReads) readsDirectly() bool { return false }
 
 // Create writes value to key when the bucket holds no live value of it, as nats.go's Create does:
 // a write at revision 0, and when that is refused, a write over the key's delete or purge marker

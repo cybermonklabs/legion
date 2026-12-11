@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // testGhChildEnv names, to this package's test binary run as `legion` (TestMain), environment
@@ -65,6 +67,9 @@ type captureProxy struct {
 	// request and `graphql <operation>` for a GraphQL one (answer), so a command reaches the git
 	// it runs after them.
 	answers map[string]string
+
+	relayAnswers  map[string][]ghRelayReply
+	relayRequests []ghRelayCapturedRequest
 }
 
 var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
@@ -139,7 +144,9 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 	}
 
 	inner := &chanListener{conns: make(chan net.Conn), done: make(chan struct{})}
-	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: 10 * time.Second}
+	// A request's headers have what is left of the test binary's deadline less 30 s to arrive: a gh
+	// or git a loaded machine makes slow to write them is still answered.
+	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: testwait.Bounded(t, 1<<60, 30*time.Second)}
 	go func() { _ = server.Serve(inner) }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -207,6 +214,11 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	p.requests = append(p.requests, request)
+	if p.relayAnswers != nil {
+		p.relayRequests = append(p.relayRequests, ghRelayCapturedRequest{
+			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(),
+		})
+	}
 	// The guard's visibility read, answered once per command (captureProxy's doc).
 	guardsRead := p.visibility && r.Method == http.MethodGet && r.Host == "api.github.com" && capturedRepository.MatchString(r.URL.Path)
 	if guardsRead {
@@ -218,6 +230,9 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, answered := p.answers[key]
 	p.mu.Unlock()
+	if p.answerRelay(w, r) {
+		return
+	}
 	if guardsRead {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"visibility":"private"}`)

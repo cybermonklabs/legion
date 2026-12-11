@@ -1,17 +1,15 @@
 /** The budget the pull-request lane is held to, read from the config the lane runs.
  *
  *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
- *  `--project=chromium --project=iphone --project=stub --project=stub-phone` with
- *  `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with no grep. This lists the
- *  config exactly that way - the grep is `tagged("pr")`'s own source, so the two readings of
- *  the lane cannot select different rows - and holds the lane to two numbers, so a row added
- *  without a thought about which lane answers it fails here rather than on the day the lane is
- *  ten minutes slower than it was.
+ *  `--project=chromium --project=iphone --project=stub --project=stub-phone
+ *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with
+ *  no grep. This lists the config exactly that way - the grep is `tagged("pr")`'s own source, so
+ *  the two readings of the lane cannot select different rows - and holds the lane to two
+ *  numbers, so a row added without a thought about which lane answers it fails here rather than
+ *  on the day the lane is ten minutes slower than it was.
  *
- *  Why 330 and not the 350 dispatch://INFRA-1407's R1 names: dispatch://INFRA-1410 and
- *  dispatch://INFRA-1511 land after this head and will each want rows on this lane, and the
- *  parent's own check reads the 350 at the root's last round rather than here. Twenty rows is
- *  the margin left for them.
+ *  The budget is dispatch://INFRA-1407's R1: 350. It was 330 for a while, twenty rows held for
+ *  dispatch://INFRA-1410 and dispatch://INFRA-1511, and both of those are done.
  *
  *  Why at most 150 outside the stubbed projects: a real-stack row pays a Go server, a Postgres,
  *  three fakes, a sign-in and a database reset, and R1 holds the lane to 150 of them. The rest
@@ -23,7 +21,9 @@
  */
 import { expect, test } from "bun:test";
 
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
+  type ListedRow,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
@@ -32,12 +32,10 @@ import {
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
-/** The rows the pull-request lane schedules, and the rows of the default selection, read from
- *  two listings of one config. The second is read for the stubbed rows alone, and both stubbed
- *  projects are in the default selection, so this file needs no third listing: the three
- *  wall-clock projects carry `default: false` since dispatch://INFRA-1280, so a listing that
- *  names no project holds no row of theirs, and no row of theirs is stubbed. Both start here
- *  rather than inside a test, so the second collects while the first does. */
+/** Three listings read one config: the pull-request rows, the default selection for the stubbed
+ *  rows, and the full lane's actual projects. Start them here so collection runs concurrently.
+ *  The three stubbed projects are in the default selection. The full listing also holds the rows
+ *  that the full lane runs instead of a second copy of the pull-request lane. */
 const lane = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, [
     ...projectArguments(pullRequestLaneProjects),
@@ -47,8 +45,37 @@ const lane = retained(
 );
 const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 
-/** The number of rows the pull-request lane may schedule. */
-const laneBudget = 330;
+// Hold both arms to the selections compared below, not a second list that can miss a script change.
+const fullArm = laneArm("full");
+const pullRequestArm = laneArm("pull-request");
+const pullRequestProjects = laneProjects(pullRequestArm);
+const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
+const fullProjects = laneProjects(fullArm);
+const fullSelection = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
+);
+
+test(
+  "the full lane includes every row of the pull-request lane it replaces",
+  async () => {
+    expect(fullProjects.length).toBeGreaterThan(0);
+    expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
+    expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
+    expect(laneValue(pullRequestArm, "lane_files")).toBe("");
+    expect(laneValue(fullArm, "lane_grep")).toBe("");
+    expect(laneValue(fullArm, "lane_files")).toBe("");
+    const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
+      JSON.stringify([row.project, row.file, row.title]);
+    const subset = rowsOfListing(await lane);
+    const full = new Set(rowsOfListing(await fullSelection).map(key));
+    expect(subset.length).toBeGreaterThan(0);
+    expect(subset.filter((row) => !full.has(key(row))).map(key)).toEqual([]);
+  },
+  rowLimit("listing")
+);
+
+/** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
+const laneBudget = 350;
 /** Of those, the number that may drive the real stack. */
 const realStackBudget = 150;
 
@@ -59,9 +86,8 @@ test(
     const realStack = rows.filter((row) => !stubProjectNames.includes(row.project));
     expect(
       rows.length,
-      `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}. ` +
-        "It is 330 rather than R1's 350 because INFRA-1410 and INFRA-1511 land after this head " +
-        "and need rows of their own on this lane. Take the `@pr` tag off the rows this lane " +
+      `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}, ` +
+        "dispatch://INFRA-1407's R1. Take the `@pr` tag off the rows this lane " +
         "answers least, which leaves them running on the full lane at the merge queue and the " +
         "nightly."
     ).toBeLessThanOrEqual(laneBudget);
@@ -70,7 +96,7 @@ test(
       `${realStack.length} rows of the pull-request lane drive the real stack, and the budget ` +
         `is ${realStackBudget}: a real-stack row pays a Go server, a Postgres, three fakes, a ` +
         "sign-in and a database reset. Move the row to the stubbed layer " +
-        '(packages/dispatch/README.md, "The stubbed layer") or take its `@pr` tag off.'
+        '(packages/dispatch/e2e/stub/README.md, "The stubbed layer") or take its `@pr` tag off.'
     ).toBeLessThanOrEqual(realStackBudget);
   },
   rowLimit("listing")

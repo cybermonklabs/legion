@@ -8,13 +8,14 @@ import (
 	"crypto/ecdsa"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
 // fixtureMachineAccount is the Google service account the machine below runs as, and
-// fixtureMachineSubject the subject its credential is keyed by (exchange.MachineSubject for a
+// fixtureMachineSubject the subject its credential is keyed by (the google provider's MachineSubject for a
 // token minted on a Compute Engine instance, which names the instance and the machine's own
 // key). Both are placeholders.
 const (
@@ -39,9 +40,10 @@ func newMachineEnrollment(t *testing.T, m *Machine, service, subject, runtimeID 
 // BROKER_VM_SERVICES no longer binds to that service is nobody's, so even its service's secret
 // is denied.
 func TestAMachinesSessionIsItsFleetsAndNoPersons(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, _, _, operator := newFixture(t)
-	m.VMServicesByAccount = map[string]string{fixtureMachineAccount: fixtureService}
+	m.Exchange = fleetPolicy(t, google.GoogleEntry{Account: fixtureMachineAccount, Service: fixtureService})
 	retag(t, m, policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"))
 	machine, machineKey := newMachineEnrollment(t, m, fixtureService, fixtureMachineSubject, "machine-"+t.Name())
 
@@ -52,26 +54,26 @@ func TestAMachinesSessionIsItsFleetsAndNoPersons(t *testing.T) {
 		{name: "a shared agent-tier secret", secret: "SHARED_TOKEN", state: "granted", value: "shared-token-v1"},
 	} {
 		t.Run(want.name, func(t *testing.T) {
-			granted, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it", want.secret), "", nil)
+			granted, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it", want.secret), "")
 			if err != nil || granted.State != want.state || granted.GrantID == nil {
 				t.Fatalf("Create(a machine's session, %s) = %+v, %v; want %s at once", want.secret, granted, err, want.state)
 			}
-			if release, err := m.Values(ctx, *granted.GrantID, machine, nil, ReleaseCall{}); err != nil || release.Values[want.secret] != want.value {
+			if release, err := m.Values(ctx, *granted.GrantID, machine, ReleaseCall{}); err != nil || release.Values[want.secret] != want.value {
 				t.Fatalf("Values(%s) = %v, %v; want it released", want.secret, release.Values, err)
 			}
 		})
 	}
 
 	t.Run("a person's agent-tier secret is that person's to approve", func(t *testing.T) {
-		asked, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it", "AUTO_TOKEN"), "", nil)
+		asked, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it", "AUTO_TOKEN"), "")
 		if err != nil || asked.State != "pending" || asked.GrantID != nil {
 			t.Fatalf("Create(a machine's session, AUTO_TOKEN) = %+v, %v; want it pending with no grant: %s owns it and no one has signed in on this machine", asked, err, operator)
 		}
 	})
 
 	t.Run("an account the setting no longer binds is nobody's", func(t *testing.T) {
-		m.VMServicesByAccount = map[string]string{}
-		denied, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it again", "SERVICE_KEY"), "", nil)
+		m.Exchange = fleetPolicy(t)
+		denied, err := m.Create(ctx, machine, signRequest(t, m, machineKey, "need it again", "SERVICE_KEY"), "")
 		if err != nil || denied.State != "denied" {
 			t.Fatalf("Create(a machine whose account is no longer bound, SERVICE_KEY) = %+v, %v; want it denied", denied, err)
 		}
@@ -81,8 +83,9 @@ func TestAMachinesSessionIsItsFleetsAndNoPersons(t *testing.T) {
 // TestAMachineSubjectReadsBackAsItsAccount guards the one reading the authority above turns on:
 // the credential subject the exchange writes is what names the fleet's account.
 func TestAMachineSubjectReadsBackAsItsAccount(t *testing.T) {
-	want := exchange.Subject{Kind: exchange.SubjectMachine, Account: fixtureMachineAccount}
-	if got := exchange.ReadSubject(fixtureMachineSubject); got != want {
+	t.Parallel()
+	want := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: google.Kind, Address: fixtureMachineAccount}, Principal: google.Principal(fixtureMachineAccount)}
+	if got := identities(t).ReadSubject(fixtureMachineSubject); got != want {
 		t.Fatalf("ReadSubject(%q) = %+v, want %+v", fixtureMachineSubject, got, want)
 	}
 }

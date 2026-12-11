@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,7 +28,7 @@ func linkPullRequests(t *testing.T, handler http.Handler, issue string, urls ...
 
 // storedCommitRepo is the commit_repo the record route wrote with a result, nil where it wrote
 // none.
-func storedCommitRepo(t *testing.T, database *store.Store, result model.CheckResult) *string {
+func storedCommitRepo(t *testing.T, database *store.Store, result displaymodel.CheckResult) *string {
 	t.Helper()
 	var repo *string
 	if err := database.Pool.QueryRow(context.Background(),
@@ -39,7 +40,7 @@ func storedCommitRepo(t *testing.T, database *store.Store, result model.CheckRes
 
 // recordStored records one pass of check at commit on issue and fails the test unless it is
 // stored.
-func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) model.CheckResult {
+func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) displaymodel.CheckResult {
 	t.Helper()
 	recorded := recordResult(t, handler, issue, resultBody(check, "pass", commit, nil))
 	if recorded.Code != http.StatusCreated {
@@ -59,6 +60,7 @@ func recordStored(t *testing.T, handler http.Handler, issue, check, commit strin
 // links were read, and nothing is refused: GitHub proved nothing about the issue's own
 // repository.
 func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
+	t.Parallel()
 	const (
 		// toolsMerge is the commit acme/tools#9 merged into main as, and unheldCommit one no
 		// repository holds.
@@ -66,8 +68,10 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 		unheldCommit = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
 	)
 	linked := &linkedGitHub{
-		held:     map[string][]string{"acme/tools": {toolsMerge}},
-		pulls:    map[string]string{"acme/tools#9": "merged"},
+		held:  map[string][]string{"acme/tools": {toolsMerge}},
+		pulls: map[string]string{"acme/tools#9": "merged"},
+		merged: map[string]linkedMerge{"acme/tools#9": {title: "The linked work", headRef: "work", headSHA: headCommit,
+			base: "main", mergeCommit: toolsMerge, mergedAt: "2026-11-20T12:00:00Z"}},
 		branches: map[string][]string{"acme/tools:main": {toolsMerge}},
 		failing:  []string{"acme/widgets"},
 	}
@@ -117,6 +121,7 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 // read would name no pull request for such a commit on any read, and the result would stand at
 // another commit for good.
 func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing.T) {
+	t.Parallel()
 	// pushedCommit is a commit acme/tools holds and acme/widgets does not.
 	const pushedCommit = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c"
 	linked := &linkedGitHub{
@@ -171,6 +176,7 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 // say about a commit of acme/tools, and read through it the result would stand unknown, with the
 // reason that Dispatch cannot read the repository, for good.
 func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T) {
+	t.Parallel()
 	// oldCommit is a commit acme/tools holds that no pull request heads any longer.
 	const oldCommit = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
 	linked := &linkedGitHub{
@@ -205,6 +211,7 @@ func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T
 // and the last left unread: the result is refused, the refusal names the repositories it asked
 // and not the one it left, and says how many linked pull requests the bound left unread.
 func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
+	t.Parallel()
 	const commit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
 	linked := &linkedGitHub{held: map[string][]string{}, pulls: map[string]string{}}
 	var repos, urls []string
@@ -265,6 +272,7 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 //
 // The negative control is the list left uncut, which names all twelve.
 func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *testing.T) {
+	t.Parallel()
 	const (
 		commit = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
 		links  = linkedPullRequestReads + 2
@@ -321,6 +329,7 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 // answer as one about a repository Dispatch cannot read and then kept only such repositories, so
 // the refusal said nothing of the link at all.
 func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
+	t.Parallel()
 	const commit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	linked := &linkedGitHub{held: map[string][]string{"acme/widgets": {headCommit}}, pulls: map[string]string{}}
 	handler, database := linkedRepositoriesGitHub(t, linked)
@@ -363,6 +372,7 @@ func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 // The negative control is a dry run that asks no repository about the commit: it answers 200 in
 // the three refused rows.
 func TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes(t *testing.T) {
+	t.Parallel()
 	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	for _, row := range []struct {

@@ -1,10 +1,10 @@
-// hidden_grant_test.go holds RevokeByApprover's person rule: a grant of a private project, by a
-// project tag of a name it releases, by a project a credential its request has had names, or by
-// an issue key its reason names, is ended by someone it does not name only where Dispatch says
-// that person may see the project, the people GrantsForApprover lists it to. Anyone else is
-// answered pgx.ErrNoRows, the answer a grant id no grant has, and nothing is revoked; while
-// Dispatch cannot answer, nothing is revoked either. The grant's approver and its enrollment's
-// operator end it whatever Dispatch answers.
+// hidden_grant_test.go holds revocation's project-visibility rule: a grant of a private project,
+// through a tag, an enrollment or an issue key its reason names, can be ended by someone it does
+// not name only where Dispatch says they may see that project. This is separate from listing:
+// an anyone-approved grant can be revoked by id without appearing on the person's grant list.
+// An outsider is answered pgx.ErrNoRows, as for an unknown id, and an unanswered project read
+// revokes nothing. The grant's approver and its current session operator end it whatever
+// Dispatch answers.
 package requests
 
 import (
@@ -68,6 +68,7 @@ func requireRevokedAsUnknown(t *testing.T, m *Machine, grantID, login, what stri
 // grant stays live, and her list does not hold it; while Dispatch cannot answer, her revoke is
 // ErrProjectAccessUnavailable and the grant stays live; carol, on INFRA's list, ends it.
 func TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate(t *testing.T) {
+	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
@@ -111,6 +112,7 @@ func TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate(t *testing.T)
 // ErrNotApprover, whichever part of the grant makes it PRIV's: its secret's tag, the projects of
 // the credential that asked, or those of the credential it hangs off after an adoption moved it.
 func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	_, tagged := approvedGrant(t, m, testAudience, enr, key, insider, "PRIV_HUMAN")
@@ -130,7 +132,7 @@ func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 			adopter, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 			nameProjects(t, m, adopter, c.adopts...)
 			// An adoption moves the session's grant and its request to the enrollment of the box the
-			// session runs on now (enroll.adopt); the record keeps the enrollment that asked.
+			// session runs on now (enroll.Service.adopt); the record keeps the enrollment that asked.
 			if _, err := m.Store.Pool.Exec(t.Context(), `with moved as (update grants set enrollment_id=$2 where id=$1 returning request_id)
 				update requests set enrollment_id=$2 where id=(select request_id from moved)`, grantID, adopter); err != nil {
 				t.Fatalf("move the grant to the adopting enrollment: %v", err)
@@ -155,6 +157,7 @@ func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 // neither of them, carol ends the third and the operator the fourth. Before, the first two were
 // answered ErrProjectAccessUnavailable and the last two pgx.ErrNoRows, and none was revoked.
 func TestAGrantsApproverAndOperatorRevokeItWhateverDispatchAnswers(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	grants := map[string]string{}
 	for _, box := range []string{"approver-down", "operator-down", "approver-left", "operator-left"} {
@@ -200,6 +203,7 @@ func TestAGrantsApproverAndOperatorRevokeItWhateverDispatchAnswers(t *testing.T)
 // grant has and does not list it. Before, the operator's list left the grant out and their revoke
 // was answered pgx.ErrNoRows, so nobody but its own session could end it.
 func TestAnUntaggedGrantStaysWithItsOperatorOnceTheyLeaveItsProject(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	_, grantID := grantOf(t, m, enr, key, "deploy the worker", "AUTO_TOKEN")
@@ -207,7 +211,7 @@ func TestAnUntaggedGrantStaysWithItsOperatorOnceTheyLeaveItsProject(t *testing.T
 		privProject: {Visibility: "private", Owner: otherPerson, Listed: []string{insider}},
 		teamProject: publicTeam,
 	})
-	if released, err := m.Values(t.Context(), grantID, enr, nil, ReleaseCall{}); err != nil || released.Values["AUTO_TOKEN"] == "" {
+	if released, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil || released.Values["AUTO_TOKEN"] == "" {
 		t.Fatalf("Values(the AUTO_TOKEN grant) once PRIV's list no longer names %s = %+v, %v; want it released: the grant lives on", fixtureOperator, released.Values, err)
 	}
 	listed := func(login string) bool {
@@ -234,7 +238,7 @@ func TestAnUntaggedGrantStaysWithItsOperatorOnceTheyLeaveItsProject(t *testing.T
 		if err := m.RevokeByApprover(t.Context(), grantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 			t.Fatalf("RevokeByApprover(the AUTO_TOKEN grant, %s, its operator) = %v; want it ended", fixtureOperator, err)
 		}
-		if released, err := m.Values(t.Context(), grantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+		if released, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("Values(the AUTO_TOKEN grant) after its operator's revoke = %+v, %v; want ErrGrantNotLive", released.Values, err)
 		}
 	})

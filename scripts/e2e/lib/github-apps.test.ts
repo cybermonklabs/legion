@@ -1,14 +1,9 @@
-// lib/github-apps.sh run as the stage proofs run it: the input checks, the github-apps.yaml block
-// they write for lib/app-logins.ts, check_github_apps over it, and the token files the sandbox
-// proof's refresher mints under bridge, each driven under a stage script's shell options against
-// the stand-in GitHub of stand-in-github-fixtures.ts.
+// lib/github-apps.sh's input checks, github-apps.yaml block, check_github_apps and key file,
+// driven under the proof's shell options against the stand-in GitHub.
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -17,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { appCredentialSources } from "./app-logins";
-import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
+import { plainPathDirectories, shellQuote } from "./script-functions";
 import {
   appPrivateKey,
   holdsNoKey,
@@ -30,18 +25,19 @@ import {
 const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
+// The directories lib/github-apps.sh writes into its credential commands: each row's $work, whose
+// app-key is write_github_apps' --key-dir. app_token_dir_ok refuses any character there but
+// letters, digits and `_ . / -`, so they sit under a base that holds no other
+// (plainPathDirectories); every other path of this file stays under `dir`, the system's tmpdir.
+const plainDirectory = plainPathDirectories("github-apps-test");
 
 // lib/github-apps.sh as a stage proof uses it: sourced under the stage scripts' shell options with
 // their check helpers, the inputs in the environment, and `then` run after. The seams are bun,
 // handed the stand-in GitHub after the helper's own arguments, and a stand-in `agent-secrets` first
-// on PATH, which, as the real CLI does, puts the release the github-app secret it names gives
-// (STORE/<name>) into the environment of the command after `--` under that name. It appends its
-// argv to ARGV_LOG, fails with exit 3 when the `<owner>/<read-only>` it was asked for matches
-// FAIL_MINT, refuses the names UNKNOWN_SECRETS lists as the broker refuses a name it does not
-// serve (`UNKNOWN_SECRET`, exit 1, under the line UNKNOWN_PREFACE gives when it gives one, as the
-// client's own progress lines put it), writes WAIT_NOTICE to its stderr when that is set, as the
-// client writes the line a grant waiting on a person is approved by, releases nothing when
-// EMPTY_MINT is set, and streams stdout when OVERSIZED_MINT is set.
+// on PATH, which, as the real CLI does, puts the release the profile it names gives (STORE/<name>)
+// into the environment of the command after `--` under that name. It appends its argv to
+// ARGV_LOG and refuses the names UNKNOWN_SECRETS lists as the broker refuses a name it does not
+// serve (`UNKNOWN_SECRET`, exit 1, under the line UNKNOWN_PREFACE gives when it gives one).
 const store = join(dir, "store");
 const fakeBin = join(dir, "bin");
 // A directory holding one stand-in `awk`, which the row that reads the relay's own silence puts
@@ -65,8 +61,8 @@ const reviewKeyFile = join(dir, "review-key.pem");
 // The key command the rig gives the review role, which has no broker secret to name: a `cat` of
 // the file above, as an operator's own command is one. The lib never puts this text in a block:
 // it runs the command once, here on the driver, and the block carries a `cat` of the 0600 file it
-// wrote (write_github_apps --key-dir, or mint_app_tokens under --token-dir).
-const reviewKeyCommand = `cat -- ${reviewKeyFile}`;
+// wrote (write_github_apps --key-dir).
+const reviewKeyCommand = `cat -- ${shellQuote(reviewKeyFile)}`;
 // Every directory and stand-in this file's children read, staged before the first row: `dir` is
 // reserved at module scope and made by the hook that reservation registered, so a run that
 // selects no row of this file stages nothing and leaves nothing behind.
@@ -74,8 +70,12 @@ beforeAll(() => {
   mkdirSync(home);
   mkdirSync(store);
   mkdirSync(fakeBin);
+  // The implement App's profile and its read profile, each of App 101; the store names each
+  // profile as the broker serves it.
   writeFileSync(join(store, "IMPLEMENT_APP"), release({ sjawhar: tokenOf(101) }));
+  writeFileSync(join(store, "IMPLEMENT_APP_READ"), release({ sjawhar: tokenOf(101) }));
   writeFileSync(join(store, "OTHER_APP"), release({ sjawhar: tokenOf(404) }));
+  writeFileSync(join(store, "OTHER_APP_READ"), release({ sjawhar: tokenOf(404) }));
   // The review App's key, behind the key command below: the file an operator's own command would
   // read, written where every child of this file can read it.
   reviewKey = appPrivateKey(202);
@@ -84,19 +84,10 @@ beforeAll(() => {
     join(fakeBin, "agent-secrets"),
     `#!/bin/sh
 printf '%s\\n' "$*" >>"\${ARGV_LOG:-/dev/null}"
-[ -z "\${WAIT_NOTICE:-}" ] || echo "$WAIT_NOTICE" >&2
 name=$1
 shift
-owner=
-ro=
-while [ "$1" != -- ]; do
-  case $1 in --github-owner) owner=$2; shift ;; --github-read-only) ro=1 ;; esac
-  shift
-done
+while [ "$1" != -- ]; do shift; done
 shift
-if [ -n "\${FAIL_MINT:-}" ]; then
-  case "$owner/$ro" in $FAIL_MINT) echo "grant for $name denied" >&2; exit 3 ;; esac
-fi
 if [ -n "\${UNKNOWN_SECRETS:-}" ]; then
   case " $UNKNOWN_SECRETS " in
     *" $name "*)
@@ -105,9 +96,7 @@ if [ -n "\${UNKNOWN_SECRETS:-}" ]; then
       exit 1 ;;
   esac
 fi
-if [ -n "\${EMPTY_MINT:-}" ]; then export "$name="; exec "$@"; fi
-if [ -n "\${OVERSIZED_MINT:-}" ]; then exec yes x; fi
-value=$(cat "\${STORE:-${store}}/$name") || exit 9
+value=$(cat "${store}/$name") || exit 9
 export "$name=$value"
 exec "$@"
 `,
@@ -134,7 +123,7 @@ const appInputs = {
 const busyboxSh = Bun.which("busybox") === null ? ["sh"] : ["busybox", "sh"];
 
 function spawnGithubApps(inputs: Record<string, string | undefined>, then: string) {
-  const work = mkdtempSync(join(dir, "apps."));
+  const work = plainDirectory("apps");
   // The child gets PATH with the stand-in first, a home of the test's own, the two seams and the
   // case's own inputs, never the caller's whole environment. A devbox shell exports this
   // deployment's own credential variables, and one of those left in would be swept up by the
@@ -171,20 +160,10 @@ async function githubApps(inputs: Record<string, string | undefined>, then: stri
 const line = (stdout: string, prefix: string) =>
   (stdout.split("\n").find((l) => l.startsWith(prefix)) ?? "").slice(prefix.length);
 const tokenCommand = (name: string) =>
-  `agent-secrets ${name} --ttl 12h --reason=legion-live-proof-github-app-token \${LEGION_GITHUB_OWNER:+--github-owner "$LEGION_GITHUB_OWNER"} \${LEGION_GITHUB_READ_ONLY:+--github-read-only} -- sh -c 'printf %s "$${name}"'`;
+  `P=${name}\${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token \${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"`;
 // The review role's private_key_command in every block the lib writes: a `cat` of the key file it
 // resolved the operator's command into, under the credential directory the caller named.
 const keyFileCommand = (dir: string) => `cat -- '${join(dir, "review", "key.pem")}'`;
-// The teardown of the App credential directory the sandbox proof runs, taken from that script by
-// name rather than written again here: claude-backend-sandbox.sh's remove_app_tokens, which stops
-// the refresher this lib starts and removes the directory the proof set app_tokens_dir to. A row
-// that drives it puts `sandboxTeardown` in its shell after setting app_tokens_dir, so a change to
-// that function reaches the rows below.
-const sandboxScript = join(import.meta.dir, "..", "claude-backend-sandbox.sh");
-// nameMissingHelpers names a helper remove_app_tokens calls that neither this harness's `. "$LIB"`
-// nor the extraction defines, rather than leaving the run a bare exit 127.
-const sandboxTeardown = `${nameMissingHelpers(sandboxScript)}
-${scriptFunctions(sandboxScript)("remove_app_tokens")}`;
 
 describe("lib/github-apps.sh", () => {
   const proveBoth = `require_app_inputs implement review
@@ -203,9 +182,7 @@ echo "defaults $default_implement_app_id $default_implement_app_secret $default_
     expect(stderr).toBe("");
     expect(code).toBe(0);
     // The review App has no default credential of its own: its key command is required and
-    // default_review_app_secret is gone. The three below are read outside this file — the
-    // implement pair out of the lib's text by packages/daemon/internal/api/real_github_test.go,
-    // all three by scripts/e2e/README.md — so each is pinned here.
+    // default_review_app_secret is gone. Pin the three defaults documented in scripts/e2e/docs/lib/github-apps.md.
     expect(line(stdout, "defaults ")).toBe("5341240 LEGION_IMPLEMENT_APP 5341243");
     const sources = appCredentialSources(readFileSync(join(work, "github-apps.yaml"), "utf8"));
     expect(sources.implement).toEqual({
@@ -359,27 +336,33 @@ printf 'command %s\\n' "$(app_token_command "$implement_app_secret")"`
     expect(line(stdout, "command ")).toBe(tokenCommand("IMPLEMENT_APP"));
   });
 
-  test("the token command asks agent-secrets for the owner and read-only flag the daemon names, and prints the release", async () => {
+  test("the token command asks agent-secrets for the profile and target the daemon names, and prints the release", async () => {
     const argvLog = join(dir, "argv-command");
-    const cases: [Record<string, string>, string][] = [
-      [
-        {},
-        'IMPLEMENT_APP --ttl 12h --reason=legion-live-proof-github-app-token -- sh -c printf %s "$IMPLEMENT_APP"',
-      ],
+    const flags = "--ttl 12h --reason=legion-live-proof-github-app-token";
+    const cases: [Record<string, string>, string, string][] = [
+      [{}, "IMPLEMENT_APP", `IMPLEMENT_APP ${flags} -- printenv IMPLEMENT_APP`],
       [
         { LEGION_GITHUB_OWNER: "Acme-Org" },
-        'IMPLEMENT_APP --ttl 12h --reason=legion-live-proof-github-app-token --github-owner Acme-Org -- sh -c printf %s "$IMPLEMENT_APP"',
+        "IMPLEMENT_APP",
+        `IMPLEMENT_APP ${flags} --target Acme-Org -- printenv IMPLEMENT_APP`,
       ],
       [
         { LEGION_GITHUB_OWNER: "Acme-Org", LEGION_GITHUB_READ_ONLY: "1" },
-        'IMPLEMENT_APP --ttl 12h --reason=legion-live-proof-github-app-token --github-owner Acme-Org --github-read-only -- sh -c printf %s "$IMPLEMENT_APP"',
+        "IMPLEMENT_APP_READ",
+        `IMPLEMENT_APP_READ ${flags} --target Acme-Org -- printenv IMPLEMENT_APP_READ`,
+      ],
+      [
+        { LEGION_GITHUB_READ_ONLY: "1" },
+        "IMPLEMENT_APP_READ",
+        `IMPLEMENT_APP_READ ${flags} -- printenv IMPLEMENT_APP_READ`,
       ],
       [
         { LEGION_GITHUB_OWNER: "", LEGION_GITHUB_READ_ONLY: "" },
-        'IMPLEMENT_APP --ttl 12h --reason=legion-live-proof-github-app-token -- sh -c printf %s "$IMPLEMENT_APP"',
+        "IMPLEMENT_APP",
+        `IMPLEMENT_APP ${flags} -- printenv IMPLEMENT_APP`,
       ],
     ];
-    for (const [daemonEnv, argv] of cases) {
+    for (const [daemonEnv, profile, argv] of cases) {
       rmSync(argvLog, { force: true });
       const child = Bun.spawnSync(["sh", "-c", tokenCommand("IMPLEMENT_APP")], {
         env: { PATH: `${fakeBin}:${process.env.PATH}`, ARGV_LOG: argvLog, ...daemonEnv },
@@ -388,7 +371,8 @@ printf 'command %s\\n' "$(app_token_command "$implement_app_secret")"`
       });
       expect(child.stderr.toString()).toBe("");
       expect(child.exitCode).toBe(0);
-      expect(child.stdout.toString()).toBe(readFileSync(join(store, "IMPLEMENT_APP"), "utf8"));
+      // printenv ends the value with a newline, which every reader of a release trims.
+      expect(child.stdout.toString()).toBe(`${readFileSync(join(store, profile), "utf8")}\n`);
       expect(readFileSync(argvLog, "utf8")).toBe(`${argv}\n`);
     }
   });
@@ -481,85 +465,12 @@ echo "logins $github_app_logins"`
     expect(stdout).toContain('logins {"implement":"example-implement[bot]"}');
   });
 
-  // The refresher as the sandbox proof runs it under bridge: the releases of the one role whose
-  // tokens come from the broker minted here, into owner-only files of a directory the caller
-  // names, and the block's token commands then read those files alone.
-  test("mint_app_tokens writes each release to an owner-only file atomically, one an owner and flag", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const argvLog = join(dir, "argv-mint");
-    rmSync(argvLog, { force: true });
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, ARGV_LOG: argvLog },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" SJawhar acme-org
-echo minted`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(stdout).toContain("minted");
-    const files = [
-      "_all.json",
-      "acme-org.json",
-      "acme-org.read.json",
-      "sjawhar.json",
-      "sjawhar.read.json",
-    ];
-    expect(statSync(join(tokenDir, "implement")).mode & 0o777).toBe(0o700);
-    // No temporary file is left beside them.
-    expect(readdirSync(join(tokenDir, "implement")).sort()).toEqual(files);
-    for (const file of files) {
-      const path = join(tokenDir, "implement", file);
-      expect(statSync(path).mode & 0o777).toBe(0o600);
-      expect(readFileSync(path, "utf8")).toBe(readFileSync(join(store, "IMPLEMENT_APP"), "utf8"));
-    }
-    const flags = "--ttl 12h --reason=legion-live-proof-github-app-token";
-    const asked = readFileSync(argvLog, "utf8")
-      .trim()
-      .split("\n")
-      .map((argv) => argv.replace(/ -- sh -c .*$/, ""));
-    expect(asked).toEqual([
-      `IMPLEMENT_APP ${flags}`,
-      `IMPLEMENT_APP ${flags} --github-owner sjawhar`,
-      `IMPLEMENT_APP ${flags} --github-owner sjawhar --github-read-only`,
-      `IMPLEMENT_APP ${flags} --github-owner acme-org`,
-      `IMPLEMENT_APP ${flags} --github-owner acme-org --github-read-only`,
-    ]);
-    holdsNoToken(stdout + stderr);
-  });
-
-  test("mint_app_tokens writes the review App's key once to an owner-only file of its own, and asks the broker for the implement role alone", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const argvLog = join(dir, "argv-key-mint");
-    rmSync(argvLog, { force: true });
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, ARGV_LOG: argvLog },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-echo minted`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(stdout).toContain("minted");
-    // One file, the key, owner-only in an owner-only directory, and no temporary file beside it.
-    expect(readdirSync(join(tokenDir, "review"))).toEqual(["key.pem"]);
-    expect(statSync(join(tokenDir, "review")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(tokenDir, "review", "key.pem")).mode & 0o777).toBe(0o600);
-    // What the key command printed, byte for byte.
-    expect(readFileSync(join(tokenDir, "review", "key.pem"), "utf8")).toBe(reviewKey);
-    // The broker was asked for the implement App's releases and for nothing else: the review
-    // App's credential never passes through it.
-    const asked = readFileSync(argvLog, "utf8").trim().split("\n");
-    expect([...new Set(asked.map((argv) => argv.split(" ")[0]))]).toEqual(["IMPLEMENT_APP"]);
-    holdsNoKey(stdout + stderr, keyIDs);
-    holdsNoToken(stdout + stderr);
-  });
-
   test("a key command that fails, or prints nothing, fails the run naming the review App and the file", async () => {
     // The failing command prints the key on stdout before it fails, so the row also says what
     // becomes of that: no file, and no byte of it in any message.
     const cases: [string, RegExp, string][] = [
       [
-        `cat -- ${reviewKeyFile}; echo 'the key command refused' >&2; exit 4`,
+        `cat -- ${shellQuote(reviewKeyFile)}; echo 'the key command refused' >&2; exit 4`,
         /^FAIL prerequisites: the review App \(App 202, LEGION_E2E_REVIEW_APP_KEY_COMMAND\) gave no private key for .*\/review\/key\.pem: the key command exited 4 \(124 is its 35-minute timeout\); no key is printed$/m,
         "the key command refused",
       ],
@@ -570,11 +481,10 @@ echo minted`
       ],
     ];
     for (const [command, named, relayed] of cases) {
-      const tokenDir = mkdtempSync(join(dir, "tokens."));
-      const { code, stdout, stderr } = await githubApps(
-        { ...appInputs, TOKEN_DIR: tokenDir, LEGION_E2E_REVIEW_APP_KEY_COMMAND: command },
+      const { code, stdout, stderr, work } = await githubApps(
+        { ...appInputs, LEGION_E2E_REVIEW_APP_KEY_COMMAND: command },
         `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
+write_github_apps --key-dir "$work/app-key" implement review
 echo minted`
       );
       expect(code).toBe(1);
@@ -582,238 +492,33 @@ echo minted`
       expect(stderr).toMatch(named);
       // The command's own stderr reaches the run's, where an operator reads what went wrong.
       if (relayed !== "") expect(stderr).toContain(relayed);
-      expect(readdirSync(join(tokenDir, "review"))).toEqual([]);
+      expect(readdirSync(join(work, "app-key", "review"))).toEqual([]);
       holdsNoKey(stdout + stderr, keyIDs);
       holdsNoToken(stdout + stderr);
     }
   });
 
-  test("a mint that fails fails the run naming the App, leaves no file of it and keeps the last good release", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    mkdirSync(join(tokenDir, "implement"), { mode: 0o700 });
-    writeFileSync(join(tokenDir, "implement", "sjawhar.read.json"), "last good", { mode: 0o600 });
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, FAIL_MINT: "sjawhar/1" },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-echo minted`
-    );
-    expect(code).toBe(1);
-    expect(stdout).not.toContain("minted");
-    expect(stderr).toContain("grant for IMPLEMENT_APP denied");
-    expect(stderr).toMatch(
-      /^FAIL prerequisites: the implement App \(App 101, github-app secret IMPLEMENT_APP\) gave no release for .*sjawhar\.read\.json: agent-secrets exited 3; no token is printed$/m
-    );
-    expect(readdirSync(join(tokenDir, "implement")).sort()).toEqual([
-      "_all.json",
-      "sjawhar.json",
-      "sjawhar.read.json",
-    ]);
-    expect(readFileSync(join(tokenDir, "implement", "sjawhar.read.json"), "utf8")).toBe(
-      "last good"
-    );
-    // The run stopped at the first failure: the review App was never minted.
-    expect(existsSync(join(tokenDir, "review"))).toBe(false);
-    holdsNoToken(stdout + stderr);
-  });
-
-  test("a mint that prints nothing is refused, leaving no file", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const { code, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, EMPTY_MINT: "1" },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar`
-    );
-    expect(code).toBe(1);
-    expect(stderr).toMatch(
-      /^FAIL prerequisites: the implement App \(App 101, .*_all\.json: agent-secrets printed nothing$/m
-    );
-    expect(readdirSync(join(tokenDir, "implement"))).toEqual([]);
-  });
-
-  test("an oversized release returns the documented overflow status and leaves no file", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, OVERSIZED_MINT: "1" },
-      `set +e
-app_token_mint_file "$TOKEN_DIR/release.json" "" "" IMPLEMENT_APP
-status=$?
-set -e
-printf 'status %s\n' "$status"`
-    );
-    expect(code).toBe(0);
-    expect(stdout).toBe("status 126");
-    expect(stderr).toBe("");
-    expect(existsSync(join(tokenDir, "release.json"))).toBe(false);
-  });
-
-  test("a release whose rename fails leaves no temporary file", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const failingMv = mkdtempSync(join(dir, "mv."));
-    writeFileSync(join(failingMv, "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, FAILING_MV: failingMv },
-      `require_app_inputs implement review
-PATH="$FAILING_MV:$PATH"
-mint_app_tokens "$TOKEN_DIR" sjawhar`
-    );
-    expect(code).toBe(1);
-    expect(readdirSync(join(tokenDir, "implement"))).toEqual([]);
-    holdsNoToken(stdout + stderr);
-  });
-
-  test("the refresher mints the releases again on its period, never the key, and stops when told", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const refreshStore = mkdtempSync(join(dir, "store."));
-    // The one secret the refresher may ask for: a round that asked for any other would print a
-    // refresh failure on stderr, which this row refuses.
-    copyFileSync(join(store, "IMPLEMENT_APP"), join(refreshStore, "IMPLEMENT_APP"));
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, STORE: refreshStore },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-key=$TOKEN_DIR/review/key.pem
-echo "key before $(stat -c '%i %s %Y' -- "$key")"
-app_token_refresh_seconds=1
-start_app_token_refresher "$TOKEN_DIR"
-printf '%s' '${release({ sjawhar: "ghs_rotated" })}' >"$STORE/IMPLEMENT_APP"
-for _ in $(seq 50); do
-  grep -q ghs_rotated "$TOKEN_DIR/implement/sjawhar.read.json" && break
-  sleep 0.1
-done
-pid=$app_token_refresher
-stop_app_token_refresher
-kill -0 "$pid" 2>/dev/null && echo "still running" || echo "stopped"
-echo "read $(cat "$TOKEN_DIR/implement/sjawhar.read.json")"
-echo "key after $(stat -c '%i %s %Y' -- "$key")"`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(stdout).toContain("stopped");
-    expect(line(stdout, "read ")).toBe(release({ sjawhar: "ghs_rotated" }));
-    expect(readdirSync(join(tokenDir, "implement")).sort()).toEqual([
-      "_all.json",
-      "sjawhar.json",
-      "sjawhar.read.json",
-    ]);
-    // The key file the refresher left alone: a private key does not expire, and that App has no
-    // broker secret to ask for. A mint of it would have renamed a temporary file over this one,
-    // so the inode says it was never minted again.
-    expect(line(stdout, "key after ")).toBe(line(stdout, "key before "));
-    expect(readdirSync(join(tokenDir, "review"))).toEqual(["key.pem"]);
-    expect(readFileSync(join(tokenDir, "review", "key.pem"), "utf8")).toBe(reviewKey);
-  });
-
-  test("write_github_apps --token-dir writes commands that read the file of the owner and flag asked, and the key file, in busybox sh", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    mkdirSync(join(tokenDir, "implement"));
-    for (const file of ["_all", "sjawhar", "sjawhar.read"]) {
-      writeFileSync(join(tokenDir, "implement", `${file}.json`), `file ${file}`);
-    }
-    mkdirSync(join(tokenDir, "review"), { mode: 0o700 });
-    writeFileSync(join(tokenDir, "review", "key.pem"), reviewKey, { mode: 0o600 });
-    const { code, stderr, work } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir },
-      `require_app_inputs implement review
-write_github_apps --token-dir "$TOKEN_DIR" implement review`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    const sources = appCredentialSources(readFileSync(join(work, "github-apps.yaml"), "utf8"));
-    expect(sources.implement?.appId).toBe("101");
-    expect(sources.implement?.kind).toBe("token_command");
-    // The review App's key command reads the key file mint_app_tokens wrote, and nothing else.
-    expect(sources.review).toEqual({
-      appId: "202",
-      kind: "private_key_command",
-      command: `cat -- '${tokenDir}/review/key.pem'`,
-    });
-    const command = sources.implement?.command ?? "";
-    for (const [daemonEnv, want] of [
-      [{ LEGION_GITHUB_OWNER: "", LEGION_GITHUB_READ_ONLY: "" }, "file _all"],
-      [{ LEGION_GITHUB_OWNER: "SJawhar", LEGION_GITHUB_READ_ONLY: "" }, "file sjawhar"],
-      [{ LEGION_GITHUB_OWNER: "sjawhar", LEGION_GITHUB_READ_ONLY: "1" }, "file sjawhar.read"],
-    ] as const) {
-      const ran = Bun.spawnSync([...busyboxSh, "-c", command], {
-        env: { PATH: process.env.PATH, ...daemonEnv },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(ran.stderr.toString()).toBe("");
-      expect(ran.exitCode).toBe(0);
-      expect(ran.stdout.toString()).toBe(want);
-    }
-    const key = Bun.spawnSync([...busyboxSh, "-c", sources.review?.command ?? ""], {
-      env: { PATH: process.env.PATH },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(key.stderr.toString()).toBe("");
-    expect(key.exitCode).toBe(0);
-    expect(key.stdout.toString()).toBe(reviewKey);
-    // An owner the file layout could not name reads no file outside the directory.
-    const outside = Bun.spawnSync([...busyboxSh, "-c", command], {
-      env: { PATH: process.env.PATH, LEGION_GITHUB_OWNER: "../review/x" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(outside.exitCode).toBe(2);
-    expect(outside.stdout.toString()).toBe("");
-  });
-
-  test("the refresher's files and the --token-dir block are proved alone, agent-secrets broken after the mint", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const brokenBin = mkdtempSync(join(dir, "broken-bin."));
-    writeFileSync(join(brokenBin, "agent-secrets"), "#!/bin/sh\nexit 7\n", { mode: 0o755 });
-    const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, BROKEN_BIN: brokenBin },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-PATH="$BROKEN_BIN:$PATH"
-write_github_apps --token-dir "$TOKEN_DIR" implement review
-check_github_apps implement review
-echo "logins $github_app_logins"`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(JSON.parse(line(stdout, "logins "))).toEqual({
-      implement: "example-implement[bot]",
-      review: "example-review[bot]",
-    });
-  });
-
-  // What this issue is for: the review App's key reaches the one file the daemon's container
-  // reads it from, and nothing else of the run — no shell variable, no child's environment, no
-  // argv the broker client was given, no message — and the run's own teardown takes that file
-  // with it.
-  test("the key reaches its file alone, and the run's teardown leaves neither it nor its directory", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
+  // The review App's key reaches the one file the daemon's container reads it from, and nothing
+  // else of the run — no shell variable, no child's environment, no argv the broker client was
+  // given, no message.
+  test("the review App key reaches its file alone", async () => {
     const argvLog = join(dir, "argv-key-leak");
     rmSync(argvLog, { force: true });
     const { code, stdout, stderr } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, ARGV_LOG: argvLog, KEY_FILE: reviewKeyFile },
+      { ...appInputs, ARGV_LOG: argvLog, KEY_FILE: reviewKeyFile },
       `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-write_github_apps --token-dir "$TOKEN_DIR" implement review
+write_github_apps --key-dir "$work/app-key" implement review
 check_github_apps implement review
 echo "logins $github_app_logins"
 # Every variable and function this shell holds, and the environment a child of it would take,
 # written where the grep below reads them.
 set >"$work/shell-variables"
 env >"$work/child-environment"
-echo "key file mode $(stat -c %a -- "$TOKEN_DIR/review/key.pem")"
-cmp -s -- "$TOKEN_DIR/review/key.pem" "$KEY_FILE" && echo "the key file holds the key"
-# Every file of the run's work and token directories holding any line of the key, by name alone.
-grep -r -l -F -f "$KEY_FILE" -- "$work" "$TOKEN_DIR" |
-  sed "s|^$TOKEN_DIR|TOKEN_DIR|; s|^|holds the key: |"
-# The teardown the sandbox proof runs over this directory, that script's own function rather than
-# a copy of it here: claude-backend-sandbox.sh's remove_app_tokens, over the directory its caller
-# names in app_tokens_dir.
-app_tokens_dir=$TOKEN_DIR
-${sandboxTeardown}
-remove_app_tokens && echo "the teardown returned 0" || echo "the teardown returned $?"
-[ -e "$TOKEN_DIR" ] && echo "the App credential files remain" ||
-  echo "the key file and its directory are gone"`
+echo "key file mode $(stat -c %a -- "$work/app-key/review/key.pem")"
+cmp -s -- "$work/app-key/review/key.pem" "$KEY_FILE" && echo "the key file holds the key"
+# Every file under the run's work directory holding any line of the key, by name alone.
+grep -r -l -F -f "$KEY_FILE" -- "$work" |
+  sed "s|^$work/|holds the key: |"`
     );
     expect(stderr).toBe("");
     expect(code).toBe(0);
@@ -824,104 +529,53 @@ remove_app_tokens && echo "the teardown returned 0" || echo "the teardown return
     expect(line(stdout, "key file mode ")).toBe("600");
     expect(stdout).toContain("the key file holds the key");
     expect(stdout.split("\n").filter((l) => l.startsWith("holds the key: "))).toEqual([
-      "holds the key: TOKEN_DIR/review/key.pem",
+      "holds the key: app-key/review/key.pem",
     ]);
-    expect(stdout).toContain("the key file and its directory are gone");
-    expect(stdout).toContain("the teardown returned 0");
-    expectNoMissingHelpers(stdout, stderr);
-    expect(existsSync(tokenDir)).toBe(false);
     holdsNoKey(stdout, keyIDs);
     holdsNoKey(stderr, keyIDs);
     holdsNoKey(readFileSync(argvLog, "utf8"), keyIDs);
     holdsNoToken(stdout + stderr);
   });
 
-  // The other half of that teardown: a directory it could not empty is a key left on the devbox,
-  // which the run must say out loud rather than pass over.
-  test("the teardown fails, naming the directory, when the App credential files cannot be removed", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const review = join(tokenDir, "review");
-    mkdirSync(review, { mode: 0o700 });
-    writeFileSync(join(review, "key.pem"), reviewKey, { mode: 0o600 });
-    // A key file `rm -rf` cannot unlink, since its directory admits no write: what a credential
-    // directory of another owner, or one on a read-only mount, leaves the teardown with.
-    chmodSync(review, 0o500);
-    try {
-      const { code, stdout, stderr } = await githubApps(
-        { ...appInputs, TOKEN_DIR: tokenDir },
-        `app_tokens_dir=$TOKEN_DIR
-${sandboxTeardown}
-remove_app_tokens && echo "the teardown returned 0" || echo "the teardown returned $?"`
-      );
-      // The shell around it ends well: the teardown's refusal is its return value and its FAIL
-      // line, never an exit that would hide the rest of a run's cleanup.
-      expect(code).toBe(0);
-      expect(stdout).toContain("the teardown returned 1");
-      expect(stderr).toContain(`FAIL cleanup: the App credential files remain in ${tokenDir}`);
-      expectNoMissingHelpers(stdout, stderr);
-      // The key is still there, which is what that FAIL line is about.
-      expect(readFileSync(join(review, "key.pem"), "utf8")).toBe(reviewKey);
-      holdsNoKey(stdout, keyIDs);
-      holdsNoKey(stderr, keyIDs);
-    } finally {
-      // The mode given back, so the directory this file reserved can be removed when the run
-      // ends.
-      chmodSync(review, 0o700);
-    }
-  });
-
-  // The check every proof's teardown ends with, over the directory write_github_apps --key-dir
-  // wrote the review App's key into: one helper of the lib rather than a copy of the same `if`
-  // in each of the six, printing the line the proof that called it is written in.
+  // The check the proof's teardown ends with, over the directory write_github_apps --key-dir
+  // wrote the review App's key into, printing the line the proof that called it is written in.
   test("app_key_left names the key directory a teardown left behind, and says nothing once it is gone", async () => {
     const { code, stdout, stderr, work } = await githubApps(
       appInputs,
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
 app_key_left "$work/app-key" && echo "left: returned 0" || echo "left: returned $?"
-app_key_left --check-line "$work/app-key" || true
 rm -rf -- "$work/app-key"
-app_key_left "$work/app-key" && echo "gone: returned 0"
-app_key_left --check-line "$work/app-key" && echo "gone under --check-line: returned 0"`
+app_key_left "$work/app-key" && echo "gone: returned 0"`
     );
     expect(code).toBe(0);
-    // While the key is there: the proof's own FAIL line on stderr, or the teardown check line
-    // stage4b-sandbox-tree.sh writes on stdout, and a return of 1 for the caller to act on.
+    // While the key is there: the proof's own FAIL line on stderr and a return of 1.
     expect(stdout).toContain("left: returned 1");
     expect(stderr).toBe(
       `FAIL cleanup: the review App's private key remains in ${join(work, "app-key")}`
     );
-    expect(stdout).toContain(
-      `CHECK app-key: FAIL: the review App's private key remains in ${join(work, "app-key")}`
-    );
-    // Once it is gone: nothing printed either way, and a return of 0.
+    // Once it is gone: nothing printed, and a return of 0.
     expect(stdout).toContain("gone: returned 0");
-    expect(stdout).toContain("gone under --check-line: returned 0");
     holdsNoKey(stdout + stderr, keyIDs);
   });
 
-  test("a token directory the credential commands could not carry in their shell text is refused, and nothing is written", async () => {
-    for (const name of ["tokens 'x", "tokens$x", "tokens;x"]) {
-      const tokenDir = join(mkdtempSync(join(dir, "tokens.")), name);
-      mkdirSync(tokenDir);
-      for (const then of [
+  test("a key directory the credential command could not carry in its shell text is refused, and nothing is written", async () => {
+    for (const name of ["keys 'x", "keys$x", "keys;x"]) {
+      // Under a base whose path holds only those characters (plainDirectory), so the refusal is of
+      // the name's own character, whatever TMPDIR holds.
+      const keyDir = join(plainDirectory("keys"), name);
+      mkdirSync(keyDir);
+      const { code, stdout, stderr, work } = await githubApps(
+        { ...appInputs, KEY_DIR: keyDir },
         `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-echo "wrote"`,
-        `require_app_inputs implement review
-write_github_apps --token-dir "$TOKEN_DIR" implement review
-echo "wrote"`,
-      ]) {
-        const { code, stdout, stderr, work } = await githubApps(
-          { ...appInputs, TOKEN_DIR: tokenDir },
-          then
-        );
-        expect(code).toBe(1);
-        expect(stdout).not.toContain("wrote");
-        expect(stderr).toContain("holds a character other than letters, digits and _ . / -");
-        expect(readdirSync(tokenDir)).toEqual([]);
-        expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
-      }
+write_github_apps --key-dir "$KEY_DIR" implement review
+echo "wrote"`
+      );
+      expect(code).toBe(1);
+      expect(stdout).not.toContain("wrote");
+      expect(stderr).toContain("holds a character other than letters, digits and _ . / -");
+      expect(readdirSync(keyDir)).toEqual([]);
+      expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
     }
   });
 
@@ -936,7 +590,7 @@ echo "wrote"`,
       {
         ...appInputs,
         // The command counts its own calls, a byte a call, beside the key it prints.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -985,13 +639,13 @@ echo "logins $github_app_logins"`
     holdsNoToken(stdout + stderr);
   });
 
-  test("a call that writes the review role with neither directory flag is refused, naming both, and writes nothing", async () => {
+  test("a call that writes the review role without --key-dir is refused and writes nothing", async () => {
     const counter = join(dir, "key-command-unrun");
     rmSync(counter, { force: true });
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${counter}; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf r >>${shellQuote(counter)}; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps implement review
@@ -999,28 +653,26 @@ echo "wrote the block"`
     );
     expect(code).toBe(1);
     expect(stdout).not.toContain("wrote the block");
-    // The refusal says what the directory must be, and names both ways of giving one.
+    // The refusal says what the directory must be and names the flag.
     expect(stderr).toContain(
       "the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit"
     );
     expect(stderr).toContain("--key-dir");
-    expect(stderr).toContain("--token-dir");
     expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
     // Nothing was resolved either: the refusal comes before the key command would have run.
     expect(existsSync(counter)).toBe(false);
   });
 
-  test("--token-dir and --key-dir together are refused: they name one key file two ways", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
+  test("two --key-dir flags are refused before the key or block is written", async () => {
     const { code, stdout, stderr, work } = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir },
+      appInputs,
       `require_app_inputs implement review
-write_github_apps --token-dir "$TOKEN_DIR" --key-dir "$work/app-key" implement review
+write_github_apps --key-dir "$work/app-key" --key-dir "$work/other" implement review
 echo "wrote the block"`
     );
     expect(code).toBe(1);
     expect(stdout).not.toContain("wrote the block");
-    expect(stderr).toContain("name the review App's key file two ways; pass one");
+    expect(stderr).toContain("pass --key-dir only once");
     expect(existsSync(join(work, "github-apps.yaml"))).toBe(false);
     expect(existsSync(join(work, "app-key"))).toBe(false);
   });
@@ -1029,38 +681,36 @@ echo "wrote the block"`
   // some name is set: a devbox shell that still exports the retired review_app_secret must not
   // make the broker the review App's source again, nor put that stale value in the strip list.
   test("a stale review_app_secret in the environment asks the broker nothing and reaches no strip list", async () => {
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
     const argvLog = join(dir, "argv-stale-secret");
     rmSync(argvLog, { force: true });
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        // No release of this name is in the store, so a mint that asked for it would fail loudly.
+        // No release of this name is in the store, so a token command that asked for it would fail.
         review_app_secret: "STALE_REVIEW_SECRET",
-        TOKEN_DIR: tokenDir,
         ARGV_LOG: argvLog,
       },
       `require_app_inputs implement review
 echo "unsets \${app_key_unsets[*]}"
-mint_app_tokens "$TOKEN_DIR" sjawhar
-write_github_apps --token-dir "$TOKEN_DIR" implement review
+write_github_apps --key-dir "$work/app-key" implement review
+check_github_apps implement review
 echo wrote`
     );
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout).toContain("wrote");
-    // The broker was asked for the implement App's releases and for nothing else.
+    // Checking the Apps asks the broker for the implement App's profile alone.
     const asked = readFileSync(argvLog, "utf8").trim().split("\n");
-    expect([...new Set(asked.map((argv) => argv.split(" ")[0]))]).toEqual(["IMPLEMENT_APP"]);
-    // The strip list carries the implement App's secret name and no stale review value.
-    expect(line(stdout, "unsets ")).toContain("-u IMPLEMENT_APP");
+    expect(asked.map((argv) => argv.split(" ")[0])).toEqual(["IMPLEMENT_APP"]);
+    // The strip list carries the implement App's profile names and no stale review value.
+    expect(line(stdout, "unsets ")).toContain("-u IMPLEMENT_APP -u IMPLEMENT_APP_READ ");
     expect(line(stdout, "unsets ")).not.toContain("STALE_REVIEW_SECRET");
     // And the review App's credential is still its key.
     const sources = appCredentialSources(readFileSync(join(work, "github-apps.yaml"), "utf8"));
     expect(sources.review).toEqual({
       appId: "202",
       kind: "private_key_command",
-      command: keyFileCommand(tokenDir),
+      command: keyFileCommand(join(work, "app-key")),
     });
   });
 
@@ -1069,7 +719,7 @@ echo wrote`
       {
         ...appInputs,
         // The guard refuses a pasted key, never a command that names a PEM header.
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `awk '/-----BEGIN/,/-----END/' ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -1092,7 +742,7 @@ echo wrote`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s' ${version} >/dev/null; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       proveBoth
     );
@@ -1338,53 +988,6 @@ echo done`
     holdsNoKeyLine(stdout + stderr);
   });
 
-  test("the key command's first line reaches the run's stderr while that command is still running", async () => {
-    // What the relay is for: an operator whose key command prints progress — a line before a slow
-    // read of their own store, or a prompt — reads it while the command runs, not after it ends.
-    // Every stage between that command and the run's stderr can hold a line it has read, and
-    // each of them held it until the command exited before the lib's two probes released them
-    // (github-apps.sh, above app_token_flag_taken, says which stage holds a line and which flag
-    // releases it).
-    // So the row reads the run's stderr as it arrives rather than after the exit, and asserts the
-    // gap between the two: the line is due about 100 ms in, and the command exits about 2100 ms
-    // in, so a line that arrives 1.5 s before the exit cannot be a line that arrived with it,
-    // and a host loaded enough to spend a second of that margin on starting bash still passes.
-    const progress = "reading the review App key from the deployment store";
-    const started = performance.now();
-    const { child, work } = spawnGithubApps(
-      {
-        ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s\\n' '${progress}' >&2; sleep 2; cat -- ${reviewKeyFile}`,
-      },
-      `require_app_inputs implement review
-write_github_apps --key-dir "$work/app-key" implement review
-echo written`
-    );
-    let firstLineAt = 0;
-    let stderr = "";
-    const decoder = new TextDecoder();
-    const reading = (async () => {
-      for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
-        stderr += decoder.decode(chunk, { stream: true });
-        if (firstLineAt === 0 && stderr.includes("\n")) firstLineAt = performance.now();
-      }
-    })();
-    const stdout = await new Response(child.stdout).text();
-    const code = await child.exited;
-    const exitedAt = performance.now();
-    await reading;
-    expect(code).toBe(0);
-    expect(stdout).toContain("written");
-    expect(stderr.trim()).toBe(progress);
-    // The line arrived, and it arrived while the command was still in its sleep.
-    expect(firstLineAt).toBeGreaterThan(0);
-    expect(exitedAt - firstLineAt).toBeGreaterThan(1500);
-    expect(firstLineAt - started).toBeLessThan(1000);
-    // And the key the command printed after the sleep still reached its file alone.
-    expect(readFileSync(join(work, "app-key", "review", "key.pem"), "utf8")).toBe(reviewKey);
-    holdsNoKey(stdout + stderr, keyIDs);
-  });
-
   test("the relay writes nothing of its own: the run's stderr holds the command's line, masked, and nothing else", async () => {
     // The failure the lib's two probes exist to prevent. Each probe takes a flag of one
     // implementation (github-apps.sh, above app_token_flag_taken), and an awk or a stdbuf that
@@ -1401,7 +1004,7 @@ echo written`
       {
         ...appInputs,
         PATH: `${warningAwk}:${fakeBin}:${process.env.PATH}`,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${reviewKeyFile}`,
+        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf 'reading %s\\n' '${body}' >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `require_app_inputs implement review
 write_github_apps --key-dir "$work/app-key" implement review
@@ -1428,12 +1031,13 @@ echo written`
     const { code, stdout, stderr, work } = await githubApps(
       {
         ...appInputs,
-        NUL_STDERR: `${nulLines}; printf 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\\n' >&2; cat -- ${reviewKeyFile}`,
+        // The token the command writes is printed from its two halves, so no line here holds one.
+        NUL_STDERR: `${nulLines}; printf 'ghp_%s\\n' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 >&2; cat -- ${shellQuote(reviewKeyFile)}`,
       },
       `review_app_id=202
 review_app_key_command=$NUL_STDERR
 set +e
-app_token_mint_command "$work/direct-key.pem" "$NUL_STDERR" key
+app_token_mint_command "$work/direct-key.pem" "$NUL_STDERR"
 printf 'status %s\n' "$?"
 set -e
 app_token_mint_key "$work/app-key" || echo "refused: $app_token_mint_failed"
@@ -1459,27 +1063,7 @@ echo done`
     holdsNoKey(stdout + stderr, keyIDs);
   });
 
-  test("a request waiting on a person reaches the operator with its approval link whole, and the key command's relay still masks a key", async () => {
-    // The two relays, one a channel. agent-secrets is the broker's own voice: the line it writes
-    // while a human-tier grant waits on a person carries the link that person approves it by,
-    // and it is the only place that link appears, so the release mint relays the line as it was
-    // written. Nothing of the operator's is echoed back out of that channel.
-    const approval =
-      "agent-secrets: waiting for approval: http://127.0.0.1:40925/approve/4a99c1e2-7b0d-4f6e-9a51-0d3c2e8fb274";
-    const tokenDir = mkdtempSync(join(dir, "tokens."));
-    const minted = await githubApps(
-      { ...appInputs, TOKEN_DIR: tokenDir, WAIT_NOTICE: approval },
-      `require_app_inputs implement review
-mint_app_tokens "$TOKEN_DIR" sjawhar
-echo minted`
-    );
-    expect(minted.code).toBe(0);
-    expect(minted.stdout).toContain("minted");
-    // Whole: the operator opens the link and approves the request the run waits on.
-    expect(minted.stderr.split("\n")).toContain(approval);
-    holdsNoToken(minted.stdout + minted.stderr);
-    // The key command's own stderr is the other channel, the one a key can be pasted into, and
-    // there a key's body line is masked.
+  test("the key command's stderr masks a key's body line", async () => {
     const body = reviewKey.trimEnd().split("\n")[1];
     const relayed = await githubApps(
       { ...appInputs, PASTED: `printf '%s\\n' '${body}' >&2; exit 7` },

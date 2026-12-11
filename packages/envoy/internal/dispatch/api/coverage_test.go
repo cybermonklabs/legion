@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -27,17 +28,17 @@ func planTaskServing(id, serves string) string {
 	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
 }
 
-func readCoverage(t *testing.T, handler http.Handler, issueKey string) model.IssueCoverage {
+func readCoverage(t *testing.T, handler http.Handler, issueKey string) displaymodel.IssueCoverage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/coverage", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the coverage of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}
-	return decodeBody[model.IssueCoverage](t, response)
+	return decodeBody[displaymodel.IssueCoverage](t, response)
 }
 
 // requirementOf is the coverage read's requirement with that block id.
-func requirementOf(t *testing.T, coverage model.IssueCoverage, blockID string) model.RequirementCoverage {
+func requirementOf(t *testing.T, coverage displaymodel.IssueCoverage, blockID string) displaymodel.RequirementCoverage {
 	t.Helper()
 	for _, requirement := range coverage.Requirements {
 		if requirement.BlockID == blockID {
@@ -45,12 +46,13 @@ func requirementOf(t *testing.T, coverage model.IssueCoverage, blockID string) m
 		}
 	}
 	t.Fatalf("the coverage read holds no requirement %s: %+v", blockID, coverage.Requirements)
-	return model.RequirementCoverage{}
+	return displaymodel.RequirementCoverage{}
 }
 
 // A requirement the spec marks is flagged until some check serves it, and the read names each
 // requirement in document order with its reference and its words.
 func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Coverage", twoRequirements)
 
@@ -84,6 +86,7 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 // A check of a descendant issue, at any status, covers the root's requirement, and deleting that
 // check brings the flag back.
 func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	root := createInteractionIssue(t, handler, "COV", "Root", twoRequirements)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -123,6 +126,7 @@ func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.
 // A spec that marks no requirement answers the one line that says so, and so does an issue
 // created without a spec.
 func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Unmarked", "A spec with prose and no requirement block.\n")
 
@@ -139,6 +143,7 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 // A missing plan task is no gap until the issue has a plan document; once plan.md is there, a
 // requirement no plan task serves is flagged for it.
 func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Planned", twoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
@@ -188,6 +193,7 @@ func requestSpecApproval(t *testing.T, handler http.Handler, artifactID string) 
 // and the request is recorded as it always was. A spec that marks no requirements says so, and a
 // spec every requirement of which has a check gets no gap line.
 func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Approving", twoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
@@ -218,6 +224,7 @@ func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 
 // An approval request on a spec that marks no requirements says so, and still opens the request.
 func TestApprovalRequestSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "COV", "Unmarked", "A spec with prose and no requirement block.\n")
 
@@ -276,6 +283,7 @@ func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (strin
 // never read the live spec before the answer carried coverage — and the answer says the
 // coverage was not read rather than naming gaps it could not count.
 func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
+	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	// Swapped in before the first request, so every handler reads the wrapper.
 	broken := &unreadableSpecDocs{API: served.deps.Docs}

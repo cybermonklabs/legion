@@ -1,5 +1,8 @@
+/** @stack real the ring is drawn from the context frames a session publishes, which the live relay
+ *  carries, and a frame published after load must reach the open page */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
+import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -30,6 +33,7 @@ const ZERO_ID = "01a0e812-0003-7000-8000-000000000002";
 const SILENT_ID = "01a0e812-0003-7000-8000-000000000003";
 const PHONE_ID = "01a0e812-0003-7000-8000-000000000004";
 const CLEARED_ID = "01a0e812-0003-7000-8000-000000000005";
+const UNDER_BAR_ID = "01a0e812-0003-7000-8000-000000000006";
 
 /** A live session for a row to open. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
@@ -248,18 +252,61 @@ test("a cleared context window takes the ring away, live and after a rebuild fro
     await context.close();
   }
 });
-
-// R3. At a phone width the facts under the message box scroll sideways and the ring does not:
-// it keeps the box's right edge, where a reader's thumb finds it, while the delivery mode, the
-// machine and a long directory run under it. The page itself never scrolls sideways.
-// SLOW(>=2s): a live view opened on the session's replay at a phone width, then the row under
-// the message box scrolled and measured before and after.
-test("at a phone width the ring keeps the right edge of the box while the facts scroll @phone @phone-only", async ({
+// A ring with no reading is drawn only while its panel is open. The search bar opening over that
+// panel closes it, and the ring goes with it, so the bar had no control to give the focus back to
+// as it closed, and the focus fell to the page's body. It goes back to the group the ring stood in,
+// beside the question mark, which stays and takes the focus.
+// SLOW(>=2s): a live view opened on the session's replay, the panel opened, a clearing frame
+// waited on, and the search bar opened and closed over it.
+test("the search bar over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async ({
   browser,
 }) => {
-  await setLiveSessions([
-    session(PHONE_ID, "Phone", "/workspaces/a-directory-long-enough-to-run-off-a-phone-screen"),
-  ]);
+  await setLiveSessions([session(UNDER_BAR_ID, "Under the bar")]);
+  await publishAgentStreamFrame(
+    UNDER_BAR_ID,
+    replayOf(UNDER_BAR_ID, [turnFrame(1), contextFrame(1, 8_192, 32_768)]),
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(livePath(UNDER_BAR_ID));
+    await contextRing(page).click();
+    await expect(contextRing(page)).toHaveAttribute("aria-expanded", "true");
+    await publishAgentStreamFrame(UNDER_BAR_ID, clearedFrame(2));
+    await expect(frontLiveView(page).getByTestId("agent-context-share")).toHaveText("No reading");
+
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await expect(bar).toBeVisible();
+    await expect(contextRing(page)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+    // The group holds the question mark, and is the element the page marks as the place a
+    // dialog returns to (`data-dialog-return`): not the body.
+    const help = frontLiveView(page).getByTestId("agent-help");
+    await expect
+      .poll(() =>
+        help.evaluate((node) => node.closest("[data-dialog-return]") === document.activeElement)
+      )
+      .toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// R3. At a phone width the facts under the message box wrap as groups and the ring does not
+// move with them: it keeps the box's right edge, where a reader's thumb finds it, while the
+// delivery mode, the machine and a long directory take the lines beside it. Nothing scrolls
+// sideways: not the facts, not the page; the long directory shortens to an ellipsis inside its
+// own line, with the whole path as its title.
+// SLOW(>=2s): a live view opened on the session's replay at a phone width, then the row under
+// the message box measured.
+test("at a phone width the ring keeps the right edge of the box while the facts wrap @phone @phone-only", async ({
+  browser,
+}) => {
+  const longDir = "/workspaces/a-directory-long-enough-to-run-off-a-phone-screen";
+  await setLiveSessions([session(PHONE_ID, "Phone", longDir)]);
   await publishAgentStreamFrame(
     PHONE_ID,
     replayOf(PHONE_ID, [turnFrame(1), contextFrame(2, 68_000, 200_000)]),
@@ -273,26 +320,42 @@ test("at a phone width the ring keeps the right edge of the box while the facts 
     await expect(ring).toContainText("34%");
 
     const facts = frontLiveView(page).getByTestId("agent-composer-facts");
-    const scroll = await facts.evaluate((row) => ({
-      clientWidth: row.clientWidth,
-      scrollWidth: row.scrollWidth,
-    }));
-    // The facts really are wider than the screen leaves them, so scrolling them means something.
-    expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+    const delivery = facts.getByTestId("agent-delivery-picker");
+    const dir = facts.getByTestId("agent-footer-dir");
+    await expect(dir).toBeVisible();
+    const layout = await facts.evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      // The parts the row draws: a group with nothing in it (the session's pickers, before it
+      // reports them) draws no box, and a box at the page's corner says nothing about the row.
+      const parts = [...row.querySelectorAll("[data-testid]")]
+        .filter((part) => part.getClientRects().length > 0)
+        .map((part) => part.getBoundingClientRect());
+      return {
+        clientWidth: row.clientWidth,
+        inside: parts.every((part) => part.left >= box.left - 0.5 && part.right <= box.right + 0.5),
+        scrollWidth: row.scrollWidth,
+      };
+    });
+    // The facts hold more than one phone line, so they wrap rather than scroll, and every part
+    // of them sits inside their own box.
+    expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
+    expect(layout.inside).toBe(true);
+    // One line would be as tall as its tallest part, the delivery picker; the facts are taller.
+    const [deliveryBox, factsBox] = [await delivery.boundingBox(), await facts.boundingBox()];
+    expect(factsBox?.height ?? 0, "the facts wrapped onto a second line").toBeGreaterThan(
+      (deliveryBox?.height ?? Number.POSITIVE_INFINITY) + 1
+    );
+    // The directory is cut to its line with an ellipsis, and its whole path is one hover away.
+    const dirText = dir.locator("span").first();
+    await expect(dirText).toHaveAttribute("title", longDir);
+    expect(await dirText.evaluate((text) => text.scrollWidth > text.clientWidth + 1)).toBe(true);
+    expect(await dirText.evaluate((text) => getComputedStyle(text).textOverflow)).toBe("ellipsis");
 
     const box = await edgesOf(frontLiveView(page).getByTestId("agent-composer"));
-    const before = await edgesOf(ring);
-    expect(before.right).toBeLessThanOrEqual(box.right);
-    expect(before.left).toBeGreaterThan(box.left + (box.right - box.left) / 2);
-
-    await facts.evaluate((row) => {
-      row.scrollTo(row.scrollWidth, 0);
-    });
-    await expect.poll(() => facts.evaluate((row) => Math.round(row.scrollLeft))).toBeGreaterThan(0);
-
-    // The facts moved under it; the ring is where it was.
-    expect(await edgesOf(ring)).toEqual(before);
-    await expect(ring).toContainText("34%");
+    const drawn = await edgesOf(ring);
+    expect(drawn.right).toBeLessThanOrEqual(box.right);
+    expect(drawn.left).toBeGreaterThan(box.left + (box.right - box.left) / 2);
+    expect(drawn.left).toBeGreaterThanOrEqual((await edgesOf(facts)).right);
 
     const widths = await page.evaluate(() => ({
       clientWidth: document.documentElement.clientWidth,

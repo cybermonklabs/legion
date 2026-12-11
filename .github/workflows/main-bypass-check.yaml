@@ -2,8 +2,10 @@ name: CI (main bypass check)
 
 # The backstop for a commit that reached main without the merge queue: an administrator's merge, a
 # direct push, a ruleset bypass. ci.yaml runs on no push
-# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why), so nothing
-# else in this repository would test such a commit at all. On every push to main this workflow
+# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why), and its
+# daily scheduled run reaches such a commit only within a day, at main's tip then
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); this check
+# tests it at its push. On every push to main this workflow
 # reads the push's head alone, decides whether the merge queue tested it
 # (.github/scripts/main-bypass-check.sh), and when it did not, starts ci.yaml on main by
 # workflow_dispatch, where `changes` selects every job. That one run tests main's tip, which
@@ -56,7 +58,7 @@ jobs:
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
     # nothing here needs another scope. The checkout needs no `contents: read`, because this
     # repository is public and GitHub serves a public repository's git data to any valid token,
-    # and the check-runs read is the one ci.yaml's `cancel-started` makes under the same one
+    # and the check-runs read is the one `.github/workflows/ci.yaml#cancel-started` makes under the same one
     # scope.
     permissions:
       actions: write
@@ -83,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.after }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
-          # The commit main pointed at before this push: the dispatched run's envoy-go-checks
+          # The commit main pointed at before this push: the dispatched run's envoy-go-build
           # compares every migration it held with main's tip (ci.yaml's migration-base input), so
           # an edit any commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}

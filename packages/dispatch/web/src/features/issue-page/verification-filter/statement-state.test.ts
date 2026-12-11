@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
 
 import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "../../../api/types";
+import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
 import { filterSignals, presetView } from "../presets";
-import { blockNodeId } from "../tree-drafts";
+import { blockNodeId, namedCommit } from "../statement-rules";
 import { treeRows } from "../tree-fold";
 import {
-  COMMIT_CHARACTERS,
-  namedCommit,
-  shortCommit,
   statementCounts,
   statementStandings,
   type VerificationReading,
@@ -140,7 +138,7 @@ test("a pass at another commit alone names that commit and leaves the statement 
   expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
 });
 
-// A withdrawn result is no evidence (`results_comparison.go`, `tree-drafts.ts`), so it neither
+// A withdrawn result is no evidence (`results_pass_stands.go`, `statement-rules.ts`), so it neither
 // names the commit the rest of the issue is read against nor leaves its check reading Failed.
 test("a check whose every result was withdrawn reads Retracted and names no commit", () => {
   const withdrawn = check({
@@ -340,13 +338,40 @@ test("the latest result a check draws is the newest that stands", () => {
   expect(read.statements.map((held) => held.state)).toEqual(["met"]);
 });
 
+// A result that counts for nothing stands for nothing, as the server's pass_stands reads it
+// (results_pass_stands.go): here a reading recorded before the current deploy of the program its
+// check reads. Catches: the body drawing such a newer pass as the latest result of a check whose
+// fail at the commit the page names is what decides it.
+test("the latest result a check draws is never one that counts for nothing", () => {
+  const proved = check({
+    block_id: "c-one",
+    pass_stands: { answer: "no", reason: "fail" },
+    results: [
+      result({
+        created_at: "2026-11-15T09:00:00Z",
+        id: "result-stale",
+        not_counted: "it was recorded before the current deploy of the program this check reads",
+      }),
+      result({
+        created_at: "2026-11-14T00:58:00Z",
+        id: "result-fail",
+        verdict: "fail",
+      }),
+    ],
+  });
+  const read = reading([statementNode("r1", "The page draws it.", [checkNode(proved)])], [proved]);
+
+  expect(read.statements[0]?.checks[0]?.latest?.id).toBe("result-fail");
+  expect(read.statements[0]?.checks[0]?.state).toBe("failed");
+  expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
+});
+
 // R17: "Not met where one failed there". The commit is the one the server names for the check:
 // it compares with the heads of two pull requests, and the server reads both results at its
 // basis (`at_basis`), the older pass at one head and the newer fail at the other, which is the
-// commit the page names too. The server's `pass_stands` says yes for any pass at a basis,
-// whatever later fails exist, so a check with an older pass at another commit and a fail at the
-// commit the page names read "Out of date" and left its statement Unknown. The fail at the
-// basis is what the page reads.
+// commit the page names too. The server does not send `pass_stands` yes for these results, since
+// the head the page names holds only a fail. This fixture supplies yes, and the row below holds
+// that the page reads the fail at its basis whatever `pass_stands` says.
 const regressed = check({
   block_id: "c-one",
   compared_with: [
@@ -433,6 +458,7 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
     created_by: { id: "alice", kind: "user" },
     decisions_artifact_id: "",
     design_gates: [],
+    due_date: null,
     external_links: [],
     holder_state: null,
     key: ISSUE_KEY,
@@ -445,6 +471,8 @@ function issueTree(checks: readonly CheckBlock[]): TreeNode {
     plan_artifact_id: "",
     primary_artifact_id: spec.id,
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
@@ -557,8 +585,10 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
 // with the branch the pull request merged into, so a newer result of the second at another
 // commit says nothing of the first. The page read every check against the one commit it names,
 // the newest result's, so a pass at the head read Out of date on its row while its own fact read
-// "Up to date". The commit each check is read at is the one the server names for it, so the row
-// reads what the fact reads.
+// "Up to date". The commit each check's row is read at is the one the server names for it, so the
+// row reads what the fact reads (decision 152). The statement the two serve is read at the one
+// commit the page names (R6): the pass at the head is not at it, so it reads Out of date there and
+// leaves the statement Unknown.
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {
   const atHead = check({
     block_id: "c-one",
@@ -589,11 +619,13 @@ test("a before_merge pass at the head reads Passed beside another check's newer 
     ?.children.find((child) => child.id === blockNodeId(VERIFICATION_SLUG, "c-one"));
   const read = verificationReading({ checks, view: presetView(tree, "verification", "").root });
 
-  // The page names the newest result's commit, and reads no check against it.
+  // The page names the newest result's commit, and reads no check's row against it.
   expect(read.commit).toBe(OTHER_COMMIT);
   expect(row?.state).toBe("passed");
   expect(read.statements[0]?.checks.map((held) => held.state)).toEqual(["passed", "passed"]);
-  expect(read.statements.map((held) => held.state)).toEqual(["met"]);
+  expect(read.statements[0]?.checks.map((held) => held.atCommit)).toEqual(["older", "passed"]);
+  expect(read.statements.map((held) => held.state)).toEqual(["unknown"]);
+  expect(statementStandings(tree, checks).get(blockNodeId(SPEC_SLUG, "r1"))?.state).toBe("unknown");
   expect(filterSignals(tree, "").verification).toEqual({ count: 2 });
   // The pass's own fact reads the server's answer, which is the row's.
   const stands = row?.children

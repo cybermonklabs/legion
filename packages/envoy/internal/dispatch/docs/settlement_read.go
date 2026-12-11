@@ -3,7 +3,8 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentRemovedStatement reads whether a document's artifacts row has gone.
@@ -17,7 +18,7 @@ const documentRemovedStatement = `select not exists(select 1 from artifacts wher
 // that fails, as every statement of a transaction an error aborted does, answers false, and the
 // settlement stops short as it would have.
 func (st *settlement) documentRemoved(ctx context.Context) bool {
-	var q Queryer = st.service.store.Pool
+	var q store.Queryer = st.service.store.Pool
 	if st.tx != nil {
 		q = st.tx
 	}
@@ -45,7 +46,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.latest = latest
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
 		if s.shuttingDown(room) {
-			slog.Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
+			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
@@ -135,7 +136,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// generation.
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
-		if skipUnreadableSettlement(room, err) {
+		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.stoppedShort(err)

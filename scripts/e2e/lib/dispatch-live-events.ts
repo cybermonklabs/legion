@@ -1,9 +1,12 @@
 import { parseArgs } from "node:util";
-import { LIVE_SOCKET_MAX_AGE_CLOSE } from "../../../packages/contracts/src/dispatch-api";
+import {
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
+} from "../../../packages/contracts/src/dispatch-api";
 import { bodyForText } from "../../../packages/envoy-client/src/excerpt";
 
 const USAGE =
-  "usage: bun scripts/e2e/lib/dispatch-live-events.ts --url <dispatch> [--bearer-file <file> | --cookie-file <file> | --user <email>] [--since <id> | --from-whoami [--subscribe-after <s>]] [--until <substring>] [--timeout <s>]";
+  "usage: bun scripts/e2e/lib/dispatch-live-events.ts --url <dispatch> [--bearer-file <file> | --cookie-file <file> | --user <email>] [--web-build <build>] [--since <id> | --from-whoami [--subscribe-after <s>]] [--until <substring>] [--timeout <s>]";
 const SERVICE_RESTART = 1012;
 const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -18,6 +21,7 @@ interface ArgumentValues {
   readonly until?: string;
   readonly url?: string;
   readonly user?: string;
+  readonly "web-build"?: string;
 }
 
 interface Options {
@@ -30,6 +34,7 @@ interface Options {
   readonly timeoutMs: number;
   readonly until: string | undefined;
   readonly url: URL;
+  readonly webBuild: string | undefined;
 }
 
 interface EventsStart {
@@ -92,6 +97,7 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
         until: { type: "string" },
         url: { type: "string" },
         user: { type: "string" },
+        "web-build": { type: "string" },
       },
       strict: true,
     }).values as ArgumentValues;
@@ -141,7 +147,7 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     );
   }
 
-  const authorization =
+  const authorization: Record<string, string> =
     bearerFile !== undefined
       ? { Authorization: `Bearer ${await secretFrom(bearerFile, "--bearer-file", "token")}` }
       : cookieFile !== undefined
@@ -155,11 +161,15 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     timeoutMs: timeoutSeconds * 1_000,
     until: values.until,
     url,
+    webBuild:
+      values["web-build"] === undefined
+        ? bearerFile === undefined
+          ? "dev"
+          : undefined
+        : required(values["web-build"], "--web-build"),
   };
 }
 
-/** The one credential `file` holds, trimmed: a bearer token, or the `Cookie` header a browser
- *  signed in to Dispatch sends it. */
 async function secretFrom(file: string, flag: string, what: string): Promise<string> {
   let secret: string;
   try {
@@ -286,6 +296,9 @@ function write(line: object): void {
 async function watch(options: Options): Promise<boolean> {
   const socketURL = new URL("/ws/live", options.url);
   socketURL.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
+  if (options.webBuild !== undefined) {
+    socketURL.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, options.webBuild);
+  }
   const done = Promise.withResolvers<boolean>();
   let attempt = 0;
   let cursor = options.since;
@@ -293,7 +306,6 @@ async function watch(options: Options): Promise<boolean> {
   let socket: WebSocket | null = null;
   let stopped = false;
 
-  /** Ends the watch: true once an event matched, false at the timeout, or Dispatch's refusal. */
   const stop = (outcome: boolean | Error) => {
     if (stopped) return;
     stopped = true;
@@ -306,7 +318,6 @@ async function watch(options: Options): Promise<boolean> {
     else done.resolve(outcome);
   };
 
-  /** Subscribes the feed on `target`, resuming after the cursor once there is one. */
   const subscribe = (target: WebSocket) => {
     const frame =
       cursor === null

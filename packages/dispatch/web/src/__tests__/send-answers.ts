@@ -1,15 +1,30 @@
 import { type Mock, mock, spyOn } from "bun:test";
 
-import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../api/client";
+import {
+  ApiError,
+  api,
+  type CreateArtifactReviewInput,
+  type DeclineAskInput,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../api/client";
 import type {
+  AnswerAskInput,
+  ArtifactReview,
+  Ask,
   AskSnooze,
+  Comment,
   CreateAgentMessageInput,
+  CreateCommentInput,
   InboxDismissRequest,
   InboxDismissResponse,
   InboxReadRequest,
   InboxReadResponse,
   Issue,
   Message,
+  PatchPriorityInput,
+  Priority,
   UpdateIssueInput,
   UserAgentState,
   UserAgentStateInput,
@@ -41,10 +56,11 @@ export function answerSends(): SendAnswers {
   const real = api.send.bind(api);
   const spy = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: Parameters<typeof api.send>[2]
   ) => {
     const answer = answers.get(request);
-    if (answer === undefined) return real(request, bounds);
+    if (answer === undefined) return real(request, bounds, timingRoute);
     calls.push(request);
     bounds.sent?.(request);
     return answer(bounds);
@@ -106,7 +122,8 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
     const real = api.send.bind(api);
     const spy = spyOn(api, "send").mockImplementation(((
       request: WriteRequest,
-      bounds: WriteBounds
+      bounds: WriteBounds,
+      timingRoute?: Parameters<typeof api.send>[2]
     ) => {
       for (const { answer: answered, method: on, path: at } of routes) {
         const matched = request.method === on ? at.exec(request.path) : null;
@@ -114,7 +131,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
       }
-      return real(request, bounds);
+      return real(request, bounds, timingRoute);
     }) as typeof api.send);
     routing = { restore: () => spy.mockRestore() };
   }
@@ -128,6 +145,41 @@ export const answerIssuePatches = () =>
     "PATCH",
     "/api/v1/issues/*"
   );
+
+/** `PATCH /api/v1/priorities/{id}` (`priorityPatchRequest`): a change of a priority, called with
+ *  its id, the change and the bounds. */
+export const answerPriorityPatches = () =>
+  answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
+    "PATCH",
+    "/api/v1/priorities/*"
+  );
+
+/** Dispatch's refusal of a priority's title written over one another person wrote since the
+ *  reader's edit started (`409 PRIORITY_CHANGED`), which an answer of `answerPriorityPatches`
+ *  rejects with. */
+export const PRIORITY_TITLE_CHANGED = new ApiError(409, {
+  code: "PRIORITY_CHANGED",
+  error: "the title was written meanwhile",
+});
+
+/** Dispatch's refusal of a priority's description written over one another person wrote since
+ *  the reader's edit started (`409 PRIORITY_CHANGED`), which an answer of `answerPriorityPatches`
+ *  rejects with. */
+export const PRIORITY_DESCRIPTION_CHANGED = new ApiError(409, {
+  code: "PRIORITY_CHANGED",
+  error: "the description was written meanwhile",
+});
+
+/** Whether a priority write's `expected` for one attribute - the text its edit began from, or a
+ *  list of the texts it may go over - names `stored`, so Dispatch takes it (`expectedValues` in
+ *  envoy's `internal/dispatch/api/priorities.go`). A stand-in for Dispatch refuses one that does
+ *  not with `PRIORITY_TITLE_CHANGED` or `PRIORITY_DESCRIPTION_CHANGED`. */
+export function namesStored(
+  expected: string | readonly string[] | null | undefined,
+  stored: string
+): boolean {
+  return Array.isArray(expected) ? expected.includes(stored) : expected === stored;
+}
 
 /** `PUT /api/v1/me/issues/{key}/state` (`issueStateRequest`). */
 export const answerIssueStates = () =>
@@ -163,11 +215,64 @@ export const answerInboxDismisses = () =>
     "/api/v1/me/inbox/dismiss"
   );
 
+/** `POST /api/v1/asks/{id}/answer` (`answerAskRequest`). */
+export const answerAskAnswers = () =>
+  answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/answer"
+  );
+
+/** `POST /api/v1/asks/{id}/decline` (`declineAskRequest`). */
+export const answerAskDeclines = () =>
+  answerRoute<(id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/decline"
+  );
+
+/** `POST /api/v1/artifacts/{id}/reviews` (`createArtifactReviewRequest`). */
+export const answerArtifactReviews = () =>
+  answerRoute<
+    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/reviews");
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`askSnoozeRequest`). */
 export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
+
+/** `DELETE /api/v1/me/asks/{id}/snooze` (`askUnsnoozeRequest`): called with the ask's id, no body
+ *  and the bounds. */
+export const answerAskUnsnoozes = () =>
+  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
+    "DELETE",
+    "/api/v1/me/asks/*/snooze"
+  );
+
+/** `PUT /api/v1/asks/{id}/asked-of` (`askHandOnRequest`): a hand-on, called with the ask's id,
+ *  the body that names whom it is handed to and the bounds. */
+export const answerAskHandOns = () =>
+  answerRoute<(id: string, body: { asked_of: string }, bounds: WriteBounds) => Promise<Ask>>(
+    "PUT",
+    "/api/v1/asks/*/asked-of"
+  );
+
+/** `POST /api/v1/issues/{key}/comments` (`createCommentRequest`): a comment of an issue - a reply
+ *  to an ask, Ask back, a decision's Change, a composer's comment - called with the issue's key,
+ *  the comment and the bounds. */
+export const answerIssueComments = () =>
+  answerRoute<(key: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/issues/*/comments"
+  );
+
+/** `POST /api/v1/artifacts/{id}/comments` (`createArtifactCommentRequest`): a comment of a
+ *  document, called with the document's id, the comment and the bounds. */
+export const answerArtifactComments = () =>
+  answerRoute<(id: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/artifacts/*/comments"
+  );
 
 /** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
 export const answerAgentMessages = () =>

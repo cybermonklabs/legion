@@ -1,6 +1,10 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+)
 
 // This file holds the statements of R1 as main writes them, copied from the text this change
 // replaces: their document arm reads each document's latest version through a lateral join over
@@ -9,14 +13,16 @@ import "fmt"
 // compare the rows.
 //
 // Every piece is a literal copy, including the pieces this change does not touch (the fused
-// score, searchPageAndTailSQL, the meaning CTEs, relatedCoordinationRank) and the two expressions
-// the package builds in Go (store.CastableUUID's cast and askBlockNodeSQL), so that nothing of
-// the oracle is built from the package's own helpers: an oracle sharing a helper with the
-// statement under test changes with it, and the comparison then holds nothing. The cost is that
-// an edit to a part of these statements this change leaves alone has to be copied here too,
+// score, searchPageAndTailSQL, the meaning CTEs, relatedCoordinationRank) and the three
+// expressions the package builds in Go (store.CastableUUID's cast, askBlockNodeSQL and
+// askSearchTextOf), so that nothing of the oracle is built from the package's own helpers: an
+// oracle sharing a helper with the statement under test changes with it, and the comparison then
+// holds nothing. The cost is that an edit to a part of these statements this change leaves alone
+// has to be copied here too,
 // which is what the equality tests report when it is not - INFRA-1042's one scored list across
 // the kinds (mainFusedSQL for search and mainRelatedFusedSQL for the related-item check,
-// ts_rank_cd's normalisation flag, a page that names no kind) is
+// ts_rank_cd's normalisation flag, a page that names no kind) and this change's text of an ask
+// hit, its answer read from the ask's node (askSearchTextOf), are
 // copied below for exactly that reason, so the only thing these statements still answer
 // differently by is their document arm.
 //
@@ -33,10 +39,10 @@ import "fmt"
 // write the window kinds and delete the whole-text rows main's meaning arms read. Four of
 // mainSearchQueryMeaningBody's five arms therefore find nothing at all over this release's rows,
 // so a meaning statement built from it decides nothing: it would hold a working statement
-// against a blind one. The equality test's two meaning cases run against
-// searchQueryMeaningOverMainsDocumentArm and relatedMeaningQueryOverMainsDocumentArm below -
-// this release's own meaning body over main's keyword legs - whose one difference from the
-// statement each is the oracle of is the document arm, which is the question the oracle asks.
+// against a blind one. The equality test's two meaning cases run against main's meaning
+// statements as main ran them at 497581c7 instead (mainAt4975SearchQueryMeaningScoped and
+// mainAt4975RelatedMeaningScopedQuery, search_oracle_test.go), which read the windows and are
+// written out whole, so no line of either moves with the package's own text.
 // mainSearchQueryMeaningBody is kept for the timing harness, which measures it on a database at
 // the schema before this release, where it is still the text that ran.
 
@@ -45,15 +51,13 @@ import "fmt"
 // (mainDocumentKeywordLeg), the side the measurement holds this change's arm against.
 //
 // Each arm carries window_id and covers as nulls, which main's arms did not: INFRA-370 added the
-// two columns to every arm of both unions, a keyword arm has nothing to put in them, and these
-// legs are unioned with this release's meaning CTEs, which do carry them
-// (searchQueryMeaningOverMainsDocumentArm). Nothing reads either column out of a keyword row.
+// two columns to every arm of both unions, and a keyword arm has nothing to put in them.
+// mainSearchQueryMeaningBody's meaning arms carry the same two nulls, so its union keeps one
+// column shape. Nothing reads either column out of a keyword row.
 //
 // The issue arm's own column reads q.own_keys, the array INFRA-1042 made of main's scalar
-// own_key: these legs run under both openers - main's two below, whose own_keys is the one key
-// main's own_key was, and this release's own (searchQueryMeaningOverMainsDocumentArm,
-// relatedMeaningQueryOverMainsDocumentArm), which names no scalar at all - and `= any(<one key>)`
-// is main's `= <that key>` row for row.
+// own_key: main's two openers below bind it as the one key, or the none, that main's own_key
+// was, and `= any(<one key>)` is main's `= <that key>` row for row.
 func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
 	return `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -123,15 +127,19 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // own lateral over artifact_versions reads the page's documents' markdown for the snippet, and
 // tests no tsquery.
 //
-// One output column is not main's. Where the package's page names the block a meaning hit
+// Some output columns are not main's. Where the package's page names the block a meaning hit
 // matched (hit.block_id, INFRA-370), this writes a literal null. The package computes that column
 // in a lateral over r.covers, and no row either body here hands this page carries any: a keyword
 // leg writes null for covers, and so do main's meaning arms, which know no windows. unnest of no
 // covers is no row, so the package's own lateral answers null for every one of those rows too.
 // The null written here is therefore that column's own value rather than a stand-in, and the
 // lateral's twenty-five lines are not copied into a place where they could only ever answer
-// null. The two statements whose rows can carry covers are this release's own meaning ones, and
-// they are held against this release's own page (searchQueryMeaningOverMainsDocumentArm).
+// null. The statements whose rows can carry covers are this release's own meaning ones, and
+// they are held against main's meaning statements as search_oracle_test.go freezes them, whose
+// page carries that lateral. The others are the text the headline is cut from, which the package
+// selects beside the headline for the snippet's reading (pmdoc.SearchSnippet), copied here as the
+// package writes it, a lateral the headline reads too, since its value is a row's own, and the
+// hit's sentinel pair and whether it is free, written as mainHeadlineColumns says.
 func mainSearchPageAndTailSQL(legsSource string) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score
@@ -143,29 +151,47 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, null::text, r.score::float8,
-       ts_headline('english',
-         search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
-              else left(txt.text, 4000) end),
-         q.tsq, $5) as headline
+       %s
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
-  -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
+  -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
+  -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
+  -- row's).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = r.id::uuid)
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options,
+          case when k.node_kind is null then k.answer
+               when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered'
+               then jsonb_build_object(
+                 'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0),
+                 'selected', ((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+                       from graph_tuples t
+                       where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
+                       order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb) end)
+        from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
+  left join lateral (
+    select search_text(case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
+             else left(txt.text, 4000) end) as text
+  ) src on true
  order by r.score desc, r.updated_at desc, r.id
-`, legsSource)
+`, legsSource, mainHeadlineColumns)
 }
 
 // mainSearchQOpener is main's searchQOpener, its own_key as the one-key array the legs above
@@ -220,9 +246,9 @@ legs as (
 // whole-text embedding kinds ('document', 'comment', 'ask', 'message'), which this release's
 // indexers no longer write and delete as each owner gains a window (migration 20261102233625),
 // so those four answer nothing at all over this release's rows. That is why the equality test
-// holds its two meaning statements against this release's meaning body over main's keyword legs
-// rather than against this text, and why this text is left here for the timing harness alone,
-// which measures it on a database at the schema before this release.
+// holds its two meaning statements against main's meaning statements of 497581c7
+// (search_oracle_test.go) rather than against this text, and why this text is left here for the
+// timing harness alone, which measures it on a database at the schema before this release.
 //
 // Its meaning arms carry window_id and covers as nulls for the reason mainSearchKeywordLegs' arms
 // do: the keyword legs this body unions carry them, and a union's arms need one column shape.
@@ -375,8 +401,8 @@ func mainRelatedCoordinationRank(searchColumn string) string {
 
 // The whole statements of R1 the bodies above make. Main's two keyword statements are the oracle
 // of the equality test's keyword cases, as mainRelatedProbeSQL is of its probe case; the two
-// meaning oracles below them are this release's meaning body over main's keyword legs, for the
-// reason given at the top of this file.
+// meaning statements are the timing harness's alone, for the reason given at the top of this
+// file.
 var (
 	mainSearchQuery        = mainSearchQOpener + mainSearchQueryBody(mainSearchKeywordLegsSQL, mainFusedSQL)
 	mainSearchQueryMeaning = mainSearchQOpener + mainSearchQueryMeaningBody(mainSearchKeywordLegsSQL)
@@ -386,23 +412,6 @@ var (
 	mainRelatedDocumentKeywordLeg = mainDocumentKeywordLeg(mainRelatedCoordinationRank)
 	mainRelatedKeywordQuery       = mainRelatedQOpener + mainRelatedTermWeights(9) + mainSearchQueryBody(mainRelatedKeywordLegs, mainRelatedFusedSQL)
 	mainRelatedMeaningQuery       = mainRelatedQOpener + mainRelatedTermWeights(12) + mainSearchQueryMeaningBody(mainRelatedKeywordLegs)
-
-	// searchQueryMeaningOverMainsDocumentArm and relatedMeaningQueryOverMainsDocumentArm are the
-	// package's own two meaning statements with main's keyword legs in place of this release's.
-	// Every other line of each - the opener, the five meaning CTEs, the fusion, the page and its
-	// hit lateral - is the package's own text, so the one thing that differs between either of
-	// these and the statement it is the oracle of is the document keyword arm. A change to
-	// searchDocumentKeywordLeg therefore moves one side and not the other, which is what an
-	// oracle is for; a change to the rest moves both, which main's frozen meaning copy would have
-	// caught and this does not. That is the price of a meaning body whose rows main's own text
-	// cannot see.
-	//
-	// Both are the scoped shape (meaningOneProject), because every caller of either binds a
-	// project as $2 - the fixture's own (documentSearchFixture.project) and the measurement
-	// subject's (statement_timing_test.go) - and that is the shape search and the check send for
-	// such a call (runMeaningSearch, relatedMeaningStatementFor).
-	searchQueryMeaningOverMainsDocumentArm  = searchQOpener(12) + searchQueryMeaningBody(mainSearchKeywordLegsSQL, searchFusedSQL, "", meaningOneProject)
-	relatedMeaningQueryOverMainsDocumentArm = relatedQOpener + relatedTermWeights(12) + searchQueryMeaningBody(mainRelatedKeywordLegs, relatedFusedSQL, "", meaningOneProject)
 )
 
 // mainRelatedProbeSQL is main's relatedProbeSQL, the fifth statement of R1.
@@ -439,3 +448,15 @@ select p.lexeme from probe p
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
     or exists (select 1 from messages m join issues i on i.key = m.issue_key
                 where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
+
+// pairVectorSQL is a vector of embed.Dimension as SQL, built as angledVector builds one in Go: a
+// unit vector holding similarity at the 1-based position axis and the rest of its length at the
+// position other, above axis, so that its cosine with the unit vector of axis is similarity. Each
+// argument is an SQL expression, similarity a number between 0 and 1. A fixture writes a corpus's
+// vectors with it in one statement, where a vector built in Go would be a parameter of its own
+// per row.
+func pairVectorSQL(axis, other, similarity string) string {
+	return fmt.Sprintf(`('[' || repeat('0,', (%[1]s) - 1) || ((%[3]s)::float8)::text
+	        || ',' || repeat('0,', (%[2]s) - (%[1]s) - 1) || sqrt(1 - ((%[3]s)::float8) ^ 2)::text
+	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.Dimension)
+}

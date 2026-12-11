@@ -15,6 +15,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A browser whose client id is lower than the server's writes 150,000 blocks into a paragraph the
@@ -23,6 +24,7 @@ import (
 // that document, so every copy the service takes of it - the snapshot a read renders, and the fork
 // a write starts from - holds it too, item for item.
 func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
+	t.Parallel()
 	const blocks = 150_000
 	live := crdt.New(crdt.WithClientID(1_000_000))
 	fragment := live.GetXmlFragment(fragmentName)
@@ -44,12 +46,12 @@ func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	}
 	state := crdt.EncodeStateAsUpdateV1(live, nil)
 
-	snapshot, err := snapshotDocument(live)
-	if err != nil {
-		t.Fatalf("snapshot the room: %v", err)
+	decoded := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(decoded, state, nil); err != nil {
+		t.Fatalf("decode the room's state: %v", err)
 	}
-	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(snapshot, nil), state) {
-		t.Fatal("the snapshot holds a different document from its room")
+	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(decoded, nil), state) {
+		t.Fatal("the decoded copy holds a different document from its room")
 	}
 	fork, err := buildFork(42, state)
 	if err != nil {
@@ -72,6 +74,7 @@ const storedHistoryBlocks = 150_000
 // on it, and a rebuild, which would replace its history with its latest saved version, refuses it
 // as a document that loads and leaves its history as it was.
 func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp of every paragraph's block id would race the
 	// subtests' reads of the history.
@@ -125,11 +128,11 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 		if room == nil {
 			t.Fatal("no room is resident after it opened")
 		}
-		snapshot, err := snapshotDocument(room)
+		tree, err := service.liveTree(room)
 		if err != nil {
-			t.Fatalf("snapshot the room: %v", err)
+			t.Fatalf("read the room's live tree: %v", err)
 		}
-		if text, err := renderDocument(snapshot); err != nil || text != want {
+		if text, err := renderTree(tree); err != nil || text != want {
 			t.Fatalf("the room renders %d bytes (%v), want the browser's %d", len(text), err, len(want))
 		}
 		if err := service.Evict(ctx, artifactID); err != nil {
@@ -168,6 +171,7 @@ const browserUpdateBlocks = 75_000
 // the same update and reads its item count from the update's own header, deciding it without a
 // decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp would race the reads below.
 	service.settle = time.Hour
@@ -204,7 +208,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 
 	t.Run("a room stores it and keeps it", func(t *testing.T) {
 		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-		t.Cleanup(httpServer.Close)
+		testcleanup.Add(t, httpServer.Close)
 		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
 		waitFor(t, 10*time.Second, "the peer's room to open", func() bool {
 			return service.srv.GetDoc(artifactID) != nil
@@ -263,75 +267,13 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	})
 }
 
-// A settlement stamps a block id on every block that lacks one, in one update it broadcasts to the
-// room's peers and appends to the store. The stamp of a block the document already holds leans on
-// that block, so the update decoded alone parks one item per stamp, more than ygo's default queue
-// of 100,000 here. The store's check of it reads the item count its header declares rather than
-// decoding it (refuseUpdateItemCap), and ygo's check of the broadcast takes no pending queue
-// (reearth/ygo#268, in the pinned fork); a decode of it at ygo's default queue refuses it, which
-// fails the room on every reload, and the document is never stamped.
-func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
-	service, artifactID := newTestService(t)
-	// The settlement runs below, once, on the test's own goroutine.
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	ctx := context.Background()
-	const blocks = 150_000
-	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		fragment := doc.GetXmlFragment(fragmentName)
-		transact(func(txn *crdt.Transaction) {
-			for range blocks {
-				fragment.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
-			}
-		})
-	}); err != nil {
-		t.Fatalf("write %d paragraphs without block ids: %v", blocks, err)
-	}
-	versions := func() (count int) {
-		t.Helper()
-		if err := service.store.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&count); err != nil {
-			t.Fatalf("count document versions: %v", err)
-		}
-		return count
-	}
-	before := versions()
-
-	settleCurrentGeneration(t, service, artifactID)
-	if err := service.roomFailure(artifactID); err != nil {
-		t.Fatalf("the settlement failed the room: %v", err)
-	}
-	if after := versions(); after != before+1 {
-		t.Fatalf("the settlement wrote %d versions, want 1", after-before)
-	}
-	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
-		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
-	}
-	stored, err := NewPgVersioned(service.store).Load(ctx, artifactID)
-	if err != nil {
-		t.Fatalf("load the stored history: %v", err)
-	}
-	durable := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(durable, stored.Update, nil); err != nil {
-		t.Fatalf("decode the stored history: %v", err)
-	}
-	tree, err := treeOf(durable)
-	if err != nil {
-		t.Fatalf("read the stored document: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
-		t.Fatalf("the stored document still needs %d block-id repairs", repairs)
-	}
-}
-
 // A browser's two edits reach the room out of order: the one that leans on the other lands first
-// and parks, waiting for it, and the one it waits for lands next. The room's rendered replica is
-// the copy of the room every read walks (holdLive), so after each commit it must hold what the
-// room holds, the structs and deletions that commit parked included: ygo leaves those out of the
-// update its observers are handed, as Yjs does, and carries them beside it
-// (crdt.LoggedUpdate.Parked). A replica that takes only the update is a copy of the room that has
-// lost the browser's parked edit: caught up with the edit that fills the gap, as the room is, it
-// shows the room's text without it.
-func TestTheRoomsRenderedReplicaHoldsWhatACommitParked(t *testing.T) {
+// and parks, waiting for it, and the one it waits for lands next. Read points and forks read the
+// live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
+// that commit parked included: caught up with the edit that fills the gap, as the room is, they
+// show the room's text with the parked edit integrated.
+func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	// Settlement is not under test, and its stamp of the browser's blocks would commit into the
 	// room while the edit is parked.
@@ -344,9 +286,8 @@ func TestTheRoomsRenderedReplicaHoldsWhatACommitParked(t *testing.T) {
 	if room == nil {
 		t.Fatal("the document's room is not resident")
 	}
-	replica := service.replicaOf(room)
-	if replica == nil {
-		t.Fatal("the room keeps no rendered replica")
+	if service.renderingOf(room) == nil {
+		t.Fatal("the room keeps no rendering state")
 	}
 
 	browser := crdt.New()
@@ -370,8 +311,19 @@ func TestTheRoomsRenderedReplicaHoldsWhatACommitParked(t *testing.T) {
 	if parked := room.PendingStats(); parked.Items == 0 {
 		t.Fatal("the room integrated the browser's second edit whole; without the first it must park it")
 	}
-	if got := renderedWith(t, replicaState(t, replica), filler); got != want {
-		t.Errorf("a copy of the replica taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	parkedState, _, _, err := service.readPoint(artifactID, room)
+	if err != nil {
+		t.Fatalf("readPoint while the edit is parked: %v", err)
+	}
+	if got := renderedWith(t, parkedState, filler); got != want {
+		t.Errorf("a read point taken while the edit was parked, caught up, renders %q, want %q", got, want)
+	}
+	parkedFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
+	if err != nil {
+		t.Fatalf("forkPoint while the edit is parked: %v", err)
+	}
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(parkedFork, nil), filler); got != want {
+		t.Errorf("a fork taken while the edit was parked, caught up, renders %q, want %q", got, want)
 	}
 	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), filler); got != want {
 		t.Errorf("a copy of the room taken while the edit was parked, caught up, renders %q, want %q", got, want)
@@ -383,19 +335,18 @@ func TestTheRoomsRenderedReplicaHoldsWhatACommitParked(t *testing.T) {
 	if got, err := renderDocument(room); err != nil || got != want {
 		t.Fatalf("the room renders %q (%v), want the browser's %q", got, err, want)
 	}
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
-	if replica.doc == nil {
-		t.Fatal("the replica holds no document")
+	fork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
+	if err != nil {
+		t.Fatalf("forkPoint after filler: %v", err)
 	}
-	if got, err := renderDocument(replica.doc); err != nil || got != want {
-		t.Errorf("the replica renders %q (%v), want the room's %q", got, err, want)
+	if got, err := renderDocument(fork); err != nil || got != want {
+		t.Errorf("the fork renders %q (%v), want the room's %q", got, err, want)
 	}
-	if got, want := replica.doc.StateVector(), room.StateVector(); !maps.Equal(got, want) {
-		t.Errorf("the replica's state vector = %v, want the room's %v", got, want)
+	if got, want := fork.StateVector(), room.StateVector(); !maps.Equal(got, want) {
+		t.Errorf("the fork's state vector = %v, want the room's %v", got, want)
 	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(replica.doc, nil), nil); got != want {
-		t.Errorf("a copy of the replica renders %q, want the room's %q", got, want)
+	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(fork, nil), nil); got != want {
+		t.Errorf("a copy of the fork renders %q, want the room's %q", got, want)
 	}
 }
 
@@ -415,18 +366,6 @@ func peerAppend(t *testing.T, peer *crdt.Doc, markdown string) {
 			t.Errorf("edit the browser's document: %v", err)
 		}
 	})
-}
-
-// replicaState is the replica's whole state, parked structs and deletions included, taken under
-// the lock its update observer holds, as a read served from the replica takes it.
-func replicaState(t *testing.T, replica *renderedReplica) []byte {
-	t.Helper()
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
-	if replica.doc == nil {
-		t.Fatal("the replica holds no document")
-	}
-	return crdt.EncodeStateAsUpdateV1(replica.doc, nil)
 }
 
 // renderedWith renders state in a document of its own, with later applied to it first unless it is

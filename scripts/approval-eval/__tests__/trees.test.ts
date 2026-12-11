@@ -36,7 +36,6 @@ const ASK_TWO = "7c8d9e0f-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
 const ASK_THREE = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b";
 const ROUND_SESSION = "01a1e000-0000-7000-8000-000000000001";
 
-/** One event of the log; it is made at second `id` of the cut's minute unless `at` is given. */
 function event(
   id: number,
   type: string,
@@ -103,7 +102,6 @@ const NONE: TreeChecks = {
   roundSessions: new Set(),
 };
 
-/** One tree under `PICKED` with one ask, after the cut, by a session outside the round. */
 function treeOf(asks: TreeGroup["asks"]): TreeGroup {
   return { key: PICKED, issues: [PICKED], asks, parentChanges: [] };
 }
@@ -172,7 +170,6 @@ describe("TreeLog", () => {
   });
 
   test("lists the parent changes the log recorded after the tree's first ask opened", () => {
-    // The opening and the late change share a time: the log's order, not the clock, decides.
     const log = logOf([
       event(1, "issue.created", { key: "INFRA-1", parent: null }),
       event(2, "issue.created", { key: "INFRA-2", parent: null }),
@@ -190,17 +187,14 @@ describe("TreeLog", () => {
     const opened = (id: number, askId: string, key: string, at: string) =>
       event(id, "ask.opened", { id: askId, issue_key: key, created_at: at });
     const log = logOf([
-      // An ask before version 2's cut puts its whole tree in the list.
       event(1, "issue.created", { key: "INFRA-1", parent: null }),
       event(2, "issue.created", { key: "INFRA-2", parent: "INFRA-1" }),
       opened(3, ASK_ONE, "INFRA-2", "2026-11-15T23:00:00Z"),
-      // Every ask after the cut, on a root version 2 picks: held whole, so not in the list.
       event(4, "issue.created", { key: PICKED, parent: null }),
       opened(5, ASK_TWO, PICKED, "2026-11-16T01:00:00Z"),
       // After the cut, on a root version 2 does not pick: a scorer may read it, so in the list.
       event(6, "issue.created", { key: NOT_PICKED, parent: null }),
       opened(7, ASK_THREE, NOT_PICKED, "2026-11-16T01:00:00Z"),
-      // A tree with no ask is in no list.
       event(8, "issue.created", { key: "INFRA-9", parent: null }),
     ]);
     const roots = new Map([
@@ -209,8 +203,6 @@ describe("TreeLog", () => {
       [ASK_THREE, NOT_PICKED],
     ]);
     expect(log.reserveListOf(roots)).toEqual(["INFRA-1", "INFRA-2", NOT_PICKED]);
-    // An ask that opened under a root version 2 does not pick, before its issue moved into the
-    // picked tree, puts that tree in the list too.
     expect(log.reserveListOf(new Map([...roots, [ASK_TWO, NOT_PICKED]]))).toEqual([
       "INFRA-1",
       "INFRA-2",
@@ -229,7 +221,6 @@ describe("treeOutcomeOf, item 6", () => {
   });
 
   test("(b) a case whose root at its ask's opening the rule does not pick sends the tree to development", () => {
-    // The issue joined the picked tree after its ask opened: the reserve holds it at the build.
     expect(treeOutcomeOf(treeOf([AFTER]), [caseRow(ASK_ONE, PICKED, NOT_PICKED)], NONE)).toBe(
       "not-held-at-opening"
     );
@@ -247,7 +238,6 @@ describe("treeOutcomeOf, item 6", () => {
       answeredAt: "2026-11-18T02:00:00Z",
       askRootListed,
     });
-    // Version 2's hash does not pick this root; from version 3's cut only the list decides.
     expect(treeOutcomeOf(treeOf([late]), [lateCase(false)], NONE)).toBe("eligible");
     expect(treeOutcomeOf(treeOf([late]), [lateCase(true)], NONE)).toBe("not-held-at-opening");
     expect(treeOutcomeOf(treeOf([late]), [lateCase(null)], NONE)).toBe("not-held-at-opening");
@@ -340,7 +330,6 @@ describe("the files the claim reads", () => {
   });
 });
 
-/** Each row's shingles, over `texts[i]` where given and the row's own question otherwise. */
 function evidenceOf(
   rows: readonly CaseRow[],
   texts: readonly string[] = []
@@ -356,7 +345,6 @@ function wordsOf(count: number, from = 0, last: string | null = null): string {
 }
 
 describe('near-duplicate grouping (dispatch://INFRA-3189 v8, "Grouping")', () => {
-  /** A second tree, under a root the rule does not pick, whose one ask opened before the cut. */
   const EARLIER: TreeGroup = {
     key: NOT_PICKED,
     issues: [NOT_PICKED],
@@ -386,7 +374,6 @@ describe('near-duplicate grouping (dispatch://INFRA-3189 v8, "Grouping")', () =>
   });
 
   test("two cases join at a Jaccard similarity of 0.9 and not below it", () => {
-    // 9 shingles inside 10, then 9 and 9 sharing 8.
     expect(jaccardOf(shinglesOf(wordsOf(13)), shinglesOf(wordsOf(14)))).toBe(0.9);
     expect(jaccardOf(shinglesOf(wordsOf(13)), shinglesOf(wordsOf(13, 0, "x")))).toBe(0.8);
     const at = treeGroupingOf(rows, trees, NONE, evidenceOf(rows, [wordsOf(13), wordsOf(14)]));
@@ -425,7 +412,6 @@ describe('near-duplicate grouping (dispatch://INFRA-3189 v8, "Grouping")', () =>
       ASK_TWO,
       ASK_ONE,
     ]);
-    // Each join names its cases, the lesser id first, and the group each was in before it.
     expect(joined.joins.map((join) => [join.cases, join.groups])).toEqual([
       [
         [own.caseId, earlier.caseId],

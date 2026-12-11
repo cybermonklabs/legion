@@ -6,7 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,28 +37,22 @@ const mentionReleaseTimeout = 5 * time.Second
 // mentionOrderRetryFirst and mentionOrderRetryMax pace a lane whose head send waits for an earlier
 // event of its comment's owner (mentionHeldForOrder): the lane is parked, with no goroutine on
 // it, and ready again after mentionOrderRetryFirst, a wait that doubles at each park of the same
-// send up to mentionOrderRetryMax. The first is short because the outbox publishes an event some
-// milliseconds after it commits, so a comment written directly after another event of its issue
-// usually waits one retry. The longest is the outbox's own wait before it reads a copy it holds
-// for a mention again (mentionPendingDelay in internal/dispatch/outbox): a lane parked through an
-// outage reads once each two seconds. Nothing bounds the parks themselves: a bound would let the
-// send pass the earlier event, and the wait ends when the outbox sends that event, as the
-// outbox's own later sends of the owner wait for it.
+// send up to mentionOrderRetryMax (mentionOrderRetry). The first is short because the outbox
+// publishes an event some milliseconds after it commits, so a comment written directly after
+// another event of its issue usually waits one retry. The longest is the outbox's own wait before
+// it reads a copy it holds for a mention again (mentionPendingDelay in internal/dispatch/outbox):
+// a lane parked through an outage reads once each two seconds. Nothing bounds the parks
+// themselves: a bound would let the send pass the earlier event, and the wait ends when the outbox
+// sends that event, as the outbox's own later sends of the owner wait for it.
 const (
 	mentionOrderRetryFirst = 50 * time.Millisecond
 	mentionOrderRetryMax   = 2 * time.Second
 )
 
 // mentionOrderRetry is how long a lane parks after its head send waited for an earlier event the
-// parks'th time: mentionOrderRetryFirst doubled for each park before it, at most
-// mentionOrderRetryMax.
-func mentionOrderRetry(parks int) time.Duration {
-	delay := mentionOrderRetryFirst
-	for park := 1; park < parks && delay < mentionOrderRetryMax; park++ {
-		delay *= 2
-	}
-	return min(delay, mentionOrderRetryMax)
-}
+// parks'th time, read by attempt (Ceiling(parks)): mentionOrderRetryFirst doubled for each park
+// before it, at most mentionOrderRetryMax.
+var mentionOrderRetry = retry.Backoff{Base: mentionOrderRetryFirst, Cap: mentionOrderRetryMax}
 
 // mentionSend is one comment mention for the mention sender to deliver.
 type mentionSend struct {
@@ -67,7 +64,7 @@ type mentionSend struct {
 	// send its comment queues, the owed row's for a send a keyed repeat of that comment queues.
 	attempt int
 	// claimed is the claim this process holds on that row: taken when the row was committed
-	// (createCommentFor) or when a keyed repeat put an owed row back on a lane (replayComment),
+	// (writeComment) or when a keyed repeat put an owed row back on a lane (replayComment),
 	// written again while the send waits on its lane (refreshHeldClaims), given back when the
 	// sender refuses the send (enqueue), taken over by the send itself when its lane starts it
 	// (claimCommentDeliveryAttempt), and handed back to the lane by a send that waited for an
@@ -111,11 +108,12 @@ type mentionSend struct {
 }
 
 // held records what h says the send waited for: to reach the session h names, behind h.by, from
-// now when it had not waited behind an event before; or, when h's read of the rule failed
-// (h.unread), behind no event, which leaves what the send last waited behind as it was and stamps
-// no wait. Either way its next try reads the rule alone for that session (sendCommentMention),
-// so a send whose read keeps failing makes the whole delivery no more than one the rule holds.
-func (m *mentionSend) held(h *mentionHeldForOrder) {
+// now, a moment its caller read on the mention sender's clock (mentionSender.sendClock), when it
+// had not waited behind an event before; or, when h's read of the rule failed (h.unread), behind
+// no event, which leaves what the send last waited behind as it was and stamps no wait. Either way
+// its next try reads the rule alone for that session (sendCommentMention), so a send whose read
+// keeps failing makes the whole delivery no more than one the rule holds.
+func (m *mentionSend) held(h *mentionHeldForOrder, now time.Time) {
 	m.unread = h.unread
 	if h.target.SessionID != nil {
 		m.heldFor = *h.target.SessionID
@@ -125,7 +123,7 @@ func (m *mentionSend) held(h *mentionHeldForOrder) {
 	}
 	m.heldBy = h.by
 	if m.heldSince.IsZero() {
-		m.heldSince = time.Now()
+		m.heldSince = now
 	}
 }
 
@@ -176,7 +174,7 @@ func (m mentionSend) lane() laneKey {
 // waits moves on to the waiting lane, so one busy recipient cannot hold the others back.
 //
 // A queued send holds its attempt's claim, so nothing else sends it: the attempt is committed
-// claimed (createCommentFor), this sender writes that claim again every mentionClaimRefresh while
+// claimed (writeComment), this sender writes that claim again every mentionClaimRefresh while
 // the send waits (refreshHeldClaims), and the lane's own send takes it over
 // (claimCommentDeliveryAttempt, which accepts this sender's live claim and refuses another
 // sender's). That is what keeps a held lane in order: however long a recipient's first send
@@ -232,6 +230,10 @@ type mentionSender struct {
 	lifetime context.Context
 	ctx      context.Context
 	cancel   context.CancelFunc
+	// logs is where the sender writes its WARN and ERROR lines, through log: nil, which the
+	// server's sender has, is the default logger as it is at each line, as slog.Warn and
+	// slog.Error write to; the claim model hands a discarding one (cmLogs).
+	logs *slog.Logger
 	// send makes one send, and answers the send to take up again and true when the send waited
 	// for an earlier event of its comment's owner and made no try (sendCommentMention).
 	send func(context.Context, mentionSend) (mentionSend, bool)
@@ -244,14 +246,23 @@ type mentionSender struct {
 	// capacity is maxQueuedMentionSends; only a test lowers it.
 	capacity int
 	// claimRefresh is how often keepClaims writes the claims of the queued sends again:
-	// mentionClaimRefresh, which only a test shortens.
+	// mentionClaimRefresh, which only a test shortens. Its ticks run on the clock
+	// newMentionSenderOn is given for them, not on clock below.
 	claimRefresh time.Duration
 	// heldWarnAfter is how long a send waits behind an earlier event before park logs its one WARN:
 	// model.MentionCopyHeldWarnAfter, which only a test shortens.
 	heldWarnAfter time.Duration
 	// after starts the timer that ends a park (unpark), once no goroutine serves the parked lane
-	// (serve): time.AfterFunc, which only a test replaces.
+	// (serve): an AfterFunc on the sender's clock (sendClock), which only a test replaces.
 	after func(time.Duration, func())
+	// clock is what the parks' timers run on (after) and what every moment a held send is stamped
+	// or judged with is read from, through sendClock: nil, which every sender newMentionSenderOn
+	// builds starts with, is clock.Real(). It is the sender's own and not the server's
+	// (Deps.Clock), so a server whose listener windows a test holds still (clocktest.Held) still
+	// parks and retries on the wall clock. A test that moves through the parks or past
+	// heldWarnAfter itself sets a clocktest fake here, under mu, before its first send is queued,
+	// as it sets after and heldWarnAfter.
+	clock clock.Clock
 
 	// mu guards everything below it. Every process's sender locks a plain *sync.Mutex
 	// (newMentionSender); only the claim model gives it a lock of its own, which makes each of the
@@ -276,23 +287,49 @@ type mentionSender struct {
 	// what capacity bounds, so a send in flight keeps its place, a send that must wait always has
 	// room to park (park), and the owner's later sends never pass it.
 	held map[mentionKey]mentionClaimState
-	// closed is set by wait; nothing starts after it, and stopped is closed with it.
-	closed  bool
+	// stopped is closed once, by the first wait, as it stops work; keepClaims ends on it.
 	stopped chan struct{}
-	done    sync.WaitGroup
+	// work counts the claim keeper (keepClaims) and each lane worker (serve) from before its
+	// goroutine starts until it returns. wait stops it under mu, which every lane worker's start
+	// holds, so no worker starts after. A queued send is not counted: once the sender stopped a
+	// worker leaves the sends still in its lane (next), and wait gives back their claims.
+	work duty.Work
 }
 
 // startMentionSender builds the server's mention sender (register), which sends on the server's
-// lifetime and drains for at most mentionDrainTimeout once it ends. An attempt no sender reaches
-// is the delivery sweep's (resumeOwedDeliveries).
+// lifetime, writes its WARN and ERROR lines to the default logger as it is at each line (log),
+// and drains for at most mentionDrainTimeout once it ends. An attempt no sender reaches is the
+// delivery sweep's (resumeOwedDeliveries). Its parks and its claim refreshes run on the real
+// clock.
 func (s *server) startMentionSender() *mentionSender {
-	return newMentionSender(s.lifetime, mentionClaimRefresh,
+	return newMentionSender(s.lifetime, nil, mentionClaimRefresh,
 		s.sendCommentMention, s.refreshMentionClaims, s.rereadMentionClaims, s.releaseMentionClaims)
 }
 
+// newMentionSender is newMentionSenderOn whose claim refreshes run on the real clock; the sender
+// writes its WARN and ERROR lines to logs (log).
 func newMentionSender(
 	lifetime context.Context,
+	logs *slog.Logger,
 	claimRefresh time.Duration,
+	send func(context.Context, mentionSend) (mentionSend, bool),
+	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	release func(context.Context, []mentionClaim) error,
+) *mentionSender {
+	return newMentionSenderOn(lifetime, logs, claimRefresh, clock.Real(), send, refresh, reread, release)
+}
+
+// newMentionSenderOn builds a mention sender that writes its WARN and ERROR lines to logs (log)
+// and whose keepClaims writes its claims again every claimRefresh on refreshes. The refreshes have
+// a clock of their own, apart from the server's (Deps.Clock) and the sender's parks (clock), so a
+// test that holds or moves either still counts every timer it armed there, and a test of the
+// refresh loop passes a fake it moves to each refresh.
+func newMentionSenderOn(
+	lifetime context.Context,
+	logs *slog.Logger,
+	claimRefresh time.Duration,
+	refreshes clock.Clock,
 	send func(context.Context, mentionSend) (mentionSend, bool),
 	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
@@ -301,20 +338,40 @@ func newMentionSender(
 	ctx, cancel := context.WithCancel(context.WithoutCancel(lifetime))
 	context.AfterFunc(lifetime, func() { time.AfterFunc(mentionDrainTimeout, cancel) })
 	m := &mentionSender{
-		lifetime: lifetime, ctx: ctx, cancel: cancel, send: send, refresh: refresh, reread: reread, release: release,
+		lifetime: lifetime, ctx: ctx, cancel: cancel, logs: logs,
+		send: send, refresh: refresh, reread: reread, release: release,
 		capacity: maxQueuedMentionSends, claimRefresh: claimRefresh, heldWarnAfter: model.MentionCopyHeldWarnAfter,
-		after: func(delay time.Duration, f func()) { time.AfterFunc(delay, f) }, mu: new(sync.Mutex),
+		mu:    new(sync.Mutex),
 		lanes: map[laneKey][]mentionSend{}, waits: map[laneKey]heldWait{},
 		held: map[mentionKey]mentionClaimState{}, stopped: make(chan struct{}),
 	}
-	m.done.Add(1)
-	go m.keepClaims()
+	m.after = func(delay time.Duration, f func()) { m.sendClock().AfterFunc(delay, f) }
+	m.work.Go(func() { m.keepClaims(refreshes) })
 	return m
+}
+
+// sendClock is the clock the sender times its parks and reads its moments on: its clock, and
+// clock.Real() while that is nil, as production's is.
+func (m *mentionSender) sendClock() clock.Clock {
+	if m.clock == nil {
+		return clock.Real()
+	}
+	return m.clock
+}
+
+// log is the logger the sender writes its WARN and ERROR lines to: its logs, and slog.Default()
+// while that is nil, as production's is. Each line calls it and nothing keeps its answer, so a nil
+// logs writes where the default points at that line.
+func (m *mentionSender) log() *slog.Logger {
+	if m.logs == nil {
+		return slog.Default()
+	}
+	return m.logs
 }
 
 // stoppedLocked reports whether the sender starts nothing more: the lifetime ended, or wait ran.
 func (m *mentionSender) stoppedLocked() bool {
-	return m.closed || m.lifetime.Err() != nil
+	return m.work.Stopped() || m.lifetime.Err() != nil
 }
 
 // enqueue queues one send behind the earlier sends of its lane. A send refused - the sender has
@@ -325,14 +382,14 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 	queued, full := m.queueLocked(item)
 	m.mu.Unlock()
 	if full {
-		slog.Warn("dispatch: comment mention queue full; the delivery sweep sends the pending attempt",
+		m.log().Warn("dispatch: comment mention queue full; the delivery sweep sends the pending attempt",
 			"comment", item.comment.ID, "target", item.mention.Target)
 	}
 	if queued {
 		return
 	}
 	if err := m.release(ctx, []mentionClaim{item.claim()}); err != nil {
-		slog.Error("dispatch: give back the claim of a comment mention this sender refused",
+		m.log().Error("dispatch: give back the claim of a comment mention this sender refused",
 			"comment", item.comment.ID, "target", item.mention.Target, "error", err)
 	}
 }
@@ -344,7 +401,7 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 // sender takes over for it. A send refused because the sender stopped is logged here.
 func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	if m.stoppedLocked() {
-		slog.Warn("dispatch: comment mention not sent: the mention sender has stopped; the delivery sweep sends the pending attempt",
+		m.log().Warn("dispatch: comment mention not sent: the mention sender has stopped; the delivery sweep sends the pending attempt",
 			"comment", item.comment.ID, "target", item.mention.Target)
 		return false, false
 	}
@@ -371,7 +428,7 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 			// behind an event.
 			lane = held
 			if _, waiting := m.waits[held]; waiting && item.heldSince.IsZero() {
-				item.heldSince = time.Now()
+				item.heldSince = m.sendClock().Now()
 			}
 		}
 	}
@@ -380,9 +437,10 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	switch {
 	case scheduled:
 	case m.serving < mentionSendLanes:
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
 		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		m.work.Go(func() { m.serve(lane) })
 	default:
 		m.ready = append(m.ready, lane)
 	}
@@ -401,7 +459,6 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 // and a parked lane's timer is pending exactly while no goroutine is on it. A send that leaves a
 // held lane past heldWarnAfter with no WARN logged for it logs its WARN as it goes (reportLate).
 func (m *mentionSender) serve(lane laneKey) {
-	defer m.done.Done()
 	// givenUp starts the timer of the lane this goroutine parked and gives up, once it has.
 	var givenUp func()
 	for {
@@ -544,11 +601,11 @@ func heldLane(lane laneKey, owner string) laneKey {
 // held lane, so it is counted and warned of only from then.
 func (m *mentionSender) park(lane laneKey, item mentionSend, claimed, waited bool) (held laneKey, delay time.Duration) {
 	item.parks++
-	now := time.Now()
+	now := m.sendClock().Now()
 	if waited && item.heldSince.IsZero() {
 		item.heldSince = now
 	}
-	delay = mentionOrderRetry(item.parks)
+	delay = mentionOrderRetry.Ceiling(item.parks)
 	owner := item.owner()
 	held = heldLane(lane, owner)
 	m.mu.Lock()
@@ -597,7 +654,7 @@ func (m *mentionSender) park(lane laneKey, item mentionSend, claimed, waited boo
 	}
 	m.mu.Unlock()
 	for _, send := range warned {
-		warnHeld(send, wait, now)
+		m.warnHeld(send, wait, now)
 	}
 	return held, delay
 }
@@ -612,9 +669,10 @@ func (m *mentionSender) unpark(lane laneKey) {
 		return
 	}
 	if m.serving < mentionSendLanes {
+		// stoppedLocked above read the stop under mu, which wait's Stop also holds, so this Go is
+		// not refused.
 		m.serving++
-		m.done.Add(1)
-		go m.serve(lane)
+		m.work.Go(func() { m.serve(lane) })
 		return
 	}
 	m.ready = append(m.ready, lane)
@@ -630,12 +688,12 @@ func (m *mentionSender) unpark(lane laneKey) {
 // before the pool closes.
 func (m *mentionSender) wait() {
 	m.mu.Lock()
-	if !m.closed {
-		m.closed = true
+	if !m.work.Stopped() {
+		m.work.Stop()
 		close(m.stopped)
 	}
 	m.mu.Unlock()
-	m.done.Wait()
+	m.work.Wait()
 	// No goroutine serves a lane now and nothing more is queued, so what is left is final.
 	m.mu.Lock()
 	unstarted := make([]mentionClaim, 0, len(m.held))
@@ -649,7 +707,7 @@ func (m *mentionSender) wait() {
 			context.WithoutCancel(m.lifetime), mentionReleaseTimeout)
 		defer cancelRelease()
 		if err := m.release(release, unstarted); err != nil {
-			slog.Error("dispatch: give back the claims of the comment mentions this sender never started",
+			m.log().Error("dispatch: give back the claims of the comment mentions this sender never started",
 				"attempts", len(unstarted), "error", err)
 		}
 	}
@@ -659,12 +717,13 @@ func (m *mentionSender) wait() {
 // sendCommentMention is the mention sender's send: deliverResolvedCommentMention bound to the
 // attempt the send was queued for, to the claim this sender holds on it, so it takes that
 // attempt over rather than opening another, and to the take-over pacing the send carries. A
-// failure is logged and leaves the attempt pending, as deliverBroadcast's does, for the delivery
-// sweep once the claim it took lapses. A send that waited for an earlier event of its comment's
-// owner, or whose read of that rule failed (mentionHeldForOrder), answers the send to take up
-// again, which its lane parks (park) on a held lane: the same attempt, under the claim that send
-// renewed. A send taken from a held lane starts its take-over window when its whole delivery
-// starts (mentionSend.takeover), since its wait there has no bound.
+// failure is logged through the server's mention sender's logger and leaves the attempt pending,
+// as deliverBroadcast's does, for the delivery sweep once the claim it took lapses. A send that
+// waited for an earlier event of its comment's owner, or whose read of that rule failed
+// (mentionHeldForOrder), answers the send to take up again, which its lane parks (park) on a held
+// lane: the same attempt, under the claim that send renewed. A send taken from a held lane starts
+// its take-over window when its whole delivery starts (mentionSend.takeover), since its wait there
+// has no bound.
 //
 // A send that waited before - behind an earlier event, or behind none because its read of the rule
 // failed - reads the rule alone first, for the session it waited to reach (mentionCopyHolderFor),
@@ -682,7 +741,7 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (ment
 		by, err := s.mentionCopyHolderFor(ctx, item.created, item.heldFor)
 		switch {
 		case err != nil:
-			slog.Error("dispatch: read whether a comment mention's session must take an earlier event first; the send waits",
+			s.mentions.log().Error("dispatch: read whether a comment mention's session must take an earlier event first; the send waits",
 				"comment", item.comment.ID, "target", item.mention.Target, "attempt", item.attempt, "error", err)
 			item.unread = true
 			return item, true
@@ -700,11 +759,11 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (ment
 	)
 	if held != nil {
 		item.claimed = held.claim.claimedAt
-		item.held(held)
+		item.held(held, s.mentions.sendClock().Now())
 		return item, true
 	}
 	if err != nil {
-		slog.Error("dispatch: comment mention delivery",
+		s.mentions.log().Error("dispatch: comment mention delivery",
 			"comment", item.comment.ID, "target", item.mention.Target, "error", err)
 	}
 	return mentionSend{}, false

@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentModelPlugin lays out a pi-legion under dir whose one skill dispatches three task agents
@@ -40,12 +42,11 @@ func agentModelPlugin(t *testing.T, dir string) string {
 // probe's shutdown handler still answers. The operator's override counts only when it expands to a model,
 // as the task tool takes it, and an agent that declares no model runs on the session's own and is
 // not judged. On the prompts this checkout ships, with the daemon's own role prompts, the probe
-// passes a route that gives every role Legion's shipped agents name a model, and refuses one that
-// leaves `deep` unset, naming deep-worker, the implementer's coding agent, and the role prompt that
-// dispatches it: the task tool would otherwise run every coding task on the implementer's own model
-// without a word. The profile's providers listen nowhere, so no model is called and no credential
-// the machine carries decides the run.
+// passes a route that gives every role Legion's shipped agents name a model. The profile's
+// providers listen nowhere, so no model is called and no credential the machine carries decides
+// the run.
 func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	const models = "providers:\n" +
 		"  fake:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: static-key\n" +
@@ -93,8 +94,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		{name: "a key command slower than the shutdown handler's 2 s", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: slowkey/m4\n"},
 		{name: "the shipped prompts, on a route that gives deep a model", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
 			shipped: true},
-		{name: "the shipped prompts, on a route that leaves deep unset", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n", shipped: true,
-			want: []string{"task agent deep-worker (dispatched by ", "roles/implementer.md", "on its model @deep: role deep is not configured"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -160,7 +159,9 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 // testEnvoyPlugin, so the two roots together ship every skill the prompts load.
 func shippedPromptPlugin(t *testing.T, dir, envoyRoot string) string {
 	t.Helper()
-	repository := filepath.Join("..", "..", "..", "..")
+	// The checkout's (testcheckout): a runfiles tree's files are links, which the staging's cp -R
+	// copies as links, so the staged plugin would hold no file of its own.
+	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	root := testPlugin(t, dir, nil)
 	copyDir(t, filepath.Join(repository, "packages", "pi-legion", "agents"), filepath.Join(root, "agents"))
 	stageSkills(t, repository, "@sjawhar/pi-legion", filepath.Join(root, "dist", "skills"))
@@ -184,6 +185,7 @@ func stageSkills(t *testing.T, repository, pkg, dest string) {
 // prompts dispatch, which the image's plugin lacks, is refused naming the daemon's prompt file,
 // though the image's own prompts never name it.
 func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")

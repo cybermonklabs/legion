@@ -1,3 +1,4 @@
+/** @stack real the live document editor, including typing a new option */
 import type { IssueDetails } from "../web/src/api/types";
 
 import {

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"log/slog"
 	"net/url"
 	"strconv"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // schemaPage is the schema a page presents on its document socket: version is C, the
@@ -53,7 +53,7 @@ type schemaFleet struct {
 	minVersion, maxCreatable int
 }
 
-func readSchemaFleet(ctx context.Context, db processes.Querier) (schemaFleet, error) {
+func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error) {
 	fleet := schemaFleet{minVersion: pmdoc.SchemaVersion(), maxCreatable: pmdoc.SchemaCreatable()}
 	live, err := processes.Live(ctx, db)
 	if err != nil {
@@ -113,7 +113,6 @@ type schemaAdmissions struct {
 	sockets map[*schemaAdmission]struct{}
 }
 
-// admit records admission, once authorize has decided it, until its socket's ServeHTTP removes it.
 func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -123,18 +122,12 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-// remove forgets admission, once its socket has ended. Removing one already forgotten, or one no
-// authorize ever recorded, does nothing.
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.sockets, admission)
 }
 
-// writable is the answer to a token asked of the socket admission belongs to: read-write only when
-// that socket was admitted writable, no re-check has revoked it, and the room and token asked
-// about are the ones it was admitted with. Every other case is read-only: a context carrying no
-// admission, a socket whose page presented another token, a socket a re-check has closed.
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {
 	if admission == nil {
 		return false
@@ -180,7 +173,7 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("dispatch: re-check the document sockets' schema admission", "error", err)
+				s.log().Warn("dispatch: re-check the document sockets' schema admission", "error", err)
 			}
 		}
 	}
@@ -196,7 +189,7 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 		return err
 	}
 	for _, admission := range s.schemaAdmissions.revokeUnless(fleet) {
-		slog.Info("dispatch: close a writable document socket the live server processes no longer admit; the provider reconnects",
+		s.log().Info("dispatch: close a writable document socket the live server processes no longer admit; the provider reconnects",
 			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}

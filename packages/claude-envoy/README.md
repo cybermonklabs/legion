@@ -6,10 +6,6 @@ message from Dispatch's Agents page as that person's own turn.
 
 ## Architecture
 
-- `.mcp.json` launches the built bundle `dist/envoy-channel.js` (built from
-  `bin/envoy-channel.ts`; see "The bundle" below). It reaches the model through this plugin's
-  Claude Code mod (`hooks/mod.ts`); it also exposes the Envoy messaging
-  tools through that same MCP server.
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
   the plugin is enabled; it runs the built bundle `dist/dispatch.js`. Agents reach Dispatch
   through it (see "Dispatch" below).
@@ -36,7 +32,8 @@ message from Dispatch's Agents page as that person's own turn.
   Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
   line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
-  `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set. A subagent's Bash can lack what the
+  `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set (`dispatch login` reads none, and
+  `dispatch proxy` none without `DISPATCH_TOKEN_BROKER=1`). A subagent's Bash can lack what the
   hook writes there (Claude Code issue 46696); its `dispatch` command, finding no
   `DISPATCH_HOST`, then takes host `claude` from the `CLAUDE_CODE_CHILD_SESSION=1` Claude Code sets
   in every Bash, and reads `CLAUDE_CONFIG_DIR` itself. With Dispatch configured,
@@ -67,10 +64,9 @@ message from Dispatch's Agents page as that person's own turn.
   list read from the Dispatch URL envoy.json names now stands in, never one another Dispatch
   answered. On every `UserPromptSubmit`, `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
-  because Claude Code holds the prompt until it returns.
-- The channel server subscribes one NATS subject, the session's relay subject; it receives from no
-  other subscription. It renders every envelope with the
-  shared `@legion/envoy-client/delivery` renderer and never exposes raw envelope bytes.
+  because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
+  `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
+  and continues the turn once when any is due (below, "Turn-end stale-ask check").
 - The session's messages come from a durable consumer the listener keeps for it on
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
@@ -112,7 +108,26 @@ message from Dispatch's Agents page as that person's own turn.
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
   can deliver it twice, never lose it. A message that fails three times is replaced by one notice
   naming it. A registration the listener can give no consumer is refused by name, and the server
-  says once on stderr that Envoy inbound is unavailable and asks again at every heartbeat.
+  says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
+  again at every heartbeat. When a registration is accepted after that, it says once on stderr that
+  the session receives again, and tells the session once, as a notice, that Envoy inbound is
+  restored and that what the stream stored meanwhile arrives now. A registration the listener
+  answers with the bus-outage 503 (its message bus did not answer) is held for two minutes from
+  the first such answer, also where its retry got no answer or a 5xx that names no reason; after
+  that the server says once that the registration is not recorded for certain, since the retry
+  may have landed, and, when one is accepted, that the listener recorded one. A retry the
+  listener refuses with a reason, such as `consumer_limit`, is told at once as Envoy inbound
+  unavailable. A refusal or a lost relay subject after that notice is told once more, as Envoy
+  inbound unavailable, and the accepted registration after it says that Envoy inbound is
+  restored. An edge listener's 503 `repositories_unknown` (it could not read the repositories of
+  the session's projects) is told at once as Envoy GitHub topics withheld: the listener withholds
+  the messages of the session's GitHub topics. If the listener already held the session's
+  registration, it kept that registration and the session's consumer, so the session receives its
+  other messages; if it held none, the session receives nothing until a registration is accepted.
+  The notice and the stderr line say both. The accepted registration after it says that the
+  listener follows those topics again. A refusal or a lost relay subject after that notice is told
+  once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
+  and is told neither that Envoy inbound is unavailable nor that it is restored.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
@@ -127,7 +142,9 @@ message from Dispatch's Agents page as that person's own turn.
   so Dispatch learns what the session takes without waiting for a heartbeat. With no capability
   the listener refuses every targeted delivery (`session … does not advertise aside`) and
   Dispatch shows the session as taking no messages, which is the right answer for a session
-  nothing can reach.
+  nothing can reach. A plain `envoy_send` names no mode, so the listener stores it, and it
+  answers `no_receiver` with no `recipient_state`: the sender reads that the session runs but
+  takes no message into its conversation now, and never that it is `live`.
 - A targeted Dispatch delivery the shared renderer rejects is never shown to the model: when it
   names a message, the server posts `Invalid Dispatch targeted delivery frame` to
   `POST /api/v1/messages/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
@@ -149,7 +166,11 @@ message from Dispatch's Agents page as that person's own turn.
   decided on the standing claim: the listener grants it to the process that claim names, grants
   it once nobody renewed that claim inside its live window, and otherwise refuses it naming this
   very session, which keeps the role and the record here and asks again on the next heartbeat.
-  Only a refusal naming a different session ends the role and removes the record. Every healthy
+  Only a refusal naming a different session ends the role and removes the record. Every claim
+  that lands, the tool's, a restore's, a heartbeat's or a Legion pane's, writes each warning the
+  listener answers it with to stderr, naming the role and the session, such as that it handed over
+  no message of the replaced session and why; `envoy_role_set` also returns them beside the
+  interest row, as `warnings`. Every healthy
   registration heartbeat checks and reasserts the role if the listener lost it, and it confirms
   the role only when the lookup names this session *and* this process and reports no hand-back
   (`handed_back`); each heartbeat also renews the claims this process holds, whatever topics
@@ -185,14 +206,16 @@ message from Dispatch's Agents page as that person's own turn.
   session's Bash first), with `ENVOY_URL` and `ENVOY_TOKEN_FILE` or `ENVOY_TOKEN` over its `envoy`
   section. With Envoy off it sends nothing and exits 1, saying why. It sends through envoy-client's
   own send (`createEnvoyClient().send`), the transport every other client uses: one idempotency key
-  on every attempt, so the listener stores the message at most once; an attempt with no answer or a
-  5xx sent again under that key; and the listener's URL named only as `urlForText` names it, never
-  its user info. It sends the session its shell names (`ENVOY_SESSION_ID`, else
+  on every attempt, so the listener stores the message at most once; an attempt with no answer, a
+  408 or a 5xx sent again under that key; and the listener's URL named only as `urlForText` names
+  it, never its user info. It sends the session its shell names (`ENVOY_SESSION_ID`, else
   `CLAUDE_CODE_SESSION_ID`) as `source_session`, so the listener's limit on each session's sending
   counts its messages. A send the listener stored without this machine's credential (a listener
   that asks for none takes one whose broker trade failed) prints its `Sent` line, exits 0, and
   writes one line to stderr naming why it went without the credential, and where the refusal is
-  final (a revoked sign-in) that it is, with its remedy. A send that may have arrived is not a
+  final (a revoked sign-in) that it is, with its remedy. A send that may have arrived (an attempt
+  that got no answer, a 408 or a 5xx: the listener writes no 408, and a hop in front of it can
+  answer one after it forwarded the send) is not a
   failure: it exits 75 (`EX_TEMPFAIL`), names the key, and prints the command that sends it again
   under that key, which the listener drops as a repeat if the first copy arrived: `cd <dir> &&
   [ENVOY_CONFIG_FILE=<file>] [ENVOY_URL=…] [ENVOY_TOKEN_FILE=…] [ENVOY_SESSION_ID=…] bun <the
@@ -203,9 +226,12 @@ message from Dispatch's Agents page as that person's own turn.
   different message under the same key, and where its `ENVOY_URL` is not a plain http(s) URL (one
   with user info of any length, say) the URL is never printed; either way only the key is printed,
   with how to resend the original. A resend under a key exits 75 on any failure, since the send
-  before it may have arrived. Any other refusal, one for the sender's rate among them, prints the
-  listener's own sentence after `Claude Envoy send failed: `, exits 1 and is not sent again; so
-  does a listener that refused the connection or whose name did not resolve.
+  before it may have arrived. A send whose idempotency key another sender's message already holds
+  stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
+  and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
+  sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
+  exits 1 and is not sent again; so does a listener that refused the connection or whose name did
+  not resolve.
 
 ## What a delivered line carries
 
@@ -245,11 +271,43 @@ which Claude Code sets fresh in every Bash command and moves to the new id on `/
 `DISPATCH_SESSION_ID` inherited from a parent session is ignored. A write that makes the session
 follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result; a result
 longer than 25,000 characters is written to a file the output names. It reads the envoy.json
-below on every call.
+below on every call. `dispatch login` acts as no session and reads no envoy.json, and
+`dispatch proxy` reads it only under `DISPATCH_TOKEN_BROKER=1`.
 
 Dispatch asks remain on native Dispatch.
 An Envoy delivery is one-way ingress, not a remote
 human approval surface.
+
+## Turn-end stale-ask check
+
+At the end of a main-conversation turn (`Stop`), both Claude Code (`hooks/hooks.json`,
+`dist/session-hook.js stop-open-asks`, 20 s `timeout`) and Codex (`codex/hooks/hooks.json`,
+`dist/session-hook.js stop-open-asks --host codex`, 20 s `timeout`) read the open Dispatch asks the
+session authored (`GET /api/v1/asks/open?author_session=<session_id>`). When at least one open ask
+is at or past the age threshold and outside its per-ask cooldown, the hook prints one
+`{"decision":"block","reason":...}` JSON object, continuing the turn once with a reminder that
+lists the session's open asks with their ages and tells the agent to rewrite, hand back, close, or
+leave open each due ask (`@legion/envoy-client/stale-asks`).
+
+- **Threshold and cooldown:** 24 hours by default. `ENVOY_STALE_ASK_HOURS` (in hours) overrides
+  both the age threshold and the per-ask cooldown; `0` turns the check off before any config read,
+  `!` token command, or HTTP request. Each session's Dispatch state directory is
+  `<root>/sessions/<session_id>`, where `<root>` is `DISPATCH_STATE_DIR`, else
+  `${XDG_STATE_HOME:-~/.local/state}/dispatch`. Its cooldown stamps live there in `stale-asks.json`,
+  written atomically before the block is printed, so an ask left open is not named again until
+  another full span has passed.
+- **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
+  token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
+  whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
+  `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
+  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
+  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
+  with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
+  stalls past its 20 s timeout.
+- **Codex wording:** Codex runs the same bundle with `--host codex`, so it reads Codex's
+  `envoy.json` (ignoring `CLAUDE_CONFIG_DIR`) and includes the `dispatch` MCP tool guidance
+  (`args: [...]`) rather than shell `dispatch` commands alone.
 
 ## Codex CLI
 
@@ -264,8 +322,30 @@ codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
 ```
 
+The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm `bin`.
+Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
+Run it from the installed plugin, or from npm:
+
+```bash
+"${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>
+npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
+```
+
+Where the deployment serves Dispatch sign-ins, the same command with `--scope person` (or
+`--scope none`) signs a session or tool in to Dispatch alone instead: the person approves the code
+on Dispatch's machine-login page, ticking the scopes it may hold, and the login enrolls no session
+and reads no secret:
+
+```bash
+npx --package @sjawhar/codex-envoy dispatch login --device --person <address> --scope person
+```
+
+It runs `dist/dispatch.js` with `bun`, as the plugin's server does, and follows the link npm
+makes for a package `bin` to find it.
+
 `bun scripts/build.ts --codex-out <dir>` builds it from this tree into a directory outside the
-repository: `codex/`'s manifests, hooks and README, this package's skills and a fresh `dist/`.
+repository: `codex/`'s manifests, hooks, README and `bin/dispatch`, this package's skills and a
+fresh `dist/`.
 A skill that sets `disable-model-invocation: true`, which Codex's validator refuses, is shipped
 with Codex's own form of it, an `agents/openai.yaml` whose `policy.allow_implicit_invocation`
 is `false`: the skill stays out of the model's context until a person names it as `$<skill>`.
@@ -277,40 +357,82 @@ other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
 gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
 it never touches Codex's configuration.
-Measured on Codex CLI 0.154.0.
 
-Which sessions get Envoy depends on how Codex runs them.
-A session in a `codex` process of its own (the terminal on 0.154.0, `codex exec`) registers with
-Envoy and gets everything below.
-Codex's shared app server runs several sessions in one process: `codex agents` (with or without `--no-daemon`), a plain `codex` that joins a running app server, and on 0.170.0 every terminal session, which runs in a background `codex app-server --managed-daemon`.
-The plugin cannot tell those sessions' Envoy traffic apart, so there it registers none of them:
-they get no Envoy messages and do not show on the Agents page, and the hook tells the model so.
-Everything else still runs there: the `dispatch` tool, as the session that calls it, and the
-`SessionStart` hooks (the open-asks summary, the dispatch-first skill and the answers list).
-A fork (`/side`, `/btw`) is never registered: its session's registration stays where it was.
-Neither is an ephemeral session (`codex exec --ephemeral`), which no message could reach.
+Envoy supports Codex sessions in the shared app server, including plain `codex` and
+`codex agents`, and sessions in their own process, including `codex --no-daemon` and
+`codex exec`. Each shared thread has its own registration, inbox and live conversation.
+A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`) keeps no transcript
+and does not register.
 
 - `codex/.codex-plugin/plugin.json` names the skills and one MCP server,
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
   Codex expands no `${PLUGIN_ROOT}` in a server's arguments). Codex hands a plugin's server only
   `HOME`, `PATH` and a few more, so `env_vars` names the ones the server reads.
-- The session appears on the Agents page at its first prompt, not when the terminal opens: Codex
-  gives the MCP server no session id, and its `SessionStart` hook, which runs at the first prompt
-  and again after `/new`, records the id under the `codex` process both are children of
-  (`hooks/codex-hook.ts`, `src/codex/codex-session-record.ts`). Codex starts one MCP server per
-  thread, so a `/new` or a fork starts another; one server per `codex` process owns the session
-  (`src/codex/codex-owner.ts`) and the others stand by, serving only their thread's `dispatch`
-  calls. After `/new`, the owner moves the registration to the new session at its first prompt.
-  Until then, a message to the old session can still be queued into it, since Codex runs the old
-  thread's `SessionEnd` hook only when it unloads that thread: `thread_unload_delay` (60 s by
-  default, and configurable) after the thread is idle with no subscriber, and after it has
-  stopped that thread's servers. Until every server started before the new thread's has exited,
-  the new thread's own Envoy tools (`envoy_send` and the rest) answer that another server serves
-  the session; messages to it arrive meanwhile, and its `dispatch` tool works.
-  A fork or an ephemeral session (`codex exec --ephemeral`) keeps no transcript and is never
-  registered, since Codex refuses `codex queue` for an ephemeral thread.
-- The `dispatch` tool acts as the thread whose turn called it, which Codex names on every tool
-  call (`_meta.threadId`), and runs in the directory that thread's newest turn ran in.
+- At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
+  in the process registers the threads and serves Envoy tool calls from their MCP servers.
+  Each shared thread shows on the Agents page with its directory name and short id. It leaves
+  when Codex unloads it and registers again under the same id when resumed.
+  SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
+  The hook says why the thread was not recorded and never publishes that timed-out record later.
+  Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
+  Codex unloads a thread after `thread_unload_delay_secs` of idle time with no connected client.
+  The default is 60 seconds. A message can start a turn while the thread is still loaded.
+  While threads are loaded, a standby process keeps delivering messages if Codex stops the
+  owner's MCP process. The trusted startup hook also starts an owner if
+  a first prompt arrives with no MCP process. The standby exits when the last thread unloads
+  or Codex stops the app server.
+  This also applies when an ephemeral first thread started the MCP process: unloading that
+  thread leaves every recorded, loaded thread registered and receiving messages.
+  The owner keeps a separate standby process while threads are loaded, also when another thread's plugin server stands by.
+  A thread's own plugin server stops with the app server, so only the separate standby deregisters the threads after a stop.
+  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
+  A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
+  A separate standby that starts after its app server has exited also deletes that app server's recorded registrations, as it does after an exit it watched.
+  Failed standby starts retry after one second, doubling the delay up to one minute.
+  Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
+  During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.
+  This exception applies only while a recorded thread still needs a successor.
+  When Codex stops the owner's MCP process, the owner keeps the loaded threads registered at once only for a separate standby that published its entry.
+  Otherwise, also beside another thread's plugin server, it starts a separate standby and waits for its entry with a five-second startup deadline.
+  If the app server exits first, the owner deregisters the threads.
+  Expiry reports the missing publication instead of waiting indefinitely.
+  If the app server still runs then, another thread's plugin server takes over; with none, the owner deregisters the threads.
+  Child failure or no remaining loaded threads also ends this wait, and the owner then deregisters the threads.
+  An ended thread deregisters without waiting for a successor that only its loaded siblings need.
+  Shared-record scans read one record or end marker at a time. Only the elected owner's
+  reconciliation loop collects ended records, after the runtime has finished and every saved
+  registration has been removed by a successful, client-instance-guarded DELETE. Failed or
+  disabled cleanup retains those files and the record. Collection skips those retained records
+  unless they have markers from older generations to remove.
+  The owner also removes records and end markers from a prior app-server incarnation at the same PID.
+  It rechecks those records under the current incarnation's gate, so a replacement survives a stale scan.
+  Prior-incarnation registration files remain as local evidence. The scan does not queue remote deregistration for them.
+  If a record is already absent, collection removes its orphan end markers even when registration evidence remains.
+  Record replacement, final registration publication and collection share a short cross-process gate for that app-server incarnation.
+  Dead ticket holders, including Linux zombies, cannot block the gate.
+  A live temporary publisher prevents incomplete tickets from being ignored, regardless of their age.
+  Failed ticket release does not change a completed mutation's result or replace its error.
+  The process reports the first release failure and retries autonomously, even without another acquisition.
+  These retries block later same-process publications until the exact ticket is removed or disproved.
+  A waiting hook can still cancel before publication.
+  SessionEnd never waits for the gate. It publishes
+  an immutable marker for the generation it captured, without recreating a missing directory.
+  Collection rechecks the generation and removes the record before its matching marker, so a
+  concurrent resume survives and a crash cannot make an ended record appear live.
+  Markers for older generations can be removed while the current generation remains loaded;
+  its record, its own marker and every registration file remain untouched.
+- In a process of its own, `/new` moves the registration at the new thread's first prompt.
+  The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
+  Its Envoy tools become available when its MCP server takes over.
+- The `dispatch` tool acts only as the thread Codex names in `_meta.threadId`; a call that names none is refused.
+  Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
+  With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
+  Before starting it, the server pins `DISPATCH_URL` from its own environment or chosen envoy.json, so a checkout's `.envoy/envoy.json` cannot select a server or credential.
+  Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
+  If that configuration names no Dispatch, the child runs in the plugin's own directory instead, so no checkout file can turn Dispatch on.
+  Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
+  The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
+  On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
 - A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
@@ -328,9 +450,233 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   network. The manifest pre-approves that one tool, since Codex asks before every call of a
   plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
+  Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
+  `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
+  a host process the caller names, changes the machine's shared sign-in, or writes a host file at
+  a path the caller names; an unknown subcommand is refused. It refuses `proxy` and
+  `login`, `api --method` (a write whose body can name another session as its actor) and
+  `result --project` (a CI job's record, as no session). A refusal runs nothing and answers a tool
+  error, `isError`, with `[exit 2]`. `tests/codex-dispatch-tool.test.ts` fails when the bundled
+  `dispatch.js` gains a subcommand that list does not class.
+  Not every write of an allowed command is the session's own: where the machine's identity is a
+  device login, the routine refresh of that existing sign-in rewrites its one shared file,
+  `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json` (`saveDeviceLogin` in
+  `packages/cipher-client/src/device-login.ts`), keeping the same sign-in; no tool argument names
+  that path.
+  The allowed commands can still start these fixed helpers; no tool argument chooses their argv, working directory or environment:
 
-`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+  - `tmux display-message -p -t "$TMUX_PANE" …` to look up the pane from the server's environment.
+  - `jj git remote list` and `git remote get-url origin` for repository metadata in the server-chosen directory.
+  - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
+    A checkout's `!` token is refused.
+
+### Native Codex checks
+
+`tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
+CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
+`.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
+Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
+Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
+Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+
+```bash
+cd packages/claude-envoy
+LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+```
+
+`scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
+Set `LEGION_TEST_PG_DSN` to a test Postgres server.
+The check creates and drops its own database through the shared Dispatch fixture.
+It exits 1 if any version fails, even if another version is unknown.
+With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
+It exits 0 only when all versions pass.
+The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
+run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
+The `ended` case starts B only after A's first turn ends and an owner entry is published.
+It requires A's plugin server to be the owner before A unloads.
+After that unload, it checks B's listing and nonce delivery, not the successor's identity.
+It prints the observed successor PID and command.
+The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
+The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
+It requires exactly one plugin MCP server and observes a standby start.
+After A unloads, A must leave both rosters while B stays listed and receives its nonce.
+No plugin MCP child of that shared app server may still be alive when B's model request arrives.
+After B unloads, B must leave both rosters and every observed standby must exit.
+The `concurrent-start` case runs on the same three versions, with both first prompts at once.
+It prints the plugin MCP server count without asserting it, requires exactly one row per thread in both rosters,
+checks concurrent nonce delivery only to each target, and checks B's listing and delivery after A unloads.
+The `ephemeral-first` case starts an ephemeral thread E before the recorded thread A.
+It checks that E never appears in either roster, including during E's initial turn.
+When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
+After A unloads, every observed plugin process, including standbys, must exit within ten seconds of
+its `SessionEnd` hook, before teardown stops any process.
+The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
+The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
+The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
+A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
+Each run then runs `codex app-server daemon stop`.
+Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
+Before the stop, each run prints every plugin process with its command line, and the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.
+It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each thread had left both rosters.
+It reads both rosters the moment it reads the app server's exit and prints whether each thread was still listed then.
+For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
+A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
+A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
+A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
+On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
+A run makes at most four attempts, and only its last attempt is judged.
+A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
+On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
+other versions use `codex queue --resume`.
+The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
+and checks the other three launches.
+Each `terminals` row prints `<row> served by <version>`.
+For plain `codex` and `codex agents`, this is the shared app server's version.
+For `codex agents --no-daemon`, it is that process's own version.
+The `own-process` case also checks interactive Codex 0.154.0.
+Every own-process launch must receive its nonce in the original tool turn's first request
+containing the completed `sleep 4` tool output, including interactive launches.
+Each `own-process` row prints its parent process's version as soon as the harness finds the plugin server.
+A version mismatch prints `CODEX_SHARED_VERSION_UNKNOWN` as soon as the row finds its plugin server, and the check reads that marker anywhere in the log.
+So one mismatched row makes the whole `own-process` run UNKNOWN, a later row's failure on its own binary's version included.
+For `codex agents`, the terminal check presses `n` to start a task.
+It repeats at most once every 750 ms while the footer shows `n new`.
+The split Command Center of 0.174.0 can hide that hint, so the check presses `n` once there.
+It reads the composer on the cursor's line, after any indent or the split view's `│` divider.
+It waits for the complete prompt to appear in the active composer before pressing Enter.
+If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
+in an isolated Job.
+Record the original run and its load beside that rerun; a second result over the bound fails the check.
+
+Before its first `codex` command, each case writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` in its fresh Codex home.
+This disables automatic app-server updates.
+Otherwise, Codex checks for a new release after five minutes and can restart the server on that release.
+With automatic updates off, a daemon start launches no updater.
+Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
+`none` means no updater PID record exists or its process has ended.
+A PID means cleanup stopped a verified updater.
+An invalid record fails cleanup instead of producing a state line.
+
+The plugin logs its parent executable when it starts.
+The runner executes a recorded path with `--version` once, when a row or the case end first needs its version.
+At case end, the runner prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
+Readable versions have the form `codex-cli <version>`.
+An unreadable version is `unreadable`.
+Each version's verdict line, and each run's line in `stopped`, ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
+The case's final `PASS` line lists the versions it ran on, with no such suffix.
+A run that another version, or a version that could not be read, served prints a `CODEX_SHARED_VERSION_UNKNOWN` marker, which makes it UNKNOWN whether its assertions passed or failed.
+A shared case with no plugin server prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
+The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
+In `stopped`, a version marker does not permit another attempt.
+
+Terminals can create hidden title threads that copy user messages, including nonces.
+The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
+It records exempted requests in `title-requests.jsonl` under the fixture's scratch directory.
+Each title evidence line prints the unique request number, thread id, `thread_source` and log path.
+A request leaves the conversation checks only when all three conditions hold:
+
+- Its real `x-codex-turn-metadata` header sets `thread_source` to exactly `thread_title`.
+- Its thread id is absent from the case's native start/resume results and the plugin's `SessionStart` records.
+- Neither the listener nor Dispatch lists its thread id.
+
+Later roster reads and the final guard reject any exempted title thread that becomes a case thread or appears in either roster.
+All other requests stay in the conversation checks, with the same nonce assertions and time bounds.
+Before success, the case closes model intake and awaits every callback, including its guard and logging failures.
+Permission-only fault tests report skipped when run as root, which can read mode-000 files.
+The missing-record and invalid-JSON assertions still run independently.
+
+Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
+Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
+The check requires Linux x64, Bun, npm, Go, Git and tar.
+The `terminals`, `own-process`, `ended` and `resumed` cases also require tmux.
+
+Native case cleanup first runs `codex app-server daemon stop` normally.
+If the managed server remains alive after ten seconds, cleanup prints the elapsed time, server PID and observed live plugin PIDs and commands.
+It also handles a daemon-stop subprocess that still waits after the server exits.
+An empty plugin list is printed as `[]`.
+
+Cleanup verifies process ownership before stopping exact PIDs and waits for their exit with a bound.
+The daemon-stop subprocess has file-backed output and a bounded stop, so inherited output writers cannot hold cleanup open.
+Cleanup also stops any test-owned updater that starts despite the setting.
+Native daemon stop leaves that updater running.
+Cleanup stops only a live `codex app-server daemon pid-update-loop` whose `CODEX_HOME` matches the test home.
+An unreadable or invalid PID record fails cleanup, as does an unverified live process.
+These failures produce no `CODEX_SHARED_UPDATER` state line.
+This handles a native Codex shutdown hang reproduced without Envoy installed.
+It does not change Envoy's product shutdown or the conversation assertions and bounds.
+
+### Published Codex smoke
+
+After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
+Install the requested Codex binary on `PATH`.
+The smoke accepts six environment inputs:
+
+- `CODEX_SMOKE_VERSION`: required binary version, default the version in the repository root's `.codex-pin`.
+- `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
+- `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
+- `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.
+- `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
+- `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
+
+The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
+With a supplied config, it runs no `codex login` command, including `login status`.
+An unreadable or invalid config stops the smoke without a login attempt.
+Without this input, the smoke retains its interactive Codex login behavior.
+
+Right after it makes its fresh `CODEX_HOME`, before any `codex` command, the smoke writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` there, which turns Codex's automatic app-server updates off.
+Without that setting, Codex's managed updater installs the newest stable release about five minutes after the shared app server starts and restarts the server on that release, so the later rows would check a version other than the requested one.
+With automatic updates off, a daemon start launches no updater.
+
+Once the first and second threads have answered, the smoke reads the shared app server's PID from `app-server-daemon/daemon.pid`, and its start time and version through `/proc`.
+A version other than `CODEX_SMOKE_VERSION` reads UNKNOWN, and the line ends with `(app server <version>)`, the version it read.
+From then on, each row's verdict line ends with `(app server <version>)`, the version of that server.
+Before a row prints its verdict, PASS, FAIL or UNKNOWN, the smoke reads the app server again.
+A row that another app server served, with another PID, start time or version, reads UNKNOWN whatever the row's own checks found.
+Its line names the version that served it and ends with `(app server <version>)` for that version.
+When the smoke cannot read the app server, in L1 or in a later row, the line reads UNKNOWN and ends with `(app server unknown)`.
+
+The smoke reads a thread's reply from the three records of its rollout that hold the assistant's text:
+
+- a `response_item` message with role `assistant`, which Codex writes in every history mode;
+- an `event_msg` record of type `agent_message`, which only the legacy history mode writes;
+- an `event_msg` record of type `item_completed` whose item is an `AgentMessage`, which the default paginated history mode writes.
+
+Text of a user or developer message, a tool, another agent or reasoning never counts, because the Envoy message that carries a nonce reaches the thread as a user message.
+
+L2 judges each of its two threads, and L5 its one thread, from the replies in the thread's rollout:
+
+- UNKNOWN, naming the thread, when the smoke can read no reply there, including when the rollout is missing or unreadable.
+- FAIL when no reply holds the thread's own nonce, or when a reply holds the nonce sent to the other thread of L2.
+- PASS otherwise.
+
+L2 reads FAIL when either thread fails, even if the other thread's reply cannot be read, and reads UNKNOWN only when no thread fails and one or both cannot be read.
+
+Each thread has answered its first prompt before it is judged, so a rollout the smoke can read always holds a reply.
+The misroute control therefore reads FAIL, not UNKNOWN: the second thread's rollout holds its first reply, but not its nonce.
+
+For L5, the smoke opens `codex agents` in a window of its own.
+The operator presses `n` in that overview window to start exactly one new task, sends it a first prompt and waits for the answer.
+The command center can start that task in the directory of the task selected in its list, so the smoke does not look for it by directory.
+It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
+No such thread, or more than one, reads UNKNOWN.
+
+The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+Installing a specific plugin release also requires `npm` and `tar`.
+On exit, it stops its tmux server and runs native daemon stop.
+It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
+Only that verified updater receives SIGTERM, followed by SIGKILL if it remains alive after five seconds.
+Both waits are bounded to five seconds. An exited updater, including a zombie, needs no signal.
+If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home.
+Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
+
+```bash
+CODEX_SMOKE_VERSION=0.172.0 \
+CODEX_SMOKE_MODEL=example-model \
+CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
+  bash scripts/smoke-codex-shared.sh
+```
 
 ## Skills
 
@@ -434,9 +780,11 @@ every third-party package they inline, written from Bun's metafile by
   run it are named in its header, and the jobs that extract the checked tar into their own CI
   checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
   file that is executable, a symlink or named with a space, or a bundle `BUNDLE_ENTRYPOINTS` no
-  longer names, fails there instead of failing every release on main. The private-name check of
-  the build runs in a job of its own after the pack (`verify-build.sh`'s header names both), since
-  it reads the deployment's term list, which no job that runs dependency code holds.
+  longer names, fails there instead of failing every release on main. Pull-request CI runs the
+  private-name check of the build public-only in `ci-job-claude-envoy.yaml`'s `claude-envoy` job,
+  over the tarball that job packs; the release runs it with the deployment's term list in
+  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
+  dependency code holds that list (`verify-build.sh`'s header names both).
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -486,6 +834,25 @@ both committed files to none; the range is a field of the entry's source, not a 
 entry.
 A checkout's `package.json` version names no release either, for the same reason: the build job
 writes the release's version into the manifest it packs.
+On npm 12 or later, `claude plugin update claude-envoy@legion-plugins` fails with
+`code EALLOWREMOTE`, unless the one command allows a fetch from a URL:
+
+```sh
+npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins
+```
+
+Claude Code fetches the package by its tarball URL on the registry
+(`https://registry.npmjs.org/@sjawhar/claude-envoy/-/claude-envoy-<version>.tgz`) and not by its
+name. npm 12 sets `allow-remote` to `none` by default, and with that setting it refuses to fetch a
+package from a URL: `Could not download @sjawhar/claude-envoy@2.31.4 from the npm registry: code
+EALLOWREMOTE` (Claude Code 2.1.325, npm 12.0.1). The same package fetched by its name passes, and
+the package declares no dependencies, so the cause is in how Claude Code asks npm and no change to
+this package or to the marketplace entry removes it. The variable applies to that one command, so
+every other install on the machine keeps npm's default.
+In a shell that a Claude Code session started, `CLAUDE_CONFIG_DIR` names that session's
+configuration directory, so put `env -u CLAUDE_CONFIG_DIR` in front of the command to update the
+default `~/.claude`. Each scope that holds the plugin (user, project) updates on its own, so run
+the update in each one.
 Each release publishes its own changelog entries into its GitHub release body, rendered from the
 fragments its own commits added, and each fragment stays under `.changes/unreleased/`.
 `CHANGELOG.md` is the history before that and stops where the fragments begin.
@@ -516,6 +883,15 @@ mod: the first mod instance to name itself holds it, and a second Claude Code pr
 the same session id is refused and stops, so one conversation is in the live view and a person's
 Send has one place to go.
 
+The mod starts separate event and request workers from `session.start`.
+Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
+The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+Both workers share one bounded reconnect attempt.
+The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+A failed event batch is dropped rather than replayed.
+An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
+A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
+
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
 recording that this session accepted that attempt, whose stored body is what is injected. During
@@ -524,6 +900,32 @@ session is idle it is the prompt of a new turn, in the person's own words. A `/`
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
 arrives as the rendered card that names its sender.
+
+The Agents page reads Claude Code history from the native transcript on the session's host.
+If the transcript read fails when the view opens, the view still shows recent live turns.
+**Load earlier turns** retries the read without reopening the view.
+
+The plugin keeps a private row-identity index at
+`<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
+timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
+before the restart. It contains no conversation text, provider request IDs or model inputs.
+The plugin only writes this file while the matching native transcript exists. Creating a
+transcript reader (for example, the next time a session starts with live view enabled) removes
+these index files when their matching transcripts are gone. If the plugin cannot read a project
+directory, it leaves all index files for the next reader to check. The sweep does not touch
+native transcripts or other files.
+
+After Stop in a verified tmux pane, the first Dispatch slash command uses a fresh random recovery marker.
+The prompt hook consumes only the exact guarded marker, without adding it to the transcript or starting a model turn.
+A prompt is a marker only when the whole of it is `claude-envoy-recovery-` and a UUID: one that merely contains that prefix, such as a pasted log line, is submitted as typed, and a whole marker no guarded Send owns is dropped.
+Changed input, a replacement slash command or added arguments refuse the delivery.
+Marker admission and command submission keep the three-second deadline and the idle/readiness checks.
+The plugin restores the previous draft and cursor before submitting the stored command through Claude Code's command API.
+Claude Code resolves aliases itself, including `/cost` to `/usage`, without a plugin alias list.
+The command then keeps its normal waiting, completion and no-output replies.
+A native panel still waits for input at the terminal.
+Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.` because the hook consumes the internal marker.
+That notice does not confirm command completion.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,
@@ -555,7 +957,8 @@ socket carries no agent stream, so neither live view
 takes its control subject and the Agents page shows nothing of the session's turns, which the
 start notice says. The `open-asks` hook
 hands the file on to the session's Bash as `ENVOY_CONFIG_FILE` beside `DISPATCH_HOST=claude`, and
-the `dispatch` command reads the file `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set; a
+the `dispatch` command reads the file `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set
+(but for `dispatch login`, and for `dispatch proxy` without `DISPATCH_TOKEN_BROKER=1`); a
 Bash with neither, as a subagent's can be, has `CLAUDE_CODE_CHILD_SESSION=1` and takes this plugin's
 rule. With Envoy off the channel server lists no tool, refuses every call with
 `Envoy is off for this session: <why>` (the section's notice or error), subscribes nothing, and
@@ -674,11 +1077,11 @@ in the session's Dispatch state directory carries the same name. Its negative co
 first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
 `0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
-(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the hub's version: the listener refuses a
-nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude authentication: the two
-hook payloads are written by the script, and that the field arrives at all rests on Claude Code's
-documentation. Claude Code is not installed in an issue pod's image, though it runs there from
-`bunx --package @anthropic-ai/claude-code@<version> claude`, as
+(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the version `packages/envoy/go.mod`
+pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
+authentication: the two hook payloads are written by the script, and that the field arrives
+at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 
 ```bash
@@ -691,7 +1094,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=60000 tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -705,9 +1108,17 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, which it builds
-with Go, so it runs only with `LEGION_E2E_ENVOY_STACK=1` and `go` on `PATH`.
-Locally:
+`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
+with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
+directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
+`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
+set as the job sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
+one of the Bazel targets the `envoy-session-stall` job's step "Run the reached session-stall
+suites with Bazel" runs, with the one guard of that command, its `--timeout`, under the step's
+`--test_timeout=900`, and the row-deadline preload, where a bare `bun test` of the file gets
+Bun's 5 s.
+
+To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"

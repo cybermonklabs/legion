@@ -1,5 +1,8 @@
+/** @stack real each row writes the header's issue, its questions and its approval requests through
+ *  the server and reads back what the header's controls write: the title, the status, the priority,
+ *  the pin and an approval */
+import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
-import { statusGlyph } from "../web/src/features/issue-page/issue-status";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
@@ -11,11 +14,14 @@ import {
   getArtifactVersion,
   getAsk,
   getIssue,
+  getIssueDecisions,
   patchIssue,
   requestApproval,
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { pickFromList } from "./filters";
+import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -24,9 +30,11 @@ import {
   approvalChip,
   approvalEntry,
   asAgent,
-  badgeValue,
+  assigneeTrigger,
+  closeOpenChildren,
   DESKTOP,
   details,
+  editTitleButton,
   expectHeaderDrawn,
   expectHeaderWithinItsLimit,
   firstControlOfRowOne,
@@ -35,20 +43,20 @@ import {
   headerLabels,
   headerParts,
   holdClipboard,
+  holdFrames,
   holdLabelsAtTheirChips,
   holdReviewReads,
   IPHONE_13,
   identityBand,
-  issueDecisions,
   issueHeader,
-  LABELS_READING,
-  type LabelsAgainstTheCount,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
+  priorityTrigger,
   propertiesLine,
   seedHeader,
   shortControls,
@@ -62,9 +70,9 @@ import {
   undersizedTargets,
   viewportAt,
   waitingCount,
-  waitingPressInHistory,
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
+import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -87,9 +95,15 @@ async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).ask.waiting_on_person;
 }
 
-/** The page's own address of the view a press of the count opens. */
-function decisionsAddress(key: string): RegExp {
-  return new RegExp(`/issues/${key}/decisions$`);
+/** The address a press of the count pushes: Dashboard's own (R5 of dispatch://INFRA-3940). */
+function dashboardAddress(key: string): RegExp {
+  return new RegExp(`/issues/${key}/dashboard$`);
+}
+
+/** The test id of the element that holds the focus, which is a Dashboard item's once a press of
+ *  the count has put the focus on one (`dashboard-item-<kind>-<id>`). */
+function focusedTestId(page: Page): Promise<string> {
+  return page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
 }
 
 /** Whether `request` is a write of `key`'s own fields whose body holds `field`. */
@@ -184,7 +198,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // carries no Approve, and the header holds its limit for that case.
     for (const width of desktopProject ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
       await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
@@ -195,9 +209,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // An approval request that waits on the reader.
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     // The header's list, each part of the header by what it is: nothing else may be drawn there.
-    // Its one link is the parent's, named exactly. The words it draws outside a control are in it:
-    // the project, the crumbs' separators, the key, the priority and the assignee each drawn under
-    // its select, and the one chip's "Not requested". The status's shape is an svg with no words.
+    // Its one link is the parent's, named exactly. The priority and the assignee are each the
+    // shared list's single pick, a button named for its list and then the value it draws. The
+    // words it draws outside a control are in it: the project, the crumbs' separators, the key,
+    // and the one chip's "Not requested". The status's shape is an svg with no words.
     const named = [
       new RegExp(`^a ${seeded.parentKey}$`),
       /^button Open navigation$/,
@@ -205,9 +220,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^button Issue actions$/,
       /^button Details$/,
       /^h1 /,
+      exactly(`button ${CONTROL_LABELS.edit_title}`),
       /^select Status$/,
-      new RegExp(`^select Priority of ${seeded.key}$`),
-      new RegExp(`^select Assignee of ${seeded.key}$`),
+      new RegExp(`^button Priority of ${seeded.key} P1$`),
+      new RegExp(`^button Assignee of ${seeded.key} alice$`),
       /^issue-header$/,
       /^issue-details-control$/,
       /^issue-state-actions$/,
@@ -222,15 +238,13 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       exactly(`text ${HEADER_PROJECT}`),
       exactly("text ›"),
       exactly(`text ${seeded.key}`),
-      exactly("text P1"),
-      exactly("text alice"),
       exactly(`text ${CONTROL_LABELS.not_requested}`),
     ];
 
     let drawnAtDesktop: number | undefined;
     for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -249,8 +263,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ],
         ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
-        ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
-        ["the assignee", badgeValue(page, `Assignee of ${seeded.key}`), "alice"],
+        ["the priority", priorityTrigger(page, seeded.key), "P1"],
+        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -349,8 +363,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       ).toEqual([]);
       const order = [
         "select Status",
-        `select Priority of ${seeded.key}`,
-        `select Assignee of ${seeded.key}`,
+        `button Priority of ${seeded.key} P1`,
+        `button Assignee of ${seeded.key} alice`,
         "issue-progress-children",
         "issue-whose-turn",
         "issue-header-labels",
@@ -443,7 +457,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await assertPageFits(page);
       if (width === IPHONE_13.width) {
         // A dialog a header control opens keeps the page's floors at 390 px: 16 px type in its
-        // fields, so a phone does not zoom into them, and 44 px buttons (`web/src/styles.css`).
+        // fields, so a phone does not zoom into them, and, with touch on, 44 px buttons
+        // (`web/src/styles.css`). With a mouse its buttons take the size their own classes give
+        // them, so the iphone project reads the 44 px.
         await header.getByRole("button", { exact: true, name: "Request changes" }).click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
         await expect(requestChanges, "Request changes opened no dialog at 390 px").toBeVisible();
@@ -460,10 +476,12 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           heights.length,
           "the Request changes dialog draws no button at 390 px"
         ).toBeGreaterThan(0);
-        expect(
-          heights.filter((height) => height < 44),
-          "a button of the Request changes dialog is under 44 px at 390 px"
-        ).toEqual([]);
+        if (!desktopProject) {
+          expect(
+            heights.filter((height) => height < 44),
+            "a button of the Request changes dialog is under 44 px at 390 px with touch on"
+          ).toEqual([]);
+        }
         await page.keyboard.press("Escape");
         await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
       }
@@ -491,8 +509,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await actionsMenuDrop(page),
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
-      // From 761 px to 1279 px each action of the open menu keeps `main`'s 44 px floor, as a
-      // menu a header control opens does.
+      // From 761 px to 1279 px each action of the open menu is 44 px tall by its own classes
+      // (`IssueActionsMenu.tsx`'s `min-h-11`, `min-[1280px]:min-h-0`), with a mouse as with
+      // touch: the 44 px floor itself holds only where a pointer is coarse.
       if (width === 1024) {
         const actionHeights = await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
@@ -534,7 +553,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await patchIssue(seeded.key, {
         labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), LONGEST_LABEL],
       });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(
         labelsLeft(page),
@@ -546,7 +565,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       // is drawn: those labels alone, then with one more as wide as the room they leave less 4 px,
       // which the count and its gap would take.
       await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
       await expect(labelsLeft(page)).toHaveCount(0);
@@ -554,7 +573,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await patchIssue(seeded.key, {
         labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), lastThatFits],
       });
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(headerLabels(page), "labels that fit draw a count").toHaveText([
         ...TWENTY_LABELS.slice(0, drawnAtDesktop),
@@ -566,14 +585,14 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // An issue whose labels fit draws them all and no count.
     await page.setViewportSize(viewportAt(DESKTOP.width));
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(headerLabels(page)).toHaveText(["dispatch"]);
     await expect(labelsLeft(page), "a label that fits ends on a count").toHaveCount(0);
     await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(0);
 
     // A child of the issue, which has no children of its own, draws no children's progress.
-    await gotoIssue(page, `/issues/${seeded.childKeys[0]}`);
+    await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
       issueHeader(page).getByTestId("issue-progress-children"),
@@ -583,7 +602,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // The parent, whose route reaches nobody, draws the header's one marker, after its approval
     // control and before its one label.
     await patchIssue(seeded.parentKey, { labels: ["dispatch"] });
-    await gotoIssue(page, `/issues/${seeded.parentKey}`);
+    await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
     await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(1);
     await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
@@ -611,19 +630,14 @@ test("the approval entries stay in the header and read the document each step ap
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page) => {
     await createProject({ key: "GATED", name: "Gated" });
-    await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+    await setGatedSteps("GATED", ["criteria", "spec"]);
     await createProject({ key: "PLAIN", name: "Plain" });
 
     // A root of a project that gates steps: one entry per step, in the project's order, each
     // reading its own document.
     const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
-    const decisions = await createIssueArtifact(root.key, {
-      content: "# Decisions\n\nHTTP it is.\n",
-      name: "decisions.md",
-    });
-    await reviewArtifact(decisions.artifact.id, { state: "approved" });
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
-    await gotoIssue(page, `/issues/${root.key}`);
+    await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
     const steps = issueHeader(page).getByTestId("issue-approval-steps");
     await expect
@@ -634,10 +648,7 @@ test("the approval entries stay in the header and read the document each step ap
             entries.map((entry) => entry.getAttribute("data-approval-step"))
           )
       )
-      .toEqual(["decisions", "criteria", "spec"]);
-    await expect(
-      approvalEntry(page, "decisions").getByRole("button", { name: "Approved v1" })
-    ).toBeVisible();
+      .toEqual(["criteria", "spec"]);
     await expect(approvalEntry(page, "criteria")).toContainText(CONTROL_LABELS.not_requested);
     await expect(
       approvalEntry(page, "spec").getByRole("button", { name: "Awaiting approval" })
@@ -668,14 +679,14 @@ test("the approval entries stay in the header and read the document each step ap
 
     // A request of the Verification document waits on the reader: its own entry carries Approve
     // and Request changes, and the spec's, whose request was answered, carries neither. The
-    // count's press puts the focus on the entry of the document that waits, and its Approve
-    // answers that document's request.
+    // count's press opens Dashboard with the focus on the item of the request that waits, and the
+    // document's own entry still carries Approve, which answers that request.
     const verification = await createIssueArtifact(root.key, {
       content: "# Verification\n\nOne check.\n",
       name: "verification.md",
     });
     await requestApproval(verification.artifact.id, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${root.key}`);
+    await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
     for (const action of ["Approve", "Request changes"]) {
       await expect(
@@ -689,11 +700,12 @@ test("the approval entries stay in the header and read the document each step ap
     ).toHaveCount(0);
     await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     await waitingCount(page).click();
+    await expect(page).toHaveURL(dashboardAddress(root.key));
     await expect
-      .poll(() =>
-        page.evaluate(() => document.activeElement?.getAttribute("data-approval-artifact"))
-      )
-      .toBe(verification.artifact.id);
+      .poll(() => focusedTestId(page), {
+        message: "the press did not put the focus on the item of the request that waits",
+      })
+      .toMatch(/^dashboard-item-approval-/);
     await approvalEntry(page, "criteria")
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
@@ -706,7 +718,7 @@ test("the approval entries stay in the header and read the document each step ap
     // issues it opens next it opens within the app, as a link does: so each draws what its gate
     // makes of it, not what a read of the projects still pending would. A root of a project that
     // gates nothing carries the one chip, "Not requested".
-    await expect(steps.locator("[data-approval-step]")).toHaveCount(3);
+    await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const openInApp = async (key: string) => {
       await navigateInApp(page, `/issues/${key}`);
       await expect(
@@ -725,7 +737,7 @@ test("the approval entries stay in the header and read the document each step ap
     // approved, of a parent whose spec changed since its approval, and of an approved parent.
     const oneChip = async (
       key: string,
-      open = (opened: string) => gotoIssue(page, `/issues/${opened}`)
+      open = (opened: string) => gotoIssue(page, `/issues/${opened}/conversation`)
     ) => {
       await open(key);
       await expectHeaderDrawn(page);
@@ -769,7 +781,7 @@ test("the approval entries stay in the header and read the document each step ap
 
     // A child with an approval request open answers it from its chip in the header.
     await requestApproval(child.primary_artifact_id ?? "", { summary: "Read it." });
-    await gotoIssue(page, `/issues/${child.key}`);
+    await gotoIssue(page, `/issues/${child.key}/conversation`);
     await expectHeaderDrawn(page);
     await issueHeader(page).getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
@@ -785,7 +797,7 @@ test("the approval entries stay in the header and read the document each step ap
       reason: "Name the rollback path.",
       state: "changes_requested",
     });
-    await gotoIssue(page, `/issues/${plain.key}`);
+    await gotoIssue(page, `/issues/${plain.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(
       issueHeader(page).getByRole("button", { name: "Changes requested" }),
@@ -813,7 +825,7 @@ test("the header holds its limits when the typeface does not load @phone", async
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
 
     // The page is drawn in the typeface.
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect
       .poll(() => typefaceStatuses(page), {
@@ -844,7 +856,7 @@ test("the header holds its limits when the typeface does not load @phone", async
         }
         for (const width of [DESKTOP.width, IPHONE_13.width]) {
           await page.setViewportSize(viewportAt(width));
-          await gotoIssue(page, `/issues/${seeded.key}`);
+          await gotoIssue(page, `/issues/${seeded.key}/conversation`);
           await expectHeaderDrawn(page);
           await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
           await expect
@@ -856,7 +868,7 @@ test("the header holds its limits when the typeface does not load @phone", async
         }
         for (const width of [DESKTOP.width, 1024, IPHONE_13.width, 320]) {
           await without.setViewportSize(viewportAt(width));
-          await gotoIssue(without, `/issues/${seeded.key}`);
+          await gotoIssue(without, `/issues/${seeded.key}/conversation`);
           await expectHeaderDrawn(without);
           await expect(issueHeader(without)).toContainText(MEASURED_TITLE);
           await expect
@@ -899,12 +911,12 @@ test("the header holds its limits when the typeface does not load @phone", async
 // of the count is a tap of the touch screen, a touch claim "Phone acceptance" in
 // `packages/dispatch/AGENTS.md` tags `@phone` for, and each opens what the mouse's click opens on
 // `chromium`.
-// SLOW(>=2s): 4,370 ms on chromium and 3,416 ms on iphone (one worker, Job e2e-rows-rdf2g at
-// 43949bc0): three more issues written with their requests and documents, five loads on
-// chromium and four on iphone, and the count pressed twice and Back pressed at each width.
-test("the count of what waits is a control that opens the Decisions address @phone", async ({
-  browser,
-}) => {
+// R5, the count's press: the count is a button, and a press from another view opens Dashboard's
+// own address by a push, as a link does, with the focus on the first item of Dashboard's list. A
+// press where Dashboard is drawn moves the focus to the next item and adds no history entry.
+// SLOW(>=2s): three more issues written with their requests, documents and a decision, a load of
+// each, and the count pressed twice and Back pressed at each width.
+test("the count of what waits is a control that opens Dashboard @phone", async ({ browser }) => {
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const desktopProject = test.info().project.name !== "iphone";
@@ -917,41 +929,40 @@ test("the count of what waits is a control that opens the Decisions address @pho
         ]
       : [[IPHONE_13.width, "tap"]]) as readonly (readonly [number, Press])[]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       // Two questions wait on alice, and the count is a button.
       await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
       expect(await waitingCount(page).evaluate((count) => count.tagName)).toBe("BUTTON");
 
       await press(waitingCount(page), how);
-      await expect(page).toHaveURL(decisionsAddress(seeded.key));
-      const first = await waitingPressInHistory(page);
-      expect(first, `the press left no mark in the history entry at ${width} px`).not.toBeNull();
-      const length = await page.evaluate(() => history.length);
+      await expect(page).toHaveURL(dashboardAddress(seeded.key));
+      await expect
+        .poll(() => focusedTestId(page), {
+          message: `the press left the focus off Dashboard's first item at ${width} px`,
+        })
+        .toMatch(/^dashboard-item-/);
+      const first = await focusedTestId(page);
 
-      // A press made at that address replaces its entry, with a new mark: a number, and not the
-      // first press's.
+      // A press made at that address moves the focus to the next item and adds no entry.
       await press(waitingCount(page), how);
       await expect
         .poll(
           async () => {
-            const now = await waitingPressInHistory(page);
-            return now !== null && now !== first;
+            const now = await focusedTestId(page);
+            return now.startsWith("dashboard-item-") && now !== first;
           },
-          { message: `a second press left the first press's mark at ${width} px` }
+          { message: `a second press left the focus on the first item at ${width} px` }
         )
         .toBe(true);
-      expect(
-        await page.evaluate(() => history.length),
-        `a second press added a history entry at ${width} px`
-      ).toBe(length);
 
-      // Back leaves the address.
+      // One Back from the second item returns to Conversation: the first press pushed and the
+      // second did not. This also holds when a push replaces an available forward entry.
       await page.goBack();
-      await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}$`));
+      await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/conversation$`));
     }
 
-    // An approval request is all that waits: the count puts the focus on the approval control.
+    // An approval request is all that waits: the count opens Dashboard on that request's item.
     const lone = await createIssue({
       force: true,
       project: HEADER_PROJECT,
@@ -960,24 +971,19 @@ test("the count of what waits is a control that opens the Decisions address @pho
     });
     await requestApproval(lone.primary_artifact_id ?? "", { summary: "Read it." });
     await page.setViewportSize(viewportAt(DESKTOP.width));
-    await gotoIssue(page, `/issues/${lone.key}`);
+    await gotoIssue(page, `/issues/${lone.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     await press(waitingCount(page), pointer);
+    await expect(page).toHaveURL(dashboardAddress(lone.key));
     await expect
-      .poll(() =>
-        page.evaluate(() => document.activeElement?.hasAttribute("data-approval-artifact"))
-      )
-      .toBe(true);
-    expect(
-      await page.evaluate(() => document.activeElement?.closest("[data-issue-header]") !== null),
-      "the focus is on an approval control outside the header"
-    ).toBe(true);
+      .poll(() => focusedTestId(page), {
+        message: "the press left the focus off the item of the request that waits",
+      })
+      .toMatch(/^dashboard-item-approval-/);
 
-    // The spec approved and the Verification document's request alone waiting: the header draws
-    // the spec's chip and no chip of the Verification document, so the press puts the focus on
-    // no chip rather than on the spec's. The press's handler moves the focus as it runs, so the
-    // focus is read once the press is done.
+    // The spec approved and the Verification document's request alone waiting: the press opens
+    // Dashboard on that request's item, whatever the header draws of the two documents.
     const verifying = await createIssue({
       force: true,
       project: HEADER_PROJECT,
@@ -991,48 +997,56 @@ test("the count of what waits is a control that opens the Decisions address @pho
       name: "verification.md",
     });
     await requestApproval(verification.artifact.id, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${verifying.key}`);
+    await gotoIssue(page, `/issues/${verifying.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
-    await expect(
-      approvalChip(page, spec),
-      "the header draws no chip of the approved spec"
-    ).toBeVisible();
     await press(waitingCount(page), pointer);
-    expect(
-      [null, verification.artifact.id],
-      "the count's press focused another document's chip"
-    ).toContain(
-      await page.evaluate(
-        () => document.activeElement?.getAttribute("data-approval-artifact") ?? null
-      )
-    );
+    await expect(page).toHaveURL(dashboardAddress(verifying.key));
+    await expect
+      .poll(() => focusedTestId(page), {
+        message: "the press left the focus off the item of the Verification document's request",
+      })
+      .toMatch(/^dashboard-item-approval-/);
 
-    // A decision on the review list is all that waits: the issue's decisions document holds an
-    // agent's decision that names the requirement its spec holds, which the server reads as
+    // A decision on the review list is all that waits: the issue's spec holds an agent's
+    // `decision` block that names the requirement the spec holds, which the server reads as
     // waiting for review, and no ask of the issue is open. The count counts it, and its press
-    // opens the Decisions address.
+    // opens Dashboard on that decision's item.
     const decided = await createIssue({
       force: true,
       project: HEADER_PROJECT,
       spec: ":::requirement{#r1}\nThe header counts a decision that waits.\n:::\n",
       title: "Decided",
     });
-    await createIssueArtifact(decided.key, {
-      content: `## The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes dispatch://${decided.key}/spec#b-r1.\n`,
-      name: "decisions.md",
-    });
+    const requirement = `dispatch://${decided.key}/spec#b-r1`;
+    await editArtifact(
+      decided.primary_artifact_id ?? "",
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `## Decisions\n\n:::decision{#d1 shaped="${requirement}"}\n### The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes ${requirement}.\n:::\n`,
+            op: "insert",
+          },
+        ],
+      },
+      asAgent
+    );
+    // The read's entries for the issue's `decision` blocks - an entry that names no document is
+    // an ask's - each with the blocks its `shaped` attribute names.
     expect(
-      ((await issueDecisions(decided.key)).decisions ?? []).map((decision) => ({
-        names: (decision.links ?? []).map((link) => link.to.block_id),
-        waiting: decision.waiting_review,
-      })),
+      ((await getIssueDecisions(decided.key)).entries ?? [])
+        .filter((entry) => entry.document !== null)
+        .map((decision) => ({
+          names: (decision.shaped ?? []).map((link) => link.to.block_id),
+          waiting: decision.waiting_review,
+        })),
       "the server does not read the agent's decision as waiting for review"
     ).toEqual([{ names: ["r1"], waiting: true }]);
     expect((await getIssue(decided.key)).open_asks ?? [], "an ask of the issue is open").toEqual(
       []
     );
-    await gotoIssue(page, `/issues/${decided.key}`);
+    await gotoIssue(page, `/issues/${decided.key}/conversation`);
     await expectHeaderDrawn(page);
     await expect(waitingCount(page), "a decision on the review list is not counted").toHaveText(
       "Waiting on you (1)"
@@ -1040,8 +1054,13 @@ test("the count of what waits is a control that opens the Decisions address @pho
     await press(waitingCount(page), pointer);
     await expect(
       page,
-      "the count's press with a decision waiting did not open the Decisions address"
-    ).toHaveURL(decisionsAddress(decided.key));
+      "the count's press with a decision waiting did not open Dashboard's address"
+    ).toHaveURL(dashboardAddress(decided.key));
+    await expect
+      .poll(() => focusedTestId(page), {
+        message: "the press left the focus off the item of the decision that waits",
+      })
+      .toMatch(/^dashboard-item-decision-/);
   });
 });
 
@@ -1066,12 +1085,12 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
 
       // The agent's question waits on alice, who holds the issue: her count, not bob's. Each
       // absence is read once the header draws the assignee.
-      await gotoIssue(alice, `/issues/${issue.key}`);
+      await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
       await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
-      await gotoIssue(bob, `/issues/${issue.key}`);
+      await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "a question waiting on alice counts for bob").toHaveCount(0);
 
       // Bob's own question waits on alice too: it raises her count and not his.
@@ -1081,21 +1100,21 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
         { as: "user", login: "bob" }
       );
       expect(await waitingOnPersonOf(bobsQuestion.id)).toBe("alice");
-      await gotoIssue(bob, `/issues/${issue.key}`);
+      await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
-      await gotoIssue(alice, `/issues/${issue.key}`);
+      await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
 
       // The issue handed to bob: both questions wait on him now, and none on alice.
       await patchIssue(issue.key, { assignee: "bob" });
       expect(await waitingOnPersonOf(asked.id)).toBe("bob");
-      await gotoIssue(bob, `/issues/${issue.key}`);
+      await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
-      await gotoIssue(alice, `/issues/${issue.key}`);
+      await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(badgeValue(alice, `Assignee of ${issue.key}`)).toHaveText("bob");
+      await expect(assigneeTrigger(alice, issue.key)).toHaveText("bob");
       await expect(
         waitingCount(alice),
         "the count stayed with alice after the issue went to bob"
@@ -1114,14 +1133,14 @@ test("a press on the status straight out of the title's editor lands on the stat
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    const title = issueHeader(page).getByRole("heading", { level: 1 });
+    const edit = editTitleButton(page);
     const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     const status = issueHeader(page).getByRole("combobox", { name: "Status" });
 
     // The control: with nothing edited, the press out of the editor focuses the status.
-    await title.click();
+    await edit.click();
     await expect(editor).toBeFocused();
     await status.click();
     await expect(status, "the status took no focus with nothing edited").toBeFocused();
@@ -1129,7 +1148,7 @@ test("a press on the status straight out of the title's editor lands on the stat
     await page.keyboard.press("Escape");
 
     // The same press with the title edited, and no Enter: the title saves and the press lands.
-    await title.click();
+    await edit.click();
     await expect(editor).toBeFocused();
     await editor.pressSequentially("edited ");
     await status.click();
@@ -1167,7 +1186,7 @@ test("a press on the status straight out of the title's editor lands on the stat
       await release.promise;
       await route.continue();
     });
-    await title.click();
+    await edit.click();
     await expect(editor).toBeFocused();
     await editor.pressSequentially("held ");
     await status.click();
@@ -1194,16 +1213,16 @@ test("a press on the status straight out of the title's editor lands on the stat
     page.off("request", countStatusWrite);
     await page.unroute(held);
 
-    // Escape and Enter leave the title's editor with the focus on the heading it opened from,
-    // which does not open the editor again; Enter saves what was typed.
+    // Escape and Enter leave the title's editor with the focus on Edit title, the button it opened
+    // from, which does not open the editor again; Enter saves what was typed.
     for (const leave of ["Escape", "Enter"] as const) {
       await page.keyboard.press("Escape");
-      await title.click();
+      await edit.click();
       await expect(editor).toBeFocused();
       if (leave === "Enter") await editor.pressSequentially("entered ");
       await page.keyboard.press(leave);
       await expect(editor, `${leave} left the title's editor open`).toHaveCount(0);
-      await expect(title, `${leave} dropped the focus out of the header`).toBeFocused();
+      await expect(edit, `${leave} dropped the focus out of the header`).toBeFocused();
     }
     await expect
       .poll(async () => (await getIssue(seeded.key)).title, {
@@ -1234,15 +1253,15 @@ test("the press that ends a title edit reaches the control under it @phone", asy
     for (const width of widths) {
       await page.setViewportSize(viewportAt(width));
       for (const lines of [2, 3]) {
-        await gotoIssue(page, `/issues/${seeded.key}`);
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
         const title = await titleOfLines(page, lines);
         await patchIssue(seeded.key, { title });
-        await gotoIssue(page, `/issues/${seeded.key}`);
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
         const heading = issueHeader(page).getByRole("heading", { level: 1 });
         await expect(heading).toHaveText(title);
-        await heading.click();
+        await editTitleButton(page).click();
         const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
         await expect(editor).toBeFocused();
         // The editor draws the whole title, as many lines as it takes. Read softly, so a run
@@ -1261,13 +1280,13 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await expect(
           page,
           `the press out of a ${lines}-line title's edit at ${width} px landed on nothing`
-        ).toHaveURL(decisionsAddress(seeded.key));
+        ).toHaveURL(dashboardAddress(seeded.key));
 
         // The same press on the status, straight out of an edit of the same title, lands too,
         // and the status takes the focus.
-        await gotoIssue(page, `/issues/${seeded.key}`);
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
-        await heading.click();
+        await editTitleButton(page).click();
         await expect(editor).toBeFocused();
         const status = issueHeader(page).getByRole("combobox", { name: "Status" });
         await pressOutOfTheEdit(page, status, "the status", tap);
@@ -1280,11 +1299,11 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         // An edit the keyboard opens and ends after the one that press ended: the press is
         // over, so nothing holds the heading at the editor's height, and at 1440 px the title
         // of three lines is clamped to two again. The edit is opened with Enter on the focused
-        // heading, which sends no click: `e` opens it by clicking the heading, and that click
-        // would end a press still under way before the edit opened.
+        // Edit title, as a keyboard reader opens it.
         if (width === DESKTOP.width && lines === 3) {
-          await heading.focus();
-          await expect(heading).toBeFocused();
+          const edit = editTitleButton(page);
+          await edit.focus();
+          await expect(edit).toBeFocused();
           await page.keyboard.press("Enter");
           await expect(editor).toBeFocused();
           await page.keyboard.press("Enter");
@@ -1318,16 +1337,16 @@ test("the title is clamped again after a key ends an edit whose words the reader
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await page.setViewportSize(viewportAt(DESKTOP.width));
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const title = await titleOfLines(page, 3);
     await patchIssue(seeded.key, { title });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const heading = issueHeader(page).getByRole("heading", { level: 1 });
     const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expect(heading).toHaveText(title);
-    await heading.click();
+    await editTitleButton(page).click();
     await expect(editor).toBeFocused();
 
     // Every word of the title is selected, and the middle of the editor is on the second of its
@@ -1385,12 +1404,12 @@ test("the header's keys and the palette reach their controls", async ({ browser 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     await page.setViewportSize({ height: 900, width: 1280 });
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
-    const priority = header.getByRole("combobox", { name: `Priority of ${key}` });
+    const priority = priorityTrigger(page, key);
     const status = header.getByRole("combobox", { name: "Status" });
     const patched: string[] = [];
     page.on("request", (request) => {
@@ -1436,13 +1455,13 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
         response.status() === 400
     );
-    await priority.selectOption("3");
+    await pickFromList(priority, "P3");
     await pickerRefused;
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
     await page.unroute(refused);
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -1455,7 +1474,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
     const pinned = page.waitForResponse(
@@ -1469,9 +1488,9 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       "true"
     );
     expect((await pinned).ok()).toBe(true);
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -1492,25 +1511,28 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       .poll(() => getIssue(key))
       .toMatchObject({ priority: 2, title: "The header's issue" });
 
-    // Escape and Enter leave the focus on the heading, and `e` there opens the editor again.
-    const heading = header.getByRole("heading", { level: 1 });
+    // Escape and Enter leave the focus on Edit title, and `e` there opens the editor again.
+    const edit = editTitleButton(page);
     for (const leave of ["Escape", "Enter"] as const) {
-      await expect(heading, `${leave} dropped the focus out of the header`).toBeFocused();
+      await expect(edit, `${leave} dropped the focus out of the header`).toBeFocused();
       await page.keyboard.press("e");
       await expect(
         editor,
-        "e did not open the title's editor from the focused heading"
+        "e did not open the title's editor from the focused Edit title"
       ).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(editor, "Enter left the title's editor open").toHaveCount(0);
     }
 
-    // A focus the page gives back to the heading opens no editor: Details, opened from its
-    // control while the heading holds the focus, gives the focus back to the heading as Escape
-    // closes it, and a key typed then is no part of the title.
-    await expect(heading, "Enter dropped the focus out of the header").toBeFocused();
-    await header.getByTestId("issue-details-control").click();
-    await expect(details(page), "Details' control opened no Details").toBeVisible();
+    // A focus the page gives back to Edit title opens no editor: Details, opened by `Shift+M`
+    // while Edit title holds the focus, puts the focus on its Close, so Escape, closing it, gives
+    // the focus back to Edit title, and a key typed then is no part of the title. Not by the
+    // Details control: its own open leaves the focus where it is (decision 584), so nothing would
+    // give the focus back, and the row would pass with a focus that opens the editor.
+    await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
+    await expectFocusInDetails(page, "Shift+M left the focus on Edit title, so none is given back");
     await page.keyboard.press("Escape");
     await expect(details(page), "Escape left Details open").toBeHidden();
     // The drawer hands the focus back in the frames after it closes, as `closeDetails` waits
@@ -1520,19 +1542,19 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       return promise;
     });
-    await expect(editor, "a focus given back to the heading opened the title's editor").toHaveCount(
+    await expect(editor, "a focus given back to Edit title opened the title's editor").toHaveCount(
       0
     );
-    await expect(heading, "Details did not give the focus back to the heading").toBeFocused();
+    await expect(edit, "Details did not give the focus back to Edit title").toBeFocused();
     await page.keyboard.press("x");
     await focusThePage(page);
     expect(
       (await getIssue(key)).title,
-      "a focus given back to the heading opened the title's editor"
+      "a focus given back to Edit title opened the title's editor"
     ).toBe("The header's issue");
 
     // The palette offers Close issue and Set priority P2, and not Reopen issue.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -1560,7 +1582,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(
       actions.getByRole("option", { name: "Set priority P2" }),
       "the palette hides Set priority while the priority takes input"
@@ -1571,20 +1593,23 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("todo");
     await expect(header.getByRole("status"), "the status's write did not settle").toHaveCount(0);
     await page.unroute(held);
+    // The close keeps Dispatch's parent-status rule only once the issue's children are done, so
+    // the page asks nothing before it: this row reads the palette, not the rule's question.
+    await closeOpenChildren(seeded);
 
     // The palette's Close issue closes the issue, which then offers Reopen issue and neither
     // Close issue nor a priority, as the header offers Reopen and refuses a priority; Reopen
     // gives the issue back to the backlog. The rows are taken when the palette opens, so it
     // opens once the page has taken in the close and has no write in flight.
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await actions.getByRole("option", { name: "Close issue" }).click();
     await expect(palette, "Close issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
     await expect(priority, "the closed issue's priority takes input").toBeDisabled();
     await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
@@ -1600,7 +1625,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
  *  scrolls it to its top. */
 async function openScrollingPage(page: Page, key: string, width: number): Promise<void> {
   await page.setViewportSize({ height: 420, width });
-  await gotoIssue(page, `/issues/${key}`);
+  await gotoIssue(page, `/issues/${key}/conversation`);
   await expectHeaderDrawn(page);
   // The outline opens with the focus on the first question that waits on the reader and holds
   // that row on screen until the reader acts or the focus leaves it, so the page's
@@ -1612,6 +1637,7 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
     if (page instanceof HTMLElement) page.style.minHeight = "2000px";
     window.scrollTo(0, 0);
   });
+  await nextFrames(page);
 }
 
 // Row (9): the band, which holds the identity and the title, stays when the page scrolls. On
@@ -1635,12 +1661,19 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       const wide = width > 760;
       await openScrollingPage(page, seeded.key, width);
 
-      // With the page at its top the band has no shadow, and the title is in its own type.
+      // With the page at its top the band has no shadow, and the title is in its own type. The
+      // band reads the page's scroll on the window's scroll event, which the browser fires after
+      // `scrollTo` returns, so a page scrolled before reads stuck until that event: the band's
+      // state at the top is waited for.
+      await expect
+        .poll(async () => (await stickyReading(page))?.condensed, {
+          message: `the band is stuck with the page at its top at ${width} px`,
+        })
+        .toBe(false);
+      // Read once the band has said it is at the top (the wait above), so this one reading is the
+      // settled state; the `if` only refuses a page that draws no header at all.
       const top = await stickyReading(page);
       if (top === null) throw new Error(`the page draws no header at ${width} px`);
-      expect(top.condensed, `the band is stuck with the page at its top at ${width} px`).toBe(
-        false
-      );
       expect(top.shadow, `the band draws a shadow at the top at ${width} px`).toBe("none");
       const type = [top.title.weight, top.title.size, top.title.line, top.title.spacing];
       expect(type, `the title's type at ${width} px with the page at its top`).toEqual(
@@ -1754,7 +1787,7 @@ test("the header draws the words of its two counts as a reader reads them @phone
       test.info().project.name !== "iphone" ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
     for (const width of widths) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText(/^Waiting on you \(\d+\)$/);
       const count = ((await waitingCount(page).textContent()) ?? "").replace(/\s+/g, " ").trim();
@@ -1834,7 +1867,7 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
           }
           for (const width of widths) {
             await page.setViewportSize(viewportAt(width));
-            await gotoIssue(page, `/issues/${root.key}`);
+            await gotoIssue(page, `/issues/${root.key}/conversation`);
             await expectHeaderDrawn(page);
             await expect(issueHeader(page).getByTestId("issue-approval-steps")).toBeVisible();
             await expect(issueHeader(page).getByTestId("issue-progress-subtree")).toBeVisible();
@@ -1849,22 +1882,20 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
   );
 });
 
-// R3 at 1440 px on a project that gates two or three steps, where the header draws one approval
-// entry for each step (R6): at most 4 lines and 130 px, with no request waiting and with one on
-// every gated document, so each entry carries Approve and Request changes (decision 213). The
-// root has the large root's shape above - the measured title, 20 labels, 24 children with 3 done
-// and the 16-character login as its assignee - so the properties line is as long as R3's cases.
-// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa): two
-// roots written with 24 children and their gated documents each, a second context signed in as
-// the long login, and four loads, the header's limit measured after each.
-test("the header holds its 1440 px limit on a root whose project gates two or three steps", async ({
+// R3 at 1440 px on a project that gates two steps, where the header draws one approval entry for
+// each step (R6): at most 4 lines and 130 px, with no request waiting and with one on every gated
+// document, so each entry carries Approve and Request changes (decision 213). The root has the
+// large root's shape above - the measured title, 20 labels, 24 children with 3 done and the
+// 16-character login as its assignee - so the properties line is as long as R3's cases.
+// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa), when the
+// row also wrote a root whose project gated three steps, and 8.1 s on one worker in a pod with the
+// one root: a root written with 24 children and its gated documents, a second context signed in
+// as the long login, and two loads, the header's limit measured after each.
+test("the header holds its 1440 px limit on a root whose project gates two steps", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const projects = [
-    { key: "TWO", steps: ["criteria", "spec"] },
-    { key: "THREE", steps: ["decisions", "criteria", "spec"] },
-  ] as const;
+  const projects = [{ key: "TWO", steps: ["criteria", "spec"] }] as const;
   await phase(
     browser,
     async () => {
@@ -1878,12 +1909,15 @@ test("the header holds its 1440 px limit on a root whose project gates two or th
           spec: "The plan.",
           title: MEASURED_TITLE,
         });
-        // The spec is the root's own document; each other gated step gets the document it gates.
+        // The spec is the root's own document; the criteria step gets the Verification document it
+        // gates.
         const documents = [root.primary_artifact_id ?? ""];
         for (const step of steps) {
           if (step === "spec") continue;
-          const name = step === "criteria" ? "verification.md" : "decisions.md";
-          const made = await createIssueArtifact(root.key, { content: `# ${name}\n`, name });
+          const made = await createIssueArtifact(root.key, {
+            content: "# verification.md\n",
+            name: "verification.md",
+          });
           documents.push(made.artifact.id);
         }
         for (let at = 0; at < 24; at += 1) {
@@ -1918,7 +1952,7 @@ test("the header holds its 1440 px limit on a root whose project gates two or th
                 await requestApproval(document, { summary: "Read it." });
               }
             }
-            await gotoIssue(page, `/issues/${root.key}`);
+            await gotoIssue(page, `/issues/${root.key}/conversation`);
             await expectHeaderDrawn(page);
             for (const step of root.steps) {
               await expect(
@@ -1978,17 +2012,16 @@ test("the labels' count names every label the line leaves out, at every width of
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     for (const width of [DESKTOP.width, 1024]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
       // the row's: each width is set, drawn and read in the page, with the reading
-      // `labelsAgainstTheCount` makes (`LABELS_READING`), and only what is wrong comes back.
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
       const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, reading }) => {
-          const read = new Function(`return ${reading}`)() as (
-            line: Element
-          ) => LabelsAgainstTheCount;
+        async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           for (let by = 0; by <= 260; by += 1) {
@@ -2010,7 +2043,7 @@ test("the labels' count names every label the line leaves out, at every width of
           line.style.maxWidth = "";
           return wrong;
         },
-        { labels: TWENTY_LABELS.length, reading: LABELS_READING }
+        { labels: TWENTY_LABELS.length, read }
       );
       expect
         .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
@@ -2037,7 +2070,7 @@ test("the labels' count names every label the line does not draw whole after the
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const address = await typefaceAddress(page);
 
@@ -2053,7 +2086,7 @@ test("the labels' count names every label the line does not draw whole after the
       });
       const swapping = await held.newPage();
       await swapping.setViewportSize(DESKTOP);
-      await gotoIssue(swapping, `/issues/${seeded.key}`);
+      await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(swapping);
       await expect(labelsLeft(swapping)).toBeVisible();
       await expect
@@ -2099,45 +2132,45 @@ test("the labels' count names every label the line does not draw whole after the
   });
 });
 
-// A focus alone opens no title editor, so a key typed after the page or the browser gives the
-// heading the focus back is no part of the title. Row (8) reads that through Details, whose
-// drawer gives the focus back again in the frames after it closes: with the heading's old
-// `onFocus` put back, the editor that focus opened was closed again by that second focus, and
-// row (8) passed. Here the page gives the heading its focus back once, as a return to the window
-// does, and nothing focuses it again.
+// A focus alone opens no title editor, so a key typed after the page or the browser gives Edit
+// title the focus back is no part of the title. Row (8) reads that through Details, whose drawer
+// gives the focus back again in the frames after it closes: with the heading's old `onFocus` put
+// back, the editor that focus opened was closed again by that second focus, and row (8) passed.
+// Here the page gives Edit title its focus back once, as a return to the window does, and nothing
+// focuses it again.
 // SLOW(>=2s): 1,477 to 1,896 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
 // e2e-rows-9whgn at 4d06932a: one load, an edit opened by e and ended by Enter, the focus taken and
 // given back with two frames waited, a key typed, and the title read back from the server.
-test("a focus given back to the title's heading opens no editor", async ({ browser }) => {
+test("a focus given back to Edit title opens no editor", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
-    const heading = header.getByRole("heading", { level: 1 });
+    const edit = editTitleButton(page);
     const editor = header.getByRole("textbox", { name: "Issue title" });
     const title = (await getIssue(seeded.key)).title;
-    // Enter ends an edit with the focus on the heading; the page then loses the focus and gives
-    // it back to that heading.
+    // Enter ends an edit with the focus on Edit title; the page then loses the focus and gives it
+    // back to that button.
     await page.keyboard.press("e");
     await expect(editor, "e did not put the caret in the title").toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(heading, "Enter dropped the focus out of the header").toBeFocused();
-    await heading.evaluate((element) => {
+    await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
+    await edit.evaluate((element) => {
       (element as HTMLElement).blur();
       (element as HTMLElement).focus();
     });
     await framesDrawn(page, 2);
-    await expect(editor, "a focus given back to the heading opened the title's editor").toHaveCount(
+    await expect(editor, "a focus given back to Edit title opened the title's editor").toHaveCount(
       0
     );
     await page.keyboard.press("x");
     await focusThePage(page);
     expect(
       (await getIssue(seeded.key)).title,
-      "a key typed after a focus given back to the heading changed the title"
+      "a key typed after a focus given back to Edit title changed the title"
     ).toBe(title);
   });
 });
@@ -2159,7 +2192,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     await page.setViewportSize(viewportAt(DESKTOP.width));
-    await gotoIssue(page, `/issues/${key}`);
+    await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -2415,7 +2448,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
     };
     for (const width of [DESKTOP.width, IPHONE_13.width]) {
       await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expectOpeningLanded(page);
       await focusThePage(page);
@@ -2448,7 +2481,9 @@ test("the header's menu gives the focus back to its control on Escape and after 
       }
     }
 
-    // Close issue, last, since it closes the issue.
+    // Close issue, last, since it closes the issue. Its children are closed first, so the close
+    // keeps Dispatch's parent-status rule and the page asks nothing before it.
+    await closeOpenChildren(seeded);
     const action = await onAction(2);
     expect(action, "the menu's second action is not Close issue").toBe("close");
     await page.keyboard.press("Enter");
@@ -2511,7 +2546,7 @@ async function expectFocusInSight(page: Page, menuId: string, message: string): 
 // over the title and the properties line, and it stayed open as Tab took the focus on past its
 // last action, so the focus went on to controls under it that the reader could not see (WCAG
 // 2.4.11). The row opens the menu by Enter from its control, Tabs once per action and once
-// more, and reads the menu closed. It then Tabs on to the title's heading and then the Status,
+// more, and reads the menu closed. It then Tabs on to Edit title and then the Status,
 // the two the open menu covers at 390 px, and reads the focus in sight at every control it stops
 // on. It sets 390 px for every project before it reads anything, so the phone project would only
 // repeat it.
@@ -2524,7 +2559,7 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await page.setViewportSize(IPHONE_13);
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -2554,9 +2589,9 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
       "the menu stayed open once Tab took the focus out of it at 390 px"
     ).toHaveAttribute("aria-expanded", "false");
     await expectFocusInSight(page, menuId, "the first Tab out of the menu left the focus unseen");
-    // On from there to the title's heading and then the Status, each found by its role and name.
+    // On from there to Edit title and then the Status, each found by its role and name.
     for (const [what, target] of [
-      ["the title's heading", header.getByRole("heading", { level: 1 })],
+      ["Edit title", editTitleButton(page)],
       ["the Status select", header.getByRole("combobox", { name: "Status" })],
     ] as const) {
       let reached = false;
@@ -2618,7 +2653,7 @@ test("Details closed after a write removed the labels' count leaves the focus in
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const count = labelsLeft(page);
@@ -2654,7 +2689,7 @@ test("Details closed after a write removed the labels' count while the palette w
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const count = labelsLeft(page);
@@ -2663,7 +2698,7 @@ test("Details closed after a write removed the labels' count while the palette w
     await page.keyboard.press("Enter");
     await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
     await expectFocusInDetails(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const palette = page.getByRole("dialog", { name: "Search" });
     await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
     await expect
@@ -2692,7 +2727,7 @@ test("Details closed after a write removed the parent link leaves the focus in t
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const parent = issueHeader(page).getByRole("link", { exact: true, name: seeded.parentKey });
@@ -2726,7 +2761,7 @@ test("Details closed after an answer elsewhere removed Approve leaves the focus 
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -2772,11 +2807,11 @@ function reviewsSent(page: Page): string[] {
 
 // With the focus on the approval chip of a document whose request waits on the reader, `a`
 // presses its Approve and the approval is recorded, and the focus stays on the chip. With the
-// focus on another of the header's controls, the title's heading, `a` is not the approval's: it
+// focus on another of the header's controls, Edit title, `a` is not the approval's: it
 // sends no review and the request still waits. Nor is it on the chip once the document is
 // approved, which draws no Approve.
 // SLOW(>=2s): 1,510 to 1,960 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
-// e2e-rows-9whgn at 4d06932a: one load after an approval request, a pressed on the title's heading
+// e2e-rows-9whgn at 4d06932a: one load after an approval request, a pressed on Edit title
 // and two frames waited, then a pressed on the chip and polled until Dispatch records the approval,
 // and a pressed again on the approved chip with two frames waited.
 test("the approval chip's a approves the document whose request waits, and a elsewhere approves nothing", async ({
@@ -2786,24 +2821,24 @@ test("the approval chip's a approves the document whose request waits, and a els
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     const reviewed = reviewsSent(page);
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     const approve = header.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
-    const heading = header.getByRole("heading", { level: 1 });
-    await heading.focus();
-    await expect(heading).toBeFocused();
+    const edit = editTitleButton(page);
+    await edit.focus();
+    await expect(edit).toBeFocused();
     await page.keyboard.press("a");
     await framesDrawn(page, 2);
-    expect(reviewed, "a on the title's heading sent a review").toEqual([]);
+    expect(reviewed, "a on Edit title sent a review").toEqual([]);
     expect(
       (await getArtifact(seeded.specArtifactId)).approval?.state,
-      "a on the title's heading answered the request"
+      "a on Edit title answered the request"
     ).toBe("awaiting");
-    await expect(approve, "a on the title's heading took the chip's Approve away").toBeVisible();
+    await expect(approve, "a on Edit title took the chip's Approve away").toBeVisible();
 
     const chip = approvalChip(page, seeded.specArtifactId);
     await chip.focus();
@@ -2833,9 +2868,9 @@ test("the approval chip's a approves the document whose request waits, and a els
 
 // With the focus on the chip whose request waits, or on its Approve, Shift+R presses its Request
 // changes, which opens the Request changes dialog, and Escape closes the dialog and gives the
-// focus back. With the focus on the title's heading it opens nothing.
+// focus back. With the focus on Edit title it opens nothing.
 // SLOW(>=2s): 1,473 to 1,875 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
-// e2e-rows-9whgn at 4d06932a: one load after an approval request, Shift+R on the title's heading
+// e2e-rows-9whgn at 4d06932a: one load after an approval request, Shift+R on Edit title
 // with two frames waited, then the Request changes dialog opened by Shift+R and closed by Escape
 // twice, from the chip and from its Approve.
 test("the approval chip's Shift+R opens Request changes, from the chip and from its Approve", async ({
@@ -2844,7 +2879,7 @@ test("the approval chip's Shift+R opens Request changes, from the chip and from 
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -2852,12 +2887,12 @@ test("the approval chip's Shift+R opens Request changes, from the chip and from 
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
 
-    const heading = header.getByRole("heading", { level: 1 });
-    await heading.focus();
-    await expect(heading).toBeFocused();
+    const edit = editTitleButton(page);
+    await edit.focus();
+    await expect(edit).toBeFocused();
     await page.keyboard.press("Shift+R");
     await framesDrawn(page, 2);
-    await expect(dialog, "Shift+R on the title's heading opened Request changes").toHaveCount(0);
+    await expect(dialog, "Shift+R on Edit title opened Request changes").toHaveCount(0);
 
     for (const [from, control] of [
       ["the chip", approvalChip(page, seeded.specArtifactId)],
@@ -2889,7 +2924,7 @@ test("an approval entry's a approves that entry's document and no other", async 
     browser,
     async () => {
       await createProject({ key: "GATED", name: "Gated" });
-      await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("GATED", ["criteria", "spec"]);
       const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",
@@ -2904,7 +2939,7 @@ test("an approval entry's a approves that entry's document and no other", async 
       const reviewed = reviewsSent(page);
       // no opening focus: the seed's spec and Verification document hold no block a row draws,
       // and the issue nothing else, so the outline has no row and the page places no focus.
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
       for (const step of ["criteria", "spec"]) {
@@ -2973,7 +3008,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     await expect(
@@ -3015,7 +3050,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     const palette = page.getByRole("dialog", { name: "Search" });
     const actions = palette.getByRole("group", { name: "Actions" });
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(palette, "Control+k did not open the palette").toBeVisible();
     for (const [label] of lines) {
       await expect(
@@ -3027,7 +3062,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await chip.focus();
     await expect(chip).toBeFocused();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     for (const [label] of lines) {
       await expect(
         actions.getByRole("option", { name: label }),
@@ -3075,19 +3110,22 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
+    // Each close keeps Dispatch's parent-status rule only once the issue's children are done, so
+    // the page asks nothing before it: this row reads the focus, not the rule's question.
+    await closeOpenChildren(seeded);
     const header = issueHeader(page);
     for (const [name, control] of [
       ["the status", header.getByRole("combobox", { name: "Status" })],
-      ["the priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
-      ["the assignee", header.getByRole("combobox", { name: `Assignee of ${key}` })],
+      ["the priority", priorityTrigger(page, key)],
+      ["the assignee", assigneeTrigger(page, key)],
     ] as const) {
       await patchIssue(key, { status: "in_progress" });
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
       await control.focus();
       await expect(control).toBeFocused();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
       const palette = page.getByRole("dialog", { name: "Search" });
       await expect(palette, "Control+k did not open the palette").toBeVisible();
       await palette
@@ -3145,7 +3183,7 @@ test("a change request sent from the header leaves the focus in the header", asy
       await requestApproval(seeded.specArtifactId, { summary: "Read it." });
       // no opening focus: `open` presses the control or focuses it before any key (a reader's
       // act or a script's focus), and either ends the page's opening.
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(
         header.getByRole("button", { exact: true, name: "Approve" }),
@@ -3153,6 +3191,15 @@ test("a change request sent from the header leaves the focus in the header", asy
       ).toBeVisible();
       await open();
       await expect(dialog, `${from} opened no Request changes`).toBeVisible();
+      // The dialog is laid out, and so visible to the row, before it takes the focus: `useDialog`
+      // moves the focus into its Reason box at the next animation frame, which a loaded machine
+      // draws late. A key typed before that frame lands on the control that opened the dialog,
+      // and the Space of "One change." then presses Approve and approves the document. A reader
+      // types once the caret is in the box.
+      await expect(
+        dialog.getByRole("textbox", { name: "Reason" }),
+        `${from} left the focus outside Request changes' Reason`
+      ).toBeFocused();
       await page.keyboard.type("One change.");
       await dialog.getByRole("button", { exact: true, name: "Request changes" }).focus();
       await page.keyboard.press("Enter");
@@ -3175,6 +3222,52 @@ test("a change request sent from the header leaves the focus in the header", asy
   });
 });
 
+// Request changes gives its Reason the focus a frame after it opens, and a loaded machine draws
+// that frame late. A key typed into the dialog before that frame presses nothing behind it: the
+// dialog holds the focus itself from the moment it opens. Shift+R opens it from Approve, so a
+// Space that reached Approve would approve the document. The page's frames are held while the row
+// types, then let go.
+// SLOW(>=2s): 2.2 to 2.5 s in three one-worker runs on a dev box: one load after an approval
+// request, Shift+R and the typing with the page's frames held, two frames once they go, and
+// Escape.
+test("a key typed into Request changes in its first frame presses no Approve behind it", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    const reviewed = reviewsSent(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    const header = issueHeader(page);
+    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
+    await approve.focus();
+    await expect(approve).toBeFocused();
+
+    const frames = await holdFrames(page);
+    await page.keyboard.press("Shift+R");
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await expect(dialog, "Shift+R on Approve opened no Request changes").toBeVisible();
+    await page.keyboard.type("One change.");
+    await frames.release();
+    await framesDrawn(page, 2);
+
+    expect(reviewed, "a key typed in Request changes' first frame sent a review").toEqual([]);
+    expect(
+      (await getArtifact(seeded.specArtifactId)).approval?.state,
+      "a key typed in Request changes' first frame answered the request"
+    ).toBe("awaiting");
+    await expect(
+      dialog.getByRole("textbox", { name: "Reason" }),
+      "the frame after Request changes opened gave its Reason no focus"
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog, "Escape left Request changes open").toHaveCount(0);
+  });
+});
+
 // Approve pressed by Enter on the header's chip keeps the focus while its review is written:
 // it is `aria-disabled` then and a press of it does nothing, so nothing moves the focus off it
 // (decision 223). Once the approval is read the header draws no Approve, and the focus goes to
@@ -3192,7 +3285,7 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3246,7 +3339,7 @@ test("a change request sent from the header's Request changes leaves the focus o
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3260,6 +3353,9 @@ test("a change request sent from the header's Request changes leaves the focus o
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog, "Enter on Request changes opened no dialog").toBeVisible();
+    // The keys wait for the caret in Reason (the row "a change request sent from the header
+    // leaves the focus in the header" says why).
+    await expect(dialog.getByRole("textbox", { name: "Reason" })).toBeFocused();
     await page.keyboard.type("One change.");
     await dialog.getByRole("button", { exact: true, name: "Request changes" }).focus();
     await page.keyboard.press("Enter");
@@ -3294,7 +3390,7 @@ test("a change request sent after the header's actions went leaves the focus on 
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3308,6 +3404,9 @@ test("a change request sent after the header's actions went leaves the focus on 
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog, "Enter on Request changes opened no dialog").toBeVisible();
+    // The keys wait for the caret in Reason (the row "a change request sent from the header
+    // leaves the focus in the header" says why).
+    await expect(dialog.getByRole("textbox", { name: "Reason" })).toBeFocused();
     await page.keyboard.type("One change.");
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
@@ -3362,7 +3461,7 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     const reviewed = reviewsSent(page);
     const reads = await holdReviewReads(page, seeded.key, seeded.specArtifactId);
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3434,7 +3533,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     const reviewed = reviewsSent(page);
     const reads = await holdReviewReads(page, seeded.key, seeded.specArtifactId);
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3448,6 +3547,9 @@ test("Request changes in its dialog pressed again by Enter before the change req
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog, "Enter on Request changes opened no dialog").toBeVisible();
+    // The keys wait for the caret in Reason (the row "a change request sent from the header
+    // leaves the focus in the header" says why).
+    await expect(dialog.getByRole("textbox", { name: "Reason" })).toBeFocused();
     await page.keyboard.type("One change.");
     const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
     await submit.focus();
@@ -3524,7 +3626,7 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
@@ -3617,8 +3719,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
         `**/api/v1/issues/${key}`,
         "PATCH",
         async () => {
-          const heading = header.getByRole("heading", { level: 1 });
-          await heading.focus();
+          await editTitleButton(page).focus();
           await page.keyboard.press("e");
           await expect(header.getByRole("textbox", { name: "Issue title" })).toBeFocused();
           await page.keyboard.press("End");
@@ -3627,7 +3728,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
         },
       ],
     ] as const) {
-      await gotoIssue(page, `/issues/${key}`);
+      await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
       // Every write is refused until Retry is pressed; the Retry's write is held open, so the
@@ -3683,7 +3784,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
 });
 
 // `Shift+P` presses the pin while the menu is shut, so it opens nothing and closes nothing: the
-// focus stays where the reader had it, on the page's body or on the title's heading, and never
+// focus stays where the reader had it, on the page's body or on Edit title, and never
 // jumps to the menu's control.
 // SLOW(>=2s): 2,489 ms with four workers (CI run 44646643988), 1,572 ms on one worker (Job
 // e2e-rows-rdf2g at 43949bc0): one load, then a pin and an unpin by Shift+P, each read back on
@@ -3691,7 +3792,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
 test("Shift+P pins and unpins and leaves the focus where it was", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     const pin = header.locator('[data-issue-action="pin"]');
@@ -3708,13 +3809,13 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
       `Shift+P from the page's body moved the focus to ${fromBody.what}`
     ).toBe(true);
 
-    const heading = header.getByRole("heading", { level: 1 });
-    await heading.focus();
-    await expect(heading).toBeFocused();
+    const edit = editTitleButton(page);
+    await edit.focus();
+    await expect(edit).toBeFocused();
     await page.keyboard.press("Shift+P");
     await expect(pin, "Shift+P did not unpin the issue").toHaveAttribute("aria-pressed", "false");
     await framesDrawn(page, 2);
-    await expect(heading, "Shift+P from the title's heading moved the focus").toBeFocused();
+    await expect(edit, "Shift+P from Edit title moved the focus").toBeFocused();
   });
 });
 
@@ -3729,7 +3830,7 @@ test("an approval entry's a approves its own document when an earlier entry also
     browser,
     async () => {
       await createProject({ key: "LAST", name: "Last entry" });
-      await setGatedSteps("LAST", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("LAST", ["criteria", "spec"]);
       const root = await createIssue({ project: "LAST", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",
@@ -3744,7 +3845,7 @@ test("an approval entry's a approves its own document when an earlier entry also
       const reviewed = reviewsSent(page);
       // no opening focus: the seed's spec and Verification document hold no block a row draws,
       // and the issue nothing else, so the outline has no row and the page places no focus.
-      await gotoIssue(page, `/issues/${seeded.key}`);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText("Waiting on you (2)");
       const chip = approvalEntry(page, "spec").locator("[data-approval-artifact]");

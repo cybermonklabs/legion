@@ -3,15 +3,19 @@ package texttreefill
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -19,10 +23,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through.
+// openFill is a migrated database of this test's own and the pool the pass works through, holding
+// no stored text but the ones the test seeds. The migrations seed the lens catalogue
+// (20261123174710 and 20261123174720), whose kinds' words and sources' standards and references
+// are stored texts the pass takes as it takes any other, so openFill deletes those rows: each test
+// counts the texts it seeded.
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
+	seed(t, database, `delete from graph_nodes where kind in ('`+kindLensKind+`', '`+kindConstraint+`')`)
 	fill, err := database.Pool.TextTrees()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
@@ -42,15 +51,15 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// storedTreeOf is the tree the table holds for text in the latest display mode, and whether it
-// holds one at all.
-func storedTreeOf(t *testing.T, fill *store.Pool, text string) ([]byte, bool) {
+// storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
+func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
-	stored, err := texttrees.New(fill).Read(context.Background(), pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)})
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(fill).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %.40q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -63,8 +72,8 @@ func withFillBatch(t *testing.T, size int) {
 	t.Cleanup(func() { fillBatch = was })
 }
 
-// The stored texts of one of every kind of row that holds one, each distinct so that each has a
-// row of its own in the table.
+// The stored texts of one of every kind of row outside graph_nodes that holds one, each distinct
+// so that each has a row of its own in the table (seedNodeModelTexts writes those of graph_nodes).
 const (
 	commentBody       = "The *staging* run is green; see [the log](https://example.test/log)."
 	messageBody       = "**Hold** the deploy until the migration lands."
@@ -81,8 +90,14 @@ const (
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
 
-// seedOneOfEveryKind writes one row of every kind of row that holds a stored text, by direct SQL
-// and not through a write path, which is what a text written before this table existed is.
+// seededBodies are the texts of seedOneOfEveryKind a reader is shown as a body - a comment's, a
+// message's and a broadcast's - which the pass stores in the body mode (texttrees.ModeOfKind); it
+// stores every other kind's in the latest mode.
+var seededBodies = []string{commentBody, messageBody, broadcastBody}
+
+// seedOneOfEveryKind writes one row of every kind of row outside graph_nodes that holds a stored
+// text, by direct SQL and not through a write path, which is what a text written before this table
+// existed is.
 func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	const artifactID = "11111111-1111-4111-8111-111111111111"
@@ -129,9 +144,12 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	}
 }
 
-// Every kind of row that holds a stored text is one the pass reaches, the two the API's census
+// Every kind of row outside graph_nodes that holds a stored text is one the pass reaches
+// (TestTheFillStoresTheTreeOfEveryNodeModelText has the node model's), the two the API's census
 // cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
-// the bytes a reader is served, so a read of it after the pass copies them and parses nothing.
+// the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
+// which no latest-mode row of it stands beside, and every other text in the latest mode - so a
+// read of it after the pass copies them and parses nothing.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -148,13 +166,135 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 		t.Errorf("the pass took %d texts, want the %d seeded", done.texts, len(texts))
 	}
 	for _, text := range texts {
-		tree, held := storedTreeOf(t, fill, text)
+		mode := pmdoc.DisplayLatest
+		if slices.Contains(seededBodies, text) {
+			mode = pmdoc.DisplayBody
+			if _, held := storedTreeOf(t, fill, pmdoc.DisplayLatest, text); held {
+				t.Errorf("the body %q has a latest-mode tree, which no reader of a body asks for", text)
+			}
+		}
+		tree, held := storedTreeOf(t, fill, mode, text)
 		if !held {
-			t.Errorf("no stored tree of %q", text)
+			t.Errorf("no stored tree of %q in mode %d", text, mode)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, tree, want)
+		}
+	}
+}
+
+// nodeModelText is one stored text of a node-model kind that seedNodeModelTexts writes: the kind
+// of its row, the field it stands in, and the text.
+type nodeModelText struct{ kind, field, text string }
+
+// seedNodeModelTexts writes one row of graph_nodes of each node-model kind that holds a stored
+// text - a risk, a constraint of each of its two shapes, a lens, a run of the command bar and a
+// lens kind, each holding its texts in its row's attributes, and a finding of the lens, placed
+// under it by its part_of tuple as the finding write places one, whose text is its `text` tuple -
+// by direct SQL and not through a write path, which is what a text written before its write stored
+// its tree is. Each text is distinct, so each has a row of its own in the table.
+func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
+	t.Helper()
+	ctx := context.Background()
+	const lens = "55555555-5555-4555-8555-555555555555"
+	const author = `{"kind":"user","id":"alice"}`
+	rows := []struct {
+		kind, id string
+		texts    map[string]string
+	}{
+		{kindRisk, "22222222-2222-4222-8222-222222222222", map[string]string{
+			graphstore.AttributeHeading:      "The **migration** locks the table.",
+			graphstore.AttributeEarlyWarning: "Writes *queue* behind the build.",
+			graphstore.AttributePrevention:   "Build the index `concurrently`.",
+		}},
+		{kindConstraint, "33333333-3333-4333-8333-333333333333", map[string]string{
+			graphstore.AttributeStandard:  "RFC **9110**",
+			graphstore.AttributeReference: "section *9.2.2*, as [the spec](https://example.test/spec) cites it",
+		}},
+		{kindConstraint, "44444444-4444-4444-8444-444444444444", map[string]string{
+			graphstore.AttributeMeasurement: "p99 *write* latency",
+			graphstore.AttributeValue:       "**41** ms",
+			graphstore.AttributeTakenWhere:  "the `staging` pod",
+		}},
+		{kindLens, lens, map[string]string{graphstore.AttributeVerdict: "Keep **one** region."}},
+		{kindInteraction, "66666666-6666-4666-8666-666666666666", map[string]string{
+			graphstore.AttributeWords: "Which **risk** comes first?",
+		}},
+		{kindLensKind, "fill-test", map[string]string{graphstore.AttributeWords: "the *fill* lens of this test"}},
+	}
+	var texts []nodeModelText
+	for _, row := range rows {
+		attributes, err := json.Marshal(row.texts)
+		if err != nil {
+			t.Fatalf("encode the attributes of the %s %s: %v", row.kind, row.id, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ($1, $2, $1, 'project', 'live', $3::jsonb, now() - interval '1 minute', $4::jsonb, 0)
+		`, row.kind, row.id, string(attributes), author); err != nil {
+			t.Fatalf("seed the %s %s: %v", row.kind, row.id, err)
+		}
+		for field, text := range row.texts {
+			texts = append(texts, nodeModelText{kind: row.kind, field: field, text: text})
+		}
+	}
+	finding := nodeModelText{kind: kindFinding, field: graphstore.AttributeText, text: "A second region *doubles* the cost."}
+	id := graphstore.FindingID(lens, "f1")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ($1, $2, $1, 'project', 'live', now() - interval '1 minute', $3::jsonb, 0)
+	`, refs.BlockNodeKind, id, author); err != nil {
+		t.Fatalf("seed the finding %s: %v", id, err)
+	}
+	for _, tuple := range []struct{ kind, toKind, toID string }{
+		{graphstore.TuplePartOf, kindLens, lens},
+		{graphstore.AttributeText, graphstore.KindValue, finding.text},
+	} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($1, $2, $3, $4, $5, now() - interval '1 minute', $6::jsonb, 0)
+		`, refs.BlockNodeKind, id, tuple.kind, tuple.toKind, tuple.toID, author); err != nil {
+			t.Fatalf("seed the %s tuple of the finding %s: %v", tuple.kind, id, err)
+		}
+	}
+	return append(texts, finding)
+}
+
+// The node model's texts are stored texts of graph_nodes - a risk's three, a constraint's five, a
+// lens's verdict, a run's words and a lens kind's words in the row's attributes, and a finding's
+// text in its `text` tuple - which api's reads answer with their trees under `Dispatch-Trees: 1`.
+// Each one written before its write stored its tree gets one from the pass of a version whose pass
+// has not run, in the latest mode its reader is shown it in: the bytes that reader is served.
+func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	texts := seedNodeModelTexts(t, database)
+	version := pmdoc.DisplayTreeVersionNow()
+	var passes int
+	if err := database.Pool.QueryRow(ctx,
+		`select count(*)::int from text_tree_rebuild where version = $1`, version).Scan(&passes); err != nil {
+		t.Fatalf("read the cursor of version %d: %v", version, err)
+	}
+	if passes != 0 {
+		t.Fatalf("the pass of version %d has run already, so this one proves nothing", version)
+	}
+
+	done, err := fillVersion(ctx, fill, version)
+	if err != nil {
+		t.Fatalf("fill the seeded texts: %v", err)
+	}
+	if !done.finished || done.texts != len(texts) {
+		t.Errorf("the pass took %d texts and finished=%v, want the %d seeded and true", done.texts, done.finished, len(texts))
+	}
+	for _, text := range texts {
+		tree, held := storedTreeOf(t, fill, pmdoc.DisplayLatest, text.text)
+		if !held {
+			t.Errorf("no stored tree of the %s's %s %q", text.kind, text.field, text.text)
+			continue
+		}
+		if want := pmdoc.DisplayJSON(text.text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+			t.Errorf("the stored tree of the %s's %s %q is\n\t%s\nwant\n\t%s", text.kind, text.field, text.text, tree, want)
 		}
 	}
 }
@@ -276,7 +416,7 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			done.texts, done.finished, len(bodies))
 	}
 	for _, body := range bodies {
-		if _, held := storedTreeOf(t, fill, body); !held {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}

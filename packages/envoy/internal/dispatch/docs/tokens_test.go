@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"math"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -19,7 +19,7 @@ func separateTokens(t *testing.T, tree *pmdoc.Node) (map[string]string, error) {
 	tokens := make(map[string]string)
 	var failure error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}
@@ -51,14 +51,11 @@ func parseTokenTree(t *testing.T, markdown string) *pmdoc.Node {
 
 // setBlockID gives node the block id id.
 func setBlockID(node *pmdoc.Node, id string) {
-	if node.Attrs == nil {
-		node.Attrs = pmdoc.Attrs{}
-	}
-	node.Attrs[pmdoc.BlockIDAttr] = id
+	node.Attrs.BlockID = pmdoc.Some(id)
 }
 
 // validTokenTree is tree validated as the read cache validates it, for the reads that take a
-// validated tree (documentTokens, renderedBlocks, buildDocumentRead).
+// validated tree (documentTokens, assembleRenderedBlocks, buildDocumentRead).
 func validTokenTree(t *testing.T, tree *pmdoc.Node) pmdoc.ValidDocument {
 	t.Helper()
 	valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")
@@ -78,6 +75,7 @@ func sameError(got, want error) bool {
 }
 
 func TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID(t *testing.T) {
+	t.Parallel()
 	tree := parseTokenTree(t, "- Item one.\n\nFirst.\n\nSecond.\n")
 	list := tree.Children[0]
 	item := list.Children[0]
@@ -129,24 +127,39 @@ func TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID(t *testing.T) {
 	}
 }
 
+// unencodableTokenAttrs reads a Go-only attribute from an in-memory Yjs element without serializing it.
+func unencodableTokenAttrs(t *testing.T) pmdoc.Attrs {
+	t.Helper()
+	doc := crdt.New()
+	frag := doc.GetXmlFragment(fragmentName)
+	paragraph := crdt.NewYXmlElement("paragraph")
+	paragraph.SetAttributeValue(nil, "weight", make(chan int))
+	doc.Transact(func(txn *crdt.Transaction) { frag.InsertElement(txn, 0, paragraph) })
+	tree, err := pmdoc.Read(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree.Children[0].Attrs
+}
+
 func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *testing.T) {
+	t.Parallel()
 	tree := parseTokenTree(t, "Intro.\n\nBody text.\n")
 	paragraph := tree.Children[1]
 	setBlockID(tree.Children[0], "intro")
+	paragraph.Attrs = unencodableTokenAttrs(t)
 	setBlockID(paragraph, "body")
-	text := paragraph.Children[0]
-	text.Marks = append(text.Marks, pmdoc.Mark{Type: "strong", Attrs: pmdoc.Attrs{"weight": math.NaN()}})
 	if err := tree.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 
 	_, wantBlocksErr := separateTokens(t, tree)
 	if wantBlocksErr == nil {
-		t.Fatal("the oracle encoded a block holding NaN")
+		t.Fatal("the oracle encoded a block holding a channel")
 	}
 	_, wantDocumentErr := nodeToken(tree)
 	if wantDocumentErr == nil {
-		t.Fatal("the document holding NaN encoded")
+		t.Fatal("the document holding a channel encoded")
 	}
 
 	tokens := documentTokens(validTokenTree(t, tree))
@@ -165,20 +178,20 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = renderedBlocks(validTokenTree(t, tree), rows)
+	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, nil)
 	if !sameError(err, want) {
-		t.Fatalf("renderedBlocks error = %v, want %v", err, want)
+		t.Fatalf("assembleRenderedBlocks error = %v, want %v", err, want)
 	}
-	var unsupported *json.UnsupportedValueError
+	var unsupported *json.UnsupportedTypeError
 	if !errors.As(err, &unsupported) {
-		t.Fatalf("renderedBlocks error %v is not a *json.UnsupportedValueError", err)
+		t.Fatalf("assembleRenderedBlocks error %v is not a *json.UnsupportedTypeError", err)
 	}
 	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree))
 	if !sameError(err, want) {
 		t.Fatalf("buildDocumentRead error = %v, want %v", err, want)
 	}
 	if !errors.As(err, &unsupported) {
-		t.Fatalf("buildDocumentRead error %v is not a *json.UnsupportedValueError", err)
+		t.Fatalf("buildDocumentRead error %v is not a *json.UnsupportedTypeError", err)
 	}
 
 	_, err = checkEditPrecondition(tree, model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: "intro", Token: "sha256:stale"}}})
@@ -186,20 +199,24 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 		t.Fatalf("checkEditPrecondition error = %v, want %v", err, wantDocumentErr)
 	}
 	if !errors.As(err, &unsupported) {
-		t.Fatalf("checkEditPrecondition error %v is not a *json.UnsupportedValueError", err)
+		t.Fatalf("checkEditPrecondition error %v is not a *json.UnsupportedTypeError", err)
 	}
 }
 
 func TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded(t *testing.T) {
+	t.Parallel()
 	tree := parseTokenTree(t, "Intro.\n\n- Item one.\n- Item two.\n")
 	setBlockID(tree.Children[0], "intro")
 	setBlockID(tree.Children[1], "list")
 	setBlockID(tree.Children[1].Children[1], "item-two")
 	setBlockID(tree.Children[1].Children[1].Children[0], "item-two-text")
-	if tree.Attrs == nil {
-		tree.Attrs = pmdoc.Attrs{}
-	}
-	tree.Attrs["weight"] = math.NaN()
+	// This paragraph contributes to the document token, but, without a block
+	// id, it has no token of its own and belongs to none of the indexed blocks.
+	tree.Children = append(tree.Children, &pmdoc.Node{
+		Type:     "paragraph",
+		Attrs:    unencodableTokenAttrs(t),
+		Children: []*pmdoc.Node{{Type: "text", Text: "Unindexed."}},
+	})
 	if err := tree.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -213,7 +230,7 @@ func TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded(t *testi
 	}
 	_, wantDocumentErr := nodeToken(tree)
 	if wantDocumentErr == nil {
-		t.Fatal("the document holding NaN encoded")
+		t.Fatal("the document holding a channel encoded")
 	}
 
 	tokens := documentTokens(validTokenTree(t, tree))
@@ -231,8 +248,8 @@ func TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded(t *testi
 	if !sameError(err, wantDocumentErr) {
 		t.Fatalf("buildDocumentRead error = %v, want %v", err, wantDocumentErr)
 	}
-	if _, ok := err.(*json.UnsupportedValueError); !ok {
-		t.Fatalf("buildDocumentRead error %v (%T) is not an unwrapped *json.UnsupportedValueError", err, err)
+	if _, ok := err.(*json.UnsupportedTypeError); !ok {
+		t.Fatalf("buildDocumentRead error %v (%T) is not an unwrapped *json.UnsupportedTypeError", err, err)
 	}
 
 	_, blocks, err := documentBlocks(tree)

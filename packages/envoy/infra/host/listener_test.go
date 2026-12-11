@@ -216,6 +216,36 @@ func TestListenerWaitForHealthy(t *testing.T) {
 	})
 }
 
+// The host role is rendered only for a listener whose NATS user is a host-kind entry (hostUser):
+// unset and false render none, so the listener reads the cutover marker, and true renders
+// ENVOY_LISTENER_ROLE=host, last. The control is the earlier rendering, which gave every
+// host:Listener the role whatever user it connects as.
+func TestListenerRendersTheHostRoleOnlyForAHostUser(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		hostUser *bool
+		role     bool
+	}{
+		{name: "unset renders no role"},
+		{name: "false renders no role", hostUser: pulumi.BoolRef(false)},
+		{name: "true renders the host role", hostUser: pulumi.BoolRef(true), role: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := exampleArgs()
+			args.HostUser = row.hostUser
+			m, err := run(t, args, nil, "docker")
+			require.NoError(t, err)
+			envs, _ := envsOf(t, m.One(t, containerType))
+			want := slices.Clone(exampleEnvs)
+			if row.role {
+				want = append(want, "ENVOY_LISTENER_ROLE=host")
+				require.Equal(t, "ENVOY_LISTENER_ROLE=host", envs[len(envs)-1], "the role is rendered last")
+			}
+			require.ElementsMatch(t, want, envs)
+		})
+	}
+}
+
 func TestListenerAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	args := exampleArgs()
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}
@@ -303,11 +333,11 @@ func TestListenerRefusesInvalidInputs(t *testing.T) {
 			err: []string{`adopt.watchdog names "example-host-a-watchdog", but watchdog is not set`},
 		},
 		{
-			name: "a machine id with a dot, refused by core with the component's name",
+			name: "a machine id holding '%', refused by core with the component's name",
 			edit: func(a *host.ListenerArgs) {
-				a.MachineID = "example.host-a"
+				a.MachineID = "example%2Ehost-a"
 			},
-			err:   []string{"envoy-infra:host:Listener example-host-a: machineId contains '.', which the listener's NATS names or the hub's grant entries cannot carry"},
+			err:   []string{"envoy-infra:host:Listener example-host-a: machineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"},
 			input: "machineId",
 		},
 	}

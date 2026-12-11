@@ -16,11 +16,9 @@ const projectsDefaultAssigneeNotNullVersion = 20261111210103
 // with no issue at all, one an agent session created, and one created with a person's own token.
 // After it, the column refuses a project with no default.
 func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultAssigneeNotNullVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", projectsDefaultAssigneeNotNullVersion-1, err)
-	}
+	store := openMigratedTestStore(t, projectsDefaultAssigneeNotNullVersion-1)
 	seedProjectsOfEveryKind(t, store)
 
 	// The negative control of the fill's `people` test, inside this one run: before the
@@ -58,34 +56,6 @@ func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
 
 	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !isSQLState(err, "23502") {
 		t.Fatalf("a project inserted with no default: %v, want not_null_violation", err)
-	}
-}
-
-// The census counts a project naming no default: the rows the migration rewrites, and the rows
-// its `set not null` would refuse. Where every project names a person it answers 0, which is what
-// the deployment takes after it has run the fill on the release still serving.
-func TestTheCensusCountsAProjectWithNoDefault(t *testing.T) {
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultAssigneeNotNullVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", projectsDefaultAssigneeNotNullVersion-1, err)
-	}
-	if _, err := store.Pool.Exec(ctx, `
-		insert into people (email) values ('alice@d.example');
-		insert into projects (key, name, default_assignee) values
-			('CORE', 'Core', 'alice@d.example'),
-			('OTHER', 'Other', null);
-	`); err != nil {
-		t.Fatalf("seed a project with no default: %v", err)
-	}
-	if got := censusCount(t, store, projectsDefaultAssigneeNotNullVersion); got != 1 {
-		t.Fatalf("census = %d, want 1: OTHER alone names no default", got)
-	}
-	if _, err := store.Pool.Exec(ctx, `update projects set default_assignee = 'alice@d.example' where default_assignee is null`); err != nil {
-		t.Fatalf("name a person on every project: %v", err)
-	}
-	if got := censusCount(t, store, projectsDefaultAssigneeNotNullVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: every project names a person", got)
 	}
 }
 

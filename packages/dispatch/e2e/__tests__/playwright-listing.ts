@@ -1,6 +1,7 @@
 /** The one `playwright test --list` subprocess the bun tests of this directory read a listing
- *  from, and the helper that keeps a listing started ahead of its test from being reported as an
- *  unhandled rejection.
+ *  from, the one runner argv the tests of a command-line reader write their rows as, and the
+ *  helper that keeps a listing started ahead of its test from being reported as an unhandled
+ *  rejection.
  *
  * It lives here rather than in `e2e/configurations.ts` because that module's header promises it
  * imports no Playwright and spawns nothing, and the contract this file holds is one subprocess's
@@ -33,12 +34,17 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
  *
  *  `extra` is where a caller names the projects or the grep whose selection it is reading -
  *  `e2e/__tests__/pull-request-lane.test.ts` lists the lane the shard job runs. It goes before
- *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value. */
+ *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value.
+ *
+ *  `reporters` are loaded beside the JSON one, which stays first so stdout is still the listing:
+ *  `e2e/__tests__/shard-split.test.ts` names `./e2e/shard-reporter.ts`, which decides what a
+ *  `--shard` listing holds and is in the config's own list only, which a `--reporter` replaces. */
 export async function listing(
   from: string,
   configPath: string,
   environment: Record<string, string>,
-  extra: readonly string[] = []
+  extra: readonly string[] = [],
+  reporters: readonly string[] = []
 ): Promise<Listing> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: [
@@ -49,7 +55,7 @@ export async function listing(
       configPath,
       ...extra,
       "--list",
-      "--reporter=json",
+      `--reporter=${["json", ...reporters].join(",")}`,
     ],
     bound: "listing",
     cwd: dispatchPackage,
@@ -65,13 +71,28 @@ export async function listing(
 }
 
 /** The `--project` arguments naming `projects` on such a command line, in the list's own order.
- *  The four readers of a listing that names its projects - this directory's `no-browser-rows`,
- *  `pull-request-lane` and `row-configurations` tests, and `e2e/tools/row-map.ts` - spell them
- *  through this rather than each its own way, and they spell them attached, which is the one
- *  spelling this suite writes: the option is variadic, so `--project <name>` reads whatever
- *  follows it as a second name (`packages/dispatch/README.md`, "Projects"). */
+ *  The five readers of a listing that names its projects - this directory's `no-browser-rows`,
+ *  `pull-request-lane`, `reading-walk` and `row-configurations` tests, and
+ *  `e2e/tools/row-map.ts` - spell them through this rather than each its own way, and they spell
+ *  them attached, which is the one spelling this suite writes: the option is variadic, so
+ *  `--project <name>` reads whatever follows it as a second name
+ *  (`packages/dispatch/e2e/README.md`, "Projects"). */
 export function projectArguments(projects: readonly string[]): string[] {
   return projects.map((project) => `--project=${project}`);
+}
+
+/** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the runner, the process
+ *  that evaluates the configuration, reads it: the whole `process.argv`, with the executable, the
+ *  script, the `test` command word and the rest. */
+export function playwrightArgv(...rest: readonly string[]): readonly string[] {
+  return [
+    "/usr/local/bin/bun",
+    "node_modules/.bun/playwright@1.64.1/node_modules/playwright/cli.js",
+    "test",
+    "--config",
+    "e2e/playwright.config.ts",
+    ...rest,
+  ];
 }
 
 /** Keeps a rejection of `promise` from being reported as unhandled before the test that awaits

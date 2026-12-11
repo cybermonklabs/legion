@@ -27,7 +27,7 @@ URL from `DISPATCH_URL`, else `dispatch.serverUrl` with `dispatch.enabled`; the 
 `DISPATCH_TOKEN_FILE`, else `DISPATCH_TOKEN`, else `dispatch.token`. A checkout's
 `.opencode/envoy.json`, which is not read, is named on stderr with its rename while the checkout
 has no `.envoy/envoy.json`. With Dispatch off it stops with `Dispatch is not configured: <notice>`,
-the notice saying which file and why, or `dispatch config: <error>`. It prints total asks, decision
+the notice saying which file and why, or `dispatch config: <error>`. It prints total asks, ask
 blocks, standalone question asks, approval requests, per-issue counts, approval rounds, every
 standalone question with a blank `code` column, and a per-session table.
 
@@ -58,11 +58,86 @@ summary) and never arrives; a hand-back with a new summary is an `ask.edited` fo
 `ask.handed_back`, one arrival. Before #1671, when an approval request began following its
 document's versions, a request made again opened a new row, so there each arrival is an
 `ask.opened`. A human turn is an answer to the request or a reply in its thread,
-and, from the round's first request on, an answer or reply on a decision block in the document
+and, from the round's first request on, an answer or reply on an ask block in the document
 the request names: a choice the human raises while the request is open becomes such a block, and
 the hand-back after its answer responds to that turn. A round with more arrivals than human turns
-plus one is flagged. `scripts/e2e/lib/design-gate-approval-requests.jq` reads the same arrivals
-for the stage 4b proof.
+plus one is flagged.
+
+## Cross-project basis census
+
+`cross-project-basis-census.ts` reads two lists for the named projects from Dispatch's event log.
+The first is each spec-approval ask on a root whose chain, read up to its first issue of another
+project, reaches an issue whose spec held a person's approval of its latest version when the ask
+opened: a person was asked to approve a design that an approved issue of another project already
+held. The second is each design gate step that an ancestor of another project opened: each
+message whose first line is exactly `Design gate opened on an ancestor's approval.` and whose line
+`- The ancestor is KEY.` names an issue of another project than the one the message is on. That
+message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+and its first spec reference is the root's own, so the census reads the ancestor from that line.
+
+```bash
+bun scripts/dispatch/cross-project-basis-census.ts \
+  --project LEGION \
+  --project ACME \
+  --from 2026-11-07T00:00:00Z \
+  --to 2026-11-21T00:00:00Z \
+  --pair LEGION-12=ACME-6
+```
+
+`--project` is required and repeats: the asks and the messages on the issues of each named
+project are counted. The census reads them as Dispatch's events state them:
+
+- A spec-approval ask is the first `ask.opened` of an approval request whose document is the
+  issue's primary document, the `primary_artifact_id` its issue events name. The first is decided
+  from the ask's whole history before the window applies: Dispatch appends another `ask.opened`
+  when it restores an ask on an issue that reopens, so an ask first opened before `--from` and
+  restored in the window is not counted, in the lists or in a `--pair` reading.
+- A root is an issue whose every ancestor of its own project is `done`, read up its `parent` chain
+  as the issue events left each issue when the ask opened. The read ends at the first ancestor of
+  another project.
+- A spec holds a person's approval of its latest version when its newest review
+  (`artifact.approved` or `artifact.changes_requested`) is an approval by an actor of kind `user`
+  of its latest version: the highest version an `artifact.version` named by then, or 1, the
+  version a spec is made at with its issue, which no event names. This is the check the daemon's
+  `register_gate` makes of a basis.
+
+Without `--events-file`, `--from` and `--to` are both required. The script first finds the id of
+the log's last event, by a doubling and then a halving search of `GET /api/v1/events/log` one event
+a read, as the route takes only `after` and `limit`. It then pages the route from the log's first
+event through that id, 1,000 events a page, and keeps each event whose `created_at` is at or after
+`--from` and before `--to`. It reads every page because ids and times are not in one order:
+Dispatch stamps an event with its transaction's start, and a transaction that started earlier can
+append later, so no event's time says where the window's other events lie. The cost is that a live
+census reads the whole event log once, whatever the window. The asks and the messages counted are
+the window's. The chains, the approvals they are read against and each ask's first opening are
+each issue's whole history (`GET /api/v1/issues/{key}/events`), read for each ask's issue and for
+each issue its chain reaches, eight issues at a time, so a parent set, an approval given or an ask
+opened before the window is read as it stood. Dispatch is resolved as for the ask census above.
+
+`--events-file PATH` reads a saved log instead, one event to a line as the event log route serves
+it, such as the `dispatch-events.jsonl` an end-to-end run keeps. `--from` and `--to`, when given,
+only narrow the asks and the messages counted; the whole file is read for the chains, the
+approvals and each ask's first opening. A chain that reaches an issue the log holds no issue event
+of stops the run and names the issue, in both modes.
+
+`--pair ROOT=ANCESTOR` repeats. For each pair it prints every spec-approval ask on the root in the
+window: whether the ancestor was on the root's chain, the ancestor spec's latest version and newest
+review when the ask opened, and the answer or the closing the log holds for the ask. Then it prints
+each opening on the root that names the ancestor. So a reading can say, for each named root,
+whether its gate opened on the other project's approval and, where it did not, what the
+ancestor's spec held.
+
+`--json` prints `{asks, openings, pairs}` as one JSON object on stdout and nothing else.
+
+`__tests__/cross-project-basis-census.test.ts` runs the census on
+`__fixtures__/cross-project-basis-census.json`, the whole event log of a scratch Dispatch built from
+this repository. The log holds an ask under an approved issue of another project, which is listed;
+an ask under an approved issue of the same project, one under an issue of another project that no
+person approved, and one under an issue a person approved at an older version than its latest,
+none of which is listed; and a message in `basisOpenedMessage`'s format whose ancestor is of
+another project, which is listed, beside one whose ancestor is of the same project, which is not.
+That Dispatch refused a parent of another project, so the fixture's links across projects were
+written in its database and reach the log in the `issue.updated` of a label write.
 
 ## Display read census
 
@@ -94,6 +169,15 @@ production's prose. It doubles as the resume file. Each unit of work - one list,
 appended as one JSONL line as it lands, and a pass started again skips every unit already in it,
 so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
 to an outage and was discarded.
+
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
 
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
@@ -140,7 +224,8 @@ session, and why (sjawhar/legion#2366). The run has three steps. Every step only
 1. `comments.sql` reads Dispatch's database and writes `comments.csv`: every comment that a person
    wrote in the window, one row for each session or role that the comment was owed or sent to (a
    pair). `trace.sql` writes Dispatch's whole record of one comment. Both are in
-   `packages/envoy/internal/dispatch/deliveryaudit/`. Its `README.md` gives their columns.
+   `packages/envoy/internal/dispatch/deliveryaudit/`. Its `README.md` gives their columns. psql
+   runs them, or `envoy-dispatch delivery-audit`, which embeds them and writes the same bytes.
 2. `tq receipts` (in example-org/deployment `transcript-store/`) reads
    `comments.csv` and the transcript store. It writes `receipts.tsv`, one status for each pair,
    and `receipts-counts.txt`, its counts. It owns the transcript rules: which transcript row is a
@@ -155,7 +240,9 @@ reaches both Dispatch's database and the transcript store.
 
 Use one window for both steps. That run chooses `TO`. Both times are UTC, in the form
 `2026-10-01T00:00:00Z`. Each psql run is one read-only transaction, so a mistake cannot write, and
-`-q` keeps psql's `SET` line out of the CSV.
+`-q` keeps psql's `SET` line out of the CSV. The subcommand's runs are each one read-only
+transaction too, on the database `DATABASE_URL` names, and its output is psql's byte for byte;
+example-org/deployment's runner uses the psql form.
 
 ```bash
 FROM=2026-10-01T00:00:00Z
@@ -166,12 +253,16 @@ psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -c 'SET TRANSACTION READ ONLY' \
   -v from="$FROM" -v to="$TO" \
   -f packages/envoy/internal/dispatch/deliveryaudit/comments.sql > comments.csv
+# Or, with the subcommand of the envoy-dispatch image or a build of packages/envoy/cmd/dispatch:
+envoy-dispatch delivery-audit comments --from "$FROM" --to "$TO" > comments.csv
 
 # Optional: Dispatch's whole record of one comment, once for each comment to show.
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -c 'SET TRANSACTION READ ONLY' \
   -v comment=03207432-749f-4211-9607-e378dc636807 \
   -f packages/envoy/internal/dispatch/deliveryaudit/trace.sql > trace-03207432.csv
+# Or:
+envoy-dispatch delivery-audit trace --comment 03207432-749f-4211-9607-e378dc636807 > trace-03207432.csv
 
 # 2. The transcript store (example-org/deployment transcript-store/): receipts.tsv on stdout, the counts on stderr.
 tq receipts --comments comments.csv --from "$FROM" > receipts.tsv 2> receipts-counts.txt
@@ -506,7 +597,9 @@ The steps print one line each, in this order:
   `gh api repos/cybermonklabs/legion/compare/<merge>...<commit> --jq .status` (`ahead` or
   `identical`). An unreadable `/healthz` makes the run unavailable.
 - **Scratch**: the issue and its three documents, `scratch issue=<KEY>
-  documents=spec.md,verification.md,notes.md pass`.
+  documents=spec.md,verification.md,notes.md pass`. Its status write must leave the issue
+  `in_progress`: an issue that stands in any other status prints `status issue=<KEY>
+  status=other fail` in place of that line.
 - **Request**: `POST /api/v1/artifacts/{id}/approval-requests` with `include_verification`,
   `request ask=<uuid> include-verification=yes pass`.
 - **Moved**, an assertion: `POST /api/v1/artifacts/{id}/edits` writes a new version of
@@ -531,15 +624,28 @@ The steps print one line each, in this order:
   is not reported, and costs the issue its closing words alone.
 
 A step that could not be carried out prints `<step> unavailable: <category>`
-(`auth|refused|transport|malformed|not-found`) instead of its verdict and is never a pass; the
-close, the one step that names a value before `unavailable:`, prints
+(`auth|refused|transport|malformed|not-found|landed`) instead of its verdict and is never a pass;
+the close, the one step that names a value before `unavailable:`, prints
 `close issue=<KEY> unavailable: <category>`. A failed scratch or request stops the steps after
 it, and the close still runs for an issue the run made.
+
+A write that landed with no answer to give (`409 KEY_COMMITTED`, or a replayed 2xx reading
+`ANSWER_NOT_KEPT`) made what it was sent to make, so the step reads it back and goes on from it,
+printing `scratch|status|upload|request|close landed: read back` first: the scratch issue is the
+newest open issue of the project holding the scratch title (`GET /api/v1/issues?project=`), an
+upload the issue's document of that name (`GET /api/v1/issues/{key}/artifacts`), the request the
+issue's open approval ask on the spec (`GET /api/v1/issues/{key}/asks?state=open`), and a status
+write or the close the issue as it stands (`GET /api/v1/issues/{key}`), whose status is checked
+as the write's own answer would be. Where the read finds nothing, the step prints `unavailable:
+landed`. An edit that landed is `moved unavailable: landed` or `control unavailable: landed`: the
+report it is judged by was in the answer Dispatch no longer has.
 
 The last two lines are `result pass|fail|unavailable exit=<code>` and the count of the
 assertions, `all 3 assertions passed` or `assertions passed <n> of 3`, so a reader can tell a
 whole run from a cut one. Exit 0: every assertion passed. Exit 1: an assertion failed and no step
-was unavailable. Exit 2: a step was unavailable, or a usage error.
+was unavailable. Exit 2: a step was unavailable, or the scratch issue stood in another status
+(`status issue=<KEY> status=other fail`, no assertion, which stops the run as an unavailable
+step does), or a usage error.
 
 Output is allowlisted on stdout and stderr alike: the issue key the run made (checked against
 the key pattern and the project the flag named), the names of the documents it uploaded, version

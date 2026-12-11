@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,7 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // buildTermStatistics runs one full term-statistics build for every project, the build the
@@ -39,7 +43,7 @@ func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 
 // reportTables are the tables the command prints a row count for, in the order it prints them.
 var reportTables = []string{
-	"projects", "repo_projects", "issues", "issue_links", "issue_components",
+	"projects", "issues", "issue_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
@@ -62,6 +66,11 @@ func (r *seedRun) report(ctx context.Context) error {
 	for _, table := range reportTables {
 		fmt.Fprintf(r.out, "  %-26s %10d\n", table, counts[table])
 	}
+	if r.sizes.expertPress {
+		if err := r.reportExpertPressCounts(counts); err != nil {
+			return err
+		}
+	}
 
 	fmt.Fprintln(r.out, "\ndistributions")
 	if err := r.reportDistributions(ctx); err != nil {
@@ -74,6 +83,11 @@ func (r *seedRun) report(ctx context.Context) error {
 	if err := r.reportSubjects(ctx); err != nil {
 		return err
 	}
+	if r.sizes.expertPress {
+		if err := r.reportExpertPressSubjects(ctx); err != nil {
+			return err
+		}
+	}
 
 	var size string
 	if err := r.database.Pool.QueryRow(ctx,
@@ -85,10 +99,14 @@ func (r *seedRun) report(ctx context.Context) error {
 }
 
 func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
-	counts := make(map[string]int, len(reportTables))
-	var parts []string
-	for _, table := range reportTables {
-		parts = append(parts, fmt.Sprintf("select %s as name, count(*) as rows from %s", quoteLiteral(table), table))
+	tables := reportTables
+	if r.sizes.expertPress {
+		tables = slices.Concat(reportTables, []string{"graph_nodes", "graph_tuples"})
+	}
+	counts := make(map[string]int, len(tables))
+	parts := make([]string, 0, len(tables))
+	for _, table := range tables {
+		parts = append(parts, fmt.Sprintf("select %s as name, count(*) as rows from %s", store.QuoteLiteral(table), table))
 	}
 	rows, err := r.database.Pool.Query(ctx, strings.Join(parts, " union all "))
 	if err != nil {
@@ -104,6 +122,73 @@ func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
 		counts[name] = count
 	}
 	return counts, rows.Err()
+}
+
+func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
+	s := r.sizes
+	fmt.Fprintln(r.out, "\nexpert-press required counts (actual, target, difference)")
+	var wrong []string
+	for _, item := range []struct {
+		table string
+		want  int
+	}{
+		{"issues", s.Issues},
+		{"artifacts", s.Documents},
+		{"asks", s.Asks},
+		{"comments", s.Comments},
+		{"messages", s.Messages},
+		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
+		{"block_refs", s.DocumentBlockRefs},
+		{"events", s.TotalEvents},
+		{"document_blocks", s.DocumentBlocks},
+		{"artifact_versions", s.Versions},
+	} {
+		actual := counts[item.table]
+		fmt.Fprintf(r.out, "  %-26s %10d %10d %+10d\n", item.table, actual, item.want, actual-item.want)
+		if actual != item.want {
+			wrong = append(wrong, fmt.Sprintf("%s: got %d, want %d", item.table, actual, item.want))
+		}
+	}
+	fmt.Fprintln(r.out, "\nexpert-press comparison to scaled census estimates (actual, estimate, difference)")
+	for _, item := range []struct {
+		table  string
+		census int
+	}{
+		{"document_blocks", expertPressBlocksCensus},
+		{"graph_nodes", 5_850_000},
+		{"graph_tuples", 28_400_000},
+		{"document_block_texts", 9_980_000},
+		{"artifact_versions", expertPressVersionsCensus},
+	} {
+		actual, estimate := counts[item.table], scaled(item.census, s.Scale)
+		fmt.Fprintf(r.out, "  %-26s %10d %10d %+10d\n", item.table, actual, estimate, actual-estimate)
+	}
+	if len(wrong) > 0 {
+		return fmt.Errorf("expert-press stored counts differ: %s", strings.Join(wrong, "; "))
+	}
+	return nil
+}
+
+// Group each kind before joining the issues so a busy issue's comments cannot multiply its
+// ask count, or vice versa. Include issues with no rows, and keep document ownership separate.
+func expertPressIssueDistribution(table string) string {
+	return fmt.Sprintf(`
+		with owned as (
+			select coalesce(x.issue_key, d.issue_key) as key,
+			       count(*) filter (where x.issue_key is not null) as direct,
+			       count(*) filter (where x.artifact_id is not null) as through_doc
+			from %s x left join artifacts d on d.id = x.artifact_id
+			group by 1
+		)
+		select kind || ': zero=' || count(*) filter (where n = 0) ||
+		       ' p50=' || percentile_disc(0.50) within group (order by n) ||
+		       ' p95=' || percentile_disc(0.95) within group (order by n) ||
+		       ' p99=' || percentile_disc(0.99) within group (order by n) ||
+		       ' max=' || max(n)
+		from issues i left join owned o on o.key = i.key
+		cross join lateral (values ('direct', coalesce(o.direct, 0)),
+		                           ('via document', coalesce(o.through_doc, 0))) as tallies(kind, n)
+		group by kind order by kind`, table)
 }
 
 // reportDistributions prints every figure the spec states as a distribution rather than a row
@@ -147,13 +232,20 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 		{"anchored comments and asks", `select 'comments=' || (select count(*) from comments where anchor is not null) ||
 			' of ' || (select count(*) from comments) || ' asks=' || (select count(*) from asks where anchor is not null) ||
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
-			(select count(*) from comments where anchor->>'block_id' = ` + quoteLiteral(r.tableRow) + `)`},
+			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
 		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
+		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
+			group by e.type order by e.type`},
 		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
 			from embeddings group by kind order by kind`},
+		// A document, an ask, a comment and a message are embedded in windows of their blocks, and
+		// the seed gives a vector to one window of every other one of them (embeddedRows), so the
+		// row counts above are windows and this is how many of their owners hold a vector.
+		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
+			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
 			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},
@@ -162,14 +254,55 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			       ' relations stated=' || (select count(*) from stated) ||
 			       ' issues stating one=' || (select count(distinct key) from stated) ||
 			       ' issues under one, the inheritance counted=' || (select count(distinct key) from members)`},
+		// Priority work in backlog or icebox is an issue there that states a priority no issue above
+		// it carries, as the route reads it (api's priorityBacklogTerms): a relation the descent
+		// reaches from an issue above is carried there already.
 		{"priority faults", `with recursive ` + priorityMemberTerms + `
 			select 'work in flight advancing none=' || (
 			         select count(*) from issues i
 			         where i.closed_at is null and i.status in (` + priorityInFlightStatuses + `)
 			           and not exists (select 1 from members m where m.key = i.key)) ||
 			       ' priority work parked=' || (
-			         select count(distinct i.key) from issues i join members m on m.key = i.key
-			         where i.closed_at is null and i.status in (` + priorityParkedStatuses + `))`},
+			         select count(distinct i.key) from issues i join stated s on s.key = i.key
+			         where i.closed_at is null and i.status in (` + priorityBacklogStatuses + `)
+			           and not exists (select 1 from members_spread m
+			                           where m.key = s.key and m.priority = s.priority and m.depth > 0))`},
+		{"status moves", `select 'moves=' || count(*) ||
+			       ' into backlog or icebox, the rows of events_backlog_moves=' ||
+			       count(*) filter (where e.payload->>'status' in (` + priorityBacklogStatuses + `)) ||
+			       ' of them on an issue in backlog or icebox now=' ||
+			       count(*) filter (where e.payload->>'status' in (` + priorityBacklogStatuses + `)
+			                          and i.status in (` + priorityBacklogStatuses + `)) ||
+			       ' over ' || count(distinct i.key) filter (where i.status in (` + priorityBacklogStatuses + `)) ||
+			       ' issues in backlog or icebox'
+			from events e join issues i on i.key = e.issue_key
+			where ` + statusMoveEvent},
+		// Every other `issue.updated` the seed writes is a re-rank after the newest move of an issue
+		// in backlog or icebox (planIssueUpdates): an entry of events_issue_state above that move,
+		// which events_backlog_moves does not hold.
+		{"re-ranks", `select 're-ranks=' || count(*) || ' over ' || count(distinct i.key) || ' issues, ' ||
+			       count(*) filter (where i.status in (` + priorityBacklogStatuses + `)) ||
+			       ' of them on an issue in backlog or icebox now'
+			from events e join issues i on i.key = e.issue_key
+			where e.type = 'issue.updated' and not (` + statusMoveEvent + `)`},
+	}
+	if r.sizes.expertPress {
+		readings = append(readings,
+			reading{"expert-press asks per issue", expertPressIssueDistribution("asks")},
+			reading{"expert-press comments per issue", expertPressIssueDistribution("comments")},
+			reading{"expert-press replies per ask", `
+				with replies as (select ask_id, count(*) n from comments where ask_id is not null group by ask_id),
+				     counts as (select coalesce(r.n, 0) n from asks a left join replies r on r.ask_id = a.id)
+				select 'zero=' || count(*) filter (where n = 0) ||
+				       ' p50=' || percentile_disc(0.50) within group (order by n) ||
+				       ' p95=' || percentile_disc(0.95) within group (order by n) ||
+				       ' p99=' || percentile_disc(0.99) within group (order by n) ||
+				       ' max=' || max(n)
+				from counts`},
+			reading{"expert-press blocks per document", `select n || ' blocks=' || count(*)
+				from (select count(*) n from document_blocks group by artifact_id) b group by n order by n`},
+			reading{"expert-press refs by source", `select from_kind || '=' || count(*) from refs group by from_kind order by from_kind`},
+		)
 	}
 	for _, item := range readings {
 		rows, err := r.database.Pool.Query(ctx, item.query)
@@ -184,12 +317,6 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 	}
 	fmt.Fprintf(r.out, "  %-32s %s\n", "versions written per band", bandReport(r.bands))
 	return nil
-}
-
-// quoteLiteral writes a string as a SQL literal, for the one reading whose value is read off the
-// rendered document rather than fixed in the source (the table-row block id).
-func quoteLiteral(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func bandReport(bands map[string]int) string {
@@ -264,7 +391,9 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 
 // reportSubjects prints the named rows a measurement binds. Each is decided by this run's own
 // plan and draw - the largest project, its most linked issue, the rarest word - so a measurement
-// written elsewhere cannot name them by reading the code; it reads them from this report.
+// written elsewhere cannot name them by reading the code; it reads them from this report. The
+// agents' answers read's window and its three sessions are read from the database by the rules
+// a measurement chooses them by (answerswindow.Read).
 func (r *seedRun) reportSubjects(ctx context.Context) error {
 	plan := r.plan
 	hub := plan.issues[plan.hub]
@@ -287,6 +416,10 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 	chain := plan.documents[plan.chainHead]
 	deepest := plan.issues[plan.deepest]
 	sessions := plan.sessions[:min(5, len(plan.sessions))]
+	answers, err := answerswindow.Read(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
 	large := plan.documents[0]
 
 	fmt.Fprintln(r.out, "\nmeasurement subjects")
@@ -299,11 +432,63 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 		issueKeyOf(plan, chain), chain.RefKey, chainLength-1)
 	fmt.Fprintf(r.out, "  large document               %s (artifact %s), %d versions\n", large.RefKey, large.ID, large.Versions)
 	fmt.Fprintf(r.out, "  sessions for agent activity  %s\n", strings.Join(sessions, " "))
+	if answers.Since.IsZero() {
+		fmt.Fprintln(r.out, "  answers window start         none: no event delivers a person's words to a session")
+	} else {
+		fmt.Fprintf(r.out, "  answers window start         %s (the newest delivery to a session, less 72 hours)\n",
+			answers.Since.Format(time.RFC3339))
+	}
+	fmt.Fprintf(r.out, "  answers session, old         %s\n", answers.Old)
+	fmt.Fprintf(r.out, "  answers session, most        %s\n", answers.Most)
+	fmt.Fprintf(r.out, "  answers session, fewest      %s\n", answers.Fewest)
 	fmt.Fprintf(r.out, "  embedding model              %s\n", r.subject.Model)
 	fmt.Fprintf(r.out, "  query vector                 the embedding of %s; read it with:\n", r.subject.QueryVectorRow)
 	fmt.Fprintf(r.out, "                               select embedding from embeddings where kind = '%s' and id = '%s'\n",
 		strings.Fields(r.subject.QueryVectorRow)[0], strings.Fields(r.subject.QueryVectorRow)[1])
 	fmt.Fprintf(r.out, "  server URL of every mention  %s\n", serverURL)
+	return nil
+}
+
+func (r *seedRun) reportExpertPressSubjects(ctx context.Context) error {
+	fmt.Fprintln(r.out, "\nexpert-press subjects (typical nonempty and busiest public reads)")
+	for _, subject := range []struct {
+		label string
+		query string
+	}{
+		{"issue comments", `
+			select i.key as id, count(*) as n
+			from comments c join issues i on i.key = c.issue_key
+			join projects p on p.key = i.project_key
+			where i.closed_at is null and p.visibility = 'public' group by i.key`},
+		{"open issue ask replies", `
+			select a.id::text as id, count(*) as n
+			from comments c join asks a on a.id = c.ask_id
+			join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
+			where a.state = 'open' and a.block_artifact_id is null and i.closed_at is null and p.visibility = 'public'
+			group by a.id`},
+	} {
+		rows, err := r.database.Pool.Query(ctx, `
+			with subjects as (`+subject.query+`),
+			     ranked as (select id, n, row_number() over (order by n, id) pos, count(*) over () total from subjects)
+			select id || '=' || n from ranked where pos in ((total+1)/2, total) order by pos`)
+		if err != nil {
+			return fmt.Errorf("%s subjects: %w", subject.label, err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("%s subjects: %w", subject.label, err)
+		}
+		fmt.Fprintf(r.out, "  %-32s %s\n", subject.label, strings.Join(values, ", "))
+	}
+	p := r.plan
+	fmt.Fprintf(r.out, "  visibility source                %s (reader %s)\n", p.documents[p.hub].RefKey, expertPressReader)
+	for index, project := range p.expertPressPrivateProjects() {
+		target := "no issue at this scale"
+		if project.Issues > 0 {
+			target = p.issues[project.FirstIssue].Key
+		}
+		fmt.Fprintf(r.out, "  private project                  %s: %s (reader listed=%t)\n", project.Key, target, index == 0)
+	}
 	return nil
 }
 

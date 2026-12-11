@@ -21,7 +21,6 @@ import type { CodexTranscriptEvent } from "./codex-transcript"
  * sessions answer it (`../agent-stream-runner`, `packages/pi-envoy`).
  */
 export interface CodexAgentStream {
-  /** Records one event of the transcript of the session now bound. */
   event(event: CodexTranscriptEvent): void
   /** Records a line the hook took into a running turn, as a message of the conversation, tagged
    *  with the Dispatch message it is where it is a person's own. */
@@ -29,7 +28,6 @@ export interface CodexAgentStream {
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
   expect(text: string, dispatchMessageId: string): void
-  /** Moves the stream to another session id (`/new`): the conversation starts empty. */
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -57,7 +55,6 @@ export interface CodexAgentStreamOptions {
   readonly liveView?: boolean
 }
 
-/** How many expected person messages are kept for tagging. */
 const EXPECTED_MAX = 16
 /** Codex's models, as the page names a model: `provider/id`. */
 const CODEX_PROVIDER = "openai"
@@ -67,7 +64,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const warn =
     options.warn ?? ((text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`))
   let session = options.sessionId
-  /** The viewer's control subject, on the session's connection now (`../control-subscription`). */
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -117,9 +113,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     })
   }
 
-  /** Answers one `replay` or `watch` message on the control subject of `forSession`
-   *  (`ControlSubscriptionOptions.answer`). A declaration: the control subscription is made before
-   *  it. */
   function answerControl(
     request: AgentStreamControlMessage,
     replying: boolean,
