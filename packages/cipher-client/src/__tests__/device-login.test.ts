@@ -31,7 +31,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "../../test/device-logins";
-import { refusalCorpus, sentAs } from "../../test/refusal-corpus";
+import { sentAs, sentWithCode } from "../../test/refusal-corpus";
 import {
   DeviceLoginIdentity,
   deviceLoginHost,
@@ -246,13 +246,11 @@ test("a Dispatch sign-in's request answered 400 invalid_scope in unknown words s
   expect(signIn?.message).toBe(
     `the secrets broker refused this Dispatch sign-in: HTTP 400 invalid_scope: ${sentence}`
   );
-  const notConsentable = refusalCorpus.filter((text) => text.startsWith("SCOPE_NOT_CONSENTABLE:"));
-  expect(notConsentable).toHaveLength(1);
   for (const description of [
     sentAs(
       "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"
     ),
-    ...notConsentable,
+    sentWithCode("SCOPE_NOT_CONSENTABLE"),
   ]) {
     const known = await refusalOf("invalid_scope", ["person"], description);
     expect(known, description).toBeInstanceOf(BrokerRefusedError);

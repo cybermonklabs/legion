@@ -705,8 +705,6 @@ func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) 
 	}
 }
 
-// A sign-in may request issue-create without person, and its traded token holds exactly the
-// scopes its person approved rather than gaining person or retaining an unticked scope.
 func TestADispatchSignInGrantsOnlyApprovedIssueCreateScopes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { refusalCorpus as corpus, sentAs } from "../../test/refusal-corpus";
+import { refusalCorpus as corpus, sentAs, sentWithCode } from "../../test/refusal-corpus";
 import {
   BROKER_OAUTH_ERROR_CODES,
   isKnownBrokerRefusal,
@@ -109,16 +109,11 @@ describe("the broker's refusals as it writes them", () => {
     "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list",
     "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch",
   ])("the corpus holds %p, and it prints whole", (hint) => {
-    const descriptions =
-      hint === "SCOPE_NOT_CONSENTABLE:"
-        ? corpus.filter((text) => text.startsWith(hint))
-        : [sentAs(hint)];
-    expect(descriptions).toHaveLength(1);
-    for (const description of descriptions) {
-      expect(isKnownBrokerRefusal(description)).toBe(true);
-      expect(new BrokerRefusedError(400, "invalid_scope", description, "probe").said).toBe(
-        description
-      );
-    }
+    const description =
+      hint === "SCOPE_NOT_CONSENTABLE:" ? sentWithCode("SCOPE_NOT_CONSENTABLE") : sentAs(hint);
+    expect(isKnownBrokerRefusal(description)).toBe(true);
+    expect(new BrokerRefusedError(400, "invalid_scope", description, "probe").said).toBe(
+      description
+    );
   });
 });

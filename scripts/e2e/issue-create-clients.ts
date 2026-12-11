@@ -332,9 +332,8 @@ async function create(
   if (added.length === 1 && addedIssue) {
     // The list and the real single-issue read must name the same issue and recorded actor.
     const read = await person("GET", `/api/v1/issues/${addedIssue.key}`);
-    const parsed = z.object({ issue: issueSchema }).safeParse(read.data);
-    const direct = issueSchema.safeParse(read.data);
-    created = parsed.success ? parsed.data.issue : direct.success ? direct.data : undefined;
+    const parsed = issueSchema.safeParse(read.data);
+    created = parsed.success ? parsed.data : undefined;
     const actor = created?.created_by;
     actorOK =
       read.status === 200 &&

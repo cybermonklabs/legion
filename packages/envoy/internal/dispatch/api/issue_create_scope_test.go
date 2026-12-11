@@ -2,11 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -152,45 +149,6 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 	}
 }
 
-// Token answers can hold plaintext credentials. Never print the body or a decoder error.
-func decodeIssueCreateTokenBody[T any](t *testing.T, response *httptest.ResponseRecorder) T {
-	t.Helper()
-	var value T
-	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
-		t.Fatal("personal-token API response is not valid JSON for the expected type")
-	}
-	return value
-}
-
-// List diagnostics use the same safe decoder as mint answers.
-func issueCreateListedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
-	t.Helper()
-	listed := dispatchRequest(t, handler, http.MethodGet, agentTokensPath, nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list alice's tokens: status %d, want %d", listed.Code, http.StatusOK)
-	}
-	scopes := map[string][]string{}
-	for _, token := range decodeIssueCreateTokenBody[[]agentTokenRow](t, listed) {
-		scopes[token.ID] = token.Scopes
-	}
-	return scopes
-}
-
-func requireIssueCreateTokensUnchanged(t *testing.T, handler http.Handler, before map[string][]string) {
-	t.Helper()
-	after := issueCreateListedTokenScopes(t, handler)
-	if !maps.EqualFunc(after, before, slices.Equal) {
-		t.Errorf("alice's tokens after the refused calls: %v, want them as they were: %v", after, before)
-	}
-	for id, scopes := range after {
-		if slices.Contains(scopes, model.ScopeP0) && !slices.Contains(before[id], model.ScopeP0) {
-			t.Errorf("token %s holds %q after the refused calls, and held %q before: a refused call gave it p0", id, scopes, before[id])
-		}
-	}
-}
-
-// Both personal-token APIs grant only explicitly requested issue-create, including without person.
-// Browser and delegated mints keep the existing defaults when scopes is absent.
 func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -213,11 +171,11 @@ func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s mint %q: status %d, want %d", prefix, scopes, response.Code, http.StatusCreated)
 				}
-				minted := decodeIssueCreateTokenBody[createAgentTokenResponse](t, response)
+				minted := decodeTokenAnswer[createAgentTokenResponse](t, response)
 				if minted.Token == "" || !slices.Equal(minted.Scopes, want) {
 					t.Fatalf("mint answered token present=%t scopes=%q, want %q", minted.Token != "", minted.Scopes, want)
 				}
-				if got := issueCreateListedTokenScopes(t, handler)[minted.ID]; !slices.Equal(got, want) {
+				if got := listedTokenScopes(t, handler)[minted.ID]; !slices.Equal(got, want) {
 					t.Errorf("listed scopes = %q, want %q", got, want)
 				}
 			}
@@ -225,8 +183,6 @@ func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 	}
 }
 
-// Editing the whole set revokes and restores creation authority on the same token, and the list
-// reports the set that each subsequent authenticated issue creation uses.
 func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
@@ -245,7 +201,7 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatalf("mint creator: status %d, want %d", response.Code, http.StatusCreated)
 			}
-			minted := decodeIssueCreateTokenBody[createAgentTokenResponse](t, response)
+			minted := decodeTokenAnswer[createAgentTokenResponse](t, response)
 			for step, scopes := range [][]string{
 				{model.ScopeIssueCreate}, {}, {model.ScopeIssueCreate},
 			} {
@@ -254,11 +210,11 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 					if changed.Code != http.StatusOK {
 						t.Fatalf("change creator to %q: status %d, want %d", scopes, changed.Code, http.StatusOK)
 					}
-					if got := decodeIssueCreateTokenBody[model.AgentToken](t, changed).Scopes; !slices.Equal(got, scopes) {
+					if got := decodeTokenAnswer[model.AgentToken](t, changed).Scopes; !slices.Equal(got, scopes) {
 						t.Errorf("changed scopes = %q, want %q", got, scopes)
 					}
 				}
-				if got := issueCreateListedTokenScopes(t, rig.handler)[minted.ID]; !slices.Equal(got, scopes) {
+				if got := listedTokenScopes(t, rig.handler)[minted.ID]; !slices.Equal(got, scopes) {
 					t.Errorf("listed scopes = %q, want %q", got, scopes)
 				}
 				created := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", map[string]any{
@@ -266,7 +222,7 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 					"force": true, "actor": sessionActor(),
 				}, minted.Token)
 				if len(scopes) == 0 {
-					refusal := decodeIssueCreateTokenBody[refusalAnswer](t, created)
+					refusal := decodeTokenAnswer[refusalAnswer](t, created)
 					if created.Code != http.StatusForbidden || refusal.Code != apicode.IssueCreateScopeRequired.V1Name() {
 						t.Errorf("create without authority: status %d, want %d %s", created.Code, http.StatusForbidden, apicode.IssueCreateScopeRequired.V1Name())
 					}
@@ -278,8 +234,6 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 	}
 }
 
-// A caller without issue-create cannot add it or preserve it by resubmitting a target's set.
-// Every refused mint and edit leaves both token collections unchanged.
 func TestPersonalTokenAPIsBoundIssueCreateDelegation(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -298,9 +252,9 @@ func TestPersonalTokenAPIsBoundIssueCreateDelegation(t *testing.T) {
 				method, route = http.MethodPost, path
 				body["name"] = "not delegated"
 			}
-			before := issueCreateListedTokenScopes(t, handler)
+			before := listedTokenScopes(t, handler)
 			response := agentRequest(t, handler, method, route, body, caller)
-			refusal := decodeIssueCreateTokenBody[refusalAnswer](t, response)
+			refusal := decodeTokenAnswer[refusalAnswer](t, response)
 			if response.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
 				t.Errorf("delegation: status %d, want %d %s", response.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 			}
@@ -310,13 +264,11 @@ func TestPersonalTokenAPIsBoundIssueCreateDelegation(t *testing.T) {
 			if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
 				t.Errorf("delegation challenge = %q, want %q", got, want)
 			}
-			requireIssueCreateTokensUnchanged(t, handler, before)
+			requireTokensUnchanged(t, handler, before)
 		}
 	}
 }
 
-// read and issue-create cannot share either table. Reject the combination as input, before a
-// mint can reach a database constraint, and reject every attempt to change to or from read only.
 func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -328,7 +280,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint reader: status %d, want %d", minted.Code, http.StatusCreated)
 	}
-	reader := decodeIssueCreateTokenBody[createAgentTokenResponse](t, minted).ID
+	reader := decodeTokenAnswer[createAgentTokenResponse](t, minted).ID
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/me/agent-tokens"
 		for _, attempt := range []struct {
@@ -341,7 +293,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 			{http.MethodPatch, path + "/" + writer, []string{model.ScopeRead, model.ScopeIssueCreate}},
 			{http.MethodPatch, path + "/" + reader, []string{model.ScopeIssueCreate}},
 		} {
-			before := issueCreateListedTokenScopes(t, handler)
+			before := listedTokenScopes(t, handler)
 			writers := countRows(t, database, "select count(*) from agent_tokens")
 			readers := countRows(t, database, "select count(*) from agent_read_tokens")
 			body := map[string]any{"scopes": attempt.scopes}
@@ -349,11 +301,11 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 				body["name"] = "invalid combination"
 			}
 			response := browser(t, attempt.method, attempt.route, body)
-			refusal := decodeIssueCreateTokenBody[refusalAnswer](t, response)
+			refusal := decodeTokenAnswer[refusalAnswer](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() {
 				t.Errorf("%s %s: status %d, want %d %s", attempt.method, attempt.route, response.Code, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 			}
-			requireIssueCreateTokensUnchanged(t, handler, before)
+			requireTokensUnchanged(t, handler, before)
 			if got := countRows(t, database, "select count(*) from agent_tokens"); got != writers {
 				t.Errorf("refused request left %d writing tokens, want %d", got, writers)
 			}
@@ -364,8 +316,6 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 	}
 }
 
-// Creation authority alone grants neither P0 nor token management, and person on a read-only
-// credential never bypasses the read gate of either issue-creation route.
 func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
@@ -386,14 +336,14 @@ func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 			t.Fatalf("mint boundary tokens: creator status %d; reader status %d; want both %d",
 				creatorResponse.Code, readerResponse.Code, http.StatusCreated)
 		}
-		creator := decodeIssueCreateTokenBody[createAgentTokenResponse](t, creatorResponse).Token
-		reader := decodeIssueCreateTokenBody[createAgentTokenResponse](t, readerResponse).Token
+		creator := decodeTokenAnswer[createAgentTokenResponse](t, creatorResponse).Token
+		reader := decodeTokenAnswer[createAgentTokenResponse](t, readerResponse).Token
 		body := map[string]any{
 			"project": brokerTestProject, "title": "Scope boundaries " + prefix, "priority": 0,
 			"actor": sessionActor(),
 		}
 		p0 := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, creator)
-		p0Refusal := decodeIssueCreateTokenBody[refusalAnswer](t, p0)
+		p0Refusal := decodeTokenAnswer[refusalAnswer](t, p0)
 		if p0.Code != http.StatusForbidden || p0Refusal.Code != apicode.OAuthScopeRequired.V1Name() {
 			t.Errorf("create P0: status %d, want %d %s", p0.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 		}
@@ -403,18 +353,18 @@ func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 		if !strings.Contains(p0Refusal.Error, model.ScopeP0) {
 			t.Error("P0 refusal names no p0 scope")
 		}
-		before := issueCreateListedTokenScopes(t, rig.handler)
+		before := listedTokenScopes(t, rig.handler)
 		mint := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
 			"name": "cannot mint", "scopes": []string{model.ScopeIssueCreate},
 		}, creator)
-		refusal := decodeIssueCreateTokenBody[refusalAnswer](t, mint)
+		refusal := decodeTokenAnswer[refusalAnswer](t, mint)
 		if mint.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() {
 			t.Errorf("mint without person: status %d, want %d %s", mint.Code, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 		}
-		requireIssueCreateTokensUnchanged(t, rig.handler, before)
+		requireTokensUnchanged(t, rig.handler, before)
 		delete(body, "priority")
 		readOnly := agentRequest(t, rig.handler, http.MethodPost, prefix+"/issues", body, reader)
-		refusal = decodeIssueCreateTokenBody[refusalAnswer](t, readOnly)
+		refusal = decodeTokenAnswer[refusalAnswer](t, readOnly)
 		if readOnly.Code != http.StatusForbidden || refusal.Code != apicode.ReadOnlyToken.V1Name() {
 			t.Errorf("create with read-only token: status %d, want %d %s", readOnly.Code, http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
 		}
