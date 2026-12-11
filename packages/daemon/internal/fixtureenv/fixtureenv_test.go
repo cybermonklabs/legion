@@ -87,6 +87,22 @@ func TestAProcessStartedAsTheGuardsFailingChildStartsNoCopy(t *testing.T) {
 	}
 }
 
+func TestMustGuardKeepsJobArtifactsAndRemovesOtherPodVariables(t *testing.T) {
+	t.Setenv("LEGION_GO_JOB_ARTIFACTS", "/scratch/out/artifacts")
+	for _, name := range []string{"LEGION_GO_JOB_ARTIFACTS_EXTRA", "LEGION_WORKSPACE", "GIT_DIR", "GH_TOKEN"} {
+		t.Setenv(name, "not-a-test-input")
+	}
+	fixtureenv.MustGuard()
+	if got := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); got != "/scratch/out/artifacts" {
+		t.Errorf("LEGION_GO_JOB_ARTIFACTS=%q, want the runner's artifact directory", got)
+	}
+	for _, name := range []string{"LEGION_GO_JOB_ARTIFACTS_EXTRA", "LEGION_WORKSPACE", "GIT_DIR", "GH_TOKEN"} {
+		if _, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s survived MustGuard", name)
+		}
+	}
+}
+
 // Guard takes out what a Legion issue pod hands every process — its workspace, git configuration,
 // jj identity, GitHub token and SSH agent — and keeps the tests' own inputs and the names a package
 // keeps. A command started with no Env of its own then inherits none of them, and is held to the

@@ -511,6 +511,42 @@ test("the client retries a Job read and reports missing evidence", () => {
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
 
+test("the client refuses noncanonical wait slack before creating a Job", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  const marker = join(dir, "kubectl-called");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), '#!/bin/sh\ntouch "$KUBECTL_MARKER"\nexit 1\n', {
+    mode: 0o755,
+  });
+  for (const slack of ["08", "010"]) {
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--dry-run",
+        "--out",
+        join(dir, slack),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        LEGION_DAEMON_GO_JOB_WAIT_SLACK: slack,
+        KUBECTL_MARKER: marker,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("LEGION_DAEMON_GO_JOB_WAIT_SLACK");
+    expect(existsSync(marker)).toBe(false);
+  }
+});
+
 test("bounds the wait for suspended and unreadable Jobs", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -1167,10 +1203,10 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
     })
   );
-  for (const [name, settings] of [
-    ["role", { PG_SUPER: "f" }],
-    ["connections", { PG_CONNECTIONS: "1015" }],
-    ["prepared", { PG_PREPARED: "3" }],
+  for (const [name, settings, expected] of [
+    ["role", { PG_SUPER: "f" }, "rolsuper=f"],
+    ["connections", { PG_CONNECTIONS: "1015" }, "max_connections=1015"],
+    ["prepared", { PG_PREPARED: "3" }, "max_prepared_transactions=3"],
   ] as const) {
     const out = join(dir, `out-${name}`);
     const remote = join(dir, `remote-${name}`);
@@ -1183,6 +1219,7 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
     });
     expect(result.exitCode).toBe(3);
     expect(result.stderr.toString()).toContain("invalid PostgreSQL settings");
+    expect(result.stderr.toString()).toContain(expected);
     expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
   }
 });
