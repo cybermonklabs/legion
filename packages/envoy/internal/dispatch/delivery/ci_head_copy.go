@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -236,8 +237,8 @@ func ciHeadColumns(heads []CIHead) (repos, shas []string) {
 }
 
 // CIHeadRevision is the part of one of intake's revisions that the copy stores of its head: its
-// number, which rises for the head, its two flags, its time, and the head's checks and statuses as
-// the revision holds them. RevisionAt is stored as the time of the head's newest revision.
+// number, which rises for the head, its two flags, its time, and the head's checks, statuses and
+// suites as the revision holds them. RevisionAt is stored as the time of the head's newest revision.
 type CIHeadRevision struct {
 	Head              CIHead
 	Revision          int64
@@ -245,6 +246,7 @@ type CIHeadRevision struct {
 	RevisionAt        time.Time
 	Checks            []CopiedCheck
 	Statuses          []CopiedStatus
+	CheckSuites       []cievidence.CheckSuite
 }
 
 // CIHeadApplied is what ApplyCIHeadRevision did with one revision. Applied is whether it wrote
@@ -264,8 +266,8 @@ const insertCIHeadStatement = `insert into ci_heads (repo, head_sha) values ($1,
 
 // lockCIHeadStatement is ApplyCIHeadRevision's locked read of the head's stored revision: it
 // takes the head's row for update, so two processes apply two revisions of one head one after the
-// other, and every write of the head's checks and statuses waits for it. A test that holds a
-// consumer after this read matches its text with a tracer (ci_head_checks_test.go's
+// other, and every write of the head's checks, statuses and suites waits for it. A test that holds
+// a consumer after this read matches its text with a tracer (ci_head_checks_test.go's
 // holdAfterCIHeadLock).
 const lockCIHeadStatement = `select revision, asked_at from ci_heads where repo = $1 and head_sha = $2 for update`
 
@@ -318,6 +320,14 @@ const writeCIStatusesStatement = `
 		created_at = excluded.created_at, status_id = excluded.status_id, creator_login = excluded.creator_login,
 		creator_id = excluded.creator_id, revision = excluded.revision`
 
+// writeCISuitesStatement writes the head's exact set of suites after its previous set is deleted.
+// An unknown workflow path or run id is "" or 0, and unknown attempts are the JSON array [].
+const writeCISuitesStatement = `
+	insert into ci_head_suites (repo, head_sha, check_suite_id, workflow_path, workflow_run_id, attempts, revision)
+	select $1::text, $2::text, s.check_suite_id, s.workflow_path, s.workflow_run_id, s.attempts, $7::bigint
+	from unnest($3::bigint[], $4::text[], $5::bigint[], $6::jsonb[])
+		as s(check_suite_id, workflow_path, workflow_run_id, attempts)`
+
 type ciCheckKey struct{ appID, checkRunID int64 }
 
 // CIToWrite decides what the copy writes of incoming, an observation of one key of a head (a check
@@ -337,7 +347,8 @@ type CIToWrite[T any] func(stored, incoming T) (T, bool)
 // held run: the write of a key rev holds twice fails, and a held run would be stored as known, as
 // the copy stores no Held. Each row written records rev.Revision, the Revision that incoming
 // carries when it is decided on, whatever the caller set. A check or a status the copy holds that
-// rev leaves out stays.
+// rev leaves out stays. The head's suites instead become exactly rev.CheckSuites, each at
+// rev.Revision: a suite rev leaves out is deleted, including every suite when rev holds none.
 //
 // The locked read, the reads of the stored checks and statuses, and the writes are two round
 // trips: the reads run after the lock in one batch, so they read what the previous holder of the
@@ -408,6 +419,13 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 	if len(statuses) > 0 {
 		queueCIStatusesWrite(writes, rev, statuses)
 	}
+	store.QueueExec(writes, "delete the head's previous suites",
+		`delete from ci_head_suites where repo = $1 and head_sha = $2`, head.Repo, head.HeadSHA)
+	if len(rev.CheckSuites) > 0 {
+		if err := queueCISuitesWrite(writes, rev); err != nil {
+			return CIHeadApplied{}, fmt.Errorf("apply revision %d of CI head %s@%s: %w", rev.Revision, head.Repo, head.HeadSHA, err)
+		}
+	}
 	if err := tx.SendBatch(ctx, writes).Close(); err != nil {
 		return CIHeadApplied{}, fmt.Errorf("apply revision %d of CI head %s@%s: %w", rev.Revision, head.Repo, head.HeadSHA, err)
 	}
@@ -471,6 +489,27 @@ func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []Copie
 	store.QueueExec(batch, "write the head's statuses",
 		writeCIStatusesStatement, rev.Head.Repo, rev.Head.HeadSHA, contexts, states, targets, descriptions, created, ids,
 		logins, creators, rev.Revision)
+}
+
+func queueCISuitesWrite(batch *pgx.Batch, rev CIHeadRevision) error {
+	n := len(rev.CheckSuites)
+	ids, runIDs := make([]int64, n), make([]int64, n)
+	paths, attempts := make([]string, n), make([][]byte, n)
+	emptyAttempts := []byte("[]")
+	for i, suite := range rev.CheckSuites {
+		ids[i], paths[i], runIDs[i] = suite.ID, suite.WorkflowPath, suite.WorkflowRunID
+		attempts[i] = emptyAttempts
+		if len(suite.Attempts) > 0 {
+			encoded, err := json.Marshal(suite.Attempts)
+			if err != nil {
+				return fmt.Errorf("encode check suite %d's attempts: %w", suite.ID, err)
+			}
+			attempts[i] = encoded
+		}
+	}
+	store.QueueExec(batch, "write the head's suites",
+		writeCISuitesStatement, rev.Head.Repo, rev.Head.HeadSHA, ids, paths, runIDs, attempts, rev.Revision)
+	return nil
 }
 
 func ciTime(t time.Time) pgtype.Timestamptz {

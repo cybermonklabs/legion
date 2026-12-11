@@ -2575,7 +2575,7 @@ A process that finds it held tries again
   A failed restore logs at ERROR and leaves the stored `asked_at` to determine when the head is due again.
   Unless the caller cancelled, a failed ask logs at WARN and is asked again at the next pass once its previous record is restored.
   An ask that runs out of its 5 s ends the pass's asks, so a CI store that does not answer holds the prune's goroutine for one ask, and a GitHub that answers no installation lookup holds it for one lookup.
-  Each pass also runs the copy's retention: it keeps the rows of every head the results read can read, at any age, and deletes those of each other head from `ci_heads`, `ci_head_checks` and `ci_head_statuses` together 7 days after its newest revision.
+  Each pass also runs the copy's retention: it keeps the rows of every head the results read can read, at any age, and deletes those of each other head from all four copy tables (`ci_heads`, `ci_head_checks`, `ci_head_statuses` and `ci_head_suites`) together 7 days after its newest revision.
   Each pass logs one INFO line `ci_head_backfill_pass` with the heads enrolled, the heads held, the heads held back for budget (`held_back`), the heads asked, the heads that wait for a revision more than an hour and the heads it deleted.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
@@ -2948,7 +2948,7 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 ### The CI revisions reader
 
-The CI revisions reader (`delivery.CIRevisions`, `internal/dispatch/delivery/ci_head_checks.go`) writes Dispatch's copy of the CI evidence revisions that Envoy's webhook intake publishes on `ENVOY_CI_REVISIONS` into `ci_heads`, `ci_head_checks` and `ci_head_statuses`.
+The CI revisions reader (`delivery.CIRevisions`, `internal/dispatch/delivery/ci_head_checks.go`) writes Dispatch's copy of the CI evidence revisions that Envoy's webhook intake publishes on `ENVOY_CI_REVISIONS` into four tables: `ci_heads`, `ci_head_checks`, `ci_head_statuses` and `ci_head_suites`.
 Every process with NATS runs it, with no lease: two revisions of one head apply one after the other under the lock of the head's row.
 It pulls from the durable `dispatch-ci-revisions` (`cievidence.DispatchDurable`), binding it with `natsgo.Bind`, and creates, changes and deletes no consumer and no stream.
 A durable it cannot bind, absent or refused by the grant, is logged at ERROR with its name and bound again a minute later, and the server serves on; a durable lost while bound is bound again at once under the name its name function then gives, with no restart.
@@ -2956,6 +2956,9 @@ It pulls on a connection of its own as Dispatch's NATS user, whose inbox prefix 
 Dispatch's grant (`natsgrant.Dispatch`) lets that user read the durable's info, pull it and acknowledge its messages, and subscribe that prefix; it holds no consumer create, update or delete on `ENVOY_CI_REVISIONS`, no call on the stream itself and no stored-message or direct get of it.
 Each message is decoded by the contract's revision type (`cievidence.DecodeRevision`), and each check run and status is ordered against the stored one by the contract's order (`cievidence.CompareRun`, `cievidence.CompareStatus`).
 A revision at or below the head's stored revision writes nothing; a revision is acknowledged only once its transaction commits.
+Each newer revision replaces the head's suite set with exactly its `CheckSuites`, deleting suites it leaves out and clearing the set when it holds none, in the same transaction as the head, checks and statuses.
+An omitted workflow path or run id is stored as `""` or `0`, and omitted or empty attempts as the JSON array `[]`, never SQL null or JSON `null`.
+The results read does not read `ci_head_suites`, and this release adds no listener producer of suite metadata.
 A write that waits on the database tells NATS each minute that the revision is still in hand, and a write that fails gives the revision back for a minute (`NakWithDelay`), logged with its head and age at WARN, and at ERROR once the revision is older than an hour.
 A message that is no revision is acknowledged, writes nothing, counts on `envoy_dispatch_ci_not_a_revision_total` and is logged at ERROR with its subject and stream sequence.
 Each process logs `ci_revisions_hour` at INFO at the end of each hour, with the counts of revisions applied, revisions not newer, messages that were no revision and failed writes; the first revision of a head the backfill asked intake for logs `ci_head_backfilled` with its repository, head, revision number, `complete` flag and the time since the ask.
@@ -4540,6 +4543,17 @@ Retention protects every open or merged pull request head attributed to or linke
 Other held heads become eligible for deletion 7 days after their newest revision, while an enrolled head with no revision stays pending.
 These are new tables with no foreign key to an existing table: the migration reads, rewrites and locks no existing relation, and the previous release neither reads nor writes them.
 Rolling back the application leaves the new tables and their migration version in place.
+
+Migration `20261211050658_ci_head_suites` adds the fourth copy table, bringing these migrations to five tables including the retained comparison record:
+
+- `ci_head_suites`, keyed by repository, head SHA and check-suite id, stores the suite's workflow path, workflow run id, attempts as a JSON array, and the revision that wrote it.
+  A newer applied head revision replaces the set exactly, even when the new set is empty; a repeated or older revision changes nothing.
+  An unknown workflow path is `''`, an unknown workflow run id is `0`, and unknown attempts are `[]`, not SQL null or JSON `null`.
+
+Its foreign key to `ci_heads` uses `on delete cascade`, so retention deletes suites with the head, checks and statuses, while a head the results read can read keeps all four tables' rows at any age.
+The migration scans and rewrites no existing row; its foreign key takes `SHARE ROW EXCLUSIVE` on `ci_heads` for the catalog write.
+The previous release neither reads nor writes the new table, and an application rollback leaves the table and its migration version in place.
+Results selection still reads only the head, checks and statuses; listener production of suite metadata is a later change.
 
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).

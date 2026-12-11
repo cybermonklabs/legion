@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's copy of CI evidence keeps each check suite's workflow path, workflow run id and attempts from the newest applied revision.
+  A newer revision replaces the head's suite set, including clearing it when no suites remain; repeated and older revisions leave it unchanged.
+  Rows in the additive ci_head_suites table are deleted with their head by the copy's retention, while results reads and listener suite production remain unchanged.
+time: 2026-12-11T05:06:58Z
+custom:
+    Issue: INFRA-7401

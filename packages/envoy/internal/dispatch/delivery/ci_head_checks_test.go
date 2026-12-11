@@ -2,7 +2,9 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -182,6 +184,138 @@ func TestARedeliveredRevisionWritesNothingNew(t *testing.T) {
 	wantHeadAt(t, rig.copied(t, head), 2, true, true)
 	wantCopiedRun(t, rig.copiedRun(t, head), second.Record.CheckRuns[0], false, 2)
 	wantCopiedStatus(t, rig.copiedStatuses(t, head)["deploy/preview"], second.Record.Statuses[0], 2)
+}
+
+// TestTheCopyKeepsTheSuitesOfItsNewestRevision exercises suite-only revisions through the
+// durable: the newest revision replaces the whole set, even with an empty set, while repeated,
+// older and invalid revisions leave the stored rows unchanged.
+func TestTheCopyKeepsTheSuitesOfItsNewestRevision(t *testing.T) {
+	t.Parallel()
+	rig := newCIRevisionsRig(t)
+	reader := rig.startCIReader(t, rig.pool, nil)
+	head := ciTestHead(60)
+	key := ciKeyOf(head)
+	type suiteRow struct {
+		cievidence.CheckSuite
+		revision int64
+		xmin     string
+	}
+	readSuites := func() []suiteRow {
+		t.Helper()
+		rows, err := rig.pool.Query(rig.ctx, `
+			select check_suite_id, workflow_path, workflow_run_id, attempts, revision, xmin::text
+			from ci_head_suites where repo = $1 and head_sha = $2 order by check_suite_id`,
+			key.Repo, key.HeadSHA)
+		if err != nil {
+			t.Fatalf("read the suites of %s: %v", head, err)
+		}
+		defer rows.Close()
+		var suites []suiteRow
+		for rows.Next() {
+			var suite suiteRow
+			var attempts []byte
+			if err := rows.Scan(&suite.ID, &suite.WorkflowPath, &suite.WorkflowRunID, &attempts,
+				&suite.revision, &suite.xmin); err != nil {
+				t.Fatalf("read a stored suite of %s: %v", head, err)
+			}
+			if err := json.Unmarshal(attempts, &suite.Attempts); err != nil {
+				t.Fatalf("decode suite %d's stored attempts %q: %v", suite.ID, attempts, err)
+			}
+			if suite.Attempts == nil {
+				t.Fatalf("suite %d's attempts are %q, want a JSON array, not null", suite.ID, attempts)
+			}
+			if len(suite.Attempts) == 0 && string(attempts) != "[]" {
+				t.Fatalf("suite %d's empty attempts are %q, want []", suite.ID, attempts)
+			}
+			suites = append(suites, suite)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the suites of %s: %v", head, err)
+		}
+		return suites
+	}
+	wantSuites := func(want []cievidence.CheckSuite, revision int64) []suiteRow {
+		t.Helper()
+		got := readSuites()
+		if len(got) != len(want) {
+			t.Fatalf("the copy holds suites %+v, want exactly %+v", got, want)
+		}
+		for i, suite := range got {
+			if !reflect.DeepEqual(suite.CheckSuite, want[i]) || suite.revision != revision {
+				t.Errorf("stored suite = %+v at revision %d, want %+v at revision %d",
+					suite.CheckSuite, suite.revision, want[i], revision)
+			}
+		}
+		return got
+	}
+
+	first := ciTestRevision(head, 1, nil)
+	first.Record.CheckSuites = []cievidence.CheckSuite{
+		{ID: 1, WorkflowPath: ".github/workflows/ci.yaml", WorkflowRunID: 101,
+			Attempts: []cievidence.WorkflowAttempt{{Number: 1, StartedAt: ciTestStart}}},
+		{ID: 2, WorkflowPath: ".github/workflows/release.yaml", WorkflowRunID: 202,
+			Attempts: []cievidence.WorkflowAttempt{{Number: 1, StartedAt: ciTestStart.Add(time.Minute)}}},
+	}
+	rig.publish(t, first)
+	reader.next(t, ciRevisionApplied, "revision 1 with two suites and no checks or statuses")
+	wantHeadAt(t, rig.copied(t, head), 1, true, true)
+	wantSuites(first.Record.CheckSuites, 1)
+	if got := readCIHeadRows(t, rig.ctx, rig.pool, key); got != (ciHeadRows{heads: 1}) {
+		t.Fatalf("a suite-only revision wrote rows %+v, want only the head and its suites", got)
+	}
+
+	second := ciTestRevision(head, 2, nil)
+	updated := first.Record.CheckSuites[0]
+	updated.Attempts = []cievidence.WorkflowAttempt{
+		first.Record.CheckSuites[0].Attempts[0],
+		{Number: 2, StartedAt: ciTestStart.Add(time.Hour)},
+	}
+	second.Record.CheckSuites = []cievidence.CheckSuite{updated, {ID: 3}}
+	rig.publish(t, second)
+	reader.next(t, ciRevisionApplied, "revision 2 replaces suite 2 with an id-only suite")
+	written := wantSuites([]cievidence.CheckSuite{updated, {ID: 3, Attempts: []cievidence.WorkflowAttempt{}}}, 2)
+
+	for _, revision := range []cievidence.Revision{second, first} {
+		rig.publish(t, revision)
+		reader.next(t, ciRevisionNotNewer, "a repeated or older revision")
+		if got := readSuites(); !reflect.DeepEqual(got, written) {
+			t.Errorf("revision %d changed stored suites or their row versions:\ngot %+v\nwant %+v", revision.Seq, got, written)
+		}
+		wantHeadAt(t, rig.copied(t, head), 2, true, true)
+	}
+
+	counted := reader.notRevisions(t)
+	for _, suite := range []cievidence.CheckSuite{
+		{ID: 1, WorkflowPath: ".github/workflows/\x00ci.yaml"},
+		{ID: 0},
+	} {
+		invalid := ciTestRevision(head, 3, nil)
+		invalid.Record.CheckSuites = []cievidence.CheckSuite{suite}
+		// Marshal directly so invalid metadata reaches DecodeRevision rather than EncodeRevision.
+		data, err := json.Marshal(invalid)
+		if err != nil {
+			t.Fatalf("encode an invalid suite for the reader: %v", err)
+		}
+		sequence := rig.publishOn(t, cievidence.HeadSubject(head), data)
+		handled := reader.next(t, ciNotARevision, "invalid suite metadata")
+		if handled.streamSeq != sequence {
+			t.Errorf("the reader skipped stream sequence %d, want %d", handled.streamSeq, sequence)
+		}
+		rig.awaitDurableSettled(t, cievidence.DispatchDurable)
+		if got := readSuites(); !reflect.DeepEqual(got, written) {
+			t.Errorf("invalid suite metadata changed stored suites or their row versions:\ngot %+v\nwant %+v", got, written)
+		}
+		wantHeadAt(t, rig.copied(t, head), 2, true, true)
+	}
+	if grew := reader.notRevisions(t) - counted; grew != 2 {
+		t.Errorf("%s grew by %d, want 2 invalid suite messages", ciNotARevisionMetric, grew)
+	}
+
+	rig.publish(t, ciTestRevision(head, 3, nil))
+	reader.next(t, ciRevisionApplied, "revision 3 clears the suites with no checks or statuses")
+	rig.awaitDurableSettled(t, cievidence.DispatchDurable)
+	wantHeadAt(t, rig.copied(t, head), 3, true, true)
+	wantSuites(nil, 3)
 }
 
 // rowVersions is the transaction id that last wrote each row of head in the copy (xmin), the head's

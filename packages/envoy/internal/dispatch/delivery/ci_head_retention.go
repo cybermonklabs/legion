@@ -54,8 +54,8 @@ func ciHeadsReadableQuery(renames refs.Renames) string {
 // against ci_heads.repo, and the commit as stored. Each candidate probes issue_heads by its
 // repository and commit, which pull_request_heads_repo_head serves in both arms, so the
 // statement's work is the subjects and their linked pull requests once, and one probe a candidate.
-// A head's checks and statuses go with its row (on delete cascade), in the same statement. A head
-// that holds no revision, one a results read enrolled for the backfill, is no candidate. A
+// A head's checks, statuses and suites go with its row (on delete cascade), in the same statement.
+// A head that holds no revision, one a results read enrolled for the backfill, is no candidate. A
 // consumer that holds a candidate's row (ApplyCIHeadRevision) holds the delete of it until it
 // commits, and the delete then reads the row's new revision time, so a head a revision just
 // reached stays.
@@ -86,7 +86,7 @@ func (a *Attributor) CIHeadsTheResultsReadCanRead(ctx context.Context, q store.Q
 }
 
 // DeleteCIHeadsTheResultsReadCannotRead deletes, in one statement and so in one transaction, the
-// rows of each head of the copy in all three of its tables whose newest revision is more than
+// rows of each head of the copy in all four of its tables whose newest revision is more than
 // CIHeadRetainedFor before now and that the results read cannot read
 // (ciHeadsUnreadableDeletion), and answers how many heads it deleted.
 func (a *Attributor) DeleteCIHeadsTheResultsReadCannotRead(ctx context.Context, q dbWriter, now time.Time) (int64, error) {

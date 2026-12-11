@@ -459,7 +459,7 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 
 // ciHeadRevisionOf is rev as the copy stores it: its head keyed under its repository's canonical
 // name (CIHeadOf), its number and flags, at, its stream time, as the time of the head's newest
-// revision, and each check run and status of its record as the contract holds it.
+// revision, and each check run, status and suite of its record as the contract holds it.
 func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Time) CIHeadRevision {
 	head := rev.Head()
 	checks := make([]CopiedCheck, len(rev.Record.CheckRuns))
@@ -473,6 +473,7 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 	return CIHeadRevision{
 		Head: CIHeadOf(renames.Canonical(head.Owner+"/"+head.Repo), head.SHA), Revision: int64(rev.Seq),
 		Settled: rev.Settled, Complete: rev.Complete, RevisionAt: at, Checks: checks, Statuses: statuses,
+		CheckSuites: rev.Record.CheckSuites,
 	}
 }
 
