@@ -819,13 +819,13 @@ const deletedXRows: readonly (readonly [seed: string, written?: string, tightWri
     ["- P\n\n  - 2. BX\n"],
     [
       "- | a |\n  | - |\n  | b |\n\n  * - X\n",
-      "*\n  | a  |\n  | :- |\n  | b  |\n\n  *\n    *\n",
-      "*\n  | a  |\n  | :- |\n  | b  |\n  * *\n",
+      "*\n  | a |\n  | - |\n  | b |\n\n  *\n    *\n",
+      "*\n  | a |\n  | - |\n  | b |\n  * *\n",
     ],
     [
       "- | a |\n  | - |\n  | b |\n\n  1. - X\n",
-      "*\n  | a  |\n  | :- |\n  | b  |\n\n  1.\n     *\n",
-      "*\n  | a  |\n  | :- |\n  | b  |\n  1. *\n",
+      "*\n  | a |\n  | - |\n  | b |\n\n  1.\n     *\n",
+      "*\n  | a |\n  | - |\n  | b |\n  1. *\n",
     ],
   ];
 for (const [seed, written, tightWritten] of deletedXRows) {
@@ -852,8 +852,8 @@ for (const [state, seed, written, tightWritten] of [
   [
     "an item whose empty first paragraph is followed by a table and then a list",
     "- | a |\n  | - |\n  | b |\n\n  - c\n",
-    "*\n  | a  |\n  | :- |\n  | b  |\n\n  * c\n",
-    "*\n  | a  |\n  | :- |\n  | b  |\n  * c\n",
+    "*\n  | a |\n  | - |\n  | b |\n\n  * c\n",
+    "*\n  | a |\n  | - |\n  | b |\n  * c\n",
   ],
   [
     "an item whose empty first paragraph is followed by a fenced code block and then a list",
@@ -890,42 +890,42 @@ for (const [state, seed, make, written, spread] of [
     "a table and then a paragraph in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  y\n",
     asSeeded(true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  y\n",
+    "* P\n  | a |\n  | - |\n  | b |\n\n  y\n",
     true,
   ],
   [
     "a table and then a table in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
     asSeeded(true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  | t  |\n  | :- |\n  | u  |\n",
+    "* P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
     true,
   ],
   [
     "a table and then an ordered sublist starting at 2 in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
     asSeeded(true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  2. w\n",
+    "* P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
     true,
   ],
   [
     "Z deleted from a tight item's bullet sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n",
     deleteWord("Z", true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  *\n",
+    "* P\n  | a |\n  | - |\n  | b |\n\n  *\n",
     true,
   ],
   [
     "Z deleted from a tight item's ordered sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  1. Z\n",
     deleteWord("Z", true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  1.\n",
+    "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n",
     true,
   ],
   [
     "Z deleted before a code block in a sub-item right after a table in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n    ```\n    d\n    ```\n",
     deleteWord("Z", true),
-    "* P\n  | a  |\n  | :- |\n  | b  |\n  * ```\n    d\n    ```\n",
+    "* P\n  | a |\n  | - |\n  | b |\n  * ```\n    d\n    ```\n",
     false,
   ],
 ] as const)
