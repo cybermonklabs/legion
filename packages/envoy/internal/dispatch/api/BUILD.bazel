@@ -2,6 +2,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
+exports_files(
+    ["testdata/v1-awaiting-v2-routes.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/routes:__pkg__"],
+)
+
 go_library(
     name = "api",
     srcs = [

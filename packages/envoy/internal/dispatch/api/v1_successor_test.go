@@ -114,19 +114,29 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	}
 }
 
-// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route and names
-// no Successor (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer: the
-// lens read's 400 INVALID_QUERY with no ?on=, which the handler writes after the Link's wrapper
-// is in place. The router adds Deprecation to it (routes/api_v1_end_test.go).
+// Each route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route and
+// names no Successor, links GET /api/v2 on every answer. The routes are read from the list that
+// holds them (testdata/v1-awaiting-v2-routes.txt), so a route that gets its /api/v2 route leaves
+// the list and this test with it. Each is sent with a NUL in its query, which the route's
+// parameter check refuses 400 NUL_CHARACTER inside the Link's wrapper (routeHandler), before its
+// handler runs. The router adds Deprecation to it (routes/api_v1_end_test.go).
 func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses", nil, "alice")
-	if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
-		t.Errorf("GET /api/v1/lenses answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
+	awaiting := readAwaitingV2Routes(t)
+	if len(awaiting) == 0 {
+		t.Fatalf("%s holds no route: no /api/v1 route awaits its /api/v2 route, so take this test out with the list", v1AwaitingV2List)
 	}
-	if got, want := response.Header().Values("Link"), []string{successorLinkOf("/api/v2")}; !slices.Equal(got, want) {
-		t.Errorf("GET /api/v1/lenses answered %d with Link %q, want %q", response.Code, got, want)
+	handler := newTestHandler(t)
+	for _, name := range awaiting {
+		method, pattern, _ := strings.Cut(name, " ")
+		target := wildcardName.ReplaceAllString(pattern, "AWAIT-1") + "?q=%00"
+		response := dispatchRequest(t, handler, method, target, nil, "alice")
+		if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "NUL_CHARACTER" {
+			t.Errorf("%s %s answered %d %s, want 400 NUL_CHARACTER", method, target, response.Code, response.Body.String())
+		}
+		if got, want := response.Header().Values("Link"), []string{successorLinkOf("/api/v2")}; !slices.Equal(got, want) {
+			t.Errorf("%s %s answered %d with Link %q, want %q", method, target, response.Code, got, want)
+		}
 	}
 }
 

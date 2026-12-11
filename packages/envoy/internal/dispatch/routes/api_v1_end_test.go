@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -163,27 +165,60 @@ func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) 
 	}
 }
 
-// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route
-// (api/testdata/v1-awaiting-v2-routes.txt), answers as /api/v1 routes do - Deprecation, and
-// Sunset while the end is ahead - and links GET /api/v2 on every answer, a refusal the handler
-// writes included: the lens read without its ?on= is 400 INVALID_QUERY. It reaches no store.
+// awaitingV2List is api's list of the /api/v1 routes that await their /api/v2 route (its header
+// says what it holds), beside this package in a checkout and in the test's runfiles (data).
+const awaitingV2List = "../api/testdata/v1-awaiting-v2-routes.txt"
+
+// awaitingV2Routes reads awaitingV2List: each route it holds, by "<METHOD> <pattern>", with the
+// line's ` # ` note cut off. A list that holds none fails the test: no route awaits its /api/v2
+// route, so none is left to probe.
+func awaitingV2Routes(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(awaitingV2List)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var awaiting []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, _, _ := strings.Cut(line, " # ")
+		awaiting = append(awaiting, name)
+	}
+	if len(awaiting) == 0 {
+		t.Fatalf("%s holds no route: no /api/v1 route awaits its /api/v2 route, so take out the tests that probe one", awaitingV2List)
+	}
+	return awaiting
+}
+
+// routeWildcard is a ServeMux pattern's {name}.
+var routeWildcard = regexp.MustCompile(`\{[^}]+\}`)
+
+// Each route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route
+// (awaitingV2Routes), answers as /api/v1 routes do - Deprecation, and Sunset while the end is
+// ahead - and links GET /api/v2 on every answer, a refusal included. The routes are read from
+// api's list of them, so a route that gets its /api/v2 route leaves the list and this test with
+// it. Each is sent with a NUL in its query and no credential, which the route's parameter check
+// refuses 400 NUL_CHARACTER before its handler runs, so it reaches no store.
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
+	awaiting := awaitingV2Routes(t)
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
-	const path = "/api/v1/lenses"
-	sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
-	sent.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, sent)
-	requireCodedRefusal(t, http.MethodGet+" "+path, response, http.StatusBadRequest, "INVALID_QUERY")
-	if response.Header().Get("Deprecation") != deprecation ||
-		!slices.Equal(response.Header().Values("Link"), []string{`</api/v2>; rel="successor-version"`}) ||
-		!slices.Equal(response.Header().Values("Sunset"), []string{testSunset}) {
-		t.Errorf("GET %s answered %d with Deprecation %q, Link %q, Sunset %q; want %q, the Link to /api/v2 and %q",
-			path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"),
-			response.Header().Values("Sunset"), deprecation, testSunset)
+	for _, name := range awaiting {
+		method, pattern, _ := strings.Cut(name, " ")
+		path := routeWildcard.ReplaceAllString(pattern, "AWAIT-1") + "?q=%00"
+		response := serveAt(handler, method, path)
+		requireCodedRefusal(t, method+" "+path, response, http.StatusBadRequest, "NUL_CHARACTER")
+		if response.Header().Get("Deprecation") != deprecation ||
+			!slices.Equal(response.Header().Values("Link"), []string{`</api/v2>; rel="successor-version"`}) ||
+			!slices.Equal(response.Header().Values("Sunset"), []string{testSunset}) {
+			t.Errorf("%s %s answered %d with Deprecation %q, Link %q, Sunset %q; want %q, the Link to /api/v2 and %q",
+				method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"),
+				response.Header().Values("Sunset"), deprecation, testSunset)
+		}
 	}
 }
 
