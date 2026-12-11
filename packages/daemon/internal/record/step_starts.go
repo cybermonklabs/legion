@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -132,6 +133,29 @@ type RunEntry struct {
 type RunPullRequest struct {
 	Repo   string
 	Number int
+}
+
+// Names says whether r names the pull request number of repo, the repository compared without
+// case, as pullRequestOfRunSQL compares it; a nil r, a run that names none, names nothing.
+func (r *RunPullRequest) Names(repo string, number int) bool {
+	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
+}
+
+// PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
+// them (Store.TaskPullRequestRows), that named, a run's pull request (Run.PullRequest), names: the
+// row PullRequestRowOfRun reads for that run, taken from rows already read. It is nil where named
+// is nil, a run that names none, which an ended run of a place keeps for good, or prs holds none
+// of it: no reader of a run's pull request ranks the run's branch in its place.
+func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
+	if named == nil {
+		return nil
+	}
+	for i := range prs {
+		if named.Names(prs[i].Repo, prs[i].Number) {
+			return &prs[i]
+		}
+	}
+	return nil
 }
 
 // Run is one run of a step of an issue as its row holds it: its StepRef; the claim that runs it,

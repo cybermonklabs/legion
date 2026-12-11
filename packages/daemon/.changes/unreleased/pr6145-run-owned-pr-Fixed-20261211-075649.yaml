@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Keep each task run's recorded pull request when another pull request opens on the same branch.
+  Merge-forward notices and idle holds, task views, attestation reads and child-wait decisions retain that identity after the run ends instead of selecting a later branch peer.
+  Merge readiness, merge-queue, retro and close decisions use the same recorded identity.
+  A run that names no pull request does not borrow another one; tasks with no applicable run keep their existing pre-start lookup.
+time: 2026-12-11T07:56:49Z
+custom:
+    Issue: pr6145

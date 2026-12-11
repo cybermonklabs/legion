@@ -446,19 +446,20 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges
-// (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
+// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
+// merger's run names, ended or not, and before any run the one the record ranks
+// (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
-// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
-// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
-// child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
-// merge a pull request of its set still holds (closeMerged, dispatch://INFRA-5910 D4). Then it
-// reads again, completes the merge snapshot of each issue in verifying whose snapshot is not
-// complete (record.Merge.Complete) from its merged row (completeSnapshotFromRow), since a release
-// before could enter verifying with none, and judges each issue that stands in verifying
+// boot's fact (AwaitBoot); the boot moves it into verifying, whose close waits for those issues as
+// a term (closeMerged; D16, door 4). Each is re-read before its move: a child's close may have
+// moved the merged issues above it. An issue it moves is told close-waits once, at that move. The
+// sweep skips merges recorded as merges into the branches of other issues' pull requests
+// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose merge a pull
+// request of its set still holds (closeMerged, dispatch://INFRA-5910 D4). Then it reads again,
+// completes the merge snapshot of each issue in verifying whose snapshot is not complete
+// (record.Merge.Complete) from its merged row (completeSnapshotFromRow), since a release before
+// could enter verifying with none, and judges each issue that stands in verifying
 // (judgeEachVerifying): a read whose row a restart stopped runs again as the durable row it is,
 // and one queued where none stands answers a read the release before never made. The read the
 // boot asks of an issue whose snapshot its row could not complete fills the fields that row lacks
@@ -473,7 +474,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
+		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
 		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 			if err != nil {
 				return err
@@ -516,7 +517,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}

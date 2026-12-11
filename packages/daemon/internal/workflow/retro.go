@@ -136,7 +136,9 @@ const (
 // (giveRetroBesideMerge), whose task says so (retroBesideMergeTask). linkHolds marks a retro beside
 // the merge whose move into merging found its merge made while a link of the issue's set holds its
 // close, or while this process's boot has not yet taken the running issues' links (AwaitBoot), so
-// the move started the merger (startMove).
+// the move started the merger (startMove). retroRun is the latest run of the retro's step, read
+// once by retroAtClose, where it is of the plan's run: the run whose pull request a queued
+// retro's task names (taskPullRequest), the zero ref for none.
 type retroClosePlan struct {
 	kind        retroCloseKind
 	run         uint64
@@ -144,6 +146,7 @@ type retroClosePlan struct {
 	agent       claim.Token
 	entry       int64
 	retroStart  time.Time
+	retroRun    record.StepRef
 	besideMerge bool
 	linkHolds   bool
 }
@@ -212,6 +215,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		if ran && !latest.StartedAt.IsZero() {
 			plan.retroStart = latest.StartedAt
+		}
+		if ran && latest.Ref.Generation() == plan.run {
+			plan.retroRun = latest.Ref
 		}
 	}
 	run, err := e.store.RoleRun(ctx, tx, agent, issue, role)
@@ -435,14 +441,19 @@ func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScop
 	return e.openRetroOn(ctx, tx, issue, plan, rs, pr)
 }
 
-// taskPullRequest is the row of the pull request of issue's task that merges
-// (record.Store.MergePullRequestRow), nil for none, where plan hands the retro's agent its task,
-// which names it, and nil otherwise: what a root's leave, which reads no pull request of its own,
-// hands openRetroAfterClose. The retro after a close is the retro of the task that merges, as a
-// child's leave reads it, and its run may not have started yet, so no run names the pull request.
+// taskPullRequest is the row of the pull request of issue's task that merges, nil for none, where
+// plan hands the retro's agent its task, which names it, and nil otherwise: what a root's leave,
+// which reads no pull request of its own, hands openRetroAfterClose. A retro whose start is queued
+// has a run of the retro's step (retroClosePlan.retroRun), and its task names the pull request
+// that run names, none where it names none; a retro owed has no run yet, so the retro after a
+// close is the retro of the task that merges, and its pull request is the one the record ranks for
+// that merge (record.Store.MergePullRequestRow).
 func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan) (*record.PullRequest, error) {
-	if !plan.handsTask() {
+	switch {
+	case !plan.handsTask():
 		return nil, nil
+	case plan.kind == retroCloseQueued && plan.retroRun != (record.StepRef{}):
+		return e.store.PullRequestRowOfRun(ctx, tx, plan.retroRun)
 	}
 	return e.store.MergePullRequestRow(ctx, tx, issue.Key)
 }

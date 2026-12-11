@@ -435,22 +435,25 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // role and carries launch (record.MergeForwardMessage.SentLaunch), and the record's ask is left as
 // it is: the launch is recorded only once a row of the ask is delivered (MergeForwardAskEnded), and
 // while the row is queued no second one is written. It answers the pull request of the task of the
-// run role's worker runs (agentTask, on stored, the plan of issue's run) as its row alone among each
-// task's (record.Store.TaskPullRequestRows), which no caller writes back, nil where it sent nothing.
-// Launch 0 is no launch: a claim that failed or retired, or one the daemon holds none of, is asked
-// at the ready of its next launch. A pull request that is not open and a tree that lingers tell
-// nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into merging
-// (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and the issue's
-// open runs that claim was read from (runs), which the asked role's worker is read from too, and
-// the end of a row of the ask (MergeForwardAskEnded), with the row's role and the claim the
-// executor's row reached and no runs, which askAgain then reads where it needs them; the executor
-// makes that end without an engine, so askAgain writes the row through store (queueAsk, queuedRow).
+// run role's worker runs, open or ended (agentRun, on stored, the plan of issue's run), as that run
+// names it (record.Store.PullRequestRowOfRun), none where it names none, and for a claim that runs
+// none the first row of the task agentRun answers among each task's
+// (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
+// sent nothing. Launch 0 is no launch: a claim that failed or retired, or one the daemon holds
+// none of, is asked at the ready of its next launch. A pull request that is not open and a tree
+// that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
+// merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
+// the issue's open runs that claim was read from (runs), which the asked role's worker is read
+// from too, and the end of a row of the ask (MergeForwardAskEnded), with the row's role and the
+// claim the executor's row reached and no runs, which askAgain then reads where it needs them; the
+// executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
+// queuedRow).
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
 	if launch == 0 || !record.InWorkflow(issue) {
 		return nil, nil
 	}
-	task, err := agentTask(ctx, store, tx, issue, stored, role, token)
+	task, run, ran, err := agentRun(ctx, store, tx, issue, stored, role, token)
 	if err != nil {
 		return nil, err
 	}
@@ -459,11 +462,20 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return nil, fmt.Errorf("ask the merge forward of %s's task %s again: its plan holds no such task", issue.Key, task)
 	}
 	at := s.standsAt()
-	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	// The pull request is the one the claim's run names, an ended run's included; a claim that runs
+	// no step reads the first row of its task among each task's.
+	var pr *record.PullRequest
+	if ran {
+		pr, err = store.PullRequestRowOfRun(ctx, tx, run.Ref)
+	} else {
+		var prs []record.PullRequest
+		if prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key); err == nil {
+			pr = pullRequestOfTaskIn(prs, task)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	pr := pullRequestOfTaskIn(prs, task)
 	if pr == nil {
 		return nil, nil
 	}
@@ -1110,18 +1122,29 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 }
 
 // agentTask is the task of issue's run whose pull request a reader of the merge forward owed to or
-// holding role's agent reads (holdSentWorker, askAgain, owedAskClause), and the conflict notices a
-// phase worker's launch is told (conflictNoticesAtLaunch) are of, as record.PullRequest.Task
-// keys it: the task discovered from this claim's stored run, or the merging task where none exists.
+// holding role's agent reads (holdSentWorker, owedAskClause; askAgain reads it with its run,
+// agentRun), and the conflict notices a phase worker's launch is told (conflictNoticesAtLaunch) are
+// of, as record.PullRequest.Task keys it: the task discovered from this claim's stored run, or the
+// merging task where none exists.
 func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
+	task, _, _, err := agentRun(ctx, store, tx, issue, stored, role, token)
+	return task, err
+}
+
+// agentRun is agentTask with the run the task was discovered from, the claim's open run at the
+// issue's generation, else its latest run there, an ended run included (record.Store.RunOfClaim),
+// and whether the claim runs one: that run names the pull request askAgain reads. The merging
+// task a claim that runs none is read on comes with no run, and a plan with no rows names no task
+// and no run.
+func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, record.Run, bool, error) {
 	if stored == nil {
-		return "", nil
+		return "", record.Run{}, false, nil
 	}
-	if task, ran, err := claimRunTask(ctx, store, tx, issue, factClaim(issue, role, token)); err != nil || ran {
-		return task, err
+	if run, ran, err := claimRun(ctx, store, tx, issue, factClaim(issue, role, token)); err != nil || ran {
+		return run.Ref.Task().String(), run, ran, err
 	}
 	merging, _ := stored.MergingTask()
-	return merging, nil
+	return merging, record.Run{}, false, nil
 }
 
 // leftMergeForwardAt says why a merge-forward message of step to role about the merge forward
