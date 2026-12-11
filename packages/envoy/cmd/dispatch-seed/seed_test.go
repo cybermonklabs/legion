@@ -86,14 +86,12 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the six tests of an older schema seed at
-// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheOneSourceQueue,
-// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable,
-// TestSeedOnTheSchemaBeforeTheExcerptOwedTable). At this scale every table, graph arm, size band
-// and anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
-// asserts (assertSeedKeepsItsShapes), the third's and the fourth's seeds write the issues they
-// count, and the fifth's and the sixth's the issues and the recorded mentions they count.
+// oldSchemaScale is the scale a test of an older schema seeds at: a test that makes that schema
+// from the head's (as dropBeforeSearchTable does) and seeds it once, then counts what the seed
+// wrote there. It is small enough to keep each such test short, and large enough that every table,
+// graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
+// them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
+// test counts.
 const oldSchemaScale = 0.001
 
 // codeMentionScale is the scale TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion seeds at, the
@@ -104,6 +102,14 @@ const oldSchemaScale = 0.001
 // scales measured above it, 0.0003 to 0.01, pass. The seed is deterministic, so this scale passes
 // or fails the same way in every run.
 const codeMentionScale = 0.0002
+
+// dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
+// the head's: their trigger functions, whose triggers go with them, and their three tables. A test
+// process has no checkout of that release to migrate from.
+const dropBeforeSearchTable = `
+	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+	              document_search_items_queue cascade;
+	drop table search_items_queue, search_items, search_items_fill`
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
@@ -468,9 +474,8 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
 // it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
 // nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
-// the test drops what those migrations made from a database migrated to the head, since a test
-// process has no checkout of that release to migrate from: their trigger functions, whose
-// triggers go with them, and their three tables.
+// the test drops what those migrations made from a database migrated to the head
+// (dropBeforeSearchTable).
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -478,10 +483,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-		              document_search_items_queue cascade;
-		drop table search_items_queue, search_items, search_items_fill`); err != nil {
+	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
 		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -529,6 +531,60 @@ func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
 	}
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the one-source queue")
+	}
+}
+
+// TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
+// it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
+// the measurement protocol seeds that way a database another commit migrated, whose schema may
+// carry no search_items, or carry it with none of this release's indexes. Each row is such a
+// database, made from one migrated to the head as TestSeedOnTheSchemaBeforeTheSearchTable makes
+// its own: with no search table, Seed seeds it to its end; with the search table and its indexes
+// dropped, Seed seeds it and leaves no search index on it, so the baseline holds only what its own
+// commit built.
+//
+// Negative control: with the build run whatever Migrate says, the first row fails reading
+// search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
+// finds every search index the seed built.
+func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
+	t.Parallel()
+	names := make([]string, 0, len(store.SearchIndexes()))
+	for _, index := range store.SearchIndexes() {
+		names = append(names, index.Name)
+	}
+	for _, row := range []struct {
+		name string
+		// drop makes the row's schema from the head's.
+		drop string
+	}{
+		{"the schema before the search table", dropBeforeSearchTable},
+		{"the search table with none of its indexes", "drop index " + strings.Join(names, ", ")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
+				t.Fatalf("make the schema: %v", err)
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed without migrating: %v", err)
+			}
+			var issues int
+			var built []string
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*) from issues),
+				       coalesce((select array_agg(indexname order by indexname) from pg_indexes where indexname = any($1)), '{}')
+			`, names).Scan(&issues, &built); err != nil {
+				t.Fatalf("count the seeded issues and the search indexes: %v", err)
+			}
+			if issues == 0 {
+				t.Error("Seed wrote no issue")
+			}
+			if len(built) != 0 {
+				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
 	}
 }
 

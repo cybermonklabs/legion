@@ -1521,7 +1521,10 @@ func holdsKeyedTrees(index map[reflect.Type]map[string]storedTextField, row refl
 // texts no row of that seed holds. The fills of priority_members and issue_resolved run before
 // the seed's first write, as a deployment's stand once they are done, so a page of one
 // priority's issues is answered by its own handler (priorityPageSource, listPriorityPage) and
-// the walk reads it (storedTextReads).
+// the walk reads it (storedTextReads). The rig's server runs as one whose process runs the search
+// items worker (searchItemsWorkerRuns), so a search writes nothing before it reads:
+// search_items_queue is drained once after the seed instead, as newDriveWorld drains it, so a
+// search reads the seed's texts and answers their snippets.
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
@@ -1530,6 +1533,7 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	world.seed(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)
+	drainSearchItems(t, t.Context(), world.raw)
 	return world
 }
 
