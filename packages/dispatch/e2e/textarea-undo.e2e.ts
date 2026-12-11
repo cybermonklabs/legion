@@ -193,6 +193,25 @@ async function pressKey(page: Page, key: string): Promise<void> {
   else await page.keyboard.press(key);
 }
 
+/** What a row types, a letter a key, while it waits for a change to land between two keys. */
+const LANDING_KEYS = "fghijklmnopqrstuvwxy".repeat(3);
+
+/** Types `LANDING_KEYS` a letter at a time into whatever holds the focus until `landed` answers
+ *  true, asking before each letter, and answers the letters it typed. The run goes on while the
+ *  page lands the change, so each key still comes within a run's pause of the one before however
+ *  long the landing takes, and the change lands between two keys of one typed run. Fails when the
+ *  change has not landed after the last letter. */
+async function typeWhileLanding(page: Page, landed: () => Promise<boolean>): Promise<string> {
+  let typed = "";
+  for (const letter of LANDING_KEYS) {
+    if (await landed()) return typed;
+    await page.keyboard.type(letter);
+    typed += letter;
+  }
+  if (await landed()) return typed;
+  throw new Error(`the change had not landed after ${LANDING_KEYS.length} keys`);
+}
+
 /** Presses each of `keys` as `pressKey` does, and reads `field` after each. */
 async function readKeys(page: Page, field: Locator, keys: readonly string[]): Promise<Reading[]> {
   const readings: Reading[] = [];
@@ -201,6 +220,47 @@ async function readKeys(page: Page, field: Locator, keys: readonly string[]): Pr
     readings.push(await reading(field));
   }
   return readings;
+}
+
+/** What `readTimedKeys` read: when each key's inputs came by the page's clock, and the box after
+ *  each key. */
+interface TimedKeys {
+  readonly inputs: InputTimes;
+  readonly readings: readonly Reading[];
+}
+
+/** Presses each of `keys` as `readKeys` does, reading `field` and the time of each input the key
+ *  made by the page's clock, which the box's history groups its inputs by, in one read. */
+async function readTimedKeys(
+  page: Page,
+  field: Locator,
+  keys: readonly string[]
+): Promise<TimedKeys> {
+  const clock = await field.evaluateHandle((node) => {
+    const times: number[] = [];
+    const record = () => {
+      times.push(Date.now());
+    };
+    node.addEventListener("input", record, true);
+    return { node, record, times };
+  });
+  const inputs: number[][] = [];
+  const readings: Reading[] = [];
+  for (const key of keys) {
+    await pressKey(page, key);
+    const { box, made } = await field.evaluate((node, { times }) => {
+      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      return {
+        box: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
+        made: times.splice(0),
+      };
+    }, clock);
+    inputs.push(made);
+    readings.push(box);
+  }
+  await clock.evaluate(({ node, record }) => node.removeEventListener("input", record, true));
+  await clock.dispose();
+  return { inputs, readings };
 }
 
 /** `field` read now, then after each of `undos` presses of `undo`. */
@@ -268,6 +328,11 @@ interface TypedRun {
   readonly readings: readonly Reading[];
   /** The box after each step's edit, before its wait. */
   readonly steps: readonly Reading[];
+}
+
+/** A `TypedRun` whose run went on while a change landed: the letters `typeWhileLanding` typed. */
+interface LandedRun extends TypedRun {
+  readonly landing: string;
 }
 
 /** Types `steps` into `field`, each step's edit then its wait, and undoes `undos` times, once
@@ -340,22 +405,63 @@ async function expectPlainRun(
   expect(run.readings).toEqual([at("abcZe"), at("abc"), at("")]);
 }
 
+/** The typed runs of the plain-run row, by key: `abc` and `Ze` of its first part, `abc` after the
+ *  deletion, `de` after the pause, and `xyz` and `abc` of its last part. */
+const PLAIN_ROW_RUNS: readonly ClaimedRun[] = [
+  [0, 2],
+  [4, 5],
+  [11, 13],
+  [14, 15],
+  [19, 21],
+  [23, 25],
+];
+
 // The plain run, key by key: one undo takes back a typed run with the caret where it began, and
 // redo gives it back. A caret key, a pause longer than a run's and Select All each end a run, and
 // a deletion of the selection, which empties the box between the runs, is a step of its own.
 // Native textarea editing and undo.
-// SLOW(>=2s): opens the issue's Conversation, then types and undoes three runs a key at a time.
+// SLOW(>=2s): opens the issue's Conversation, then types and undoes three runs a key at a time, in
+// up to three plays.
 test("comment: a typed run is one undo step that redo gives back, and a caret key, a pause or Select All ends it @webkit @firefox", async ({
+  browser,
   page,
 }) => {
-  const world = await seedWritingBoxes();
-  await page.goto(`/issues/${world.host}/conversation`);
-  const field = commentBox(page);
-  await expect(field).toBeVisible();
-  await expect(field).toHaveValue("");
-  const { redo, undo } = await chords(page);
-  await field.focus();
-  expect(await readKeys(page, field, [..."abc", "End", ..."Ze", undo, undo, redo])).toEqual([
+  const run = await withinRunPause(browser, page, PLAIN_ROW_RUNS, async (page) => {
+    const world = await seedWritingBoxes();
+    await page.goto(`/issues/${world.host}/conversation`);
+    const field = commentBox(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    const { redo, undo } = await chords(page);
+    await field.focus();
+    const parts = [
+      await readTimedKeys(page, field, [..."abc", "End", ..."Ze", undo, undo, redo]),
+      await readTimedKeys(page, field, [SELECT_ALL, "Delete", ..."abc"]),
+    ];
+    // A pause longer than a run's, on purpose: it ends the typed run, so `de` is a run of its own
+    // (R1). The wait is the row's boundary, not a wait for the page.
+    await page.waitForTimeout(RUN_PAUSE + 100);
+    parts.push(await readTimedKeys(page, field, [..."de", undo]));
+    parts.push(
+      await readTimedKeys(page, field, [
+        SELECT_ALL,
+        "Delete",
+        ..."xyz",
+        "Home",
+        ..."abc",
+        SELECT_ALL,
+        "q",
+        undo,
+        undo,
+        undo,
+      ])
+    );
+    return {
+      inputs: parts.flatMap((part) => part.inputs),
+      readings: parts.flatMap((part) => part.readings),
+    };
+  });
+  expect(run.readings).toEqual([
     at("a"),
     at("ab"),
     at("abc"),
@@ -365,36 +471,14 @@ test("comment: a typed run is one undo step that redo gives back, and a caret ke
     at("abc"),
     at(""),
     at("abc"),
-  ]);
-  expect(await readKeys(page, field, [SELECT_ALL, "Delete", ..."abc"])).toEqual([
     at("abc", 0, 3),
     at(""),
     at("a"),
     at("ab"),
     at("abc"),
-  ]);
-  // A pause longer than a run's, on purpose: it ends the typed run, so `de` is a run of its own
-  // (R1). The wait is the row's boundary, not a wait for the page.
-  await page.waitForTimeout(RUN_PAUSE + 100);
-  expect(await readKeys(page, field, [..."de", undo])).toEqual([
     at("abcd"),
     at("abcde"),
     at("abc"),
-  ]);
-  expect(
-    await readKeys(page, field, [
-      SELECT_ALL,
-      "Delete",
-      ..."xyz",
-      "Home",
-      ..."abc",
-      SELECT_ALL,
-      "q",
-      undo,
-      undo,
-      undo,
-    ])
-  ).toEqual([
     at("abc", 0, 3),
     at(""),
     at("x"),
@@ -463,7 +547,8 @@ for (const detour of ["names", "names no"] as const) {
   // A focus that leaves the box for another control and comes back in one task is the reader's
   // change of focus, which ends the typed run (R1): with the box's blur and focus naming the other
   // control, or with both naming none, where only the other control's own focus shows the move.
-  // The two runs, `abc` and `de`, each come within a run's pause, so the detour alone splits them.
+  // The detour runs in a task of its own right after `c`'s input, so `abcde` comes within a run's
+  // pause however slow the page's link to the test is, and the detour alone splits it.
   // Native textarea editing and undo.
   // SLOW(>=2s): opens the issue's Conversation, types across a scripted focus detour and undoes
   // twice, in up to three plays.
@@ -471,24 +556,38 @@ for (const detour of ["names", "names no"] as const) {
     browser,
     page,
   }) => {
-    const run = await withinRunPause(browser, page, [[0, 1]], async (page) => {
+    const played = await withinRunPause(browser, page, [[0, 0]], async (page) => {
       const field = await listBox(page, "comment");
-      const toOther = () =>
-        field.evaluate((node, named) => {
-          if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-          const other = node.ownerDocument.createElement("button");
-          other.textContent = "Elsewhere";
-          node.ownerDocument.body.append(other);
-          if (!named) node.blur();
-          other.focus();
-          if (!named) other.blur();
-          node.focus();
-          other.remove();
-        }, detour === "names");
-      return typeThroughList(field, [{ keys: "abc", until: toOther }, { keys: "de" }], 2);
+      // What the box held when the detour ran, read back after the keys.
+      const detoured = await field.evaluateHandle((node, named) => {
+        if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+        const seen = { at: "" };
+        const afterC = (event: Event) => {
+          if (!(event instanceof InputEvent) || event.data !== "c") return;
+          node.removeEventListener("input", afterC);
+          setTimeout(() => {
+            const other = node.ownerDocument.createElement("button");
+            other.textContent = "Elsewhere";
+            node.ownerDocument.body.append(other);
+            if (!named) node.blur();
+            other.focus();
+            if (!named) other.blur();
+            node.focus();
+            other.remove();
+            seen.at = node.value;
+          }, 0);
+        };
+        node.addEventListener("input", afterC);
+        return seen;
+      }, detour === "names");
+      const run = await typeThroughList(field, [{ keys: "abcde" }], 2);
+      const seenAt = await detoured.evaluate((seen) => seen.at);
+      await detoured.dispose();
+      return { ...run, detouredAt: seenAt };
     });
-    expect(run.steps).toEqual([at("abc"), at("abcde")]);
-    expect(run.readings).toEqual([at("abcde"), at("abc"), at("")]);
+    expect(played.detouredAt, "the detour ran between `c` and `d`").toBe("abc");
+    expect(played.steps).toEqual([at("abcde")]);
+    expect(played.readings).toEqual([at("abcde"), at("abc"), at("")]);
   });
 }
 
@@ -1594,9 +1693,9 @@ test("comment: a typed run through a reference whose target answers between two 
   expect(readings).toEqual([at(`See ${address} now please`), at("")]);
 });
 
-/** One play of the cited issue's row: `abc`, then `d` with the cited issue's status moved, and
- *  `e`, undone once. */
-async function acrossStatusMove(page: Page): Promise<TypedRun> {
+/** One play of the cited issue's row: `abc` and `d`, then the cited issue's status moved while
+ *  letters are typed until its mark shows the move (`typeWhileLanding`), and `e`, undone once. */
+async function acrossStatusMove(page: Page): Promise<LandedRun> {
   const world = await seedWritingBoxes();
   await patchIssue(world.target, { status: "in_progress" });
   const citing = await createComment(world.host, {
@@ -1613,35 +1712,39 @@ async function acrossStatusMove(page: Page): Promise<TypedRun> {
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
   // The cited issue is named by its key, its status and its title once its summary is read.
-  const cited = page
-    .locator(`[data-turn="comment:${citing.id}"]`)
-    .getByRole("link", { name: new RegExp(`^${world.target}, `) });
-  await expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, In progress, `));
+  await expect(
+    page
+      .locator(`[data-turn="comment:${citing.id}"]`)
+      .getByRole("link", { name: new RegExp(`^${world.target}, In progress, `) })
+  ).toBeVisible();
   await readMark;
   await expect(shownNewMarks(page)).toHaveCount(0);
+  // The cited issue's link once its mark shows the move.
+  const moved = page
+    .locator(`[data-turn="comment:${citing.id}"]`)
+    .getByRole("link", { name: new RegExp(`^${world.target}, Todo, `) });
+  let landing = "";
   const run = await typeThroughList(field, [
     { keys: "abc" },
     {
       keys: "d",
       until: async () => {
         await patchIssue(world.target, { status: "todo" });
-        await settled((within) =>
-          expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, Todo, `), within)
-        );
+        landing = await typeWhileLanding(page, async () => (await moved.count()) > 0);
       },
     },
     { keys: "e" },
   ]);
-  expect(run.steps).toEqual([at("abc"), at("abcd"), at("abcde")]);
-  return run;
+  expect(run.steps).toEqual([at("abc"), at("abcd"), at(`abcd${landing}e`)]);
+  return { ...run, landing };
 }
 
 // A stored reference's status mark swaps its shape's own nodes when its issue's status moves into
 // another group. The move is the server's own, written between two keys, from a group whose shape
 // holds a part the next one lacks. The run starts once the read mark has cleared the
-// Conversation's `New` marks, so the status move is the one change between two keys. The keys are
-// one typed run, in a play whose keys each came within a run's pause of the one before
-// (`withinRunPause`). Native textarea editing and undo.
+// Conversation's `New` marks, so the status move is the one change between two keys. The run
+// goes on while the move lands, so its keys are one typed run, in a play whose keys each came
+// within a run's pause of the one before (`withinRunPause`). Native textarea editing and undo.
 // SLOW(>=2s): opens the issue's Conversation over a comment citing another issue, waits out its
 // read mark, moves that issue's status between two keys and undoes once, in up to three plays.
 test("comment: a typed run while a cited issue's status moves between two keys is one undo step @webkit @firefox", async ({
@@ -1649,12 +1752,12 @@ test("comment: a typed run while a cited issue's status moves between two keys i
   page,
 }) => {
   const run = await withinRunPause(browser, page, [[0, 2]], acrossStatusMove);
-  expect(run.readings).toEqual([at("abcde"), at("")]);
+  expect(run.readings).toEqual([at(`abcd${run.landing}e`), at("")]);
 });
 
-/** One play of the `New` marks row: `abc` with the held read mark let through, then `Ze`, undone
- *  once. */
-async function acrossNewMarks(page: Page): Promise<TypedRun> {
+/** One play of the `New` marks row: `abc`, then the held read mark let through while letters are
+ *  typed until the marks are gone (`typeWhileLanding`), and `Ze`, undone once. */
+async function acrossNewMarks(page: Page): Promise<LandedRun> {
   // Alice has read nothing of the host, whose cards the session and other people wrote.
   const world = await seedWritingBoxes();
   const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/, {
@@ -1666,24 +1769,29 @@ async function acrossNewMarks(page: Page): Promise<TypedRun> {
   await expect(field).toHaveValue("");
   const marks = shownNewMarks(page);
   await expect(marks.first()).toBeVisible();
+  // The page sends its read mark about a second after the Conversation is on screen: the write is
+  // held before the keys, so it lands once let through between two keys.
+  const route = await held;
+  let landing = "";
   const run = await typeThroughList(field, [
     {
       keys: "abc",
       until: async () => {
-        await (await held).continue();
-        await settled((within) => expect(marks).toHaveCount(0, within));
+        await route.continue();
+        landing = await typeWhileLanding(page, async () => (await marks.count()) === 0);
       },
     },
     { keys: "Ze" },
   ]);
-  expect(run.steps).toEqual([at("abc"), at("abcZe")]);
-  return run;
+  expect(run.steps).toEqual([at("abc"), at(`abc${landing}Ze`)]);
+  return { ...run, landing };
 }
 
 // The read mark clears each unread card's `New` about a second after the Conversation is on
 // screen, which takes the marks off the page. The mark's write is the page's own, held until the
-// run is under way and let through between two keys. The keys are one typed run, in a play whose
-// keys each came within a run's pause of the one before (`withinRunPause`).
+// run is under way and let through between two keys. The run goes on while the marks clear, so
+// its keys are one typed run, in a play whose keys each came within a run's pause of the one
+// before (`withinRunPause`).
 // Native textarea editing and undo.
 // SLOW(>=2s): opens the issue's Conversation with its cards unread, lets the read mark through
 // between two keys and undoes once, in up to three plays.
@@ -1692,7 +1800,7 @@ test("comment: a typed run while the Conversation's New marks clear is one undo 
   page,
 }) => {
   const run = await withinRunPause(browser, page, [[0, 1]], acrossNewMarks);
-  expect(run.readings).toEqual([at("abcZe"), at("")]);
+  expect(run.readings).toEqual([at(`abc${run.landing}Ze`), at("")]);
 });
 
 /** One play of the picture's row: `abc`, then `d` with the held bytes' failure let through, and
@@ -2277,20 +2385,20 @@ interface ReadScene {
   readonly target: Locator;
   /** Lets the read go: the page's held mark, or another session's read through the API. */
   readonly read: () => Promise<unknown>;
-  /** Waits for what the page shows once the read has landed, between two keys of the row's second
-   *  typed run, so it reads every 16 ms (`settled`). */
-  readonly landed?: () => Promise<void>;
+  /** Whether the page shows what it shows once the read has landed, read once with no wait: the
+   *  row asks it between two keys of its second typed run (`typeWhileLanding`). */
+  readonly landed?: () => Promise<boolean>;
 }
 
-/** The typed runs of a read row: `abc`, and `Ze` across the read. */
+/** The typed runs of a read row: `abc`, and `Ze` with the letters typed while the read lands. */
 const READ_RUNS: readonly ClaimedRun[] = [
   [0, 0],
   [2, 3],
 ];
 
-/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and waited out until the
- *  node is out of view, `e`, then two undos, in a play of the scene `setUp` draws whose typed runs
- *  each came within a run's pause (`withinRunPause`). */
+/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and letters typed until
+ *  the node is out of view (`typeWhileLanding`), `e`, then two undos, in a play of the scene
+ *  `setUp` draws whose typed runs each came within a run's pause (`withinRunPause`). */
 async function typeAcrossRead(
   browser: Browser,
   page: Page,
@@ -2304,6 +2412,8 @@ async function typeAcrossRead(
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("");
     await expect(target.first(), "the node is not in view before the keys").toBeVisible();
+    const shown = target.filter({ visible: true });
+    let landing = "";
     const run = await typeThroughList(
       field,
       [
@@ -2313,10 +2423,9 @@ async function typeAcrossRead(
           keys: "Z",
           until: async () => {
             await scene.read();
-            await scene.landed?.();
-            const shown = target.filter({ visible: true });
-            await settled((within) =>
-              expect(shown, "the node is in view after the read").toHaveCount(0, within)
+            landing = await typeWhileLanding(
+              page,
+              async () => (await shown.count()) === 0 && (await (scene.landed?.() ?? true))
             );
           },
         },
@@ -2324,10 +2433,10 @@ async function typeAcrossRead(
       ],
       2
     );
-    expect(run.steps).toEqual([at("abc"), at("abc"), at("abcZ"), at("abcZe")]);
-    return run;
+    expect(run.steps).toEqual([at("abc"), at("abc"), at("abcZ"), at(`abcZ${landing}e`)]);
+    return { ...run, landing };
   });
-  expect(run.readings).toEqual([at("abcZe"), at("abc"), at("")]);
+  expect(run.readings).toEqual([at(`abcZ${run.landing}e`), at("abc"), at("")]);
 }
 
 /** Three replies of one thread, oldest first: once the thread is read the oldest folds. */
@@ -2356,7 +2465,7 @@ async function foldedThreadReply(page: Page): Promise<ReadScene> {
   const earlier = pane.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
+    landed: () => earlier.isVisible(),
     read: () => route.continue(),
     target,
   };
@@ -2393,7 +2502,7 @@ async function foldedAskReply(page: Page): Promise<ReadScene> {
   const earlier = thread.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
-    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
+    landed: () => earlier.isVisible(),
     read: () => route.continue(),
     target,
   };
@@ -2469,7 +2578,7 @@ async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   await expect(countOf(waiting)).toHaveText("2");
   return {
     field: itemOf(waiting, { id: kept, kind: "thread" }).getByRole("textbox", { name: "Reply" }),
-    landed: () => settled((within) => expect(countOf(waiting)).toHaveText("1", within)),
+    landed: async () => (await countOf(waiting).innerText()).trim() === "1",
     read: () => markThreadRead(read, readThrough),
     target: itemOf(waiting, { id: read, kind: "thread" }),
   };
@@ -2541,7 +2650,7 @@ async function wideBarRead(page: Page): Promise<ReadScene> {
   const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
   return {
     field: inboxPane(page).getByRole("textbox", { name: "Reply" }),
-    landed: () => settled((within) => expect(unread).toHaveCount(0, within)),
+    landed: async () => (await unread.count()) === 0,
     read: () => route.continue(),
     target: control(controlRow(page), CONTROL.moreMenu),
   };
@@ -2605,16 +2714,12 @@ for (const place of ["past the window", "into a closed group"] as const) {
     await expect(replierRow).toHaveAttribute("data-agent-section", "needs-you");
     if (place === "into a closed group") await toggleAgentGroup(page, "active");
     await keeperRow.getByRole("button", { exact: true, name: "Keeper" }).click();
+    const needsYouOfOne = needsYou.and(page.getByRole("button", { name: /^Needs you \(1[,)]/ }));
     return {
       field: keeperRow.getByRole("textbox", { name: "Comment" }),
-      landed: async () => {
-        await settled((within) =>
-          expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/, within)
-        );
-        // What decides the row's scope: the moved row is in no part of the page - past the rows
-        // the window draws, or in its closed group.
-        await settled((within) => expect(replierRow).toHaveCount(0, within));
-      },
+      // What decides the row's scope: the moved row is in no part of the page - past the rows the
+      // window draws, or in its closed group - once Needs you counts one.
+      landed: async () => (await needsYouOfOne.count()) > 0 && (await replierRow.count()) === 0,
       read: () => putAgentState(REPLIER, { read_through: readThrough }),
       target: replierRow,
     };
