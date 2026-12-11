@@ -4389,8 +4389,8 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
-// a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
+// pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
+// a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair takes the lease for a full first sweep at startup, with no held work on this
 // fixture to make the two startup sweeps overlap; suggestion-outcomes is held only by the keyed writes'
@@ -4512,7 +4512,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-store", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed and refs_store_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
