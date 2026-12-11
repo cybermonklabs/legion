@@ -31,7 +31,23 @@ func NewClient(baseURL string, client *http.Client) *Client {
 // URL names the worker a client calls, so a compatibility warning identifies the older build.
 func (c *Client) URL() string { return c.baseURL }
 
-func (c *Client) post(ctx context.Context, path string, request, response any) error {
+type workerRequest interface {
+	fetchToken() string
+}
+
+// workerRequestError keeps the scrubbed diagnostic and only a standard context sentinel.
+// It retains neither the source error nor a caller-supplied context cause.
+type workerRequestError struct {
+	message    string
+	contextErr error
+}
+
+func (e workerRequestError) Error() string { return e.message }
+func (e workerRequestError) Is(target error) bool {
+	return e.contextErr != nil && target == e.contextErr
+}
+
+func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode the conflict worker's request: %w", err)
@@ -41,17 +57,61 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 		return fmt.Errorf("make the conflict worker's request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	fetchToken := request.fetchToken()
+	scrub := func(text string) string {
+		if fetchToken == "" {
+			return text
+		}
+		return strings.ReplaceAll(text, fetchToken, "[redacted]")
+	}
+	failure := func(prefix string, err error) error {
+		end := ctx.Err()
+		if end != nil {
+			// A custom cause may contain secrets unrelated to the fetch token. Compare it only;
+			// never retain or print it. Standard context ends keep the scrubbed diagnostic.
+			if context.Cause(ctx) != end {
+				err = end
+			}
+		} else if errors.Is(err, context.Canceled) {
+			end = context.Canceled
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			end = context.DeadlineExceeded
+		}
+		return workerRequestError{message: prefix + scrub(err.Error()), contextErr: end}
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("call the conflict worker: %w", err)
+		return failure("call the conflict worker: ", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		reason, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, res.Status, strings.TrimSpace(string(reason)))
+		const reasonBytes = 512
+		// Read past reasonBytes, so that a longer body reaches clip as one to cut and loses the
+		// character the cut splits, and far enough to finish any token that starts in the first
+		// reasonBytes raw bytes.
+		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(max(len(fetchToken), 1))))
+		status := scrub(res.Status)
+		if readErr != nil {
+			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
+		}
+		text := string(reason)
+		end := min(len(text), reasonBytes)
+		if fetchToken != "" && len(text) > reasonBytes {
+			// Keep the raw prefix, extending it only to finish a token it contains. Redacting
+			// earlier echoes must not pull a partial token from the read boundary into view.
+			for start := 0; start < end; {
+				at := strings.Index(text[start:], fetchToken)
+				if at < 0 || start+at >= end {
+					break
+				}
+				start += at + len(fetchToken)
+				end = max(end, start)
+			}
+		}
+		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
-		return fmt.Errorf("read the conflict worker's answer: %w", err)
+		return failure("read the conflict worker's answer: ", err)
 	}
 	return nil
 }
@@ -95,9 +155,9 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		}
 	}
 	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
-		if ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
 			rest := req.Pairs[len(res.Answers):]
-			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), context.Cause(ctx)))
+			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), err))
 			break
 		}
 		part := req

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -635,6 +636,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 		login = actor.ID
 	}
+	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -832,7 +834,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
-		valid, err := validDesignGates(*body.DesignGates)
+		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1196,15 +1198,20 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(body.Reason)
+	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
+	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
 	if body.Reason == "" {
 		writeError(w, r, apicode.RetractionInput,
 			"reason says why the result is wrong, and the retraction keeps it for every later reader")
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
+		// The standing reason is compared with line feeds alone too, as every reader of it reads
+		// it, so a reason an earlier write stored with its carriage returns is still the reason
+		// sent again.
 		present := body
-		present.Reason = standing.Reason
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
 		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
@@ -1369,6 +1376,9 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
+	// The reason is compared as the write stores it, with line feeds alone
+	// (putIssueStepRatingFrom), with the record's reason read the same way (ratingHeld).
+	body.RatingReason = lineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(body, ratingHeld(body, stored), noSetterRecorded, "")
 	})
@@ -1376,13 +1386,16 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 
 // ratingHeld is the record stored in the rating body's own type, as stepHeld writes a step body:
 // the run's fields as stepHeld holds them, and the rating and its reason, which the body always
-// sends, as the record holds them, none where it holds no rating.
+// sends, as the record holds them, none where it holds no rating. The reason is read with line
+// feeds alone (pmdoc.LineFeeds), as the write stores it, so a reason an earlier write stored with
+// its carriage returns is still the reason sent again.
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		held.Rating, held.RatingReason = &stored.Rating.Rating, &stored.Rating.Reason
+		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held
 }

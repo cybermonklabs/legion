@@ -275,6 +275,9 @@ var (
 	// credential that holds neither the person scope nor legion-status, other than the owning
 	// architect's status write.
 	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -623,12 +626,14 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
-// The conditions of the GitHub App's installation read and of the secrets broker's relays.
+// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -846,4 +851,16 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// Conditions specific to the lens write and its whole-chain read.
+var (
+	LensInputInvalid        = Condition{"lens input invalid"}
+	LensKindMissing         = Condition{"lens kind missing"}
+	LensPointerInvalid      = Condition{"lens pointer invalid"}
+	LensPointerAlreadyHeld  = Condition{"lens pointer already held"}
+	LensTargetGone          = Condition{"lens target gone"}
+	LensVisibilityWider     = Condition{"lens visibility wider than parent"}
+	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
+	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
 )
