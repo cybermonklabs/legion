@@ -876,15 +876,8 @@ The repository cache is shared per OS and architecture, one entry per platform (
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
 
-A pull request whose head repository equals `github.repository` also uses `actions/cache` for the disk cache, rather than the restore-only action.
-It registers a post-job save under that same per-job, platform and commit key after a successful job and an exact-key miss.
+setup-bazel restores both caches and saves neither: a pull request, a merge group, a scheduled run and a dispatched run of ci.yaml (a train's on a `force-march/*` branch among them) each restores main's newest entry and saves nothing ([Only main's fill saves the Bazel caches](#only-mains-fill-saves-the-bazel-caches)).
 An exact hit still runs every Bazel command; Bazel alone decides which actions have matching inputs.
-GitHub confines the saved entry to that pull request's merge ref.
-Same-repository identity equality (`github.event.pull_request.head.repo.full_name == github.repository`) is the trust boundary: a branch of this repository saves even if the base repository itself is a fork, while fork pull requests, merge groups, schedules and dispatches restore only.
-The repository cache stays shared and restore-only outside the fill.
-Concurrent legs of one job share an immutable key: the first successful save wins, so a later run can reuse that leg's results and builds, not necessarily every leg's.
-`.github/workflows/ci.yaml#bazel-disk-superseded` deletes a pull request's entries that its newer saves supersede ([What bazel-disk-superseded deletes](#what-bazel-disk-superseded-deletes)).
-Rule 14's `check_pr_disk_cache_saves`, which `check_cache_round_trip` calls, refuses a Bazel disk save outside the fill workflows whose condition admits anything but a same-repository pull request, and a save whose key it cannot resolve.
 
 `bazel-units` runs `bazel/cache-fill.sh matrix` (the 48 `(job, runner, os, arch)` pairs that restore a disk cache; `changes` runs only queries with `restore-disk-cache: 'false'` and gets no disk leg) and `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across those jobs and `changes`).
 `bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
@@ -894,14 +887,18 @@ Rule 14's `check_pr_disk_cache_saves`, which `check_cache_round_trip` calls, ref
 `bazel-superseded` needs `bazel-units`, `bazel-repository` and `bazel`, and pipes the per-platform repository bases and per-job disk bases to `.github/scripts/cache-superseded.sh commit-batch bazel-`.
 For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates architectures; for the disk keys (`bazel-disk-<os>-<arch>-[<job>]`), the brackets stop one job's id from starting another's (such as `envoy-go` and `envoy-go-race`).
 
-### What bazel-disk-superseded deletes
+### Only main's fill saves the Bazel caches
 
-Each push of a pull request of this repository saves one disk entry for each job and architecture its run ran, under that push's merge commit, and a restore reads only the newest entry of the prefix, so the entries of the pushes before are read by nothing.
-The `.github/workflows/ci.yaml#bazel-disk-superseded` job deletes them: it needs `ci-ok`, which needs every job, so each job's post-job save has ended, and it pipes the per-job disk bases of `bazel/cache-fill.sh matrix` to `.github/scripts/cache-superseded.sh commit-batch bazel-disk-` with the pull request's merge ref as `REF` and its merge commit as `SHA`.
-It runs where `changes` says the run selects as a pull request, as `changelog-fragments` does; a dispatch that selects as one saves no disk entry, so no `<base>-$SHA` of its ref is there and it deletes nothing.
-For each base whose `<base>-$SHA` entry is among the ref's entries it deletes the ref's entries of that base created before it; a job whose save did not land keeps its old entry, which its next run restores.
-It is a job of its own, as `bazel-superseded` is, so the token that may delete caches (`actions: write`) is in no job that builds code.
-A fork's pull request saves nothing and gets a read-only token, so the job finds nothing of its ref to delete.
+A restore takes the newest entry whose key starts with its prefix, first in the run's own ref's scope and then in the default branch's, and an entry another run saved is read only where its ref's scope is one the reader may read: a pull request's entry by that pull request alone, and a merge group's or a train branch's by no later run of another ref.
+Every entry counts against the repository's cache limit all the same, and GitHub evicts the least recently used entries past it, main's among them.
+So the fill on a push to main is the one save of the Bazel caches, and every other run restores and saves nothing.
+
+Until this rule a pull request of this repository saved its own disk entry after each job, under its merge commit, and a job `bazel-disk-superseded` of ci.yaml deleted its older ones.
+The legs of one job share one key, so all but the first leg's save failed with "Unable to reserve cache" after archiving about 2 GB each (21 to 23 s a `daemon-go` job), and the entries that did land filled the cache: in the 24 hours read, about 40% of `daemon-go`'s pull-request jobs found no disk entry, and main's fills were the entries those saves evicted (inferred from the entries' ages and sizes, since GitHub keeps no eviction history).
+Now each such job restores main's entry and no pull request evicts it, and the post-job save and the job that deleted its old entries are gone.
+
+Rule 14's `check_disk_cache_saves`, which `check_cache_round_trip` calls, holds the rule: outside the fill workflows it refuses a Bazel disk save that runs on any event (a pull request's, a merge group's or main's), read with the shared Actions reader, and a save whose key it cannot resolve; and in a fill workflow it refuses a Bazel disk save that does not run on a push to main, or that runs on a pull request or a merge group the workflow is triggered by.
+A dispatch of `ci-caches.yaml` on a branch (`only: bazel`, the fill before a measured run there) still saves into that branch's scope, which only that branch's runs read.
 
 ### Test-result inputs and execution evidence
 
@@ -1091,8 +1088,7 @@ That leaves no steady 18.7 GB of free room:
 - A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 11.6 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
   When the two refills overlap, the total peaks at about 51.8 GB, and at about 57.4 GB with the 15 GB estimate for Bazel.
 
-- A push of a pull request of this repository saves one Bazel disk entry for each job and architecture its run ran, in that pull request's scope: one push that ran 29 of them saved 29 entries, 3,417,497,079 bytes (`gh cache list --ref refs/pull/<number>/merge`).
-  `bazel-disk-superseded` deletes the entries of the push before once the new ones are saved, so an open pull request holds one push's entries, and two pushes' between a run's saves and its deletes; a closed pull request's entries go when GitHub evicts them after 7 days unread.
+- A pull request's run saves no Bazel entry: setup-bazel restores and never saves ([Only main's fill saves the Bazel caches](#only-mains-fill-saves-the-bazel-caches)).
 
 - The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
   `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 3.4 days, and stay there.

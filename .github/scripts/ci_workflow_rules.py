@@ -33,8 +33,9 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
-                               interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
+from ci_router_outputs import (STRING, Evaluator, Refused, Succeeded, Unknown, Unresolved, embedded_expressions,
+                               input_enabled, interpolate, resolved_matrix, runs, substitute_embedded, text_of,
+                               workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -1094,10 +1095,11 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
     Setup-bazel's shared caches use the same absolute path in bare and container jobs.
 
-    Outside the fill workflows, a save of the Bazel disk cache, recognised by its key's family
-    (bazel-disk) or by a path the fills' own Bazel disk saves name, must admit only a pull request
-    from this repository, and a save whose key cannot be read is refused, since it may be one
-    (check_pr_disk_cache_saves)."""
+    Only main's fill saves the Bazel disk cache: outside the fill workflows, a save of it,
+    recognised by its key's family (bazel-disk) or by a path the fills' own Bazel disk saves name,
+    is refused where it runs on any event, and a save whose key cannot be read is refused, since it
+    may be one; a fill's own save of it must run on a push to main and on no pull request or merge
+    group (check_disk_cache_saves)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1197,7 +1199,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
     disk_paths = {line for _, _, family, _, given in saves if is_bazel_disk(family)
                   for line in path_lines(given.get("path", ""))}
-    check_pr_disk_cache_saves(disk_paths, problems)
+    check_disk_cache_saves(fills, disk_paths, problems)
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
@@ -1240,54 +1242,67 @@ def disk_save_why(key: str, paths: list, disk_paths: set) -> str | None:
     return f"; it saves {', '.join(named)}, the directory the fill workflows' Bazel disk saves name"
 
 
-def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
-    """Outside the fill workflows (CACHE_WORKFLOWS), Bazel disk saves belong only to
-    same-repository pull requests.
+# The events a Bazel disk save outside the fill workflows is read under (check_disk_cache_saves):
+# every event this check models a run of, whatever triggers a workflow names, since a composite
+# action runs under each event of each workflow that calls it.
+DISK_SAVE_EVENTS = ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
+                    "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
+                    "repository_dispatch", "workflow_call")
+# The events whose run saves into a scope no run of main reads: a pull request's, or a merge
+# group's. A fill workflow's Bazel disk save runs under none of those it is triggered by.
+UNSHARED_EVENTS = ("pull_request", "pull_request_target", "pull_request_review", "merge_group")
 
-    A save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a job
-    of a workflow outside them is a Bazel disk save when its key's family or a path: of
-    `disk_paths`, the fills' own Bazel disk directories, says so (disk_save_why). Its own if: is
-    evaluated with the shared Actions reader for every event and head repository, at each of the
-    four assignments of failure() and cancelled() (both false, failure() alone, cancelled() alone,
-    both true). always() is true at each, and success() only where both are false.
-    An actions/cache/save step may run on failure or cancellation, while actions/cache's post-job
-    save is gated on success(). Rule 14 deliberately evaluates both action forms at all four
-    assignments to fail closed. It can therefore refuse an actions/cache step whose post-job save
-    would not execute in that state. The save is refused unless, at every assignment, it runs only
-    for a pull request from this repository. Same-repository
-    equality (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of
-    this repository saves even if the base repository itself is a fork, while fork PRs, deleted
-    forks (null head repo), non-PR events and unmodelled contexts are refused. Each save is read as
-    written, an action's if: under its inputs' defaults, and each job's call of a local action
-    under the inputs it gives, following that action's own calls of other local actions
-    (local_action_steps, rule 19's walk). Three limits: a save whose key and path are both other
-    expressions, such as formal-models' fuzz-corpus save under
-    `${{ steps.fuzz-cache.outputs.path }}`, is not recognised; a job's own with: values are read
-    as written, so an expression there, such as a workflow_call input or a matrix value, is not
-    evaluated; and a local action whose directory holds no action file, or whose file loads as
-    nothing (empty, or comments alone), is not followed, where rule 19 names it as an action that
-    may save; one whose file fails to read or parse fails the check. A save whose key save_key
-    cannot resolve is refused, since it may be one."""
-    fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
-    def admits_more(step: dict, inputs: dict) -> str | None:
-        """What a save's own if:, read under `inputs` at each assignment of failure() and
-        cancelled(), admits beyond a pull request from this repository, or the reader's refusal
-        of it; None where it admits nothing more."""
+def check_disk_cache_saves(fills: dict, disk_paths: set, problems: list) -> None:
+    """Only the fill workflows (CACHE_WORKFLOWS, `fills`: path -> document) save the Bazel disk
+    cache, and their save runs on a push to main. A pull request's entry is in a scope that no
+    other pull request, merge group or branch reads, and a merge group's in one no later run reads,
+    while each counts against the repository's cache limit and evicts main's entries; so every run
+    but main's fill restores the disk cache and saves nothing
+    (.github/ci-notes/ci-caches.md#only-mains-fill-saves-the-bazel-caches).
+
+    (a) Outside the fill workflows, a save (SAVE_ACTIONS, so actions/cache's post-job save too) of
+    a composite action or of a job of a workflow is a Bazel disk save when its key's family or a
+    path: of `disk_paths`, the fills' own Bazel disk directories, says so (disk_save_why). Its own
+    if: is evaluated with the shared Actions reader under each of DISK_SAVE_EVENTS, for a head
+    repository that is this one, another, or none, at each of the four assignments of failure()
+    and cancelled() (both false, failure() alone, cancelled() alone, both true). always() is true at
+    each, and success() only where both are false. An actions/cache/save step may run on failure or
+    cancellation, while actions/cache's post-job save is gated on success(); both forms are read
+    at all four assignments, to fail closed. The save is refused where it runs at any of them, and
+    where the reader refuses its if:. Each save is read as written, an action's if: under its
+    inputs' defaults, and each job's call of a local action under the inputs it gives, following
+    that action's own calls of other local actions (local_action_steps, rule 19's walk). Three
+    limits: a save whose key and path are both other expressions, such as formal-models'
+    fuzz-corpus save under `${{ steps.fuzz-cache.outputs.path }}`, is not recognised; a job's own
+    with: values are read as written, so an expression there, such as a workflow_call input or a
+    matrix value, is not evaluated; and a local action whose directory holds no action file, or
+    whose file loads as nothing (empty, or comments alone), is not followed, where rule 19 names it
+    as an action that may save; one whose file fails to read or parse fails the check. A save whose
+    key save_key cannot resolve is refused, since it may be one.
+
+    (b) In a fill workflow, each save whose key's family is the Bazel disk cache's runs on a push
+    to main: the workflow's `on:` holds a push whose branches, where it names any, hold main, and
+    the save's job's if: and its own if: are true for event push on refs/heads/main, read with each
+    job it needs as one that succeeded and each workflow_dispatch input unset, as a push leaves
+    it. Under each of UNSHARED_EVENTS the workflow's `on:` holds, the job or the save is skipped.
+    A condition the reader refuses is refused."""
+    names = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
+
+    def runs_at(step: dict, inputs: dict) -> str | None:
+        """The first event, head repository and assignment of failure() and cancelled() at which a
+        save's own if:, read under `inputs`, runs, or the reader's refusal of it; None where it
+        runs at none."""
         try:
             for event, head_repo, (failed, cancelled) in product(
-                    ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
-                     "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
-                     "repository_dispatch", "workflow_call"),
-                    ("example/project", "other/project", "cybermonklabs/legion", None),
+                    DISK_SAVE_EVENTS, ("example/project", "other/project", "cybermonklabs/legion", None),
                     ((False, False), (True, False), (False, True), (True, True))):
                 context = {"inputs": inputs, "github": {
                     "event_name": event, "repository": "example/project",
                     "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
                 evaluator = Evaluator(context, failure=failed, cancelled=cancelled)
-                if runs(step, evaluator, "Bazel disk cache save") and (
-                        event != "pull_request" or head_repo != "example/project"):
-                    return (f"admits event={event}, head_repo={head_repo!r} for "
+                if runs(step, evaluator, "Bazel disk cache save"):
+                    return (f"it runs at event={event}, head_repo={head_repo!r} for "
                             f"repository='example/project' with failure()={text_of(failed)}, "
                             f"cancelled()={text_of(cancelled)}")
         except Refused as failure:
@@ -1309,11 +1324,13 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
         why = disk_save_why(key, paths, disk_paths)
         if why is None:
             return None
-        admitted = admits_more(step, inputs)
-        if admitted is None:
+        ran = runs_at(step, inputs)
+        if ran is None:
             return None
         return (f"a save of the Bazel disk cache{by} under `{key}` outside the fill workflows "
-                f"({fills}) must admit only same-repository pull requests: {admitted}{why}")
+                f"({names}): only their fill on a push to main saves it, and every other run "
+                f"restores it and saves nothing, since an entry a pull request or a merge group saves "
+                f"is read by no run of another ref and evicts main's; {ran}{why}")
 
     def is_save(step) -> bool:
         return action_of(step or {}) in SAVE_ACTIONS
@@ -1358,6 +1375,45 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
                     if found is not None and (chain[-1][0], repr(step)) not in reported:
                         reported.add((chain[-1][0], repr(step)))
                         problems.append(error(path, found))
+
+    def saves_on(job_id: str, job: dict, step: dict, inputs: dict, event: str) -> bool:
+        """Whether a fill's job and its save both run on `event`, at the ref that event runs on for
+        main: main itself for a push, a pull request's merge ref, or a merge group's queue branch."""
+        ref = {"push": "refs/heads/main", "merge_group": "refs/heads/gh-readonly-queue/main/pr-1-0"}
+        evaluator = Evaluator({"inputs": inputs, "needs": Succeeded(), "github": {
+            "event_name": event, "ref": ref.get(event, "refs/pull/1/merge"), "repository": "example/project",
+            "event": {"pull_request": {"head": {"repo": {"full_name": "example/project"}}}}}})
+        return runs(job, evaluator, f"job {job_id}") and runs(step, evaluator, f"the save of job {job_id}")
+
+    for where, document in fills.items():
+        triggers = events(document)
+        push = triggers.get("push") if isinstance(triggers.get("push"), dict) else {}
+        branches = push.get("branches")
+        on_main = "push" in triggers and (not branches or "main" in branches)
+        dispatch = triggers.get("workflow_dispatch") if isinstance(triggers.get("workflow_dispatch"), dict) else {}
+        unset = {str(name): None for name in (dispatch.get("inputs") or {})}
+        for job_id, job in (document.get("jobs") or {}).items():
+            steps = (job or {}).get("steps") or []
+            for step in filter(is_save, steps):
+                key = save_key(step, steps)
+                if key is None or not is_bazel_disk(cache_family(key)):
+                    continue
+                saved = f"job {job_id} saves the Bazel disk cache under `{key}`"
+                try:
+                    if not on_main:
+                        problems.append(error(where, f"{saved}, and this workflow runs on no push to main: "
+                                                     f"main's fill is the one save of that cache, so every "
+                                                     f"restore of it would miss"))
+                    elif not saves_on(job_id, job, step, unset, "push"):
+                        problems.append(error(where, f"{saved}, and the job or the save is skipped on a push to "
+                                                     f"main: main's fill is the one save of that cache, so "
+                                                     f"every restore of it would miss"))
+                    for event in (event for event in UNSHARED_EVENTS if event in triggers):
+                        if saves_on(job_id, job, step, unset, event):
+                            problems.append(error(where, f"{saved} on {event}, into a scope no run of main "
+                                                         f"reads: only a push to main saves that cache"))
+                except Refused as failure:
+                    problems.append(error(where, f"{saved}, under a condition this check cannot read: {failure}"))
 
 
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:

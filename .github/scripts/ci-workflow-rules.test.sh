@@ -1294,6 +1294,79 @@ action_cache_fixture "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+# Only main's fill saves the Bazel disk cache (.github/ci-notes/ci-caches.md#only-mains-fill-saves-the-bazel-caches):
+# the fixture above, whose fill saves on a push to main and whose action only restores, passes;
+# each case below breaks it one way.
+echo "case: setup-bazel saving the disk cache on a pull request from this repository, as it once did, is refused"
+# The shape setup-bazel had before: actions/cache, which restores and registers a save after the
+# job, on a same-repository pull request, beside the restore of every other run.
+root=$(fixture cache-action-pr-disk-save)
+action_cache_fixture "$root"
+cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'
+    - if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the action, its key as written and the pull request it saves on" \
+  "$(contains "$out" "::error file=.github/actions/setup-bazel/action.yml::a save of the Bazel disk cache under \`bazel-disk-.*-\[.*inputs\.job.*]-.*\` outside the fill workflows (ci-caches.yaml, ci-caches-changes.yaml): only their fill on a push to main saves it, .*it runs at event=pull_request, head_repo='example/project'")"
+check "and is that one problem" "$(contains "$out" '^1 problem(s) across ')"
+
+echo "case: a save of the disk cache on a push to main outside the fill workflows is refused"
+root=$(fixture cache-disk-save-elsewhere)
+action_cache_fixture "$root"
+cat > "$root/.github/workflows/warm.yaml" <<'YAML'
+name: Warm
+on:
+  push:
+    branches: [main]
+jobs:
+  warm:
+    runs-on: ubuntu-24.04
+    steps:
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the workflow, its key and the push it saves on" \
+  "$(contains "$out" "::error file=.github/workflows/warm.yaml::a save of the Bazel disk cache under \`bazel-disk-.*-\[app]-.*\` outside the fill workflows .*it runs at event=push, ")"
+
+echo "case: a fill whose disk save is skipped on a push to main is refused"
+root=$(fixture cache-fill-disk-not-on-main)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
+  $'  bazel:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job and its key" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job bazel saves the Bazel disk cache under \`bazel-disk-.*-\[app]-.*\`, and the job or the save is skipped on a push to main")"
+
+echo "case: a fill that runs on no push to main is refused"
+root=$(fixture cache-fill-disk-other-branch)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci-caches.yaml" '    branches: [main]' '    branches: [release]'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job and says the workflow runs on no push to main" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job bazel saves the Bazel disk cache under \`bazel-disk-.*-\[app]-.*\`, and this workflow runs on no push to main")"
+
+echo "case: a fill that saves the disk cache on a pull request is refused"
+root=$(fixture cache-fill-disk-on-pull-request)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci-caches.yaml" $'on:\n  push:' $'on:\n  pull_request:\n  push:'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job and the pull request it saves on" \
+  "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job bazel saves the Bazel disk cache under \`bazel-disk-.*-\[app]-.*\` on pull_request, into a scope no run of main reads")"
+
 echo "case: a fill saving the shared repository cache under a per-job key drifts from setup-bazel"
 root=$(fixture cache-action-shared-repo-key-drift)
 action_cache_fixture "$root"

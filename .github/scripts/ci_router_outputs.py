@@ -54,12 +54,12 @@ and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-eve
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`, and under the first
 three any other job's result and outputs, read as a job that succeeded and wrote
 none; `github.repository` and `github.event.pull_request.head.repo.full_name` only where a caller's
-context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
+context supplies them, as ci_workflow_rules.py's check_disk_cache_saves does, and the router's
 own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read by default as on a run where every step and job before
 succeeded; a caller can say instead that one failed or that the run was cancelled, as
-check_pr_disk_cache_saves does.
+check_disk_cache_saves does.
 `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
 'false' is truthy), `==` and `!=` compare strings without regard to case and coerce mismatched
 primitive types to numbers; arrays and objects compare by identity. `contains` of an array
