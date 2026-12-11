@@ -95,6 +95,10 @@ func (s *Store) claimNext(owner uint64, route uint8, now time.Time) (claim, bool
 func (s *Store) prepare(ctx context.Context, c claim, clk clock.Clock) (storedRecord, bool, error) {
 	s.mu.Lock()
 	epoch := s.epoch[c.id.shard()]
+	var revision uint64
+	if h, live := s.index.find(c.id); live {
+		revision = s.index.entry(h).revision
+	}
 	s.mu.Unlock()
 	r, err := s.read(ctx, c.id.key())
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -116,6 +120,11 @@ func (s *Store) prepare(ctx context.Context, c claim, clk clock.Clock) (storedRe
 		return storedRecord{}, false, nil
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
+		// A refresh may have indexed a successor while this read waited,
+		// without advancing the local mutation epoch.
+		if h, live := s.index.find(c.id); live && s.index.entry(h).revision > revision {
+			return storedRecord{}, false, nil
+		}
 		s.index.erase(c.id)
 		return storedRecord{}, false, nil
 	}

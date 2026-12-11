@@ -37,6 +37,7 @@ go_test(
         "index_time_test.go",
         "main_test.go",
         "memory_test.go",
+        "stale_not_found_test.go",
         "state_table_test.go",
     ],
     embed = [":held"],
@@ -53,6 +54,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -63,6 +65,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -73,6 +76,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -83,6 +87,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -93,6 +98,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -103,6 +109,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -113,6 +120,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -123,6 +131,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -133,6 +142,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -143,6 +153,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",
@@ -153,6 +164,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
             "//packages/envoy/internal/intake/processor",

@@ -29,8 +29,11 @@ body: |-
   Held scheduling keeps a single pointer-free metadata index instead of complete deliveries.
   Route-isolated leader rereads capture each attempt's exact revision before publication;
   conditional retry/delete preserves successors, and failed scans discard unverifiable hints
-  without retaining lifetime change journals. Admin held listings stream and flush one complete
-  leader-read record at a time with fresh 30-second per-record write deadlines and stop reading
+  without retaining lifetime change journals.
+  A late not-found refresh or preparation cannot erase a newer indexed revision or lose its
+  scheduling state and due time while publication or a conditional retry write completes.
+  Admin held listings stream and flush one complete leader-read record at a time with fresh
+  30-second per-record write deadlines and stop reading
   immediately on write failure or client cancellation.
   Consumer-free key walks retain one page, reuse the existing overlap/backtracking rule,
   and stop reading on cancellation or a visitor failure. Calibration uses an isolated

@@ -384,6 +384,10 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 		}
 		s.mu.Lock()
 		epoch := s.epoch[id.shard()]
+		var revision uint64
+		if h, live := s.index.find(id); live {
+			revision = s.index.entry(h).revision
+		}
 		s.mu.Unlock()
 		r, readErr := s.read(ctx, key)
 		if readErr != nil && !errors.Is(readErr, nats.ErrKeyNotFound) {
@@ -397,6 +401,10 @@ func (s *Store) refreshRoute(ctx context.Context, route uint8) (err error) {
 		if epoch == s.epoch[id.shard()] && epoch%2 == 0 {
 			if readErr == nil {
 				changed = s.index.put(s.entry(r))
+			} else if h, live := s.index.find(id); live && s.index.entry(h).revision > revision {
+				// Preparation can observe a successor without a local write
+				// changing the shard epoch. The older absence cannot erase it.
+				s.index.entry(h).seen = scan
 			} else {
 				changed = s.index.erase(id)
 			}
