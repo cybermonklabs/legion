@@ -11,8 +11,7 @@
 -- There is no down file: migrations here are forward-only. The release before this one names
 -- answer_tool_calls in no statement, so it boots with the column standing, and its migrator
 -- refuses no version it does not know (store.Migrate). A rollback leaves the column and this
--- version's schema_version row as they are, so no statement is owed on the way back and this
--- header carries none: the roll forward finds the version recorded and does not run this file
--- again.
+-- version's schema_version row as they are. This migration carries no way back: the roll forward
+-- finds the version recorded and does not run this file again.
 alter table answer_tool_calls add column tool text not null default 'gh'
   constraint answer_tool_calls_tool_check check (tool in ('gh', 'dispatch', 'web_search'));

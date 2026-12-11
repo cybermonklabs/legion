@@ -10,9 +10,8 @@
 -- There is no down file: migrations here are forward-only. The release before this one names
 -- answer_questions in no statement, so a check on it refuses nothing that release writes, and its
 -- migrator refuses no version it does not know (store.Migrate). A rollback leaves the check and
--- this version's schema_version row as they are, so no statement is owed on the way back and this
--- header carries none: the roll forward finds the version recorded and does not run this file
--- again.
+-- this version's schema_version row as they are. This migration carries no way back: the roll
+-- forward finds the version recorded and does not run this file again.
 alter table answer_questions drop constraint if exists answer_questions_kind_check;
 alter table answer_questions add constraint answer_questions_kind_check
   check (kind in ('message', 'mention', 'ask_reply', 'envoy', 'thread_reply'));

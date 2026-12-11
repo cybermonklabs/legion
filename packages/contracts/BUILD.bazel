@@ -7,6 +7,7 @@ _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
+    "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
@@ -573,6 +574,16 @@ filegroup(
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/workflow:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_fixtures_historical_tree_any",
+    srcs = glob(["fixtures/historical-tree/*"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

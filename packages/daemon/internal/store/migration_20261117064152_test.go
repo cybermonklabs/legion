@@ -22,8 +22,7 @@ const stepRecordsRelease = "the roll forward of the release that records each st
 // migration's way back (migrations.WayBack) from the embedded migration, which is that file's
 // bytes as the binary ships them; what names the release a failure to read it is about. A header
 // with no way back stops the test by name: a block this cannot find is a block it would pass
-// while running nothing. Where internal/textcheck holds a block to the one docs/kubernetes.md
-// gives, the block an operator runs is the one these tests run.
+// while running nothing.
 func wayBackOf(t *testing.T, version int, what string) string {
 	t.Helper()
 	block, err := migrations.WayBack(version)
@@ -204,55 +203,17 @@ func (s rollBackStore) recordID(place string) string {
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that keys a phases row by its step runs that migration's way back before this one
-// (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
-// above it that the store recorded, since a rollback undoes the newest release first. It writes
-// the key (issue, role) again: the earlier release's upsert names it, and no newer-key index answers it.
-// The following list is the schema's higher-stamp inventory, not a way-back execution sequence.
-// This fixture omits those ways back; the operator runs step commits, status write ids for each
-// project that rolls back, sign-off wake, release claims, pod-resume claim and step suspension
-// first, before production check of each merge, claim launch failure times, release holds, claim
-// start, cap prompt and the older releases. Twenty higher-stamped migrations are recorded here
-// too, in stamp order:
-// 20261203093000_outbox_kind_agent_message, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
-// 20261207052802_status_write_ids and 20261208143936_step_commits.
-// The index of pod releases has no way back and stays. wayBack leaves the other ways back out.
-// The step commits' takes the keys startCommit and endCommit off the queued step records and the
-// kept starts and drops step_starts.start_commit and step_starts.end_commit and its version row;
-// no test here seeds a step record or a kept start that names a commit, or reads either column,
-// so left out it changes nothing they read.
-// The sign-off wake's takes afterSignOff off queued supervise rows, clears sign-off obligations
-// and reasons in step_starts and marks in claims, and deletes its version row while leaving its
-// five columns and their check standing. rollBackStore's tests seed no sign-off state or supervise
-// row and read none of those columns, so omitting it changes nothing they read.
-// The status write ids' gives each queued next-change-todo status row of the project the kind
-// ordinary, leaving status_write_ids, its rows and its version row standing. rollBackStore's tests
-// queue no next-change-todo status row, so that way back would change no row of this fixture.
-// The production check of each merge's touches production_checks and queued check_bound rows,
-// which the tests do not seed.
-// The claim launch failure times' takes the key readmission off queued supervise rows and the
-// pacing keys off queued notices, drops two columns of claims, three of issues and two of
-// plan_tasks, none of which a test here reads, and deletes its version row.
-// The release holds' and the stacked merge snapshots' delete only their version rows, and the
-// cap prompt's deletes the queued cap_prompt rows and that kind's row of outbox_kinds beside its
-// version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote it,
-// and the rest of what it writes back no test here reads; left out, the witness the step records'
-// way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
-// since the roll forward applies only the two migrations these ways back re-arm. The others
-// touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases,
-// queued supervise starts, queued agent_message rows and that kind's row of outbox_kinds, and
-// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
-// plan_steps and whose way back drops it. None of rollBackStore's tests seeds a supervise row,
-// an agent_message or cap_prompt row, a pending delivery, a pod resume or a release, or calls
-// the function, and the two ways back here, the roll forward and each test of them read only
-// issues, phases, step_starts, step_starts_rollback and the outbox's step records; the roll forward
-// then applies only the two migrations these ways back re-arm (rollForward).
+// (the last paragraph of its header), and after the way back of each migration
+// above it that the store recorded, since a rollback undoes the newest migration first. It writes
+// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
+// unique index of the newer key answers it. Each migration above the key by step is recorded here
+// too, and wayBack leaves its way back out, since the two ways back here, the roll forward and
+// each test of rollBackStore read only issues, phases, step_starts, step_starts_rollback and the
+// outbox's step records, and the roll forward applies only the two migrations these ways back
+// re-arm (rollForward). Of the ways back left out, the tree run's (20261204000400_tree_run) writes
+// back a function the two here read, step_run_witness, as 20261117004117_step_starts wrote it:
+// left out, the witness the step records' way back keeps and the one the roll forward reads are
+// both the tree run's step_run_witness.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
@@ -665,8 +626,8 @@ func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 }
 
 // A rollback to a release before 20261111225552_phase_entry drops the phase entries
-// (docs/kubernetes.md, the phase entry's block: the eleven statements of the rollback to contract
-// 87), and that migration numbers them again at the roll forward, from 1, so an entry then is no
+// (the way back in the header of 20261111225552_phase_entry.up.sql), and that migration numbers
+// them again at the roll forward, from 1, so an entry then is no
 // count of the starts the earlier release made. The roll forward reads no such entry: a running
 // step of an issue the earlier release did not move stands open, and where the issue or its root
 // moved, every place of it reads as one that release may have started again, as it reads where no
