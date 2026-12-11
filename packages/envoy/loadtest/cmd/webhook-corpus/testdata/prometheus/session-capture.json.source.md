@@ -1,19 +1,19 @@
 # session-capture.json
 
-This is a real Prometheus HTTP API answer from a fresh session listener in builds Job `infra8775-capture-final-jb64r`.
+This is a real Prometheus HTTP API answer from a fresh session listener in builds Job `infra8775-capture-precise-dfq6b`.
 It records a signed bootstrap replay, not production traffic or hand-written counts.
-The raw answer's SHA256 is `f58b77e8d27a882428f1b9022e53f000ddd0127e3f33aa19a0f25a0f6f4d68e1`, and its stored object generation is `1796983716699941`.
-The committed Biome-formatted JSON has SHA256 `eda4405ac56cdaf242e4ec0c402ca277ba3e894f3f8c570637788b558c111201`.
+The raw answer's SHA256 is `c69abe7c57fb011ca1065364c0c3c30e8668c786624a06c0c1a074e592eca804`, and its stored object generation is `1796984925558643`.
+The committed Biome-formatted JSON has SHA256 `27ac8215a3d569d8f4f3ce4064393f38da6ba585d7c933c42d151339367875e6`.
 Formatting changes whitespace alone: the committed JSON must decode to the same answer as the raw source, including every label, value and timestamp.
 
 ## Source and repeatable method
 
 - Listener source: `cybermonklabs/legion` commit `da67df11d1d53b299ca696c978749a0efdb5b539`.
-- Generator and README procedure source: the same repository at commit `16d20acf1da14ea407af70baffbc931d8fcbf6fd`.
+- Generator and README procedure source: the same repository at commit `b69764d4679d90305cc0b8dac153b082e724a808`.
 - Runtime: Go `go1.27.3 linux/amd64` and Prometheus `3.16.0`, revision `e2e28adeee2c5883d000fc82aca6008cfbf7e96d`.
-- Query evaluation: Unix time `1796983708`, `2026-12-11T10:08:28Z`.
+- Query evaluation: Unix time `1796984916.336`, `2026-12-11T10:28:36.336Z`.
 - Repeatable procedure: [Capturing a session read](../../README.md#capturing-a-session-read).
-  The Job extracted and executed that README's `capture-procedure` bash block, whose SHA256 was `cdcbfac4dbd77c933099c15dbfcaeda5c4ea2b161ca99ab8f3d1b6abf7f9f9ef` at the procedure source commit.
+  The Job extracted and executed that README's `capture-procedure` bash block, whose SHA256 was `11d273c2a1d878e086c551e56c305be6081a98a34ba5d8e384d3747a18b23ec2` at the procedure source commit.
 
 The listener, NATS and Prometheus ran together in one pod over loopback.
 The generator used seed 1 and a bootstrap copy of `mix/provisional-2026-12-07.json`: its GitHub pairs were rescaled to a combined 90%, Slack `message` / `none` received 5%, and the generated Slack `mention` / `none` received 5%.

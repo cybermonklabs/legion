@@ -141,9 +141,10 @@ Only the `uri-template` format is unchecked: the dependency rejects GitHub's RFC
 All other schema constraints and format checks remain enabled.
 The manifest records each derived payload's source, its source's sha256, the fields added, changed and removed, and the schema it passed.
 
-Root `biome.json` excludes `packages/envoy/loadtest/cmd/webhook-corpus/schemas/**` and `packages/envoy/scripts/fixtures/github/recorded/**` from **formatting only**.
+Root `biome.json` excludes `packages/envoy/loadtest/cmd/webhook-corpus/schemas/**`, `packages/envoy/scripts/fixtures/github/recorded/**` and `packages/envoy/scripts/fixtures/slack/event_callback.json` from **formatting only**.
 The pinned schemas must retain their upstream bytes and provenance hashes.
 Recorded GitHub bodies must retain the scrub command's exact output bytes and hashes.
+The published Slack callback must retain Slack's literal bytes and the committed hash in its `SOURCES.md`.
 These exclusions do not change file selection, parsing or lint rules.
 Authored mix files and Prometheus test inputs still use the repository formatter.
 
@@ -423,13 +424,15 @@ go version
 
 The committed `session-capture.json` is the raw answer formatted by the repository's Biome, which changes whitespace alone.
 The negative-control copy, `session-capture-without-action.json`, removes `action` only from the highest-count positive GitHub counter whose action is neither `none` nor `other`.
-It preserves every other label, value, sample and timestamp:
+It preserves every other label, value, sample and timestamp.
+After `bun install` at the repository root, run this in the capture's shell:
 
 ```bash
+cd "$SRC/packages/envoy"
 cp "$W/read.json" loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture.json
 python3 -c 'import json, sys; a = json.load(open(sys.argv[1])); s = max((s for s in a["data"]["result"] if "le" not in s["metric"] and s["metric"]["route"] == "github" and s["metric"]["action"] not in ("none", "other") and float(s["value"][1]) > 0), key=lambda s: float(s["value"][1])); del s["metric"]["action"]; json.dump(a, open(sys.argv[2], "w"), indent=2)' \
   "$W/read.json" loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture-without-action.json
-../../node_modules/.bin/biome format --write loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture*.json
+bunx biome format --write loadtest/cmd/webhook-corpus/testdata/prometheus/session-capture*.json
 ```
 
 ### The corpus of production's reading
