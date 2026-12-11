@@ -3190,17 +3190,19 @@ func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID str
 	if err := m.Store.Pool.QueryRow(ctx, `select r.record_id from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&id); err != nil {
 		return "", err
 	}
-	return m.verifyRequestChain(ctx, id, nil)
+	recordID, _, err = m.verifyRequestChain(ctx, id, nil)
+	return recordID, err
 }
 
 // verifyRequestChain enters the same whole-chain verifier with an already-read
-// record id. Reuse also has the request's per-key decisions in hand, so a local
+// record id, returning that id and the verified body's approver. Reuse also has
+// the request's per-key decisions in hand, so a local
 // verifier supplies those to MayJudge without re-reading the same request.
 // The signed body, audience, terminal events and approver admission are still
 // verified by ChainVerifier; no shared verifier callback is changed.
-func (m *Machine) verifyRequestChain(ctx context.Context, id *string, requested []requestedSecret) (string, error) {
+func (m *Machine) verifyRequestChain(ctx context.Context, id *string, requested []requestedSecret) (recordID, approver string, err error) {
 	if id == nil {
-		return "", nil
+		return "", "", nil
 	}
 	chain := m.Chain
 	if requested != nil && chain.Decided != nil {
@@ -3210,19 +3212,20 @@ func (m *Machine) verifyRequestChain(ctx context.Context, id *string, requested 
 		}
 		chain = &preloaded
 	}
-	if _, err := chain.Verify(ctx, *id); err != nil {
+	body, err := chain.Verify(ctx, *id)
+	if err != nil {
 		// A group approval whose group cannot vouch for its decider now (stale, or never read)
 		// has lapsed: the grant is no longer live, and no chain failed. The typed error is kept
 		// beneath, so noteLapsedApprover reads its group and decider.
 		if errors.Is(err, record.ErrApproverNotAdmittedNow) {
-			return *id, fmt.Errorf("%w: %w", ErrGrantNotLive, err)
+			return *id, "", fmt.Errorf("%w: %w", ErrGrantNotLive, err)
 		}
 		if errors.Is(err, record.ErrChainBroken) {
-			return *id, fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
+			return *id, "", fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
 		}
-		return *id, err
+		return *id, "", err
 	}
-	return *id, nil
+	return *id, body.Approver, nil
 }
 
 // RevokeGrant ends a grant a session holds — a session may end only its own grant. Revoking an

@@ -134,7 +134,7 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
-		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_fixture_test.go membership_process_scenarios_test.go`),
+		files: []string{"packages/envoy/cmd/cipherd/membership_process_scenarios_test.go"},
 		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess")},
 		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the legacy complete reader across all state filters and verifies unready-generation legacy fallback and same-process activation",
 	},
@@ -175,7 +175,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: SQL migration comments explain which pending-list query an index, dismissal, hold or responsibility column serves",
 	},
 	{
-		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml`),
+		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
 		why:   "release-note artifacts: describe previous pending state/responsibility/refusal behavior, contain no executable list reader",
 	},
 	{
