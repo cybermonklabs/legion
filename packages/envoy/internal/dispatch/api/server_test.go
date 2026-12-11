@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -904,7 +905,7 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	}
 	idle := make(chan struct{})
 	go func() {
-		srv.detached.wait()
+		srv.detached.Wait()
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
@@ -2723,7 +2724,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 //
 // It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
 // registered on database (registerQuietServer), in this order: whether its boot mark is still
-// being taken; whether it counts detached work or a read worker running (backgroundWork); whether
+// being taken; whether it counts detached work or a read worker running (duty.Work); whether
 // its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
 // project's statistics runs (termStats) and whether its document service has work
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
@@ -2849,15 +2850,16 @@ func quietProjects(t testing.TB, database *store.Store) []string {
 	return projects
 }
 
-// workRunning reports whether work counts work running now, without waiting for it; a nil counter,
-// a server's read workers where nothing counts them, counts none.
-func workRunning(work *backgroundWork) bool {
+// workRunning reports whether work counts work running now, without waiting for it: its
+// WaitContext on a context that has already ended answers nil only when no work runs. A nil
+// counter, a server's read workers where nothing counts them, counts none.
+func workRunning(work *duty.Work) bool {
 	if work == nil {
 		return false
 	}
-	work.mu.Lock()
-	defer work.mu.Unlock()
-	return work.running > 0
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return work.WaitContext(ended) != nil
 }
 
 // idle reports whether the sender holds no send: none queued, parked or in flight (held, from
@@ -2899,7 +2901,7 @@ func registerQuietServer(t testing.TB, database *store.Store, served *server, do
 // wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
 // this one, and the wait reads whichever the field holds when it reads.
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
-	served.readWorkers = &backgroundWork{}
+	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &quietServer{served: served, documents: documents}
 	quietServers.Lock()

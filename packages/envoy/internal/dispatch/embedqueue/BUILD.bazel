@@ -59,6 +59,7 @@ go_test(
         "limits_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",
+        "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
     ],

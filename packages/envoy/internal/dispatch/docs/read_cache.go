@@ -67,20 +67,24 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-// documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
-// process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
-// An entry heavier than an eighth of the budget is never stored.
-const documentReadBudget = 256 << 20
+const (
+	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
+	ColdReadBudgetDefault = 256 << 20
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
+	ColdReadBudgetDivisor = 16
+	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
+	ColdReadBudgetMin = 64 << 20
+	// ColdReadBudgetMax is the ceiling in bytes.
+	ColdReadBudgetMax = 1 << 30
+)
 
-// readBudgetFor is the cold reads' cache budget for a process whose Go memory limit is memoryLimit
-// (debug.SetMemoryLimit(-1), math.MaxInt64 when none is set): a sixteenth of the limit, so the
-// cache follows the memory the process is given, at least 64 MiB, so the cache still stores a
-// document of 8 MiB, and at most 1 GiB; documentReadBudget with no limit.
+// readBudgetFor returns the cold-read cache budget in bytes for a process with this
+// Go memory limit. math.MaxInt64 means no limit is configured.
 func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
-		return documentReadBudget
+		return ColdReadBudgetDefault
 	}
-	return min(max(memoryLimit/16, 64<<20), 1<<30)
+	return min(max(memoryLimit/ColdReadBudgetDivisor, ColdReadBudgetMin), ColdReadBudgetMax)
 }
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
