@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
 type unsupportedOutboxPayload struct{}
@@ -395,21 +403,66 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 }
 
-// Every kind the outbox stores runs on exactly one lane, and LaneOf names the lane whose kinds
-// list it: a kind on neither lane would be queued and never run, one on both would run twice over.
-// The kinds and the lanes named here are this test's own, the oracle, and the kinds are read from
-// the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
-// both the count of lanes and the count of kinds.
+// Every declared kind runs on exactly one lane. Read the declarations so a new kind cannot
+// escape the test by being omitted from a second hand-written list.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
-		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
-		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate the outbox declarations")
+	}
+	source := filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "outbox.go")
+	parsed, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+	if err != nil {
+		t.Fatalf("read outbox kind declarations: %v", err)
+	}
+	selectors := map[string]string{
+		"KindChange": stateevent.KindChange, "KindAdmission": stateevent.KindAdmission, "KindBoot": stateevent.KindBoot,
+	}
+	var every []OutboxKind
+	for _, decl := range parsed.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range group.Specs {
+			value := spec.(*ast.ValueSpec)
+			typ, typed := value.Type.(*ast.Ident)
+			for i, name := range value.Names {
+				if !strings.HasPrefix(name.Name, "OutboxKind") && (!typed || typ.Name != "OutboxKind") {
+					continue
+				}
+				if len(value.Values) != len(value.Names) {
+					t.Fatalf("%s needs an explicit value for the lane inventory", name.Name)
+				}
+				var kind string
+				switch expr := value.Values[i].(type) {
+				case *ast.BasicLit:
+					if expr.Kind != token.STRING {
+						t.Fatalf("%s is not a string literal", name.Name)
+					}
+					kind, err = strconv.Unquote(expr.Value)
+					if err != nil {
+						t.Fatalf("%s has an invalid string: %v", name.Name, err)
+					}
+				case *ast.SelectorExpr:
+					pkg, ok := expr.X.(*ast.Ident)
+					if !ok || pkg.Name != "stateevent" {
+						t.Fatalf("%s has an unknown selector", name.Name)
+					}
+					kind, ok = selectors[expr.Sel.Name]
+					if !ok {
+						t.Fatalf("%s names an unknown state event kind", name.Name)
+					}
+				default:
+					t.Fatalf("%s has an unsupported kind value", name.Name)
+				}
+				every = append(every, OutboxKind(kind))
+			}
+		}
+	}
+	if len(every) == 0 {
+		t.Fatal("no outbox kinds were found in the declarations")
+	}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
