@@ -34,6 +34,8 @@ type messageKeyTransport struct {
 	mu       sync.Mutex
 	keys     []string
 	bodies   []string
+	statuses []int
+	codes    []string
 	replayed []string
 	drop     bool
 }
@@ -64,8 +66,20 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if err != nil {
 		return nil, err
 	}
+	answer, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(answer))
+	var decoded struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(answer, &decoded)
 	p.mu.Lock()
 	p.replayed = append(p.replayed, response.Header.Get("Idempotency-Replayed"))
+	p.statuses = append(p.statuses, response.StatusCode)
+	p.codes = append(p.codes, decoded.Code)
 	p.mu.Unlock()
 	if first && p.drop {
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -81,6 +95,15 @@ func (p *messageKeyTransport) check(t *testing.T, want string) {
 	defer p.mu.Unlock()
 	if len(p.keys) != 2 || p.keys[0] != want || p.keys[1] != want || p.bodies[0] != p.bodies[1] {
 		t.Fatalf("posts: keys=%q bodies=%q, want two identical requests under %q", p.keys, p.bodies, want)
+	}
+	var body struct {
+		Actor struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"actor"`
+	}
+	if err := json.Unmarshal([]byte(p.bodies[0]), &body); err != nil || body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
+		t.Fatalf("post actor = %+v, decode error %v", body.Actor, err)
 	}
 	if len(p.replayed) != 2 || p.replayed[1] != "?1" {
 		t.Fatalf("replay headers = %q, want the second post replayed", p.replayed)
@@ -196,6 +219,12 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, transport), now: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	transport.mu.Lock()
+	statuses, codes := append([]int(nil), transport.statuses...), append([]string(nil), transport.codes...)
+	transport.mu.Unlock()
+	if len(statuses) != 1 || statuses[0] != http.StatusConflict || codes[0] != dispatch.IdempotencyKeyInFlight {
+		t.Fatalf("first answer: statuses=%v codes=%q; want 409 KEY_IN_FLIGHT", statuses, codes)
 	}
 	var attempts int
 	if err := pool.QueryRow(context.Background(), "select attempts from outbox where id=$1", id).Scan(&attempts); err != nil || attempts != 1 {
