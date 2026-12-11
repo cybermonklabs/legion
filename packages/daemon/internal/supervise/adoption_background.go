@@ -61,10 +61,10 @@ const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon
 // background jobs, and from the receiving agent's turn, before a phase task adopts it or starts it
 // at the issue's branch (sendPending asks it of a task that adopts or still owes its start). Check
 // other claims before the slower reads and again after them, so they do not widen the gap between
-// the check and the send. A hold behind another claim's turn or send, or behind a claim's
-// background work, is timed, and told to the issue's architect past issueHoldTold
-// (heldBehindIssue), and both also use AdoptionBackgroundLimit. The receiving agent's own turn is
-// no hold of the task behind anyone, since it records the claim working (recordAgentTurn).
+// the check and the send. A hold behind another claim's turn or send is timed, and told to the
+// issue's architect past issueHoldTold (heldBehindIssue); a hold behind a claim's background work
+// is not. Both holds also use AdoptionBackgroundLimit. The receiving agent's own turn is no hold
+// of the task behind anyone, since it records the claim working (recordAgentTurn).
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	if held, err := m.adoptionHeldByTurn(ctx, delivery); held || err != nil {
 		return held, err
@@ -74,7 +74,6 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 		return false, err
 	}
 	if hold.Holder != "" {
-		m.heldBehindIssue(delivery, hold.Holder, IssueHoldBackground)
 		return true, m.noteAdoptionBackgroundHold(ctx, delivery, hold)
 	}
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}

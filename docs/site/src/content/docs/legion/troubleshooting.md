@@ -1727,7 +1727,8 @@ End the job in the reporting session, or ask the controller to stop or retry tha
 
 Before the adoption or start at the branch, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
-A hold for another claim's turn or for a claim's background work that lasts more than 10 minutes is also told to the issue's architect once, in a `worker-stalled` notice, as the log lines below describe.
+A hold for another claim's turn or send that lasts more than 10 minutes is also told to the issue's architect once, in a `worker-stalled` notice, as the log lines below describe.
+A hold for background work gets no such notice; its existing `worker-background-stalled` notice remains controlled by `worker_background_hours`.
 
 **The daemon's log shows what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
@@ -1779,13 +1780,13 @@ A search that finds no line for a time before the first line does not show that 
   `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told` is a hold for another claim's turn, or for a prompt on its way to one, that has lasted more than 10 minutes.
-  `supervise: a phase task has waited more than 10 minutes behind a claim of its issue with background work; the issue's architect is told` is the same for a hold for a claim's background work, whether the session reported the work running or its report after a turn has not arrived.
-  The daemon writes one of them at Warn, once per hold, with the `delivery`, its `phase`, the `issue`, `holder`, `heldBy`, `heldSince` and `held`.
-  `holder` names the claim that holds the task when the line is written, and `heldBy` says what holds it: `turn` or `background`.
-  The hold keeps its start when the claim that holds the task or what holds it changes, because the task waits the whole time.
+  The daemon writes it at Warn, once per hold, with the `delivery`, its `phase`, the `issue`, `holder`, `heldBy`, `heldSince` and `held`.
+  `holder` names the claim that holds the task when the line is written, and `heldBy` is `turn`.
+  The hold keeps its start when the claim that holds the task changes, because the task waits the whole time.
+  A hold for background work between two turn holds neither starts the 10 minutes again nor ends them.
   A daemon restart starts the 10 minutes again.
   The issue's architect gets one `worker-stalled` notice that names the held claim, its task, the claim that holds it and what holds it.
-  A hold for background work can also bring the `worker-background-stalled` notice, when the running report reaches `worker_background_hours`.
+  A turn or send hold can also bring the `worker-background-stalled` notice, when it reaches `worker_background_hours`.
   Neither notice releases the hold.
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt or start the working copy under it` is a phase task that waits for a turn of its own agent.

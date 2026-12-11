@@ -2645,11 +2645,10 @@ func (m *Machine) issueInTurn() (claim.Token, bool) {
 }
 
 // issueHoldTold is how long sendPending holds a phase task back from adopting its working copy, or
-// from starting it at the issue's branch, behind another claim of its issue in a turn
-// (issueInTurn) or a claim of its issue with background work (issueBackgroundWork), before the
-// issue's architect is told of the hold, once (heldBehindIssue). The hold is right however long
-// it lasts, since the roles of an issue share one working copy, but a task that waits this long
-// is a phase that does not move.
+// from starting it at the issue's branch, behind another claim of its issue in a turn or with a
+// send on its way to one (issueInTurn), before the issue's architect is told of the hold, once
+// (heldBehindIssue). The hold is right however long it lasts, since the roles of an issue share
+// one working copy, but a task that waits this long is a phase that does not move.
 const issueHoldTold = 10 * time.Minute
 
 // IssueHoldKind is what holds a phase task back from adopting the working copy its issue's roles
@@ -2661,22 +2660,13 @@ const (
 	// IssueHoldTurn is another claim of the issue in a turn, or with a prompt on its way to one
 	// (issueInTurn, adoptionHeldByTurn).
 	IssueHoldTurn IssueHoldKind = "turn"
-	// IssueHoldBackground is a claim of the issue, the held claim itself included, whose session
-	// reports background work running, or whose report after its last turn is still awaited
-	// (issueBackgroundWork, AdoptionBackgroundHold.AwaitingReport). The awaited report is no kind
-	// of its own: it asks the same question of the same claim — whether work of its session may
-	// still write to the working copy — before that session's answer has come, the architect's
-	// remedy is the same, and it lapses at its grace deadline (AdoptionBackgroundHold.RetryAt),
-	// seconds after the turn's end. The lines noteAdoptionBackgroundHold writes tell the two apart
-	// (reason).
-	IssueHoldBackground IssueHoldKind = "background"
 )
 
 // issueHold is the hold sendPending keeps on the pending phase task, which adopts the working copy
-// or still owes its start at the issue's branch, behind another claim's turn or a claim's
-// background work: the task it holds, by the moment that task was queued (Delivery.QueuedAt, which
-// a new id of the same task keeps, as answeredFailure's count is keyed), the moment the hold
-// began, and whether the issue's architect has been told of it. The zero value is no hold.
+// or still owes its start at the issue's branch, behind another claim's turn or send: the task it
+// holds, by the moment that task was queued (Delivery.QueuedAt, which a new id of the same task
+// keeps, as answeredFailure's count is keyed), the moment the hold began, and whether the issue's
+// architect has been told of it. The zero value is no hold.
 type issueHold struct {
 	task  time.Time
 	since time.Time
@@ -2685,26 +2675,26 @@ type issueHold struct {
 
 // heldBehindIssue records that sendPending holds p back from adopting the working copy or from
 // starting it at the issue's branch (adoptionHeld) behind holder, for what kind names: another
-// claim of the issue in a turn or with a send on its way to one (IssueHoldTurn), or a claim of the
-// issue with background work running or its report after a turn awaited (IssueHoldBackground). It
-// tells the issue's architect, once, when the hold has lasted more than issueHoldTold: one Warn
-// line, and the daemon's notice through Deps.IssueHoldReached, both naming the held claim, its
-// task, the claim that holds it and the kind. A hold begins at the first sweep, hello, turn end,
-// ready or grace deadline that holds the task, and ends only where a pending task gets past the
-// hold (sendPending clears it there) or a task queued at another moment is held in its place, a
-// newer one that replaced it or the next after a drop, which begins a hold of its own. A trigger
-// at which sendPending returns before the hold — a pause, the claim not ready or idle, a held
+// claim of the issue in a turn or with a send on its way to one (IssueHoldTurn). It tells the
+// issue's architect, once, when the hold has lasted more than issueHoldTold: one Warn line, and
+// the daemon's notice through Deps.IssueHoldReached, both naming the held claim, its task, the
+// claim that holds it and the kind. A hold begins at the first sweep, hello, turn end, ready or
+// grace deadline that holds the task, and ends only where a pending task gets past the hold
+// (sendPending clears it there) or a task queued at another moment is held in its place, a newer
+// one that replaced it or the next after a drop, which begins a hold of its own. A trigger at
+// which sendPending returns before the hold — a pause, the claim not ready or idle, a held
 // suspension, an answered update round, a send in flight, the stale-plugin gate, a turn timer, the
 // provider-error wait, no connection — neither holds the task nor ends the hold, so its time runs
 // on across them. Nor does a failed read of the issue's background work, or the agent's own word
 // that it is in a turn, which records the claim working rather than holding the task behind
-// anyone (recordAgentTurn).
+// anyone (recordAgentTurn). A hold behind a claim's background work (issueBackgroundWork) is not
+// timed here: it neither begins nor ends the hold, so a task held behind a turn, then behind
+// background work, then behind a turn again keeps the start of its first turn hold.
 //
-// The claim that holds the task and what holds it can change while the task waits, as one role's
-// turn ends and another's begins, or a turn ends with its session's background work still
-// running. The task waits the whole time, so the hold keeps its start and its key, the task, and
-// the line and the notice name the holder and the kind standing when they are written. The hold
-// is memory only, so a daemon restart begins it again from the first hold the new machine makes.
+// The claim that holds the task can change while the task waits, as one role's turn ends and
+// another's begins. The task waits the whole time, so the hold keeps its start and its key, the
+// task, and the line and the notice name the holder standing when they are written. The hold is
+// memory only, so a daemon restart begins it again from the first hold the new machine makes.
 func (m *Machine) heldBehindIssue(p Delivery, holder claim.Token, kind IssueHoldKind) {
 	now := m.deps.Clock.Now()
 	h := &m.issueHold
@@ -2717,11 +2707,8 @@ func (m *Machine) heldBehindIssue(p Delivery, holder claim.Token, kind IssueHold
 		return
 	}
 	h.told = true
-	line := "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told"
-	if kind == IssueHoldBackground {
-		line = "supervise: a phase task has waited more than 10 minutes behind a claim of its issue with background work; the issue's architect is told"
-	}
-	m.log.Warn(line, "delivery", p.ID, "phase", string(p.Phase), "issue", m.claim.Issue,
+	m.log.Warn("supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told",
+		"delivery", p.ID, "phase", string(p.Phase), "issue", m.claim.Issue,
 		"holder", holder, "heldBy", string(kind), "heldSince", h.since, "held", held)
 	if m.deps.IssueHoldReached != nil {
 		m.deps.IssueHoldReached(m.current(), holder, kind, held)

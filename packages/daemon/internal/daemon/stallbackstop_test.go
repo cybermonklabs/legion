@@ -1585,12 +1585,12 @@ func TestATaskThatKeepsFailingWithAnAnswerIsToldAsAWorkerStalledNotice(t *testin
 	}
 }
 
-// A phase task held past supervise's bound behind a claim of its issue is told to the architect
-// that owns the held claim's notices as one `worker-stalled` notice, whose reason names the held
-// claim, its task, the claim that holds it and what holds it: that claim's turn, or its
-// background work (issueHoldReached, issueHoldReason, enqueueStallNotice). Where the claim that
-// holds the task is the issue's architect, the notice goes to it all the same, naming its own
-// claim, since its turn or its work is what holds the task.
+// A phase task held past supervise's bound behind another claim of its issue in a turn is told to
+// the architect that owns the held claim's notices as one `worker-stalled` notice, whose reason
+// names the held claim, its task, the claim that holds it and that claim's turn
+// (issueHoldReached, issueHoldReason, enqueueStallNotice). Where the claim that holds the task is
+// the issue's architect, the notice goes to it all the same, naming its own claim, since its send
+// is what holds the task.
 func TestAHoldOverTenMinutesIsToldAsAWorkerStalledNotice(t *testing.T) {
 	t.Parallel()
 	for _, hold := range []struct {
@@ -1599,7 +1599,6 @@ func TestAHoldOverTenMinutesIsToldAsAWorkerStalledNotice(t *testing.T) {
 		words string
 	}{
 		{"in a turn", supervise.IssueHoldTurn, "behind another claim of its issue in a turn"},
-		{"with background work", supervise.IssueHoldBackground, "behind a claim of its issue with background work"},
 	} {
 		for _, holder := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
 			t.Run(hold.name+": the "+string(holder), func(t *testing.T) {

@@ -14,9 +14,10 @@ import (
 
 // The cases of this file hold that a phase task waits for another claim of
 // its issue only while that claim's turn runs, or while a prompt of it is on its way to one
-// (sendPending's hold, issueInTurn), and a hold that lasts more than issueHoldTold, behind such a
-// turn or behind a claim's background work (issueBackgroundWork), is told to the issue's
-// architect once (heldBehindIssue, Deps.IssueHoldReached).
+// (sendPending's hold, issueInTurn), and a hold behind such a turn that lasts more than
+// issueHoldTold is told to the issue's architect once (heldBehindIssue, Deps.IssueHoldReached).
+// A hold behind a claim's background work (issueBackgroundWork) holds the task too, but the
+// architect is not told of it at issueHoldTold.
 
 // heldTesterTask is the tester's phase task the cases below hold behind the implementer's turn.
 const heldTesterTask = "test the branch"
@@ -245,10 +246,6 @@ func (r *holdCalls) told() []holdTold {
 // holdLine is the Warn line a hold behind another claim's turn past issueHoldTold writes.
 const holdLine = "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn"
 
-// backgroundHoldLine is the Warn line a hold behind a claim's background work past issueHoldTold
-// writes.
-const backgroundHoldLine = "supervise: a phase task has waited more than 10 minutes behind a claim of its issue with background work"
-
 // holdRig is the tester whose task the implementer's turn holds, with the switch that ends that
 // turn and the record of what the machine told.
 type holdRig struct {
@@ -285,23 +282,11 @@ func (r *holdRig) waitAndSweep(d time.Duration) {
 }
 
 // wantTold fails the case unless the hold has written n Warn lines and made n calls, the last of
-// them naming the tester's claim, its held task and the implementer's claim in the turn, after a
-// wait of more than issueHoldTold.
+// them naming the tester's claim, its held task and the implementer's claim in the turn
+// (IssueHoldTurn), after a wait of more than issueHoldTold.
 func (r *holdRig) wantTold(n int, why string) {
 	r.t.Helper()
-	r.wantToldBy(n, IssueHoldTurn, why)
-}
-
-// wantToldBy fails the case unless the hold has written n Warn lines of kind and made n calls,
-// the last of them naming the tester's claim, its held task, the implementer's claim as the one
-// that holds it and kind as what holds it, after a wait of more than issueHoldTold.
-func (r *holdRig) wantToldBy(n int, kind IssueHoldKind, why string) {
-	r.t.Helper()
-	line := holdLine
-	if kind == IssueHoldBackground {
-		line = backgroundHoldLine
-	}
-	lines := r.logs.lines(line)
+	lines := r.logs.lines(holdLine)
 	calls := r.calls.told()
 	if len(lines) != n || len(calls) != n {
 		r.t.Fatalf("%s: the hold wrote %d lines %v and made %d calls %+v, want %d of each", why, len(lines), lines, len(calls), calls, n)
@@ -311,11 +296,11 @@ func (r *holdRig) wantToldBy(n int, kind IssueHoldKind, why string) {
 	}
 	p := r.pending()
 	last := calls[n-1]
-	if last.held != testerToken || last.holder != testToken || last.kind != kind || last.task != p.ID || last.phase != phase.Testing || last.waited <= issueHoldTold {
+	if last.held != testerToken || last.holder != testToken || last.kind != IssueHoldTurn || last.task != p.ID || last.phase != phase.Testing || last.waited <= issueHoldTold {
 		r.t.Fatalf("%s: the call was %+v, want it to name the tester %s, its testing task %s and the implementer %s holding it by %s after more than %s",
-			why, last, testerToken, p.ID, testToken, kind, issueHoldTold)
+			why, last, testerToken, p.ID, testToken, IssueHoldTurn, issueHoldTold)
 	}
-	for _, want := range []string{"delivery=" + p.ID, "holder=" + string(testToken), "heldBy=" + string(kind), "phase=testing"} {
+	for _, want := range []string{"delivery=" + p.ID, "holder=" + string(testToken), "heldBy=" + string(IssueHoldTurn), "phase=testing"} {
 		if !strings.Contains(lines[n-1], want) {
 			r.t.Fatalf("%s: the line %q does not name %q", why, lines[n-1], want)
 		}
@@ -328,8 +313,8 @@ func (r *holdRig) wantToldBy(n int, kind IssueHoldKind, why string) {
 // however long it then lasts. A task sent, dropped or replaced ends its hold, and a task held
 // after it is a new hold whose time starts again. The hold is memory only: a machine rebuilt from
 // the store during a hold starts its time again from the rebuild. A claim whose session reports
-// background work running holds the task as a claim in a turn does, and its hold is told the same
-// way, naming that claim and its background work.
+// background work running holds the task as a claim in a turn does, but that hold writes no such
+// line and makes no such call, however long it lasts.
 func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -452,7 +437,7 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 		{"a hold by a claim's background work", func(r *holdRig) {
 			// No claim of the issue is in a turn, and the implementer's session reports a job
 			// running, which holds the tester's task as a turn does (adoptionHeld,
-			// issueBackgroundWork).
+			// issueBackgroundWork) but tells the architect nothing at issueHoldTold.
 			r.implementing = false
 			since := r.clock.Now()
 			r.m.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
@@ -471,13 +456,13 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 			r.deliver()
 			r.waitAndSweep(9*time.Minute + 59*time.Second)
 			held("at 9 minutes 59 seconds")
-			r.wantToldBy(0, IssueHoldBackground, "at 9 minutes 59 seconds")
+			r.wantTold(0, "at 9 minutes 59 seconds")
 			r.waitAndSweep(2 * time.Second)
 			held("at 10 minutes and 1 second")
-			r.wantToldBy(1, IssueHoldBackground, "at 10 minutes and 1 second")
+			r.wantTold(0, "at 10 minutes and 1 second")
 			r.waitAndSweep(10 * time.Minute)
 			held("at 20 minutes")
-			r.wantToldBy(1, IssueHoldBackground, "at 20 minutes")
+			r.wantTold(0, "at 20 minutes")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -4722,10 +4722,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // last took it reach the prompt-failure limit (supervise's answeredFailure, internal/daemon's
 // promptAnswersReached). And
 // it is the notice of a phase task that adopts the working copy or still owes its start at the
-// issue's branch, held more than 10 minutes behind another claim of its issue in a turn or a claim
-// of its issue whose background work may still write the working copy, naming the held claim, its
-// task, the claim that holds it and what holds it, written once per hold (supervise's
-// heldBehindIssue, internal/daemon's issueHoldReached).
+// issue's branch, held more than 10 minutes behind another claim of its issue in a turn or with a
+// send on its way to one, naming the held claim, its task, the claim that holds it and what holds
+// it, written once per hold (supervise's heldBehindIssue, internal/daemon's issueHoldReached).
 //
 // `worker-silent` is the worker that stopped between turns rather than inside one: its process
 // is up, it holds no task, and its agent has not stepped for longer than the bound the

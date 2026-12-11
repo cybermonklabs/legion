@@ -1715,13 +1715,11 @@ type Deps struct {
 	// working copy, or from starting it at the issue's branch, for more than issueHoldTold, once
 	// per hold (heldBehindIssue), with holder, the claim that holds it now, kind, what holds it,
 	// and how long the task has waited: another claim of its issue in a turn or with a send on its
-	// way to one (IssueHoldTurn, issueInTurn), or a claim of its issue, the held one included,
-	// whose session reports background work running or whose report after a turn is awaited
-	// (IssueHoldBackground, issueBackgroundWork). c is the held claim, whose pending delivery is
-	// the task. The hold itself is right, since the roles of an issue share one working copy; this
-	// is what tells the issue's architect a task waits that long, a turn or a job that runs for
-	// hours included. nil tells nobody. It is called inside the machine's decision, so it returns
-	// at once.
+	// way to one (IssueHoldTurn, issueInTurn). c is the held claim, whose pending delivery is the
+	// task. The hold itself is right, since the roles of an issue share one working copy; this is
+	// what tells the issue's architect a task waits that long, a turn that runs for hours
+	// included. A hold behind a claim's background work (issueBackgroundWork) never calls it. nil
+	// tells nobody. It is called inside the machine's decision, so it returns at once.
 	IssueHoldReached func(c Claim, holder claim.Token, kind IssueHoldKind, held time.Duration)
 	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
@@ -2573,9 +2571,9 @@ type Machine struct {
 	staleHeldDelivery string
 	// issueHold is the hold sendPending's check of the shared working copy (adoptionHeld) keeps on
 	// the pending phase task, which adopts the working copy or still owes its start at the issue's
-	// branch, behind another claim's turn or a claim's background work: when it began, and whether
-	// the issue's architect has been told of it (heldBehindIssue). Memory only: a restarted daemon
-	// starts the hold's time again.
+	// branch, behind another claim's turn or send: when it began, and whether the issue's architect
+	// has been told of it (heldBehindIssue). Memory only: a restarted daemon starts the hold's time
+	// again.
 	issueHold issueHold
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
