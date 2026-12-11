@@ -535,10 +535,10 @@ func countOneInboxCommentRows(t *testing.T, prefix string, side *oneInboxSide) {
 		t.Fatalf("%s: transaction %d inserted %d comments by the audit, want the one written: it is not the comment's", side.name, xid, comments)
 	}
 	// The comment's record moves every participant's row of the widest thread, its author's
-	// included, so every row carries its transaction. The audit sums the rows of every statement's
-	// transition table, so a row the transaction updates twice counts twice there and once under
-	// xmin: the author's row, which the record moves and the dismissal of their own reply then marks
-	// (ownReplyDismissal). The audit therefore holds at least one write for each row.
+	// included, so every row carries its transaction. The audit counts every statement's
+	// transition rows, including the author's separate read-mark move after the thread pass.
+	// A row updated twice counts twice there and once under xmin, so the audit holds at least
+	// one write for each row.
 	if carried != participants || threads < carried {
 		t.Fatalf("%s: the widest thread holds %d user_threads rows, %d of them carry the comment's transaction, and the audit "+
 			"counted %d user_threads writes by it: want every row carried and at least one write for each",

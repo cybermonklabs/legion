@@ -16,10 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ownCommentReply runs queueOwnReplyDismissal after the comment path's record: the owner's
-// lock, the reply's node and row, its body's blocks, its event and tuples, the thread's rows,
-// the other participant's row, then the writer's own read mark and dismissal. Both participants'
-// person nodes exist already, so their authorship, participation and delivery add no node lock.
+// ownCommentReply follows the comment's record through the writer's own read mark. The reply
+// keeps the thread in the Inbox, read; it writes no dismissal.
 func (r *storeWriterRig) ownCommentReply() storeWriter {
 	var login, root string
 	own := ownRowStep()
@@ -28,14 +26,9 @@ func (r *storeWriterRig) ownCommentReply() storeWriter {
 	steps := append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
 		objectNodeSteps("the reply", "comments", commentInsertStatement,
 			r.bodyBlockSteps("the reply", refs.ItemComment, commentInsertStatement))...)
-	steps = append(steps, threadRowsStep(), reachedRowsStep(), own, storeStep{
-		name: "the writer's own dismissal", order: threadStep, caused: true,
-		hold:  holdOwnMarkUnderTheNextEvents(&login, graphstore.TupleDismissed, graphstore.KindComment, &root),
-		at:    ownReplyDismissal,
-		takes: []tableLock{{"user_threads", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
-	})
+	steps = append(steps, threadRowsStep(), reachedRowsStep(), own)
 	return storeWriter{
-		name:  "queueOwnReplyDismissal after a person's comment reply",
+		name:  "a person's comment reply keeps its thread read",
 		steps: steps,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login = r.fresh("lock-own-replier")
@@ -54,7 +47,64 @@ func (r *storeWriterRig) ownCommentReply() storeWriter {
 				if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
 					return fmt.Errorf("decode the own comment reply: %w", err)
 				}
-				return ownDismissalStands(ctx, r, writer, thread, reply.CreatedAt, false)
+				var read bool
+				if err := r.database.Pool.QueryRow(ctx, `
+					select dismissed_at is null and not unread from user_threads
+					where login = $1 and thread_id = $2
+				`, writer, thread).Scan(&read); err != nil {
+					return err
+				}
+				if !read {
+					return fmt.Errorf("%s's own comment reply did not keep %s read in the Inbox", writer, thread)
+				}
+				return nil
+			}}
+		},
+	}
+}
+
+// ownAskDecline dismisses after the close's record, under the close's event. The writer's person
+// node and thread row exist before the drive, so its read mark and dismissal are held by their
+// tuple repeat keys rather than locks the preceding statements already took.
+func (r *storeWriterRig) ownAskDecline() storeWriter {
+	var login, root string
+	return storeWriter{
+		name: "queueOwnReplyDismissal after a person's decline",
+		steps: []storeStep{
+			ownerLockStep(store.IssueOwner(r.issue)), askRowWrittenStep(), eventAppendStep(),
+			plainTupleAppendStep(),
+			{
+				name: "the close's read mark", order: threadStep, caused: true,
+				hold:  holdOwnMarkUnderTheNextEvents(&login, graphstore.TupleReadThrough, graphstore.KindAsk, &root),
+				at:    ownReplyDismissal,
+				takes: []tableLock{{"user_threads", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
+			},
+			{
+				name: "the writer's own dismissal", order: threadStep, caused: true,
+				hold:  holdOwnMarkUnderTheNextEvents(&login, graphstore.TupleDismissed, graphstore.KindAsk, &root),
+				at:    ownReplyDismissal,
+				takes: []tableLock{{"user_threads", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			login = r.fresh("lock-own-decliner")
+			root = decodeBody[model.Ask](t, created(t, "open the ask the run declines",
+				dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
+					map[string]any{"question": "Can you take this?"}, "alice"))).ID
+			createThreadComment(t, r.handler, r.issue, map[string]any{"body": "Checking.", "ask_id": root}, login)
+			createThreadComment(t, r.handler, r.issue, map[string]any{"body": "Please decide.", "ask_id": root}, "alice")
+			writer, thread := login, root
+			return storeWriterRun{write: func() error {
+				response := dispatchRequest(t, r.call, http.MethodPost, "/api/v1/asks/"+thread+"/decline",
+					map[string]any{}, writer)
+				if err := statusOrError(response, http.StatusOK); err != nil {
+					return err
+				}
+				var ask model.Ask
+				if err := json.Unmarshal(response.Body.Bytes(), &ask); err != nil {
+					return err
+				}
+				return ownDismissalStands(ctx, r, writer, thread, ask.Resolution.At, graphstore.KindAsk)
 			}}
 		},
 	}
@@ -86,18 +136,11 @@ func holdOwnMarkUnderTheNextEvents(login *string, kind, toKind string, toID *str
 	}
 }
 
-// TestOwnAgentDismissalTakesTheStoreLockOrder follows a person's reply to a block of a message
-// below their one-off Agent root. There is no issue or document owner: the person's shared marks
-// lock comes before the block parent's and root's row locks, and both row locks come before the
-// message's node, row, body blocks, event and tuples. No other person receives the reply, so it
-// skips the thread-row pass. The root is held here for key share, so a weaker root lock cannot
-// pass. The row locks share the messages table lock, so this harness does not distinguish their
-// order; TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot
-// proves the parent precedes the root. The dismissal and reply-read rows are one statement, held
-// once at each table, after the pending delivery attempt, event and tuples. Each run must commit
-// both marks and their standing tuples; requireEachStepIsWaitedAtInTurn also checks every earlier
-// table lock and RequireNoMarkedCause after each release.
-func TestOwnAgentDismissalTakesTheStoreLockOrder(t *testing.T) {
+// TestOwnAgentReplyReadTakesTheStoreLockOrder follows a person's reply to a block of a message
+// below their one-off Agent root: the person's shared marks lock, the block parent, the root for
+// update, then the message's node, row, attempt, body blocks, event and tuples, and finally its
+// reply-read rows and their standing tuples. It writes no dismissal.
+func TestOwnAgentReplyReadTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
@@ -131,7 +174,7 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 			hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 				holdRow(t, ctx, holder, `select 1 from messages where id = $1 for key share`, root)
 			},
-			at: ownAgentDismissalLockRoot, takes: []tableLock{{"messages", rowShareMode}},
+			at: ownAgentReplyLockRoot, takes: []tableLock{{"messages", rowShareMode}},
 		},
 	}
 	replySteps := objectNodeSteps("the reply", "messages", "insert into messages (",
@@ -144,18 +187,13 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 		takes: []tableLock{{"message_deliveries", rowExclusiveMode}},
 	})
 	steps = append(steps, replySteps[len(replySteps)-3:]...)
-	// Both tables are written by the same statement. Separate holds exercise each table, not
-	// an execution order between that statement's data-modifying CTEs. Its short head fits in
-	// pg_stat_activity even when track_activity_query_size truncates the rest of myAgentMarks.
-	for _, table := range []string{"user_agent_thread_dismissed", "user_agent_reply_read"} {
-		steps = append(steps, storeStep{
-			name: "the Agent mark in " + table, order: projectionStep, caused: true,
-			hold: holdTableWrites(table), at: "with marks as materialized (",
-			takes: []tableLock{{table, rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
-		})
-	}
+	steps = append(steps, storeStep{
+		name: "the Agent reply read marks", order: projectionStep, caused: true,
+		hold: holdTableWrites("user_agent_reply_read"), at: "with marks as materialized (",
+		takes: []tableLock{{"user_agent_reply_read", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
+	})
 	return storeWriter{
-		name: "queueOwnAgentDismissal after a person's block reply", steps: steps,
+		name: "queueOwnAgentReplyMarksRead after a person's block reply", steps: steps,
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			login = r.fresh("lock-own-agent")
 			root = decodeBody[model.Message](t, created(t, "send the one-off Agent root",
@@ -180,8 +218,14 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 				if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
 					return fmt.Errorf("decode the own Agent reply: %w", err)
 				}
-				if err := ownDismissalStands(ctx, r, writer, thread, reply.CreatedAt, true); err != nil {
+				var dismissed bool
+				if err := r.database.Pool.QueryRow(ctx, `
+					select exists (select 1 from user_agent_thread_dismissed where login = $1 and message_id = $2)
+				`, writer, thread).Scan(&dismissed); err != nil {
 					return err
+				}
+				if dismissed {
+					return fmt.Errorf("%s's own Agent reply dismissed %s", writer, thread)
 				}
 				var stands bool
 				if err := r.database.Pool.QueryRow(ctx, `
@@ -209,13 +253,8 @@ func (r *storeWriterRig) ownAgentReply() storeWriter {
 
 // ownDismissalStands reads the projection and the newest tuple after the route has committed.
 // It returns an error rather than failing t because each storeWriterRun writes on a goroutine.
-func ownDismissalStands(ctx context.Context, r *storeWriterRig, login, root string, at time.Time, agent bool) error {
+func ownDismissalStands(ctx context.Context, r *storeWriterRig, login, root string, at time.Time, kind string) error {
 	projection := `select dismissed_at from user_threads where login = $1 and thread_id = $2::text::uuid`
-	kind := graphstore.KindComment
-	if agent {
-		projection = `select dismissed_at from user_agent_thread_dismissed where login = $1 and message_id = $2::text::uuid`
-		kind = graphstore.KindMessage
-	}
 	var stands bool
 	if err := r.database.Pool.QueryRow(ctx, `
 		select exists (
@@ -231,7 +270,7 @@ func ownDismissalStands(ctx context.Context, r *storeWriterRig, login, root stri
 		return fmt.Errorf("read %s's dismissal row and tuple for %s: %w", login, root, err)
 	}
 	if !stands {
-		return fmt.Errorf("%s's own reply left no dismissal row and standing dismissed for %s at %s", login, root, at)
+		return fmt.Errorf("%s's own close left no dismissal row and standing dismissed for %s at %s", login, root, at)
 	}
 	return nil
 }

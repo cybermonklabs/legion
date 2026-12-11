@@ -396,7 +396,8 @@ func TestARestoreSettlesTheRootAnOlderRestoreLeftOwed(t *testing.T) {
 
 // The first session reply holds the root for key share in its clear trigger, but is
 // not visible to the person's reply yet. Her write must wait at the root, not at its
-// insert, and test eligibility on a later snapshot that can see the session reply.
+// insert, and mark the thread's replies read on a later snapshot that can see the session
+// reply, so her row stays in the Inbox, read.
 func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)
@@ -407,7 +408,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	older := writeAgentReply(t, held.tx, root.ID, "session", "s1", databaseNow(t, held.tx))
 
 	replied := startOwnAgentReply(t, f.handler, root.ID)
-	pid := storetest.WaitForStatementBehind(t, f.database, held.tx, ownAgentDismissalLockRoot)
+	pid := storetest.WaitForStatementBehind(t, f.database, held.tx, ownAgentReplyLockRoot)
 	var marksLocked bool
 	if err := held.tx.QueryRow(t.Context(), `
 		select exists (
@@ -420,8 +421,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 
 	response = testwait.Receive(t, "the own reply to answer", replied)
 	requireOwnWriteStatus(t, response, http.StatusCreated)
-	written := decodeBody[model.Message](t, response)
-	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: written.CreatedAt, agent: true})
+	requireOwnReplyKeeps(t, f, ownWrite{person: "alice", rootID: root.ID, agent: true})
 	var read bool
 	if err := f.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from user_agent_reply_read where login = 'alice' and session_id = 's1' and reply_id = $1)
@@ -463,7 +463,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	requireReplyBlock(t, "the own reply", written.ReplyBlock, &model.ReplyBlock{
 		Node: "message/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
 	})
-	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: written.CreatedAt, agent: true})
+	requireOwnReplyKeeps(t, f, ownWrite{person: "alice", rootID: root.ID, agent: true})
 }
 
 func startOwnAgentReply(t *testing.T, handler http.Handler, parent string) <-chan *httptest.ResponseRecorder {

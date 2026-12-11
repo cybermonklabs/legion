@@ -27,8 +27,8 @@
 # whose login is an email lowercased: the harness's bare logins (alice, bob) are nobody a mention
 # reaches.
 #
-# Each build also dismisses three threads through the writer's own reply or answer: a comment
-# thread, an ask's thread and a separate direct Agent conversation. Each projection is read
+# Each build also writes its own comment reply, answer and direct Agent reply. The answer
+# dismisses its ask's thread; the replies keep their threads, read. Each projection is read
 # immediately after its write, and each arm must run in both halves before the census is read.
 set -euo pipefail
 
@@ -366,9 +366,9 @@ mkdir -p "$work/home"
 # people holds.
 no_project_threads=0
 session_threads=0
-own_reply_dismissals=0
+own_reply_keeps=0
 own_answer_dismissals=0
-own_agent_dismissals=0
+own_agent_reads=0
 
 # seed_half HALF: the corpus arms one build writes. Each arm is written through the API of the
 # server now booted, so each is that build's own: the first half the release before's, the second
@@ -511,28 +511,30 @@ seed_half() {
     [[ "$dismissed" == 1 ]] ||
       fail "$half: the dismissal left $census_person's row of the issue message thread $message undismissed (version ${version:-none})"
   fi
+  expect "$census_person" 200 POST "/api/v1/me/inbox/read-by-type" \
+    "{\"read_through\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":[\"comment\"]}" \
+    "$half: Mark all read by type" >/dev/null || true
   expect "$census_person" 200 POST "/api/v1/me/inbox/read" \
     "{\"read_through\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" "$half: Mark all read" >/dev/null || true
 
-  # Own-write dismissals use fresh threads so none replaces the read-state arms above. The
-  # writer first takes part, somebody else replies, then the writer's own reply or answer
-  # dismisses that thread. A projection assertion alone is not enough: the census below also
-  # holds its dismissal to the tuple this build writes or the backfill states for the older one.
+  # Own writes use fresh threads so none replaces the read-state arms above. The writer takes
+  # part, somebody else replies, then an own reply keeps the thread read or an answer dismisses
+  # it. The census also holds each stored mark to the tuple this build or its backfill states.
   own_comment="$(expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
-    "{\"body\":\"The $half own-reply dismissal thread.\"}" "$half: the own-reply root" | jq -r .id)" || true
+    "{\"body\":\"The $half own-reply thread.\"}" "$half: the own-reply root" | jq -r .id)" || true
   if [[ -n "${own_comment:-}" && "$own_comment" != null ]]; then
     expect "$census_other" 201 POST "/api/v1/issues/$issue/comments" \
       "{\"body\":\"Somebody else's reply before the $half own reply.\",\"reply_to\":\"$own_comment\"}" \
       "$half: the other person's reply before the own reply" >/dev/null || true
     if expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
-      "{\"body\":\"The $half own reply dismisses this thread.\",\"reply_to\":\"$own_comment\"}" \
+      "{\"body\":\"The $half own reply keeps this thread read.\",\"reply_to\":\"$own_comment\"}" \
       "$half: the own reply" >/dev/null; then
-      dismissed="$(psql_db -At -c "select count(*) from user_threads where login = '$census_person' and kind = 'comment' and thread_id = '$own_comment' and dismissed_at is not null")" || dismissed=""
+      dismissed="$(psql_db -At -c "select count(*) from user_threads where login = '$census_person' and kind = 'comment' and thread_id = '$own_comment' and dismissed_at is null and not unread")" || dismissed=""
       if [[ "$dismissed" == 1 ]]; then
-        own_reply_dismissals=$((own_reply_dismissals + 1))
-        pass "$half: own reply dismissal holds on $census_person's comment thread $own_comment (user_threads.dismissed_at)"
+        own_reply_keeps=$((own_reply_keeps + 1))
+        pass "$half: own reply keeps $census_person's comment thread $own_comment read in the Inbox"
       else
-        fail "$half: own reply dismissal left $census_person's comment thread $own_comment undismissed"
+        fail "$half: own reply did not keep $census_person's comment thread $own_comment read in the Inbox"
       fi
     fi
   fi
@@ -565,8 +567,8 @@ seed_half() {
   # explicit dismissal unchanged. Its root adds one no-project thread and its session's reply
   # adds one session-authored thread, counted with the other arms of those narrowings.
   own_dm="$(expect "$census_person" 201 POST "/api/v1/agents/$own_session/messages" \
-    "{\"body\":\"The $half own-dismissal direct message.\",\"delivery\":\"btw\"}" \
-    "$half: the own-dismissal Agent root" | jq -r .id)" || true
+    "{\"body\":\"The $half own-read direct message.\",\"delivery\":\"btw\"}" \
+    "$half: the own-read Agent root" | jq -r .id)" || true
   if [[ -n "${own_dm:-}" && "$own_dm" != null ]]; then
     no_project_threads=$((no_project_threads + 1))
     own_agent_reply=""
@@ -575,19 +577,19 @@ seed_half() {
         "{\"actor\":{\"kind\":\"session\",\"id\":\"$own_session\"},\"attempt\":1,\"body\":\"The $half session replied before the own reply.\"}" \
         "$half: the session's reply before the own Agent reply" | jq -r .id)" || true
     else
-      fail "$half: the own-dismissal Agent root's attempt never settled, so its session had no delivery to answer"
+      fail "$half: the own-read Agent root's attempt never settled, so its session had no delivery to answer"
     fi
     if [[ -n "${own_agent_reply:-}" && "$own_agent_reply" != null ]]; then
       session_threads=$((session_threads + 1))
       if expect "$census_person" 201 POST "/api/v1/agents/$own_session/messages" \
-        "{\"body\":\"The $half own Agent reply dismisses this thread.\",\"delivery\":\"btw\",\"in_reply_to\":\"$own_agent_reply\"}" \
+        "{\"body\":\"The $half own Agent reply keeps this thread read.\",\"delivery\":\"btw\",\"in_reply_to\":\"$own_agent_reply\"}" \
         "$half: the own Agent reply" >/dev/null; then
-        dismissed="$(psql_db -At -c "select count(*) from user_agent_thread_dismissed where login = '$census_person' and message_id = '$own_dm' and dismissed_at is not null")" || dismissed=""
+        dismissed="$(psql_db -At -c "select (not exists (select 1 from user_agent_thread_dismissed where login = '$census_person' and message_id = '$own_dm') and exists (select 1 from user_agent_reply_read where login = '$census_person' and session_id = '$own_session' and reply_id = '$own_agent_reply'))::int")" || dismissed=""
         if [[ "$dismissed" == 1 ]]; then
-          own_agent_dismissals=$((own_agent_dismissals + 1))
-          pass "$half: own Agent reply dismissal holds on $census_person's Agent thread $own_dm (user_agent_thread_dismissed)"
+          own_agent_reads=$((own_agent_reads + 1))
+          pass "$half: own Agent reply keeps $census_person's Agent thread $own_dm and marks its session reply read"
         else
-          fail "$half: own Agent reply dismissal left $census_person's Agent thread $own_dm undismissed"
+          fail "$half: own Agent reply did not keep $census_person's Agent thread $own_dm with its session reply read"
         fi
       fi
     fi
@@ -701,12 +703,12 @@ seed_half "now"
 
 # One successful projection assertion per arm and per build is required: deleting an arm or
 # failing to seed either half cannot leave a census over a smaller, passing corpus.
-for arm in "own_reply $own_reply_dismissals" "own_answer $own_answer_dismissals" "own_agent $own_agent_dismissals"; do
+for arm in "own_reply $own_reply_keeps" "own_answer $own_answer_dismissals" "own_agent $own_agent_reads"; do
   name="${arm%% *}" count="${arm#* }"
   if [[ "$count" == 2 ]]; then
-    pass "the $name dismissal arm ran in both halves ($count projection rows asserted)"
+    pass "the $name own-write arm ran in both halves ($count projection rows asserted)"
   else
-    fail "the $name dismissal arm asserted $count projection rows, want 2 (one per build)"
+    fail "the $name own-write arm asserted $count projection rows, want 2 (one per build)"
   fi
 done
 
@@ -1053,6 +1055,10 @@ inject inbox-read "Mark all read" "$census_person" POST "/api/v1/me/inbox/read" 
   "{\"read_through\":\"$(soon)\"}"
 inject inbox-dismiss "a dismissal" "$census_person" POST "/api/v1/me/inbox/dismiss" \
   "{\"threads\":[\"reply:$inject_message\"],\"seen_replies\":{\"reply:$inject_message\":{\"version\":${inject_version:-0}}}}"
+inject inbox-read "Mark all read by type" "$census_person" POST "/api/v1/me/inbox/read-by-type" \
+  "{\"read_through\":\"$(soon)\",\"type\":[\"message\"]}"
+inject inbox-dismiss "a dismissal by type" "$census_person" POST "/api/v1/me/inbox/dismiss-by-type" \
+  "{\"dismiss_through\":\"$(soon)\",\"type\":[\"message\"]}"
 inject agent-state "an agent's Clear and read mark" "$census_person" PUT "/api/v1/me/agents/census-inject/state" \
   "{\"cleared_before\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"read_through\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 inject ask-snooze "a snooze" "$census_person" PUT "/api/v1/me/asks/$inject_ask/snooze" \

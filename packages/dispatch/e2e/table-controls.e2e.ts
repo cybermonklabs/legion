@@ -764,9 +764,10 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
       const plural = {
         agent: "Agent messages",
         approval: "Approvals",
+        comment: "Comments",
         decision: "Decisions",
+        message: "Messages",
         question: "Questions",
-        reply: "Threads",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;
     })
@@ -1091,7 +1092,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1349,7 +1350,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeChecked();
   await escapeToRow(decision);
   await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
-  const thread = rowOf(seeded((row) => row.type === "reply").id);
+  const thread = rowOf(seeded((row) => row.type === "comment").id);
   await thread.focus();
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
@@ -2992,8 +2993,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
-  const message = seeded((row) => row.type === "reply" && row.project === "MIRROR");
+  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
+  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
@@ -5510,15 +5511,10 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
 // beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
-// request). The Filter panel's Type list counts each kind over the rows read so far
-// (Inbox.tsx's `counts.get(value) ?? 0`), so a list drawn while those rows were out would read
-// "Threads, 0 rows" and "Agent message, 0 rows" while two threads wait; with the rows read it
-// reads "Threads, 2 rows", which this row reads too, so it can tell a count from a placeholder.
-// The reader's asks and threads are one read, the one read's `inbox` state (GET
-// /api/v1/me/inbox?state=inbox, which the Inbox's asks and its thread rows both read), so while it
-// is out or refused no count may stand for Question either. The Inbox then draws its loading or
-// its error state and no Type list at all, which draws no count; a Type list it did draw would
-// have to carry none.
+// request). Every Type value can count threads, including a Question whose thread starts at an
+// answered ask. The reader's asks and threads share `GET /api/v1/me/inbox?state=inbox`, so no
+// field counts either set while it is out or refused. With the read answered the Type list
+// counts both questions and both comment threads.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the Inbox's Type list draws no count for the thread kinds or the questions while the one read is out or refused @firefox @webkit", async ({
@@ -5540,9 +5536,8 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option of the Type list, by its accessible name, read once the list holds all five;
-   *  none where the page draws no Filter control, as the Inbox draws none while its one read is
-   *  out or has failed. */
+  /** Each option's accessible name once all six are present, or none while the one read's
+   *  loading or refusal leaves the page with no Filter control. */
   const typeOptions = async (): Promise<string[]> => {
     if (
       (await settledState("the Inbox", [
@@ -5556,9 +5551,12 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(5);
+    await expect(options).toHaveCount(6);
+    // An option with a count is named by its label; one with none by its own text.
     const names = await options.evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("aria-label") ?? "")
+      elements.map(
+        (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
+      )
     );
     await page.keyboard.press("Escape");
     await closeControlPanel(main);
@@ -5592,8 +5590,8 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
       const names = await typeOptions();
       wrong.push(
         ...names
-          .filter((name) => /^(Question|Threads|Agent message), \d+ rows?$/u.test(name))
-          .map((name) => `one read ${how}: the Type list offers "${name}"`)
+          .filter((name) => /, \d+ rows?$/u.test(name))
+          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
       );
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
@@ -5601,9 +5599,9 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
     // threads.
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    const names = await typeOptions();
-    expect(names).toContain("Question, 2 rows");
-    expect(names).toContain("Threads, 2 rows");
+    expect(await typeOptions()).toEqual(
+      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+    );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }

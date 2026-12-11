@@ -1101,6 +1101,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
+		if input.PinnedItems != nil {
+			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
+		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []inboxEvent, error) {
 			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)

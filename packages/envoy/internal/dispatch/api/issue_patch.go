@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -98,6 +99,17 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
+	}
+	if call.fields.Labels != nil {
+		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+	}
+	if call.fields.LabelsAdd != nil {
+		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+	}
+	if call.fields.ExternalLinks != nil {
+		for _, link := range *call.fields.ExternalLinks {
+			warnOfALoneCR(r, "external_links.url", link.URL)
+		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
@@ -266,7 +278,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(*input.Title)
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is, and as
+		// a create stores the title.
+		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -343,12 +357,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	// Each link URL is stored under its repository's new name where a rename pair renames it
-	// away (refs.Renames.CanonicalURL), as every write of a stored URL is. It is rewritten here,
-	// before the closed-issue gate compares the links with the stored ones, so a link resent
-	// under the old name is the link the issue already has.
+	// away (refs.Renames.CanonicalURL), as every write of a stored URL is, and each kind, free
+	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. Both
+	// are rewritten here, before the closed-issue gate compares the links with the stored ones,
+	// so a link resent under the old name is the link the issue already has.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
-			(*input.ExternalLinks)[i].URL = s.deps.Renames.CanonicalURL((*input.ExternalLinks)[i].URL)
+			link := &(*input.ExternalLinks)[i]
+			link.URL = s.deps.Renames.CanonicalURL(link.URL)
+			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}
 	}
 

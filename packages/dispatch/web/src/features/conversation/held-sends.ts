@@ -21,6 +21,7 @@ import {
 } from "react";
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentConversationQuery, openAsksKey } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -213,7 +214,13 @@ function refreshAfter(
   if (owner.kind === "session") {
     keys.push(agentConversationQuery(owner.sessionId).queryKey);
   } else {
-    keys.push(commentListKey(owner));
+    const comments = commentListKey(owner);
+    // An edit's event can mark this read without cancelling the read of the edit it answered.
+    if (request.edit === undefined) {
+      keys.push(comments);
+    } else {
+      void readAfterOwnEdit(client, comments, request.edit.id);
+    }
     if (!inInbox) keys.push(openAsksKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {

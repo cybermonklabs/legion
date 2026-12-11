@@ -195,7 +195,7 @@ export async function seedEveryField(): Promise<{
     issueKey: commentIssue.key,
     priority: "P3",
     project: "CORE",
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
 
@@ -211,7 +211,7 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "reply",
+    type: "message",
     urgency: "none",
   });
 
@@ -243,7 +243,7 @@ export async function seedEveryField(): Promise<{
     issueKey: readIssue.key,
     priority: "none",
     project: "CORE",
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
 
@@ -270,7 +270,7 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
@@ -279,21 +279,23 @@ const VALUE_LABELS: Record<string, string> = {
   agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
+  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
+  message: "Message",
   question: "Question",
-  reply: "Threads",
 };
 
 /** The plural each Type band is headed by. */
 const TYPE_BANDS: Record<string, string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Threads",
 };
 
 export function valueLabel(field: string, value: string): string {

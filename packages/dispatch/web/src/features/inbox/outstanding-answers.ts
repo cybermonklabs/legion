@@ -125,21 +125,14 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
 /**
  * What an answer, a decline, a question back or a reply is written with, by a surface's own write
  * and by an Inbox's alike, around what the surface writes it with (`surfaceOf`, for each press).
- * A write that takes its ask's row out of the Inbox - the open asks and the one read
- * (`removesRow`: an answer, a decline) - takes it out the moment it goes, puts it back where the
- * server refuses it, and holds the reads of the open asks and the one read until Dispatch has
- * taken it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
- * `SEND_DEADLINE_MS`): one asked before could be answered with the row still in it. The Inbox
- * lists the asks other people open, so the hold ends on the event rather than wait out an answer
- * that is late. A write that leaves the row alone - a change to a recorded answer, a question
- * back, a reply, and an Inbox Send, whose row leaves with the read of the Inbox after it - takes
- * nothing out and holds no read. Every write reads the one read again once the server has
- * decided: on a refusal here, after the surface's own `onError`, and on a landing in the
- * surface's `onSuccess`, which reads it again with the ask's other reads. Once, either way: a
- * second invalidation made while the first read is out would only queue the same read behind it
- * (`DispatchQueryClient`). The write is inline: the surface shows a refusal itself, over what the
- * reader wrote, so the shell's indicator carries the write only while it is out. Each press keeps
- * the press it began under (`pressOfWrite`), which its landing hands on.
+ * An answer or decline takes its ask out of the open asks and the one read immediately, restores
+ * it on refusal, and holds those reads until Dispatch takes the write (its answer or the ask's
+ * event, at most `SEND_DEADLINE_MS`). A changed answer, a question back and a reply take nothing
+ * out. An Inbox Send waits for the server's read, which removes an answered ask and keeps a
+ * replied-to thread. Each write reads the one read again once: on refusal here, after the
+ * surface's `onError`, or on success in the surface's `onSuccess` with the ask's other reads.
+ * The write is inline, so the surface shows its refusal and the shell shows it only while out.
+ * Each press keeps the focus press it began under (`pressOfWrite`) for its landing.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,

@@ -701,46 +701,31 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	// A person's own reply takes its thread out of their Inbox: on an issue its Reply thread, on
-	// none the Agent thread whose root they wrote, where that thread names them (own_dismiss.go). A
-	// system post supplies its own id and is not the person's own write. An Agent dismissal takes
-	// the person's marks lock first and then the root `for update` (ownAgentDismissalLockRoot), as
-	// the dismiss route takes them (markInboxReadThreads, api/inbox_read.go). The root is taken
-	// here, before the record's plan walks to it and takes it `for no key update`
-	// (inboxwrite.PlanRecord), so no later statement raises the level it is held at: a raise would
-	// wait for a session's reply of the release before that holds the root `for key share`, while
-	// that reply's clear waits for the root to delete a mark (migration 20261125053125). A reply
-	// that names a block of a message below the root takes that parent `for no key update` first,
-	// as a session's reply of the release before takes its parent before its insert trigger locks
-	// the root, so it holds nothing of the root while it waits for the parent. The write phase takes
-	// neither again.
-	const (
-		noDismissal = iota
-		dismissReply
-		dismissAgent
-	)
-	dismissal := noDismissal
+	// A person's own reply under their Agent row marks the session's unread replies there read,
+	// and takes no thread out of the Inbox (own_dismiss.go). A system post supplies its own id and
+	// is not the person's own write.
+	var marksAgentRead bool
 	var login string
-	if chosenID == "" && input.InReplyTo != nil {
+	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
 		login = directPersonLogin(actor)
-	}
-	if login != "" {
-		if issueKey != nil {
-			dismissal = dismissReply
-		} else if slices.Contains(directLogins, login) {
-			dismissal = dismissAgent
+		marksAgentRead = login != "" && slices.Contains(directLogins, login)
+		if marksAgentRead {
 			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
 				return model.Message{}, nil, err
 			}
 		}
 	}
-	if dismissal == dismissAgent {
+	// Take a distinct block parent before the root, as an older session reply takes its parent
+	// before its clearing trigger reaches the root. Take the root for update before PlanRecord
+	// can take it for no key update: raising that lock later can cross an older reply's key-share
+	// lock while its clear waits for this root (markInboxReadThreads).
+	if marksAgentRead {
 		if block != nil && parent.ID != root {
 			if err := lockReplyParentMessage(ctx, tx, parent.ID); err != nil {
 				return model.Message{}, nil, err
 			}
 		}
-		if _, err := tx.Exec(ctx, ownAgentDismissalLockRoot, root); err != nil {
+		if _, err := tx.Exec(ctx, ownAgentReplyLockRoot, root); err != nil {
 			return model.Message{}, nil, fmt.Errorf("lock the Agent thread root %s: %w", root, err)
 		}
 	}
@@ -769,22 +754,17 @@ func (s *server) createStoredMessage(
 	// The failure point between the message's node and its row (failpoint.Message), decided
 	// before the batch is sent and queued where it fails.
 	fails := failpoint.Planned(ctx, failpoint.Message)
-	// The thread's root where the message is a session's reply that clears its Agent dismissals
-	// (inboxwrite.Recording.QueueRootLock), the parent's lock where the read phase did not take it
-	// for the writer's own Agent dismissal, the index its blocks owe, the message's node, the
-	// insert, a direct Send's request key, the recovery point, this message's own index, the
-	// event, its stamp, what the node write and the index stated, its author, its record in its
-	// thread, the writer's own dismissal and a targeted message's first delivery attempt go in one
-	// batch (store.WriteBatch): the message is known before the insert runs, and the stamp and
-	// every cause name the event's id as the id sequence left it. The insert stores the words of
-	// the block the reply quotes from the block it carries (replyQuote). When the parent is the
-	// Agent root, its `for update` already covers the parent's lock. The dismissal statement after
-	// the record sees session replies that held the root first.
+	// The thread's root where a session reply clears Agent dismissals, the parent's lock where
+	// the read phase did not take it, the index its blocks owe, the message's node and row, the
+	// request key, the recovery point and the first delivery attempt precede this message's
+	// index, event and tuples in one batch. Its author and record follow those tuples, then a
+	// person's own Agent reply marks the session replies read. The read-mark statement sees
+	// session replies that held the root first, and its tuples carry this reply's event.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		recording.QueueRootLock(b)
-		if block != nil && dismissal != dismissAgent {
+		if block != nil && !marksAgentRead {
 			queueReplyParentMessageLock(b, parent.ID)
 		}
 		if block != nil {
@@ -873,14 +853,8 @@ func (s *server) createStoredMessage(
 		if recordErr != nil {
 			return recordErr
 		}
-		// The writer's own dismissal, once its record moved their read mark.
-		switch dismissal {
-		case dismissAgent:
-			if err := queueOwnAgentDismissal(ctx, b, login, actor, root, createdAt); err != nil {
-				return err
-			}
-		case dismissReply:
-			if err := queueOwnReplyDismissal(ctx, b, login, graphstore.KindMessage, root, createdAt, actor); err != nil {
+		if marksAgentRead {
+			if err := queueOwnAgentReplyMarksRead(b, login, actor, root, createdAt); err != nil {
 				return err
 			}
 		}

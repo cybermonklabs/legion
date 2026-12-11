@@ -5,25 +5,24 @@
  * One press is one `POST /api/v1/me/inbox/read` (`markInboxReadRequest`), carrying the read mark
  * the list was read at (`as_of`) and the narrowing the list is under, so the server marks exactly
  * the threads the reader is looking at: no row that arrived after that read is swallowed, and no
- * row the Filter hid is marked. The press is applied here first - the rows are drawn as read and
- * every unread count drops - because the reader pressed it, and when Dispatch refuses it, which an
- * old server with no such route is one way of doing, the rows it drew read are drawn unread again
- * and the count rises by what it took off. A press the reader stopped is no refusal - it may have
- * marked the rows - so the list is read again instead.
+ * row the Filter hid is marked. A Type filter uses `POST /api/v1/me/inbox/read-by-type` instead.
+ * The rows are drawn read and their unread count drops before the answer. If Dispatch refuses
+ * the press, only its own rows and count are restored. A stopped press may have marked them,
+ * so the list is read again instead.
  *
  * It takes no row out of the list. Reading and dismissing a thread are separate actions.
  */
 
 import { useQueryClient } from "@tanstack/react-query";
 
-import { markInboxReadRequest } from "../../api/client";
+import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
 import {
   meInboxCountQuery,
   meInboxKey,
   meInboxQuery,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { InboxReadRequest, InboxReadResponse, MyReplyRow } from "../../api/types";
+import type { InboxReadResponse, MyReplyRow } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -36,7 +35,7 @@ import {
   patchMeInboxThreads,
   unpatchMeInboxThreads,
 } from "./one-read-cache";
-import { inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
+import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 /** What the page says when the server refused the press and nothing was marked. */
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
@@ -47,11 +46,14 @@ export const MARK_ALL_STOPPED_TEXT = stoppedWriteNote("the read mark", "saved", 
   anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
 });
 
+/** One press's body: the list's narrowing (`InboxWriteScope`) and the read mark it was read at. */
+export type MarkAllReadBody = InboxWriteScope & { readonly read_through: string };
+
 /**
  * The body one press sends: the read mark the list was read at, and the list's own narrowing
  * (`inboxWriteScope`).
  */
-export function markAllReadBody(filters: InboxFilters, readThrough: string): InboxReadRequest {
+export function markAllReadBody(filters: InboxFilters, readThrough: string): MarkAllReadBody {
   return { ...inboxWriteScope(filters), read_through: readThrough };
 }
 
@@ -61,11 +63,9 @@ export function markAllReadBody(filters: InboxFilters, readThrough: string): Inb
  * stays unread - the reader has not seen that write - and the list's narrowing decides the rest
  * (`inWriteScope`).
  */
-export function marksThread(thread: MyReplyRow, body: InboxReadRequest): boolean {
+export function marksThread(thread: MyReplyRow, body: MarkAllReadBody): boolean {
   if (!thread.unread) return false;
-  const through = body.read_through;
-  if (through === undefined || through === null) return false;
-  if (compareTimestamps(thread.reply.created_at, through) > 0) return false;
+  if (compareTimestamps(thread.reply.created_at, body.read_through) > 0) return false;
   return inWriteScope(thread, body);
 }
 
@@ -138,10 +138,8 @@ export function useMarkAllRead({
     body !== undefined &&
     rows.some((row) => row.kind === "thread" && marksThread(row.thread, body));
 
-  // What a press rolls back to is what it wrote over the one read (`patchMeInboxThreads`), which a
-  // refusal takes back (`unpatchMeInboxThreads`): only that press's own rows, each as its own read
-  // held it.
-  const write = useKeyedWrite<InboxReadResponse, InboxReadRequest, MeInboxThreadsPatch>({
+  // A refusal restores only this press's rows and count, not a concurrent press's changes.
+  const write = useKeyedWrite<InboxReadResponse, MarkAllReadBody, MeInboxThreadsPatch>({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: heldKeys }),
     inline: true,
     label: () => "Inbox marked read",
@@ -174,7 +172,8 @@ export function useMarkAllRead({
       );
     },
     onSuccess: readAgain,
-    request: (input) => markInboxReadRequest(input),
+    request: (input) =>
+      input.type === undefined ? markInboxReadRequest(input) : markInboxReadByTypeRequest(input),
     target: () => "inbox:read",
   });
   // A press belongs to the list it was made over, which is its narrowing - the four fields its
