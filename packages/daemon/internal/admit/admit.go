@@ -95,6 +95,8 @@ type Admission struct {
 	// catchUpReleases counts the catch-up holds released (ReleaseCatchUp), and catchUpPassed is
 	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
+	// Negative control: the first matched rank read after boot promotes nothing.
+	bootRankSkipped bool
 
 	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
 	// the largest owed count a committed pass read when it began (passed): a pass is owed while
@@ -684,6 +686,10 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 			return returned, nil, err
+		}
+		if _, read := fact.(intake.RankDecisionRead); read && !a.bootRankSkipped {
+			a.bootRankSkipped = true
+			return nil, nil, nil
 		}
 		if passFact(fact) {
 			_, returned, err := a.promote(ctx, tx)
