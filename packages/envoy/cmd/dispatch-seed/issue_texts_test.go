@@ -69,12 +69,14 @@ func assertIssueRowsHoldTheirText(t *testing.T, database *store.Store, run *seed
 
 // assertSettleWritesAnOwedIssuesText holds the settle step (settleOwedWork) to writing an owed
 // issue's text, as a version of its spec leaves an issue on a schema that carries
-// embeddings_issue_owed. It puts one embedded seeded issue with a spec back where an owing
-// version leaves it - its row at its title alone, with the issue owed its text - and reads that
-// issueTextsOf sees it, then runs the step, which must write the issue's title and spec back to the
-// row, clear the owed row and pass its own check (checkNoOwedIssueTexts). The row's vector, of the
-// issue's title and spec, is current again once the text is back. The database is run's own, which
-// the seed's own run of the step settled, so the step's other writes find nothing left to write.
+// embeddings_issue_owed. It puts one embedded seeded issue with a spec back where an issue's
+// insert and an owing first version leave it (the documents' COPY before 20261211140312, or a
+// version beside a held row) - its row at its title alone, with the issue owed its text - and
+// reads that issueTextsOf sees it, then runs the step, which must write the issue's title and spec
+// back to the row, clear the owed row and pass its own check (checkNoOwedIssueTexts). The row's
+// vector, of the issue's title and spec, is current again once the text is back. The database is
+// run's own, which the seed's own run of the step settled, so the step's other writes find nothing
+// left to write.
 func assertSettleWritesAnOwedIssuesText(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()

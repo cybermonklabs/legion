@@ -192,8 +192,9 @@ func checkSeededHistories(ctx context.Context, database *store.Store, ids []stri
 // write can then move those rows, and every version whose trigger wrote them has committed, so the
 // texts it writes next, in a statement of their own, hold every one of those versions, and the
 // owed rows it then deletes are the ones it locked. A version written after the lock owes its issue
-// again once this transaction ends. The order is the trigger's own, an owed row before its issue's
-// embeddings row, and the rows go in key order.
+// again once this transaction ends. It takes the owed rows before the issues' embeddings rows, in
+// key order; the trigger takes an embeddings row only FOR UPDATE SKIP LOCKED, so it never waits on
+// one this step holds.
 func (r *seedRun) settleOwedIssueTexts(ctx context.Context) error {
 	if !r.issueOwed {
 		return nil

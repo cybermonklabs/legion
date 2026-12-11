@@ -2,15 +2,16 @@
 // search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
 // AFTER INSERT/UPDATE trigger (0073-0077) upserts a pending row into embeddings with the latest
 // text and a hash of it in the same transaction as the write, and announces it on
-// dispatch_embeddings (0151). A new version of an issue's spec updates its pending text through
-// that same helper only when its row holds no vector and FOR UPDATE SKIP LOCKED takes it
-// (migration 20261211140312). Otherwise 0140's trigger on artifact_versions records the issue in
-// embeddings_issue_owed (20261209213003) and announces it on the same channel: a spec write never
-// waits on that embeddings row or inserts its unchanged vector into HNSW. This package's scan loop,
-// woken by that announcement, embeds whatever an enqueue left pending, and builds and embeds the
-// text of each issue owed one (claimOwed), with the same claim-then-retry shape as the event outbox
-// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
-// service is never called inside the enqueueing transaction. A text with nothing to embed
+// dispatch_embeddings (0151). A new version of an issue's spec fires 0140's trigger on
+// artifact_versions, which updates the issue's pending text through embeddings_enqueue only when
+// its row holds no vector and FOR UPDATE SKIP LOCKED takes it (migration 20261211140312), and
+// otherwise records the issue in embeddings_issue_owed (20261209213003) and announces it on the
+// same channel: a spec write never waits on that embeddings row or inserts its unchanged vector
+// into HNSW. This package's scan loop, woken by that announcement, embeds whatever an enqueue left
+// pending, and builds and embeds the text of each issue owed one (claimOwed), with the same
+// claim-then-retry shape as the event outbox (internal/dispatch/outbox): a write never fails
+// because the embedder did, since the model service is never called inside the enqueueing
+// transaction. A text with nothing to embed
 // (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
 // (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
 // off - and, once the configured embedder has answered, drops vectors another model or place

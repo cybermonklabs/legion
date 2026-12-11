@@ -143,13 +143,13 @@ func readCommittedIssueRow(t *testing.T, database *store.Store, key string) comm
 	return row
 }
 
-// A new version of an issue's spec writes no row of embeddings: the issue's row keeps its xmin
-// and its ctid, which any update of the row moves, and no row is added. The issue is owed its text
-// instead (embeddings_issue_owed), due at once, and a second version moves its owed_at on. As the
-// control, the trigger's body as it stood before migration 20261209213003 (20261209083726's),
-// applied again to the test's own database, writes the row on the next version, which the same
-// reading sees.
-func TestASpecVersionWritesNoEmbeddingsRowAndOwesTheIssue(t *testing.T) {
+// A new version of the spec of an issue whose row holds a vector writes no row of embeddings: the
+// issue's row keeps its xmin and its ctid, which any update of the row moves, and no row is added.
+// The issue is owed its text instead (embeddings_issue_owed), due at once, and a second version
+// moves its owed_at on. As the control, the trigger's body as it stood before migration
+// 20261209213003 (20261209083726's), applied again to the test's own database, writes the row on
+// the next version, which the same reading sees.
+func TestASpecVersionWritesNoVectorBearingRowAndOwesTheIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const key = "OWED-1"
@@ -1166,14 +1166,12 @@ func TestACreatedIssueEmbedsItsFullTextWithoutAStaleTitleInput(t *testing.T) {
 				t.Fatalf("commit the issue's create: %v", err)
 			}
 			text, pending := issueRow(t, database, key)
-			t.Logf("after create: text_snapshot=%q pending=%t owed=%t", text, pending, issueOwed(t, database, key))
 			if text != want || !pending {
 				t.Errorf("the created issue's pending snapshot is %q (pending %t), want its full title and spec %q", text, pending, want)
 			}
 
 			embedder := newPlaceEmbedder(configuredIdentity)
 			drain(t, Deps{Store: database, Embedder: embedder})
-			t.Logf("actual model inputs: %q", embedder.calls)
 			if len(embedder.calls) != 1 || !slices.Equal(embedder.calls[0], []string{want}) {
 				t.Errorf("the created issue sent model inputs %q, want only its full title and spec once, with no stale-title input", embedder.calls)
 			}
