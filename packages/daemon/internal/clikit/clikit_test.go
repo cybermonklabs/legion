@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestSiblingPrefersTheExecutableBesideThisBinary(t *testing.T) {
@@ -15,25 +18,24 @@ func TestSiblingPrefersTheExecutableBesideThisBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.CreateTemp(filepath.Dir(self), "legion-sibling-*")
+	self, err = filepath.EvalSymlinks(self)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Remove(file.Name()) })
-	if err := file.Chmod(0700); err != nil {
+	name := "legion-sibling-" + filepath.Base(filepath.Dir(t.TempDir()))
+	file := filepath.Join(filepath.Dir(self), name)
+	if err := programfile.Write(file, os.O_EXCL, 0700, strings.NewReader("")); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(t.TempDir(), filepath.Base(file.Name()))
-	if err := os.WriteFile(other, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	t.Cleanup(func() { _ = os.Remove(file) })
+	other := filepath.Join(t.TempDir(), name)
+	if err := testexec.WriteFile(other, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", filepath.Dir(other))
-	got, err := Sibling(filepath.Base(file.Name()))
-	if err != nil || got != file.Name() {
-		t.Fatalf("sibling = %q, %v; want %q", got, err, file.Name())
+	got, err := Sibling(name)
+	if err != nil || got != file {
+		t.Fatalf("sibling = %q, %v; want %q", got, err, file)
 	}
 }
 
@@ -42,7 +44,7 @@ func TestSiblingRefusesAnExecutableOnlyOnPath(t *testing.T) {
 	dir := t.TempDir()
 	name := "legiond-sibling-lookup-fixture"
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+	if err := testexec.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -62,7 +64,7 @@ func TestSiblingFollowsTheExecutableSymlink(t *testing.T) {
 	self := filepath.Join(realDir, "legion")
 	sibling := filepath.Join(realDir, "legiond")
 	for _, path := range []string{self, sibling} {
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0700); err != nil {
+		if err := testexec.WriteFile(path, []byte("#!/bin/sh\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -85,16 +87,17 @@ func TestExecSiblingPreservesArgumentsEnvironmentAndStreams(t *testing.T) {
 	dir := t.TempDir()
 	operator := filepath.Join(dir, "operator")
 	if err := os.Link(self, operator); err != nil {
-		data, err := os.ReadFile(self)
+		src, err := os.Open(self)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(operator, data, 0700); err != nil {
+		defer src.Close()
+		if err := programfile.Write(operator, os.O_EXCL, 0700, src); err != nil {
 			t.Fatal(err)
 		}
 	}
 	script := "#!/bin/sh\nIFS= read -r input\nprintf 'stdin=%s env=%s args=%s|%s\\n' \"$input\" \"$PRESERVED\" \"$1\" \"$2\"\nprintf 'stderr-ok' >&2\n"
-	if err := os.WriteFile(filepath.Join(dir, "legiond"), []byte(script), 0700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "legiond"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(operator, "-test.run=^TestExecSiblingHelper$")

@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1834,7 +1835,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 // does not hold, is not its recorded process, and is said not to run that launcher's harness.
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
@@ -1923,7 +1924,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 		"  LEGION_TEST_PROVIDER_SECRET:--no-request) echo '{\"key\":\"LEGION_TEST_PROVIDER_SECRET\",\"tier\":\"agent\"}' ;;\n" +
 		"  LEGION_TEST_PROVIDER_SECRET:--value) echo 'stub-provider-value' ;;\n" +
 		"  *) exit 9 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity := filepath.Join(t.TempDir(), "keys.txt")
@@ -2070,7 +2071,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
 		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
 		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
-	if err := os.WriteFile(realGH, []byte(stub), 0o755); err != nil {
+	if err := testexec.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// Every `legion gh` call passes the leak guard, and a guard that can resolve no shared public
@@ -2118,7 +2119,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	}
 	decoy := t.TempDir()
 	for _, name := range []string{"legion", "gh"} {
-		if err := os.WriteFile(filepath.Join(decoy, name), []byte("#!/bin/sh\necho decoy-"+name+"\n"), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(decoy, name), []byte("#!/bin/sh\necho decoy-"+name+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

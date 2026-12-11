@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
@@ -114,6 +115,7 @@ func TestForwardedCommandsKeepLegionUsageErrors(t *testing.T) {
 }
 
 func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
+	t.Parallel()
 	if kind := os.Getenv("FORWARD_CANCEL_CHILD"); kind != "" {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		want := error(context.Canceled)
@@ -130,7 +132,6 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		}
 		return
 	}
-	t.Parallel()
 	dir := t.TempDir()
 	self, err := os.Executable()
 	if err != nil {
@@ -142,15 +143,7 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(child, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-		t.Fatal(err)
-	}
-	if err := dst.Close(); err != nil {
+	if err := programfile.Write(child, os.O_EXCL, 0700, src); err != nil {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(dir, "executed")

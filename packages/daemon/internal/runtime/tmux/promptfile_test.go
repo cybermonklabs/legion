@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -29,7 +30,7 @@ const longestArgument = 4096
 func stubAgent(t *testing.T) string {
 	t.Helper()
 	stub := filepath.Join(t.TempDir(), "agent-stub")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"+`printf '%s\0' "$@" > "$STUB_ARGV"`+"\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(stub, []byte("#!/bin/sh\n"+`printf '%s\0' "$@" > "$STUB_ARGV"`+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return stub
