@@ -112,8 +112,9 @@ read your record with the `legion` tool's `read_record` and the refusal your fir
 A wait ends on the first outcome that settles it, failure included.
 Where you wait for a Kubernetes Job, a run or a check, wait for it to finish whichever way it ends, never for its success alone:
 a wait for success alone sits out its whole timeout after a failure.
-Before you end a turn with a `WAITING` line that an earlier turn of yours also ended with, read again what you wait on.
-Read the replies to your request, or the Job's or the run's state, and act in this turn on what has already arrived.
+Before you end a turn with a `WAITING` line that an earlier turn of yours also ended with, read again what no event brings you:
+the replies to your request, or the state of a Job you started; act in this turn on what has already arrived.
+A CI run's settlement wakes you by itself, so its checks are read again only on that wake.
 
 Under `runtime: kubernetes` a quiet wait lets the daemon release your issue's pod, and your wake brings it back (below).
 Background work of yours keeps the pod, because your session reports that work to the daemon.
