@@ -317,16 +317,22 @@ At every acceptance with neither preceding tester nor reviewer, the architect in
 An implementation author's pass is not independent evidence.
 With no reviewer step, nothing approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
-The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
-review thread still open, naming each one it declined to the architect. With no acceptance step,
-the last step passing starts the merger and the retro together, and the retro reports a requirement
-it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
-something holds its acceptance is held before its merge and its retro, and its architect is told
-what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another
-tree whose design rests on its approval and is still in the workflow, or an open Dispatch child of
-it, one never released included. Legion starts the two together by itself once none of them holds
-it.
+The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines at each round.
+Before each completion, its retro's included, it answers and resolves each bot review thread still open.
+It names each one it declined to the architect.
+With no acceptance step, the last step passing starts the merger and the retro together.
+The retro reports a requirement it finds unmet with `report_defect`, following [the next-change routes](#the-next-change).
+
+A parent that gets there while something holds its acceptance is held before its merge and its retro.
+Its architect is told what holds it:
+
+- an issue beneath it still in the workflow and not in `verifying`
+
+- a root of another tree whose design rests on its approval and is still in the workflow
+
+- an open Dispatch child of it, one never released included
+
+Legion starts the merge and retro together by itself once none of them holds it.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
 ## Admission and the `legion` label
