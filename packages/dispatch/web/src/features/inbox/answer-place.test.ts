@@ -65,6 +65,9 @@ function column(contentHeight = 1000) {
       scroller.scrollTop = top;
       scroller.dispatchEvent(new Event("scroll"));
     },
+    act(event: Event) {
+      thread.dispatchEvent(event);
+    },
     spacer,
   };
 }
@@ -139,6 +142,35 @@ test("a reader's scroll replaces the held position", () => {
     c.move(100);
     c.grow(80);
     expect(c.scroll()).toBe(180);
+  } finally {
+    c.stop();
+  }
+});
+
+for (const type of ["click", "keydown"]) {
+  test(`a reader's ${type} in the thread does not scroll their column`, () => {
+    const c = column();
+    try {
+      c.act(new Event(type, { bubbles: true }));
+      c.grow(80);
+      expect(c.scroll()).toBe(0);
+    } finally {
+      c.stop();
+    }
+  });
+}
+
+test("a later reply is held after the reader opens the fold", async () => {
+  const c = column();
+  try {
+    c.act(new Event("click", { bubbles: true }));
+    c.grow(80);
+    expect(c.scroll()).toBe(0);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
   } finally {
     c.stop();
   }

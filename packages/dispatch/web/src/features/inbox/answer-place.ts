@@ -11,6 +11,8 @@ export function keepAnswerPlace(
 ): () => void {
   let top = 0;
   let visible = false;
+  let readerActing = false;
+  let releaseAction = 0;
   const take = () => {
     const port = scroller.getBoundingClientRect();
     const answer = form.getBoundingClientRect();
@@ -18,6 +20,10 @@ export function keepAnswerPlace(
     visible = answer.bottom > port.top + scroller.clientTop && answer.top < port.bottom;
   };
   const check = () => {
+    if (readerActing) {
+      take();
+      return;
+    }
     if (theReaderIsScrolling()) return;
     const port = scroller.getBoundingClientRect();
     const moved = form.getBoundingClientRect().top - port.top - top;
@@ -34,6 +40,18 @@ export function keepAnswerPlace(
     }
     take();
   };
+  // A press in the thread can reveal earlier replies. That growth belongs to the reader, not
+  // the arriving-reply keeper; take the new place through the frame that draws their action.
+  const readerAction = () => {
+    readerActing = true;
+    cancelAnimationFrame(releaseAction);
+    releaseAction = requestAnimationFrame(() => {
+      readerActing = false;
+      take();
+    });
+  };
+  thread.addEventListener("click", readerAction, true);
+  thread.addEventListener("keydown", readerAction, true);
   take();
   const changes = new MutationObserver(check);
   changes.observe(thread, { childList: true, characterData: true, subtree: true });
@@ -47,6 +65,9 @@ export function keepAnswerPlace(
   return () => {
     changes.disconnect();
     sizes.disconnect();
+    thread.removeEventListener("click", readerAction, true);
+    thread.removeEventListener("keydown", readerAction, true);
+    cancelAnimationFrame(releaseAction);
     scroller.removeEventListener("scroll", take);
     releaseScroll();
   };
