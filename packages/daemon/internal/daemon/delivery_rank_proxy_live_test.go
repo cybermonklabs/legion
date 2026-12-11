@@ -48,6 +48,7 @@ type rankProxy struct {
 	next   *rankGate
 	refuse bool
 	rank   []rankExchange
+	asked  []*rankAsked
 }
 
 func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rankProxy {
@@ -88,9 +89,11 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		p.mu.Lock()
 		p.rank = append(p.rank, answer)
 		p.mu.Unlock()
+		p.answered(resp.Request, answer, gate != nil, false)
 		return nil
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = p.take(r)
 		p.mu.Lock()
 		refused := p.refuse && rankRequest(r)
 		if refused {
@@ -98,6 +101,7 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		}
 		p.mu.Unlock()
 		if refused {
+			p.answered(r, rankExchange{http.StatusServiceUnavailable, []byte(rankFixtureRefusal)}, false, true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, rankFixtureRefusal)
@@ -106,6 +110,7 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		proxy.ServeHTTP(w, r)
 	}))
 	p.url = server.URL
+	rankLinesOf(t).addProxy(p)
 	t.Cleanup(server.Close)
 	return p
 }
@@ -123,6 +128,81 @@ func (p *rankProxy) exchanges() []rankExchange {
 }
 
 func (p *rankProxy) refusing(value bool) { p.mu.Lock(); defer p.mu.Unlock(); p.refuse = value }
+
+// rankAsked is one rank request the proxy took (take): the project its path names, the body the
+// daemon sent, which is its ask (intake.RankAsk without its ID), decoded, or why it could not be,
+// and the moment the request reached the proxy. Once the proxy answered it (answered), it also
+// keeps the moment that answer left the proxy, the answer, and whether the proxy held it first or
+// refused the read itself. A request whose answer never left, as when the daemon stopped while the
+// proxy held it, has no moment it left.
+type rankAsked struct {
+	project       string
+	body          []byte
+	ask           rankAskBody
+	askErr        error
+	reached, left time.Time
+	answer        rankExchange
+	held, refused bool
+}
+
+// rankAskBody is the body of the daemon's rank request (dispatch.HTTPClient.DeliveryRank), which
+// writes each list [] where it holds none.
+type rankAskBody struct {
+	Returned []string `json:"returned"`
+	Starting []string `json:"starting"`
+	Holding  []string `json:"holding"`
+	Waiting  []string `json:"waiting"`
+}
+
+// rankAskedKey is the key of a rank request's rankAsked on the request's context, which the
+// request the proxy forwards keeps, so the answer finds it (answered).
+type rankAskedKey struct{}
+
+// take keeps r as a rankAsked where it is a rank request: the moment it reached the proxy and its
+// body, which it gives back to r to forward. It answers r on a context that carries the rankAsked.
+func (p *rankProxy) take(r *http.Request) *http.Request {
+	if !rankRequest(r) {
+		return r
+	}
+	asked := &rankAsked{project: strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/delivery-rank"), reached: time.Now()}
+	asked.body, asked.askErr = io.ReadAll(r.Body)
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(asked.body))
+	if asked.askErr == nil {
+		asked.askErr = json.Unmarshal(asked.body, &asked.ask)
+	}
+	p.mu.Lock()
+	p.asked = append(p.asked, asked)
+	p.mu.Unlock()
+	return r.WithContext(context.WithValue(r.Context(), rankAskedKey{}, asked))
+}
+
+// answered keeps answer, which leaves the proxy now for the rank request r carries (take), and
+// whether the proxy held it first or refused the read itself.
+func (p *rankProxy) answered(r *http.Request, answer rankExchange, held, refused bool) {
+	asked, _ := r.Context().Value(rankAskedKey{}).(*rankAsked)
+	if asked == nil {
+		return
+	}
+	left := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	asked.left, asked.answer, asked.held, asked.refused = left, answer, held, refused
+}
+
+// asks is each rank request for project's delivery rank the proxy took, oldest first, as each
+// stands now.
+func (p *rankProxy) asks(project string) []rankAsked {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var asks []rankAsked
+	for _, asked := range p.asked {
+		if asked.project == project {
+			asks = append(asks, *asked)
+		}
+	}
+	return asks
+}
 
 func (p *rankProxy) hold(t *testing.T) *rankGate {
 	t.Helper()
@@ -443,6 +523,7 @@ func (p *deliveryRankProof) oldDispatch() {
 	a.wait("missing decision route, the root started in the order before the reader release", func(s api.State) bool {
 		return slices.Equal(holders(s), []string{newRoot.Key}) && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && strings.Contains(s.Admission.Rank.Unread.Reason, "no delivery-rank route")
 	})
+	p.noRouteLines(a)
 }
 
 func rankRequestBody(issues ...string) map[string][]string {
