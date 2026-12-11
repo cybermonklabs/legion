@@ -579,12 +579,11 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
+# build a trigger does not cover is a commit no pin can name. Under the general rule, an
+# admitted gate reads the published image itself and skips the build only where the image a
+# pin names was already built from the inputs the trigger covers. Such a gate cannot hide a
+# changed input: the input is what it reads. This check cannot tell that kind from any other
+# by its shape, so it is admitted as data, one entry per gate, like NOT_A_BUILD_STEPS above.
 #
 # An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
 # matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
@@ -593,10 +592,25 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # entry and is read by a person. Every other conjunct beside it is read by the rules above, so
 # the filter gate of a job that has one stays readable and stays checked.
 #
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
+# EXCEPT FOR THE ONE NAMED EXCEPTION BELOW, AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its
+# own words, for a later reader: what the term reads, that the thing the trigger exists to
+# guarantee is already true wherever the term is false, and which other gate catches the case
+# where it is not. An entry that excuses no gate fails this check rather than rotting into an
+# exemption nobody reviews again.
+#
+# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's build entry. Its term is a
+# tag-ownership rule, not a provenance proof. Its argument must prove instead that:
+#   * a release build keeps an image only after verifying main's attestation for the built
+#     commit under the consumers' policy and the image's version label against the release;
+#   * a non-release run keeps the image the commit's sha- tag names without that proof and
+#     attests nothing it did not build;
+#   * merge groups skip the kept step, leaving the term true, and still build and probe the
+#     tree that lands;
+#   * every consumer that names or pins the image still verifies its attestation:
+#     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
+#     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
+# No other entry may claim this exception; a second exception requires a reviewed edit of
+# this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (

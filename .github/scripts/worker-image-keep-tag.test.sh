@@ -59,6 +59,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+# has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
+has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
+
 repo=cybermonklabs/legion
 image=ghcr.io/cybermonklabs/legion-worker
 built_sha=b7563a8277b6f7c0f422231635dc920d5f053ce0
@@ -219,6 +222,14 @@ result() {
   check "$1" "$(is "$rc|$written|$calls" "$2|$3|$4")"
 }
 
+diagnostics() {
+  local line
+  while IFS= read -r line; do
+    check "$1: tool diagnostic '$line' printed" "$(has_line "$out" "$line")"
+  done <<<"$2"
+  check "$1: error annotation present" "$(contains "$out" '^::error::')"
+}
+
 echo "case 1: no tag"
 keep "" "err:ERROR: $tag: not found" ""
 result "no tag: exit 0, no output keys, only the digest read" 0 "" "$digest_read"
@@ -272,6 +283,12 @@ for list_fault in "503 Service Unavailable" "403 Forbidden" net; do
   keep 27.0.0 "out:$released" "$main_attested"
   result "attestations read $list_fault: exit 1, no output keys, no verify or labels read" \
     1 "" "$(reads "$released")"
+  case $list_fault in
+    net)
+      answer="Get \"https://api.github.com/repos/$repo/attestations/$released?per_page=1&predicate_type=https%3A%2F%2Fslsa.dev%2Fprovenance%2Fv1\": dial tcp: lookup api.github.com: i/o timeout" ;;
+    *) answer="gh: ${list_fault#* } (HTTP ${list_fault%% *})" ;;
+  esac
+  diagnostics "attestations read $list_fault" "$answer"
 done
 list_fault=""
 for verify_fault in \
@@ -283,6 +300,7 @@ for verify_fault in \
   keep 27.0.0 "out:$released" "$main_attested"
   result "verify error $verify_fault: exit 1, no output keys, no labels read" \
     1 "" "$(reads "$released" verify)"
+  diagnostics "verify error" "Error: $verify_fault"
 done
 verify_fault=""
 
@@ -294,6 +312,7 @@ for answer in \
   "ERROR: $tag: not found"$'\n'"ERROR: a later request failed"; do
   keep "" "err:$answer" ""
   result "tag read $answer: exit 1, no output keys, only the digest read" 1 "" "$digest_read"
+  diagnostics "tag read" "$answer"
 done
 
 echo "case 9: invalid digests"
@@ -307,10 +326,13 @@ answer="ERROR: unexpected status from GET request to https://ghcr.io/v2/cybermon
 keep 27.0.0 "out:$released" "$main_attested" "err:$answer"
 result "labels read error: exit 1, no output keys, verify then labels by digest" \
   1 "" "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
+diagnostics "labels read" "$answer"
 for answer in "not json" '["org.opencontainers.image.version"]'; do
   keep 27.0.0 "out:$released" "$main_attested" "out:$answer"
   result "labels '$answer': exit 1, no output keys, verify then labels by digest" \
     1 "" "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
+  check "labels '$answer': error annotation in one line" \
+    "$(is "$(wc -l <<<"$out")|$(contains "$out" '^::error::')" '1|true')"
 done
 
 echo "case 11: an empty input"
