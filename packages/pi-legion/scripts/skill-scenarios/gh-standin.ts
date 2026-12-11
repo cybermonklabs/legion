@@ -173,7 +173,7 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
-const files: Record<string, string> = {};
+const files: Record<string, string> = Object.create(null);
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 /** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
@@ -270,8 +270,8 @@ let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
-const fields: Record<string, string> = {};
-const arrays: Record<string, string[]> = {};
+const fields: Record<string, string> = Object.create(null);
+const arrays: Record<string, string[]> = Object.create(null);
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
  * stdin's content in place of `@<file>`. */
 const routed = [...args];
@@ -817,7 +817,7 @@ if (route.keep === "review") {
     REQUEST_CHANGES: "CHANGES_REQUESTED",
     COMMENT: "COMMENTED",
   };
-  const state = states[event] ?? "PENDING";
+  const state = Object.hasOwn(states, event) ? states[event] : "PENDING";
   counts.reviews += 1;
   const id = 7001 + counts.reviews;
   const commit =

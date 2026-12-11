@@ -2,8 +2,12 @@ package mergewindowtest
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha1"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -523,7 +526,7 @@ type Harness struct {
 	Clock     *clocktest.Fake
 	Evaluator *mergewindow.Evaluator
 	client    *githubapp.Client
-	work      string
+	work      string // Work's worktree, cloned on first use, under mu
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
@@ -550,7 +553,6 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 		},
 	}
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
-	h.work = origin.Clone(t)
 	return h
 }
 
@@ -820,13 +822,22 @@ func (h *Harness) MergeGroup(head string) {
 }
 
 // Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits.
-func (h *Harness) Work() string { return h.work }
+// which Commit commits. It clones the worktree once on first use under h.mu.
+func (h *Harness) Work() string {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.work == "" {
+		h.work = h.Origin.Clone(h.t)
+	}
+	return h.work
+}
 
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
+// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
-	return h.Origin.Commit(h.t, h.work, parent, message, files)
+	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -871,10 +882,26 @@ func (h *Harness) Posted() []PostedCheckRun {
 	return append([]PostedCheckRun(nil), h.GitHub.posted...)
 }
 
-// appClient is a GitHub App client, signed with a key made for the test, of the fake gh.
+// appKey is the PEM of the one RSA key every App client of this test binary signs with, made at
+// the first ask, as githubapptest.Key writes it. The fake GitHub reads only the bearer token of a
+// request, never the signature of the App's JWT, so one key serves every test, which then skips
+// a 2048-bit key generation each.
+var appKey = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+// appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
+// gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	pemText, err := appKey()
+	if err != nil {
+		t.Fatalf("generate App key: %v", err)
+	}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
