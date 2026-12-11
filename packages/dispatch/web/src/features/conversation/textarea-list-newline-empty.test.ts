@@ -1,9 +1,9 @@
 /**
- * The newline key on an empty item: at the first level it ends the list, the blocks after it kept
- * out, on the last item of a sublist it moves the item out, with the parent's later blocks and
- * their code, in the middle of a sublist it leaves a paragraph of the parent, and on a blank marker
- * line of an item that holds more it splits the item, at the start of its words where they open
- * on the next line.
+ * The newline key on an empty item: at the first level it ends the list, the later items and the
+ * blocks after it kept out, on the last item of a sublist it moves the item out, with the parent's
+ * later blocks and their code, in the middle of a sublist it leaves a paragraph of the parent, and
+ * on a blank marker line of an item that holds more it splits the item, at the start of its words
+ * where they open on the next line.
  */
 
 import { expect, test } from "bun:test";
@@ -134,6 +134,78 @@ for (const [before, carets, after, items, blocks, typed] of [
 ] as const) {
   for (const at of carets) {
     test(`the newline key on an empty item that ends a list keeps the blocks after it out of the list: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items);
+      expect(itemRuns(text)).toEqual(plainRuns(items));
+      expect(outerBlocks(text)).toEqual(blocks);
+      const zed = typeZed(text, caret);
+      expect(gfmItems(zed)).toEqual(items);
+      expect(outerBlocks(zed)).toEqual(typed);
+    });
+  }
+}
+
+// Where a later item of the list comes after an empty item of the first level and a blank line,
+// written at or past the content column of the item before the empty item, GFM reads it as an item
+// of the list too, and a paragraph after the list written as far in as a block after the list: the
+// empty item holds nothing, and the blank line after its marker line ends it. Once the item's
+// marker goes, they would go on with the item before it, so the newline key moves that later item,
+// with its lines, and a block after the list it would then take in, to the list's own column, as
+// Tab and Shift+Tab keep such lines out, with the caret at the start or the end of the empty item's
+// line, in a bullet and a numbered list and in a quote. The editor stores the first row as `*
+// Alpha\n\n\n\n* Bravo\n\nPara`. GFM reads the editor's items and the blocks outside the list after
+// the key (`items`, `blocks`), and `Zed` typed at the caret is a paragraph of its own between the
+// items (`typed`). `|` marks the caret after the key.
+for (const [before, carets, after, items, blocks, typed] of [
+  [
+    "- Alpha\n-\n\n  - Bravo\n\n  Para",
+    [8, 9],
+    "- Alpha\n\n|\n\n- Bravo\n\nPara",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["list", "Para"],
+    ["list", "Zed", "list", "Para"],
+  ],
+  [
+    "- Alpha\n-\n\n   - Bravo\n\n   Para",
+    [8, 9],
+    "- Alpha\n\n|\n\n- Bravo\n\nPara",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["list", "Para"],
+    ["list", "Zed", "list", "Para"],
+  ],
+  [
+    "1. Alpha\n2.\n\n   3. Bravo\n\n   Para",
+    [9, 11],
+    "1. Alpha\n\n|\n\n3. Bravo\n\nPara",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["list", "Para"],
+    ["list", "Zed", "list", "Para"],
+  ],
+  [
+    "> - Alpha\n> -\n>\n>   - Bravo\n>\n>   Para",
+    [10, 12, 13],
+    "> - Alpha\n>\n> |\n>\n> - Bravo\n>\n> Para",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["list", "Para"],
+    ["list", "Zed", "list", "Para"],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on an empty item keeps a later item and the blocks after the list where GFM read them: ${JSON.stringify(before)} at ${at}`, () => {
       const caret = after.indexOf("|");
       const text = after.replace("|", "");
       expect(pressNewline(before, at)).toEqual({ caret, text });
@@ -1041,6 +1113,86 @@ for (const [before, at, after, caret, items] of [
     expect(gfmItems(typed)).toEqual(items);
     expect(firstItemBlocks(typed)).toEqual(["Parent", "list", "Zed", "list"]);
   });
+}
+
+// Where a later item of that sublist comes after the empty item and a blank line, written at or
+// past the content column of the item before the empty item, GFM reads it as an item of the
+// sublist, and a paragraph of the parent after it written as far in as the parent's: the empty item
+// holds nothing, and the blank line after its marker line ends it. Once the marker goes, they
+// would go on with the item before it, so the newline key moves that later item, with its lines,
+// and a paragraph it would then take in, to the parent's content column, as at the first level,
+// with the caret at the start of the line, at the marker or at the end of the line, in a bullet
+// and a numbered sublist, one deeper down and a quote. The editor stores the first row as `* P\n\n
+//   * Alpha\n\n\n\n  * Bravo\n\n  Para`. GFM reads the editor's items after the key and once `Zed`
+// is typed at the caret (`items`), with Para a paragraph of P, and `Zed` one between P's sublists.
+// In a quote the editor holds the same items and blocks, but its stored Markdown drops the blank
+// line between Bravo's list and Para, where GFM then reads Para as more of Bravo's words. `|` marks
+// the caret after the key.
+for (const [before, carets, after, items] of [
+  [
+    "- P\n  - Alpha\n  -\n\n    - Bravo\n\n    Para",
+    [14, 16, 17],
+    "- P\n  - Alpha\n\n  |\n\n  - Bravo\n\n  Para",
+    [
+      ["P", null, 1, null],
+      ["Alpha", "P", 2, null],
+      ["Bravo", "P", 2, null],
+    ],
+  ],
+  [
+    "- P\n  - Alpha\n  -\n\n     - Bravo\n\n     Para",
+    [17],
+    "- P\n  - Alpha\n\n  |\n\n  - Bravo\n\n  Para",
+    [
+      ["P", null, 1, null],
+      ["Alpha", "P", 2, null],
+      ["Bravo", "P", 2, null],
+    ],
+  ],
+  [
+    "1. P\n   1. Alpha\n   2.\n\n      3. Bravo\n\n      Para",
+    [17, 22],
+    "1. P\n   1. Alpha\n\n   |\n\n   3. Bravo\n\n   Para",
+    [
+      ["P", null, 1, null],
+      ["Alpha", "P", 2, null],
+      ["Bravo", "P", 2, null],
+    ],
+  ],
+  [
+    "- Z\n  - P\n    - Alpha\n    -\n\n      - Bravo\n\n      Para",
+    [27],
+    "- Z\n  - P\n    - Alpha\n\n    |\n\n    - Bravo\n\n    Para",
+    [
+      ["Z", null, 1, null],
+      ["P", "Z", 2, null],
+      ["Alpha", "P", 3, null],
+      ["Bravo", "P", 3, null],
+    ],
+  ],
+  [
+    "> - P\n>   - Alpha\n>   -\n>\n>     - Bravo\n>\n>     Para",
+    [18, 23],
+    "> - P\n>   - Alpha\n>\n>   |\n>\n>   - Bravo\n>\n>   Para",
+    [
+      ["P", null, 1, null],
+      ["Alpha", "P", 2, null],
+      ["Bravo", "P", 2, null],
+    ],
+  ],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on an empty item inside a sublist keeps a later item and the parent's later blocks where GFM read them: ${JSON.stringify(before)} at ${at}`, () => {
+      const caret = after.indexOf("|");
+      const text = after.replace("|", "");
+      expect(pressNewline(before, at)).toEqual({ caret, text });
+      expect(gfmItems(text)).toEqual(items);
+      expect(listBlocks(text, "P")).toEqual([["P", "list", "Para"]]);
+      const zed = typeZed(text, caret);
+      expect(gfmItems(zed)).toEqual(items);
+      expect(listBlocks(zed, "P")).toEqual([["P", "list", "Zed", "list", "Para"]]);
+    });
+  }
 }
 
 // An item is empty only when it holds nothing beyond its marker line. On a blank marker line

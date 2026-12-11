@@ -1389,6 +1389,176 @@ for (const [key, before, after, items, blocks] of [
   });
 }
 
+// An item written after an empty item and a blank line is an item of the empty item's list to GFM,
+// though it stands at or past the empty item's content column: an item that holds nothing ends at
+// a blank line under its marker line. Tab on such an item puts it in the empty item, as the Proof
+// editor does, and the blank lines between the two go, since they would end the empty item before
+// it: the item goes to the empty item's content column from one, two or three spaces in, in a
+// bullet and a numbered list and in a quote, wherever the caret stands on its line and for a
+// selection of its words alone, and never stays outside with a new indent. A paragraph after the
+// list that the empty item would then take in moves to the column of the blocks that hold the
+// list. The editor stores the bullet rows as `* Alpha\n\n* * Bravo\n\nPara` and the numbered rows
+// as `1. Alpha\n\n2. 1. Bravo\n\nPara`. GFM reads the items and the blocks as the editor's, right
+// after the key and with `Zed` typed at the caret or over the selection, where Bravo's words then
+// read `typed`. `|` marks the caret, or the selection's ends, before and after the key.
+for (const [before, after, blocks, typed] of [
+  [
+    "- Alpha\n-\n\n - Bra|vo\n\n Para",
+    "- Alpha\n-\n  - Bra|vo\n\n Para",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "- Alpha\n-\n\n  - Bra|vo\n\n  Para",
+    "- Alpha\n-\n  - Bra|vo\n\nPara",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "- Alpha\n-\n\n   - Bra|vo\n\n   Para",
+    "- Alpha\n-\n  - Bra|vo\n\nPara",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "1. Alpha\n2.\n\n 3. Bra|vo\n\n Para",
+    "1. Alpha\n2.\n   1. Bra|vo\n\n Para",
+    'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "1. Alpha\n2.\n\n  3. Bra|vo\n\n  Para",
+    "1. Alpha\n2.\n   1. Bra|vo\n\n  Para",
+    'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "1. Alpha\n2.\n\n   3. Bra|vo\n\n   Para",
+    "1. Alpha\n2.\n   1. Bra|vo\n\nPara",
+    'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
+    "BraZedvo",
+  ],
+  [
+    "> - Alpha\n> -\n>\n>  - Bra|vo\n>\n>  Para",
+    "> - Alpha\n> -\n>   - Bra|vo\n>\n>  Para",
+    'quote[list[item(p:"Alpha"), item(list[item(p:"Bravo")])], p:"Para"]',
+    "BraZedvo",
+  ],
+  [
+    "> - Alpha\n> -\n>\n>   - Bra|vo\n>\n>   Para",
+    "> - Alpha\n> -\n>   - Bra|vo\n>\n> Para",
+    'quote[list[item(p:"Alpha"), item(list[item(p:"Bravo")])], p:"Para"]',
+    "BraZedvo",
+  ],
+  [
+    "> - Alpha\n> -\n>\n>    - Bra|vo\n>\n>    Para",
+    "> - Alpha\n> -\n>   - Bra|vo\n>\n> Para",
+    'quote[list[item(p:"Alpha"), item(list[item(p:"Bravo")])], p:"Para"]',
+    "BraZedvo",
+  ],
+  [
+    "- Alpha\n-\n\n|  - Bravo\n\n  Para",
+    "- Alpha\n-\n  - |Bravo\n\nPara",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "ZedBravo",
+  ],
+  [
+    "- Alpha\n-\n\n  - Bravo|\n\n  Para",
+    "- Alpha\n-\n  - Bravo|\n\nPara",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "BravoZed",
+  ],
+  [
+    "- Alpha\n-\n\n  - |Bra|vo\n\n  Para",
+    "- Alpha\n-\n  - |Bra|vo\n\nPara",
+    'list[item(p:"Alpha"), item(list[item(p:"Bravo")])] / p:"Para"',
+    "Zedvo",
+  ],
+  [
+    "1. Alpha\n2.\n\n   3. B|rav|o\n\n   Para",
+    "1. Alpha\n2.\n   1. B|rav|o\n\nPara",
+    'list(ordered)[item(p:"Alpha"), item(list(ordered)[item(p:"Bravo")])] / p:"Para"',
+    "BZedo",
+  ],
+] as const) {
+  test(`Tab puts an item written after an empty item and a blank line in that item: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual([
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+    ]);
+    expect(outline(field.value)).toBe(blocks);
+    const words = `${field.value.slice(0, field.selectionStart)}Zed${field.value.slice(field.selectionEnd)}`;
+    expect(gfmItems(words)).toEqual([
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      [typed, "", 2, null],
+    ]);
+  });
+}
+
+// A selection from Alpha's words, or from the empty item, to the words of such a later item moves
+// both into Alpha, as the Proof editor does: the empty item goes in Alpha's sublist, and the later
+// item, which then stands at Alpha's content column after it, goes there too with no change of its
+// indent, where the key moved it out of the list before. The paragraph after the list moves to the
+// column of the blocks that hold the list. The editor stores the first row as `* Alpha\n\n  *\n  *
+// Bravo\n\nPara`. Until words are typed in the empty item, GFM reads its marker under Alpha's words
+// as a heading underline, or a number there as more of those words, where the editor writes a
+// blank line before it, and Bravo already stands in Alpha's item there. With `Zed` typed in the
+// empty item, whose line `empty` is, GFM reads the items and the blocks as the editor's. `|` marks
+// the selection's ends, before and after the key.
+for (const [before, after, empty, blocks] of [
+  [
+    "- Al|pha\n-\n\n  - Bra|vo\n\n  Para",
+    "- Al|pha\n  -\n\n  - Bra|vo\n\nPara",
+    "  -",
+    'list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
+  ],
+  [
+    "- Alpha\n-|\n\n  - Bra|vo\n\n  Para",
+    "- Alpha\n  - |\n\n  - Bra|vo\n\nPara",
+    "  - ",
+    'list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
+  ],
+  [
+    "1. Al|pha\n2.\n\n   3. Bra|vo\n\n   Para",
+    "1. Al|pha\n   1.\n\n   1. Bra|vo\n\nPara",
+    "   1.",
+    'list(ordered)[item(p:"Alpha", list(ordered)[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
+  ],
+  [
+    "> - Al|pha\n> -\n>\n>   - Bra|vo\n>\n>   Para",
+    "> - Al|pha\n>   -\n>\n>   - Bra|vo\n>\n> Para",
+    ">   -",
+    'quote[list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])], p:"Para"]',
+  ],
+] as const) {
+  test(`Tab over a selection from an earlier item to an item written after an empty item and a blank line moves both: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(itemDepth(field.value, "Bravo")).toBe(2);
+    const typed = field.value.replace(`\n${empty}\n`, `\n${empty.trimEnd()} Zed\n`);
+    expect(gfmItems(typed)).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["Bravo", "Alpha", 2, null],
+    ]);
+    expect(outline(typed)).toBe(blocks);
+  });
+}
+
 // A selection Tab moves the blocks after a list out of the item it makes the list's last, and
 // moves the items it touches in those blocks too: each move there starts from where the blocks
 // then stand, so its edit of a line takes the place of the edit that moved the blocks, and the
@@ -1994,10 +2164,12 @@ for (const [text, mark] of [
 
 // The lines of a table make no item touched: a selection whose ends are both in the rows of one
 // table is the browser's own, on the lines under an item's words and on a marker line where the
-// table starts alike. A selection that also holds an item's words moves that item as before, and
-// no item for the table rows it holds: Tab moves Bravo alone into Alpha, and Shift+Tab, over
-// Alpha's words and the table of the item in Alpha, moves nothing, since Alpha is at the first
-// level. Each end stands right after its mark.
+// table starts alike. A selection that also holds an item's words moves that item as before:
+// Tab moves Bravo alone into Alpha. One that reaches a table's item from an earlier line crosses
+// the empty first paragraph the editor holds before that table, as before a heading, quote or code
+// on an item's marker line, and moves that item too: Shift+Tab over Alpha's words and the table of
+// the item in Alpha lifts the table's item, while Alpha stays at the first level. Each end stands
+// right after its mark.
 for (const [text, fromMark, toMark] of [
   ["- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a", "| 1"],
   ["- | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a", "| 1"],
@@ -2022,14 +2194,14 @@ test("Tab over a table row and the next item's words moves that item alone", () 
   expect(moved.slice(edit.map(from), edit.map(to))).toBe(" | 2 |\n  - Bra");
 });
 
-test("Shift+Tab over an item's words and a table row of the item in it moves nothing", () => {
+test("Shift+Tab over an item's words and a marker-line table of the item in it lifts the table's item", () => {
   const text = "- Alpha\n  - | a | b |\n    | - | - |\n- Bravo";
   const from = text.indexOf("Alpha") + 2;
   const to = text.indexOf("| a") + "| a".length;
   const edit = listSelectionTabEdit(text, from, to, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(text, edit)).toBe(text);
-  expect([edit.map(from), edit.map(to)]).toEqual([from, to]);
+  expect(applyEdit(text, edit)).toBe("- Alpha\n- | a | b |\n  | - | - |\n- Bravo");
+  expect([edit.map(from), edit.map(to)]).toEqual([from, to - 2]);
 });
 
 // A list item line is a line of the item's own paragraph only, so a line of a heading, a quote or
@@ -2083,12 +2255,13 @@ for (const [text, fromMark, toMark] of [
   }
 }
 
-// The Proof editor holds an empty first paragraph before a heading, a quote or code on an item's
-// marker line, and its list Tab counts that paragraph: a selection from an item's words into such a
-// block crosses it, and the key moves that item too, while one that starts on the block's line
-// moves only the items after it whose words it holds. The editor stores `* Zero\n  * Alpha\n  * #
-// Title\n* Charlie` for the first row and `* Zero\n* # Title\n  * Charlie` for the third. Each end
-// stands right after its mark.
+// The Proof editor holds an empty first paragraph before a heading, a quote, code or a table on an
+// item's marker line, and its list Tab counts that paragraph: a selection from an item's words into
+// such a block crosses it, and the key moves that item too, while one that starts on the block's
+// line moves only the items after it whose words it holds. The editor stores `* Zero\n  * Alpha\n
+//   * # Title\n* Charlie` for the first row, `* Zero\n* # Title\n  * Charlie` for the third, and
+// the table row with the table's item in Zero after Alpha, the table on the line under its marker.
+// Each end stands right after its mark.
 for (const [key, text, fromMark, toMark, after] of [
   [
     "Tab",
@@ -2104,6 +2277,13 @@ for (const [key, text, fromMark, toMark, after] of [
     "# Ti",
     "- Zero\n- Alpha\n- # Title\n- Bravo",
   ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n- | Cell | Box |\n  | --- | --- |\n- Charlie",
+    "- Al",
+    "| Ce",
+    "- Zero\n  - Alpha\n  - | Cell | Box |\n    | --- | --- |\n- Charlie",
+  ],
   ["Tab", "- Zero\n- # Title\n- Charlie", "Zero\n", "Char", "- Zero\n- # Title\n  - Charlie"],
   [
     "Shift+Tab",
@@ -2113,7 +2293,7 @@ for (const [key, text, fromMark, toMark, after] of [
     "- Zero\n  - # Title\n- Charlie",
   ],
 ] as const) {
-  test(`${key} over a heading on an item's marker line moves the items whose words the selection holds or crosses to it: ${JSON.stringify(text)} from ${JSON.stringify(fromMark)}`, () => {
+  test(`${key} over a heading or a table on an item's marker line moves the items whose words the selection holds or crosses to it: ${JSON.stringify(text)} from ${JSON.stringify(fromMark)}`, () => {
     const from = text.indexOf(fromMark) + fromMark.length;
     const to = text.indexOf(toMark) + toMark.length;
     const edit = listSelectionTabEdit(text, from, to, key === "Shift+Tab");

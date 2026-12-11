@@ -31,7 +31,8 @@ import {
  * The item moves both keys plan with: the re-indent of an item's lines (`shiftLines`,
  * `moveItem`), how an item put right under a paragraph line is written there (`itemOpening`), the
  * later items and blocks kept out of the item a key puts right before them (`keepItemsOut`,
- * `shiftBlocksOut`, and the newline key's `keepBlocksOut`), Tab and Shift+Tab on one item
+ * `shiftBlocksOut`, and the newline key's `keepBlocksOut`), the blank lines that go where a key
+ * puts more into an empty item (`blanksAfterEmptyItem`), Tab and Shift+Tab on one item
  * (`itemTabEdit`), the lift of items out of their list (`liftItems`), and the one edit that makes
  * many source changes (`joinEdits`). Tab and Shift+Tab
  * over a caret or a selection plan with them in `textarea-list-tab.ts`, and the newline key in
@@ -332,6 +333,25 @@ export function shiftBlocksOut(
   return blocksOut(text, after, column, container, quotes, original, edits, shift, moved, false);
 }
 
+/** The edit that takes out the blank lines between the marker line of an empty item, whose marker
+ *  `head` reads, and the line that starts at `next`, where a key puts what stands from that line
+ *  on into that item: CommonMark ends an item that holds nothing at a blank line after its marker
+ *  line, as an item may begin with one blank line only, so with those blank lines it would leave
+ *  what the key put there out of the item, where the Proof editor stores it in the item. Tab puts
+ *  an item into such an item (`itemTabEdit`, `sinkItem` in `textarea-list-tab.ts`), and Shift+Tab
+ *  puts the blocks after an empty item it lifts into it (`liftItems`). Undefined where no blank
+ *  line comes between. */
+export function blanksAfterEmptyItem(
+  text: string,
+  head: ListMarker,
+  next: number
+): SourceEdit | undefined {
+  const lineBreak = text.indexOf("\n", head.end);
+  return lineBreak !== -1 && lineBreak < next - 1
+    ? { end: next - 1, start: lineBreak, text: "" }
+    : undefined;
+}
+
 /** Moves the items of `list` from `index` on to `container`, each with its lines (`moveItem`),
  *  where it starts at `column` or further right. Where a key puts an item whose content starts at
  *  `column` right before them, as Tab puts the item before them in the sublist of the item before
@@ -489,10 +509,10 @@ export function joinsList(
  *  Proof editor puts them; where they open with a list on the line right after the paragraph
  *  that item ends with, at the end of the list, and its first item cannot interrupt that
  *  paragraph, a blank line goes before it too, so CommonMark keeps it a list. Where that item
- *  ends the list and holds nothing beyond its marker
- *  line, its marker on a line of its own or after `parent`'s, a blank line after it would end
- *  it, empty, and leave the blocks out of the list: the blank lines between its marker line and
- *  the blocks go, so they stay in it. Where `apart`, as for the newline key on that item
+ *  ends the list and holds nothing beyond its marker line, its marker on a line of its own or
+ *  after `parent`'s, a blank line after it would end it, empty, and leave the blocks out of the
+ *  list: the blank lines between its marker line and the blocks go, so they stay in it
+ *  (`blanksAfterEmptyItem`). Where `apart`, as for the newline key on that item
  *  (`emptyItemEdit` in `textarea-list-newline.ts`), the blocks go in an item of their own right
  *  after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks in a
  *  new item that copies `parent`: its marker is the next of the lifted item's list where that
@@ -643,7 +663,8 @@ export function liftItems(
       return { column, end: Math.max(blocksEnd, kept ?? blocksEnd) };
     }
     // The blank lines after the empty item's marker line go.
-    edits.push({ end: blocksStart - 1, start: afterEmpty - 1, text: "" });
+    const blanks = blanksAfterEmptyItem(text, empty.head, blocksStart);
+    if (blanks !== undefined) edits.push(blanks);
     if (token !== undefined) {
       const parentWords = parent.at + parent.token.length + parent.padding.length;
       const paragraph = after[0].type === "paragraph";
@@ -729,7 +750,10 @@ export function joinEdits(
  *  empty last item (`emptyItemEdit` in `textarea-list-newline.ts`), Shift+Tab puts the parent's
  *  blocks after the item's list in an item of their own after it (`liftItems`). Tab puts an item
  *  that lands right under the paragraph the item before it ends with as the Proof editor writes it
- *  there (`itemOpening`). Either key keeps the lines after the item it moves out of the item it
+ *  there (`itemOpening`). Where Tab puts the item into an empty item that holds nothing, after
+ *  blank lines that end that item in CommonMark, those blank lines go, as the editor stores the
+ *  item there (`blanksAfterEmptyItem`), also where the item already stands at that item's content
+ *  column. Either key keeps the lines after the item it moves out of the item it
  *  then comes right after, where CommonMark read them before the key (`keepLinesOut`): Tab the
  *  later items of the item's list and, where those all move or none comes after it, the blocks
  *  after the list; Shift+Tab, but for the newline key, the later items of the parent's list and the
@@ -752,9 +776,12 @@ export function itemTabEdit(
   const other = selectionMarker(text, otherItem, quotes);
   if (other === undefined) return unchanged;
   const by = outdent ? other.indent - current.indent : other.indent + other.width - current.indent;
-  if (by === 0) return unchanged;
+  // Tab into an empty item takes out the blank lines that end that item before `found.item`.
+  const blanks =
+    outdent || otherItem.children.length > 0 ? undefined : blanksAfterEmptyItem(text, other, start);
+  if (by === 0 && blanks === undefined) return unchanged;
 
-  const edits: SourceEdit[] = [];
+  const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
   if (outdent) {
     const index = found.list.children.indexOf(found.item);
     const blocks = otherItem.children;
@@ -811,5 +838,5 @@ export function itemTabEdit(
   const index = found.list.children.indexOf(found.item);
   const kept = keepLinesOut(text, placed, index + 1, contentIndent(other), quotes, original, edits);
   if (kept === false) return unchanged;
-  return joinEdits(text, start, kept ?? moved.end, edits);
+  return joinEdits(text, blanks?.start ?? start, kept ?? moved.end, edits);
 }

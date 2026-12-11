@@ -8,6 +8,7 @@ import {
   itemTabEdit,
   joinEdits,
   keepBlocksOut,
+  keepItemsOut,
   moveItem,
   shiftLines,
 } from "./textarea-list-move";
@@ -275,11 +276,16 @@ function sublistAt(item: Item, at: number, original: (offset: number) => number)
  *  list items around it stay items. The caret ends on that line, after its indent. Where the
  *  item's marker follows its parent's on the line, that line is the parent's marker line, and the
  *  caret ends where the item's marker was: the words typed there are the parent's. Where an empty
- *  item at the first level ends its list, the blocks after the list stood outside it, since the
- *  empty item held none of them; once its marker goes, a block at or past the content column of
- *  the item before would go on with that item, so each moves to the list's own column, where the
- *  editor writes it (`keepBlocksOut`), as Tab and Shift+Tab keep blocks out of the item they make
- *  a list's last (`shiftBlocksOut` in `textarea-list-move.ts`). */
+ *  item comes after another item, the later items of its list and the blocks after the list stood
+ *  where CommonMark read them: out of the item before, which the empty item's marker ended, and out
+ *  of the empty item, which holds nothing, as a blank line after its marker line ends it. Once its
+ *  marker goes, an item or a block at or past the content column of the item before would go on
+ *  with that item, so each moves to the column of the blocks that hold the list, where the editor
+ *  writes it: the list's own column at the first level, the parent's content column in a sublist.
+ *  The later items move with their lines (`keepItemsOut`) and, where they all move or none comes
+ *  after the empty item, the blocks after the list, indented code as fenced code
+ *  (`keepBlocksOut`), as Tab and Shift+Tab keep the lines after an item they move out of the item
+ *  they put right before them (`keepItemsOut`, `shiftBlocksOut` in `textarea-list-move.ts`). */
 function emptyItemEdit(
   text: string,
   start: number,
@@ -309,8 +315,11 @@ function emptyItemEdit(
   }
   const from = start + head.prefixEnd;
   let indent = "";
+  // The column, after the line's quotes, where the blocks that hold the item's list start.
+  let container: number | undefined = 0;
   if (found.parent !== undefined) {
     const parent = marker(text, found.parent, found.quotes, original);
+    container = parent === undefined ? undefined : contentIndent(parent);
     indent =
       parent === undefined
         ? text.slice(from, head.at)
@@ -326,13 +335,20 @@ function emptyItemEdit(
     edits.push({ end: next, start: next, text: blank });
   }
   const previous =
-    found.parent === undefined && found.list.children.at(-1) === found.item && found.previous
-      ? selectionMarker(text, found.previous, found.quotes, original)
-      : undefined;
-  const kept =
-    previous === undefined
+    found.previous === undefined
       ? undefined
-      : keepBlocksOut(text, found.after, contentIndent(previous), 0, found.quotes, original, edits);
+      : selectionMarker(text, found.previous, found.quotes, original);
+  let kept: number | undefined;
+  if (previous !== undefined && container !== undefined) {
+    const { after, list, quotes } = found;
+    const index = list.children.indexOf(found.item) + 1;
+    const column = contentIndent(previous);
+    const items = keepItemsOut(text, list, index, column, container, quotes, original, edits);
+    kept =
+      items.last === undefined
+        ? items.end
+        : (keepBlocksOut(text, after, items.last, container, quotes, original, edits) ?? items.end);
+  }
   const joined = joinEdits(text, edits[0].start, kept ?? edits[edits.length - 1].end, edits);
   return {
     caret: from + (above ? blank.length : 0) + indent.length,

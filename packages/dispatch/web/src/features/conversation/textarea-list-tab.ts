@@ -2,6 +2,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { afterOpeners, splitMarks, unitEdge, wordsAt } from "./textarea-list-inline";
 import {
+  blanksAfterEmptyItem,
   changesNothing,
   itemOpening,
   itemTabEdit,
@@ -170,10 +171,11 @@ function toItemWords(
  *  when its original end stood at the item's line start. A line that is no list item line, which
  *  a table's row is though this tree reads it as a paragraph, holds no words of the item
  *  (`lines`, `blockLines`): a selection that holds only such lines does not touch it. Where the
- *  item's marker line is such a line, as where a heading, a quote or code opens the item there,
- *  the editor holds an empty first paragraph before that block: a selection touches the item's
- *  one place only where it reaches it from an earlier line, as the editor's crosses that
- *  paragraph, and one that starts on that line, at the block's start or inside it, does not. */
+ *  item's marker line is such a line, as where a heading, a quote, code or a table opens the item
+ *  there, the editor holds an empty first paragraph before that block: a selection touches the
+ *  item's one place only where it reaches it from an earlier line, as the editor's crosses that
+ *  paragraph, and one that starts on that line, at the block's start or inside it, does not. So
+ *  a table this tree reads as the item's first paragraph opens the item with no words too. */
 function touchesItem(
   text: string,
   item: Item,
@@ -186,7 +188,10 @@ function touchesItem(
   if (head === undefined) return false;
   const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
   const first = item.children[0];
-  const firstEnd = first?.type === "paragraph" ? first.position?.end.offset : undefined;
+  const firstEnd =
+    first?.type === "paragraph" && !lines.has(first.position?.start.line ?? 0)
+      ? first.position?.end.offset
+      : undefined;
   // A task's box alone, and the content a probe put after a bare marker, are no words.
   const opensWithWords = firstEnd !== undefined && !(head.empty && original(firstEnd) <= head.end);
   if (!opensWithWords) {
@@ -277,11 +282,15 @@ interface SinkTarget {
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
  *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
  *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
- *  (`itemOpening`). `shift` is the columns `shiftBlocksOut` has moved the list's lines by, where it
- *  moved the list out of the item before it: the item moves from there, and writes each line it
- *  moves anew, so the edit `shiftBlocksOut` planned for that line gives way (`selectionTabEdit`).
- *  Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd` for the next item put
- *  in `other`, and returns whether `item` moved. */
+ *  (`itemOpening`). An item that already stands at that column goes in with no change of its
+ *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
+ *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
+ *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the item
+ *  there (`blanksAfterEmptyItem`). `shift` is the columns `shiftBlocksOut` has moved the list's
+ *  lines by, where it moved the list out of the item before it: the item moves from there, and
+ *  writes each line it moves anew, so the edit `shiftBlocksOut` planned for that line gives way
+ *  (`selectionTabEdit`). Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd`
+ *  for the next item put in `other`, and returns whether `item` went in `other`. */
 function sinkItem(
   text: string,
   list: List,
@@ -296,8 +305,12 @@ function sinkItem(
 ): boolean {
   const { other, otherHead } = target;
   // One Tab puts the item in `other`'s sublist, two blocks deeper than it stands.
-  if (other === undefined || !fits(item, depth + 2)) return false;
-  const by = otherHead === undefined ? 0 : otherHead.indent + otherHead.width - head.indent;
+  if (other === undefined || otherHead === undefined || !fits(item, depth + 2)) return false;
+  const by = otherHead.indent + otherHead.width - head.indent;
+  const blanks =
+    target.filled || other.children.length > 0 || head.split !== undefined
+      ? undefined
+      : blanksAfterEmptyItem(text, otherHead, head.at - head.indentEnd);
   if (!target.filled) {
     target.filled = true;
     target.paragraphEnd = endingParagraph(other, original);
@@ -306,11 +319,20 @@ function sinkItem(
   const token = target.joins === false ? `1${head.token.at(-1)}` : head.token;
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes, original);
   const anew = shift !== 0;
-  const moved =
-    by === 0
-      ? undefined
-      : moveItem(text, item, head, by + shift, token, quotes, original, edits, opening, anew);
+  const moved = moveItem(
+    text,
+    item,
+    head,
+    by + shift,
+    token,
+    quotes,
+    original,
+    edits,
+    opening,
+    anew
+  );
   if (moved === undefined) return false;
+  if (blanks !== undefined) edits.push(blanks);
   // In a numbered list, an item that cannot interrupt the paragraph becomes more of it, which then
   // runs to the item's end. Any other opens the list the next item joins, after no paragraph.
   const continues =
