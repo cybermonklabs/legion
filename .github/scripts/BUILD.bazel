@@ -598,9 +598,8 @@ harness_test(
     ],
 )
 
-# Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases
-# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh; one case
-# evaluates the verdict step's EVENT with ci_router_outputs.py --verdict-event.
+# Job test: ci-ok's verdict. The split-job cases read the real workflows, ci-ok's classes and
+# the production policy reader, which validates the held job guards and matrix projections.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
@@ -614,6 +613,8 @@ harness_test(
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
+        "//:.github/ci/pull-request-held-back.json",
         "//:github_workflows",
     ],
 )
@@ -650,22 +651,6 @@ harness_test(
         "gh-read.sh",
         "test-lib.sh",
         "testdata/gh-read/check-run-patch.stderr",
-    ],
-)
-
-# Job test: the large pull request's label and its approval-time ci-ok (a stand-in gh).
-harness_test(
-    name = "large_pr_lanes_test",
-    src = "large-pr-lanes.test.sh",
-    data = [
-        "gh-read.sh",
-        "large-pr-lanes.sh",
-        "test-lib.sh",
-        "testdata/gh-read/api-404.stderr",
-        "testdata/gh-read/label-post.stderr",
-        "testdata/gh-read/label-delete.stderr",
-        "//:.github/workflows/large-pr-label.yaml",
-        "//:.github/workflows/large-pr-lanes.yaml",
     ],
 )
 
@@ -1055,15 +1040,10 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
-# changes job's event step (bazel-select.sh event-fields), the steps of the workflows whose steps
-# a gate of changes holds (lint's notices and pull-request steps, the two-build Go step,
-# worker-image's report and image-target steps and dispatch-browser's reference rows) and ci.yaml's
-# own jobs, over the select step's answer with ci_router_outputs.py, and runs lane-verdicts.py and
-# ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
-# every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
-# cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
-# The interpolation case also reads bazel-test's real Go-event step environment.
+# Job test: the router's output expressions over supplied selector outputs. It evaluates
+# dispatch selection, cancellation, step gates, merge-group fail-open work and image verdicts
+# through ci_router_outputs.py and ci-ok-classes.sh. The image cases run ci-ok.sh with a stand-in
+# gh, and the interpolation case reads bazel-test's real Go-event step environment.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
@@ -1077,9 +1057,10 @@ harness_test(
         "ci_router_outputs.py",
         "ci_router_outputs_test_lib.py",
         "gh-read.sh",
-        "lane-verdicts.py",
         "runner-shutdown.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
+        "//:.github/ci/pull-request-held-back.json",
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
@@ -1317,6 +1298,7 @@ exports_files(
         "tool-fallback-nowhere-controls.sh",
         "tool-fallback-package-blobs.sh",
         "tool-fallback-row-call-sites.sh",
+        "workflow_conditions.py",
         "workflow_paths.py",
     ],
     visibility = [

@@ -408,6 +408,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/pull-request-held-back.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -420,8 +421,6 @@ exports_files(
         ".github/workflows/ci-job-test.yaml",
         ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
-        ".github/workflows/large-pr-label.yaml",
-        ".github/workflows/large-pr-lanes.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
@@ -429,6 +428,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
     ],
 )
 

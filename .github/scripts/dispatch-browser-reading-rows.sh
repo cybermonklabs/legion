@@ -100,9 +100,9 @@ how_ended() {
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
-# name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
-# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
-# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
+# name to `<caller> / `, or `<outer> / <caller> / ` in a nested reusable-workflow run,
+# and to this lane's jobs. Only shard and alone matrix rows have a leg; a failed producer remains
+# identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:

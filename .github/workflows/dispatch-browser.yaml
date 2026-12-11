@@ -26,9 +26,8 @@ on:
         description: >-
           The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
           ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
-          `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
-          (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
-          under it; every artifact name starts with it, so callers that share a run upload and
+          `<that id> / <job>`, so the merge job reads only the jobs under it;
+          every artifact name starts with it, so callers that share a run upload and
           download none of each other's; and the merge job's ci-ok report, where its caller asks
           for one, names it.
         type: string
@@ -126,7 +125,7 @@ jobs:
     name: shard-share (${{ matrix.shard }})
     needs: [binaries, dashboard]
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:

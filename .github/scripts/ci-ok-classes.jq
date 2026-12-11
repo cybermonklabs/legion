@@ -8,14 +8,12 @@
 #                      of `changes` for 'true', apart from pull_request, mapped to that output:
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
-#                      'true'`: selected only on a run that selects as a pull request, which a
-#                      pull_request run does and a dispatch naming as-pull-request-labels does too
-#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
+#                      'true'`: selected only on a pull_request run;
 #   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
 #                      the test rule 13 of check-workflow-files.sh reads a merge-group-only job by
 #                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
 #                      holding only `github.event_name != 'merge_group'` does not pass: selected
-#                      only on a merge_group run;
+#                      on a merge_group or schedule run when its output is true;
 #   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
 #                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
 #                      holds it to success on every run;
@@ -30,9 +28,9 @@
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
-# .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-workflow-files.sh's rule 16, and bazel/bazel-select.sh's answer, whose output for a job is
-# the one selected_by maps it to): one reading, so no reader of the classes disagrees with another.
+# .github/scripts/ci_ok_classes.py (check-workflow-files.sh's rule 16 and
+# bazel/bazel-select.sh's answer, whose output for a job is the one selected_by maps it to):
+# one reading, so no reader of the classes disagrees with another.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
@@ -41,8 +39,7 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 # is selected by.
 def pull_request_term: "needs\\.changes\\.outputs\\.pull_request\\s*==\\s*'[Tt][Rr][Uu][Ee]'";
 
-# The term that admits a job only on a merge_group run: the event's own name, which a dispatch or
-# an approval's run never carries, whatever it selects as.
+# The term that identifies merge-group work. ci-ok also requires it on the daily schedule.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
 def tested_outputs:

@@ -7,16 +7,11 @@ name: CI job envoy-go-checks
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# job whole.
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue, and on a
-# pull request only under its lane label, `lane:envoy_go_checks`: ci.yaml's envoy_go_checks
-# output carries the event and label terms
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
-# build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
-# request runs.
+# envoy's script tests, each a bash harness over fakes. The job runs wherever Bazel reaches its
+# work, on pull requests as well as merge groups. Its build, vet, format, generated-code and
+# migration checks are envoy-go-build's, which runs in the merge queue and daily run.
 #
 # Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
 # (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads

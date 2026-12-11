@@ -17,20 +17,9 @@
 #       Prints, as one JSON object, the fields of the event this script and its harness read
 #       (the artifact event-fields): event_name, ref and sha, the merge group's base_sha and
 #       head_sha (a record: the plan measures a group from BASE, never from that base_sha), the
-#       pull request's number, draft, base sha and label names, the
-#       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
-#       event and on a dispatch that gives the as-pull-request-labels input a list of label names,
-#       `[]` among them, and false on every other event: such a dispatch selects as a pull request
-#       with those labels, none for `[]` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request),
-#       and its pull_request field holds them, with no number and no base. This verb is the one
-#       reader of that input.
-#       It refuses an input that is no JSON array of label names, and one given beside every-job,
-#       two-builds-previous or formal-models-deep, on main, or on a ref that is no branch: each of
-#       those selects every job, the two-build job alone or formal-models alone, which no pull
-#       request does. Where $GITHUB_OUTPUT is
-#       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
-#       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
-#       its pull-request gates read.
+#       pull request's number, draft and base sha, the workflow_dispatch inputs, and
+#       selects_as_pull_request, true on a pull_request event alone. Where $GITHUB_OUTPUT
+#       is set it writes `pull_request` (true, or empty), which the pull-request gates read.
 #       It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and $GITHUB_SHA, as Actions
 #       sets them; the first job uploads the object as event-fields.
 #
@@ -56,8 +45,8 @@
 #                      so bazelisk's download of the base's fails, and with it the query.
 #         workflow     a merge group that changes any file under .github/workflows/, in its own
 #                      entry or in one ahead of it (the diff runs from BASE), or a pull request
-#                      (and its pull_request_review run, and a dispatch of a branch) that
-#                      changes .github/workflows/ci.yaml: every job, whole, no query.
+#                      (and a dispatch of a branch) that changes .github/workflows/ci.yaml:
+#                      every job, whole, no query.
 #         query        bazel-diff between the base and the head (bazel/affected.sh).
 #                      On a pull-request-like run, each job whose own workflow (the file it
 #                      calls, or one that file calls) changed runs whole as well.
@@ -76,16 +65,16 @@
 #
 #   answer
 #       Writes the outputs, and the files of the artifact bazel-reached under
-#       $BAZEL_REACHED_DIR, and answer.json under $BAZEL_SELECT_DIR (lane-verdicts.py reads it).
-#       Outputs (to $GITHUB_OUTPUT): one `true`/`false` per output of ci.yaml's changes job that
-#       reads steps.select.outputs.<name>: a job's own output, the one ci-ok reads the job as
-#       selected by (`selected_by` of .github/scripts/ci-ok-classes.jq, read through
-#       ci_ok_classes.py as lane-verdicts.py and ci_router_outputs.py read it), is true when any
-#       unit of a job it selects is listed below, and a step gate's output (one that selects no
-#       job, such as go_notices) is true when the unit named after it, its `_` as `-`, is listed;
-#       `bazel_units`, `{"<job>": {"<unit>": [<leg>, ...]}}`, every unit that runs and the legs that
-#       have targets; and `selector_failed`. The label terms stay in ci.yaml's expressions:
-#       these values are the tool's answer before them.
+#       $BAZEL_REACHED_DIR, and answer.json under $BAZEL_SELECT_DIR.
+#       Outputs (to $GITHUB_OUTPUT): one `true`/`false` per selecting output read from
+#       steps.select.outputs.<name>. ci_ok_classes.py reads each output's caller through
+#       selected_by of ci-ok-classes.jq. Step gates answer for the unit named after them,
+#       with `_` as `-`. `bazel_units` keeps raw reached units and their physical legs.
+#       On pull requests ci_ok_classes.pull_request_held_back then applies the checked
+#       producer policy, leaving fast siblings admitted, and writes `held_back` and
+#       `pull_request_legs`. Other events receive empty projections and no hold.
+#       A failed graph answer still uses a valid policy. A refused policy emits no
+#       projections: permanent guards and checked fast-only matrix fallbacks remain safe.
 #       In the query mode a unit runs on the tests bazel-diff reached among
 #       `tests(<its patterns>)` (bazel query), and a unit of no test (a build unit) on the
 #       targets it reached among the patterns themselves. A job whose step files,
@@ -97,11 +86,11 @@
 #       patterns, and each of its legs takes its share when it expands them (the `leg` verb).
 #       Any failure (a step of the plan's that did not succeed, a query that failed, a unit that
 #       cannot be read, ci-ok's classes that cannot be read off ci.yaml, a job an output selects
-#       that names no unit) fails open: every job true, every unit whole, and selector_failed=true,
-#       which ci-ok fails.
-#       Env: OUTCOMES, the outcome of each step the plan ran, as `<step>=<outcome>` words (plan,
-#       and in the query mode setup and affected); BAZEL_AFFECTED_DIR, where bazel/affected.sh
-#       left reached.txt (its stdout) and bazel-diff.txt (the tool's raw answer).
+#       that names no unit) fails open on raw reach: every job true, every unit whole, and
+#       selector_failed=true, which ci-ok fails. A valid PR policy still holds slow work.
+#       Env: EVENT_FIELDS (the file event-fields wrote), OUTCOMES, the outcome of each step
+#       the plan ran, as `<step>=<outcome>` words (plan, and in query mode setup and affected);
+#       BAZEL_AFFECTED_DIR, where affected.sh left reached.txt and bazel-diff.txt.
 #
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
@@ -149,37 +138,15 @@ case "$verb" in
   event-fields)
     : "${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH names the event payload}"
     if ! fields=$(jq -c --arg event "${GITHUB_EVENT_NAME:?}" --arg ref "${GITHUB_REF:-}" --arg sha "${GITHUB_SHA:-}" '
-      def refused($why): error("as-pull-request-labels \($why)");
-      (.inputs // {}) as $inputs
-      | ($inputs["as-pull-request-labels"] // "" | tostring) as $given
-      | (if $event != "workflow_dispatch" or ($given | test("^\\s*$")) then null
-         # Collect the parse result before binding it: jq 1.6 otherwise catches downstream
-         # refusal errors here as if fromjson had failed.
-         else ($given | [try fromjson catch null][0]) as $labels
-         | if ($labels | type) != "array" or any($labels[]; type != "string") then
-             refused("is \($given | tojson), which is no JSON array of label names")
-           elif ($inputs["every-job"] | tostring) == "true" then
-             refused("and every-job are given together: a pull request never selects every job")
-           elif ($inputs["two-builds-previous"] // "" | tostring) != "" then
-             refused("and two-builds-previous are given together: a pull request never runs the two-build job alone")
-           elif ($inputs["formal-models-deep"] | tostring) == "true" then
-             refused("and formal-models-deep are given together: a pull request never runs formal-models alone")
-           elif $ref == "refs/heads/main" then
-             refused("is given on a dispatch of main, which selects every job: dispatch a branch")
-           elif ($ref | startswith("refs/heads/") | not) then
-             refused("is given on \($ref), which is no branch and so selects every job: dispatch a branch")
-           else $labels end
-         end) as $dispatched
-      | {
+      {
           event_name: $event,
           ref: $ref,
           sha: $sha,
           merge_group: (if .merge_group then {base_sha: .merge_group.base_sha, head_sha: .merge_group.head_sha} else null end),
-          pull_request: (if .pull_request then {number: .pull_request.number, draft: .pull_request.draft,
-              base_sha: .pull_request.base.sha, labels: [.pull_request.labels[]?.name]}
-            elif $dispatched then {number: null, draft: false, base_sha: null, labels: $dispatched}
+          pull_request: (if $event == "pull_request" and .pull_request then
+              {number: .pull_request.number, draft: .pull_request.draft, base_sha: .pull_request.base.sha}
             else null end),
-          selects_as_pull_request: ($event == "pull_request" or $dispatched != null),
+          selects_as_pull_request: ($event == "pull_request"),
           inputs: (.inputs // null)
         }' "$GITHUB_EVENT_PATH" 2>&1); then
       echo "::error::bazel/bazel-select.sh event-fields: $(sed -E 's/^jq: error \(at [^)]*\): //' <<<"$fields")" >&2
@@ -187,8 +154,7 @@ case "$verb" in
     fi
     printf '%s\n' "$fields"
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
-      jq -r 'if .selects_as_pull_request then "pull_request=true", "labels=\(.pull_request.labels | tojson)"
-        else "pull_request=", "labels=[]" end' <<<"$fields" >> "$GITHUB_OUTPUT"
+      jq -r 'if .selects_as_pull_request then "pull_request=true" else "pull_request=" end' <<<"$fields" >> "$GITHUB_OUTPUT"
     fi
     exit 0
     ;;
@@ -222,7 +188,7 @@ WORKFLOWS = ".github/workflows/"
 BAZEL_VERSION = ".bazelversion"
 UNIT = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?:\[([1-9][0-9]*)\])?")
 UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
-MACHINERY = {"bazel_units", "selector_failed"}
+MACHINERY = {"bazel_units", "selector_failed", "held_back", "pull_request_legs"}
 STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
 RUN_SHAPE_FIELDS = {
@@ -713,48 +679,69 @@ def answer():
         whole = {job: f"the first job could not answer, so every job runs whole: {failure}" for job in units}
         print(f"::error::bazel-select: {failure}; every job runs whole, and selector_failed=true fails ci-ok")
 
-    # The files of bazel-reached and the leg lists.
-    listed = {}
-    for job, job_units in sorted(units.items()):
-        for unit, entry in sorted(job_units.items()):
-            folder = REACHED_DIR / job
-            if job in whole or unit in whole_units.get(job, {}):
-                legs = list(range(1, entry["legs"] + 1))
-                body = "whole\n" + "".join(f"{p}\n" for p in entry["patterns"])
-                folder.mkdir(parents=True, exist_ok=True)
-                for leg in legs:
-                    (folder / f"{unit}.{leg}.txt").write_text(body)
-            elif unit in ran.get(job, {}):
-                labels = ran[job][unit]
-                legs = list(range(1, min(entry["legs"], len(labels)) + 1))
-                folder.mkdir(parents=True, exist_ok=True)
-                for leg in legs:
-                    (folder / f"{unit}.{leg}.txt").write_text("".join(f"{label}\n" for label in share(labels, entry["legs"], leg)))
-            else:
-                continue
-            listed.setdefault(job, {})[unit] = legs
-    REACHED_DIR.mkdir(parents=True, exist_ok=True)
+    def write_reached():
+        """Write raw reach, including held work: consumers and artifacts retain this answer."""
+        listed = {}
+        for job, job_units in sorted(units.items()):
+            for unit, entry in sorted(job_units.items()):
+                folder = REACHED_DIR / job
+                if job in whole or unit in whole_units.get(job, {}):
+                    legs = list(range(1, entry["legs"] + 1))
+                    body = "whole\n" + "".join(f"{p}\n" for p in entry["patterns"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    for leg in legs:
+                        (folder / f"{unit}.{leg}.txt").write_text(body)
+                elif unit in ran.get(job, {}):
+                    labels = ran[job][unit]
+                    legs = list(range(1, min(entry["legs"], len(labels)) + 1))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    for leg in legs:
+                        (folder / f"{unit}.{leg}.txt").write_text("".join(
+                            f"{label}\n" for label in share(labels, entry["legs"], leg)))
+                else:
+                    continue
+                listed.setdefault(job, {})[unit] = legs
+        REACHED_DIR.mkdir(parents=True, exist_ok=True)
+        return listed
 
-    # On a run that cannot answer, every output is true, a job with no unit listed among
-    # them, so every job starts and ci-ok reads selector_failed.
-    values = []
+    listed = write_reached()
+    values = {}
     listed_units = {unit.replace("-", "_") for job in listed.values() for unit in job}
     for name in answered:
         if mode == "failed":
-            values.append((name, "true"))
+            values[name] = "true"
         elif jobs_by_output[name]:
-            values.append((name, "true" if any(job in listed for job in jobs_by_output[name]) else "false"))
+            values[name] = "true" if any(job in listed for job in jobs_by_output[name]) else "false"
         else:
-            values.append((name, "true" if name in listed_units else "false"))
-    values.append(("bazel_units", json.dumps(listed, separators=(",", ":"), sort_keys=True)))
-    values.append(("selector_failed", "true" if mode == "failed" else "false"))
-    output(values)
+            values[name] = "true" if name in listed_units else "false"
+    values["bazel_units"] = json.dumps(listed, separators=(",", ":"), sort_keys=True)
+    values["selector_failed"] = "true" if mode == "failed" else "false"
+
+    from ci_ok_classes import Unreadable, pull_request_held_back
+
+    try:
+        fields = json.loads(Path(os.environ["EVENT_FIELDS"]).read_text())
+        placement = pull_request_held_back(Path.cwd(), fields, values)
+    except (Unreadable, OSError, ValueError, KeyError) as error:
+        failure = f"pull-request placement could not be validated: {error}"
+        mode, ran, whole_units = "failed", {}, {}
+        whole = {job: f"the first job could not answer, so every job runs whole: {failure}" for job in units}
+        listed = write_reached()
+        values = {name: "true" for name in answered}
+        values["bazel_units"] = json.dumps(listed, separators=(",", ":"), sort_keys=True)
+        values["selector_failed"] = "true"
+        print(f"::error::bazel-select: {failure}; every job runs whole, and selector_failed=true fails ci-ok")
+    else:
+        values = placement["outputs"]
+        for name in ("held_back", "pull_request_legs"):
+            values[name] = json.dumps(placement[name], separators=(",", ":"), sort_keys=True)
+    output(values.items())
 
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     summary = {"mode": mode, "why": failure if mode == "failed" else (record or {}).get("why", ""),
                "whole": whole, "whole_units": whole_units,
                "reached": {job: {u: len(l) for u, l in us.items()} for job, us in ran.items()},
-               "units": listed, "outputs": dict(values[:-2])}
+               "units": listed, "outputs": {name: values[name] for name in answered}}
     (SELECT_DIR / "answer.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     print(f"bazel-select answer: {mode}; {len(listed)} job(s) with units to run")
     for job in sorted(listed):

@@ -2,15 +2,13 @@ name: CI job lint
 
 # The steps of `.github/workflows/ci.yaml#lint` job, in a file of its own, and the private-name check of the
 # repository in a job beside it (private-names, below).
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# ci.yaml's job of the same id calls this file and keeps `needs: changes` and its caller gate.
+# The slow lint job skips pull requests; private-names runs on every admitted call.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# job whole.
 #
 # The lint job's independent checks run through .github/scripts/harness-pool.sh: each of their
 # steps queues its command and returns, the commands run beside each other, no more at once than
@@ -78,6 +76,7 @@ env:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
     # Above the sum of what its steps take: every step but the quality report took 10.3 min at
     # most on green pull-request runs; the Gazelle diff and the test inventory below took 1.8 min

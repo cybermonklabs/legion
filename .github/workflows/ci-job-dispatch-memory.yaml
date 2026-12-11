@@ -1,17 +1,15 @@
 name: CI job dispatch-memory
 
 # The steps of `.github/workflows/ci.yaml#dispatch-memory` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so each job of this file carries only the
-# `if:` that reads its own unit's presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# ci.yaml's job of the same id calls this file and keeps `needs: changes` and its caller gate.
+# Each job reads its own unit's presence in `bazel_units`, skipping unreached units
+# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# Pull requests hold dispatch-memory while its reached cistore sibling remains admitted.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# job whole.
 #
 # The steps are in two jobs that run beside each other, each the runner of one unit:
 # dispatch-memory, the Dispatch server's memory tests, on Postgres (unit dispatch-memory), and
@@ -41,7 +39,7 @@ env:
 
 jobs:
   dispatch-memory:
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     services:

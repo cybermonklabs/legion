@@ -165,11 +165,10 @@
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
-# output is the changes job's statement that the run selects as a pull request, which only a
-# `pull_request` event and a `workflow_dispatch` naming as-pull-request-labels make
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), so of the events coverage is
-# owed on it admits `pull_request` alone. It is read so only where that output is exactly the
-# `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
+# output is the changes job's statement that the event is a pull request. A `pull_request`
+# event alone makes it true, so it admits `pull_request` alone. It is read so only where that
+# output is exactly the `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`;
+# any other is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists

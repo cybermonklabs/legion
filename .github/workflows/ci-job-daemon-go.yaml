@@ -1,13 +1,13 @@
 name: CI job daemon-go
 
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
-# own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller), and the
-# stamped shape gate's step reads its own unit's (merge-order) the same way. Each of them carries
-# the caller's fail-open term too, a `changes` whose result is not success, which runs every unit
-# whole on all its legs: the legs matrices then list every leg their BAZEL_UNIT names
+# ci.yaml's job of the same id calls this file and keeps `needs: changes` and its caller gate.
+# Each job here reads its units' presence in `bazel_units`, skipping unreached units
+# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# The stamped shape gate's step reads its own unit, merge-order, the same way.
+# On a pull request the guards hold the race jobs, and the plain matrix admits only projected
+# fast legs, with leg 2 as its fallback when the projection is missing.
+# On other events a `changes` result other than success runs each unit whole on all its legs
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
@@ -95,13 +95,13 @@ jobs:
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
     name: daemon-go (share ${{ matrix.leg }})
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] != null
+    if: (github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"daemon-go":{"daemon-go-legs":[2]}}')['daemon-go']['daemon-go-legs'] != null) || (github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] != null))
     runs-on: ubuntu-24.04
     strategy:
       # One leg's failure leaves the others running, so each reports its own packages.
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}
+        leg: ${{ github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"daemon-go":{"daemon-go-legs":[2]}}')['daemon-go']['daemon-go-legs'] || (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}
     # Each go test step's -timeout must fire before the runner cancels the job, so a hung test
     # prints the goroutine dump that names it. A step's worst case is therefore its largest
     # measured green duration plus its own -timeout. Over the 158 green daemon-go jobs that
@@ -143,8 +143,8 @@ jobs:
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The fuzz count follows the lane. A pull-request run, and a dispatch that selects as one
-      # (the changes job's pull_request output), takes the reduced count below; every
+      # The fuzz count follows the lane. A pull-request run (also named by the changes job's
+      # pull_request output) takes the reduced count below; every
       # other lane — a merge group, a dispatched run — takes the empty string, which every reader
       # treats as unset (classify's run_fuzz_test.go and sender_fuzz_test.go), so the full count
       # lives in the Go source alone and the queue still runs it. sender_fuzz_test.go's own count
@@ -282,7 +282,7 @@ jobs:
   # (internal/classify's). The comment on each step of daemon-go-legs' says why it is there.
   daemon-go-race-legs:
     name: daemon-go-race (daemon share ${{ matrix.leg }})
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null
+    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -467,7 +467,7 @@ jobs:
   # under 45, the most a new job may hold.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order share)
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
+    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

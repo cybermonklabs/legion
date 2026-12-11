@@ -1,31 +1,12 @@
 #!/usr/bin/env python3
-"""What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
-ref, one set of pull request labels, one set of workflow_dispatch inputs and one answer of the
-tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expression. Its
-harness, ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a
-`lane:<output>` label turns on that one output, and every other label, `full-ci` among them,
-turns on nothing
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); it holds a
-dispatched run's selection and the workflow's cancel key to what they promise: a dispatch of
-main selects every job, a dispatch of a branch selects what a merge group with the same answer
-selects and its answer is measured against its merge base with main as a merge group's is
-against its base, and a newer dispatch of a branch cancels that branch's older one
-(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
-while a dispatch naming as-pull-request-labels selects as a pull request with those labels and
-never runs a slow suite the same dispatch without them would not
-(.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
-it holds a scheduled run to selecting every job, in a group keyed on its own run id
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); it
-reads, with --steps, whether each step a called workflow gates on what the changes job hands it
-runs (the step gates go_notices and dispatch_two_builds_go), and, with --jobs, whether each job of
-a called workflow runs and the legs its matrix lists (the fail-open jobs' sub-jobs when `changes`
-did not succeed); and it reads, with --ci-jobs, whether each job of the workflow runs, and, with
---verdict-event, the EVENT ci-ok's verdict step hands ci-ok.sh: the harness holds the worker-image
-job to running on a merge group's first attempt alone, where the tool reached the image's target,
-and ci-ok's verdict on each run to that job's result. The browser and pgvector-textsearch image
-jobs instead run whole without a graph gate, and ci-ok requires their success even when the
-tool reaches no target.
+"""Read `.github/workflows/ci.yaml#changes` expressions over an event, ref, dispatch inputs
+and the select step's supplied outputs, as GitHub Actions evaluates them.
 
+The router's answer holds measured slow jobs and matrix legs on pull requests. The production
+reader in ci_ok_classes.py validates that policy; this expression reader does not classify work
+or apply the policy again. Its existing harness reads dispatch selection, cancellation,
+step gates, fail-open merge-group jobs and image verdicts. The daily schedule runs every job,
+including the worker-image build and probe, without publishing that image.
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
@@ -34,8 +15,7 @@ step that carries an `id` runs in bash, from the root of this repository, with i
 GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_OUTPUT, RUNNER_TEMP (a directory of its own) and
 GITHUB_EVENT_PATH set, and its outputs are what it wrote there. GITHUB_EVENT_PATH names the
 payload GitHub would write for the run (payload()), so the `event` step, which runs
-bazel/bazel-select.sh event-fields, says whether the run selects as a pull request and with which
-labels by the script's own reading of that payload. The steps that read
+bazel/bazel-select.sh event-fields, says whether the event is a pull request. The steps that read
 the repository, Bazel or the network it models instead of running (MODELLED_STEPS): the `select`
 step's outputs are the answer given; the `base` step's `sha` is the --base given, since that step
 fetches main's history to find it; and the `plan` step and the Bazel steps after it write nothing
@@ -70,18 +50,16 @@ not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --event <name> [--ref <ref>] [--sha <sha>]
   [--run-id <id>] [--run-attempt <n>] [--base <sha>] [--pull-base <sha>] [--group-base <sha>]
-  [--input <name>=<value>]... [--label <name>]...
+  [--input <name>=<value>]...
   [--verdict <output>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--concurrency | --step-env <step name> | --steps <job> [--changes-result <result>]
    | --jobs <job> [--changes-result <result>] | --ci-jobs [--changes-result <result>]]
-       ci_router_outputs.py <workflow> --held-back
        ci_router_outputs.py <workflow> --event <name> [--changes-outputs <JSON>] --verdict-event
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. The answer
 is the `select` step's outputs: one for each output of the changes job that reads
 steps.select.outputs.<name>. --verdicts sets the tool's answer for every job and step gate
 (default true); --verdict overrides one, bazel_units and selector_failed among them (by default
-`{}` and `false`). --ref defaults to a pull request's merge ref (on pull_request and
-pull_request_review, whose payload carries the pull request as well), the queue's branch, or
+`{}` and `false`). --ref defaults to a pull request's merge ref, the queue's branch, or
 refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's `github.run_id`, to
 eleven 1s; --run-attempt, its `github.run_attempt`, to 1. --base is the commit the run is measured
 against, forty 3s by default: the commit the
@@ -106,10 +84,6 @@ for each key of its matrix whose value is an expression, as that expression eval
 prints instead `<job>=<true|false>` for each job of <workflow> itself, its `if:` evaluated over the
 changes job's outputs and needs.changes.result as under --steps, on the run's attempt and a pull
 request that is no draft.
---held-back prints, one per line, the outputs a pull request holds back without a label, the slow
-suites'. It finds each by the
-label read in its expression's text rather than by evaluating it, so a broken term cannot drop one
-from that list.
 --verdict-event prints what the EVENT that the verdict step (id `verdict`) of <workflow>'s ci-ok
 job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
 --event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,
@@ -132,7 +106,7 @@ import yaml
 # place, so one left there would be a file in the tree no change made.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import classes, select_reads  # noqa: E402
+from ci_ok_classes import select_reads  # noqa: E402
 
 # A quoted string of an expression, where a doubled single quote is one quote inside it.
 STRING = r"'(?:[^']|'')*'"
@@ -183,11 +157,7 @@ def known(value):
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
 # context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
 # supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
-# else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused. The pull request's labels are refused too: an output reads
-# them only from the event step (LABELS_READ), which reads them, or a dispatch's
-# as-pull-request-labels, off the payload, so no expression decides a second way which labels a
-# run selects with.
+# else, `github.event.pull_request` or `github.event` as a whole among them, is refused.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
@@ -195,9 +165,6 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
-# The one read of the labels a run selects with: the event step's output, which
-# bazel/bazel-select.sh event-fields writes. held_back finds the slow suites' outputs by it.
-LABELS_READ = "steps.event.outputs.labels"
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
 # reads. GitHub reads
 # context and property names in any case, so these do too: an `INPUTS.x` is the same read.
@@ -684,17 +651,17 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 
 def payload(context):
     """The event payload GitHub writes to GITHUB_EVENT_PATH for the run, in the fields a step of the
-    changes job reads (bazel/bazel-select.sh event-fields): the pull request's number, draft, base
-    and labels on pull_request and pull_request_review, the group's base and head on merge_group,
+    changes job reads (bazel/bazel-select.sh event-fields): the pull request's number, draft and
+    base on pull_request, the group's base and head on merge_group,
     and on workflow_dispatch the ref and every input this workflow declares, each as text, as
     GitHub writes them there."""
     github = context["github"]
     event = github["event_name"]
     pull_request = github["event"]["pull_request"]
     body = {}
-    if event in ("pull_request", "pull_request_review"):
+    if event == "pull_request":
         body["pull_request"] = {"number": pull_request["number"], "draft": False,
-                                "base": {"sha": pull_request["base"]["sha"]}, "labels": pull_request["labels"]}
+                                "base": {"sha": pull_request["base"]["sha"]}}
     if event == "merge_group":
         body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github["sha"]}
     if event == "workflow_dispatch":
@@ -889,20 +856,6 @@ def verdict_event(document, event, outputs):
     return text_of(Evaluator(context).evaluate(text))
 
 
-def held_back(document, read):
-    """The outputs of the changes job that a pull request holds back without a label: the slow
-    suites'. Each reads the labels the run selects with (LABELS_READ), found in its text rather than
-    by evaluating it, so a broken label term cannot drop it from the list. The output of a job ci-ok
-    reads as pull request only (`read`, the caller's reading of ci-ok's classes through
-    ci_ok_classes.py, off each job's own `if:`) is left out: dispatch_browser_pr reads the labels
-    too, to give way to the full browser lane, but holds nothing back. --held-back prints them, and
-    lane-verdicts.py reads them."""
-    outputs = document["jobs"]["changes"]["outputs"]
-    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
-    return [name for name, expression in outputs.items()
-            if name not in pr_only and LABELS_READ in str(expression)]
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
@@ -915,9 +868,7 @@ def main():
     parser.add_argument("--pull-base")
     parser.add_argument("--group-base")
     parser.add_argument("--input", action="append", default=[])
-    parser.add_argument("--held-back", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
-    parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--verdict", action="append", default=[])
     parser.add_argument("--verdicts", default="true", choices=["true", "false"])
     parser.add_argument("--steps")
@@ -940,12 +891,8 @@ def main():
             return 2
         return 0
     outputs = document["jobs"]["changes"]["outputs"]
-    if args.held_back:
-        for name in held_back(document, classes(document)):
-            print(name)
-        return 0
     if not args.event:
-        parser.error("--event is required unless --held-back is given")
+        parser.error("--event is required")
     # The select step's answer: one value for each output of the changes job that reads
     # steps.select.outputs.<name>, bazel_units and selector_failed among them.
     answered = []
@@ -953,7 +900,7 @@ def main():
         for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
-    machinery = {"bazel_units": "{}", "selector_failed": "false"}
+    machinery = {"bazel_units": "{}", "selector_failed": "false", "held_back": "{}", "pull_request_legs": "{}"}
     answer = {name: machinery.get(name, args.verdicts) for name in answered}
     for pair in args.verdict:
         name, _, value = pair.partition("=")
@@ -978,9 +925,7 @@ def main():
                 print(f"ci_router_outputs: --step-outputs {pair}: {line!r} is no <name>=<value> line", file=sys.stderr)
                 return 2
             given[step_id][name] = value
-    # A review's event carries the pull request it reviews, and its run checks out that pull
-    # request's merge ref, as a pull request's own run does.
-    pull_request = args.event in ("pull_request", "pull_request_review")
+    pull_request = args.event == "pull_request"
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
@@ -990,7 +935,6 @@ def main():
                        "run_attempt": args.run_attempt,
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "draft": False if pull_request else None,
-                                                  "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
                                  "merge_group": {"base_sha": (args.group_base or args.base) if args.event == "merge_group" else None}}},
             "inputs": dispatch_inputs(document, args.event, args.input),

@@ -13,9 +13,7 @@ name: CI job plugin-pack
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
 # test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# runs every job whole.
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package

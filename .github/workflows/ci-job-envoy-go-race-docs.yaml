@@ -1,8 +1,8 @@
 name: CI job envoy-go-race-docs
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-docs` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Every admitted call runs all
-# three native legs, independently of Bazel's answer.
+# The caller retains the non-path event and draft rules. Pull requests run the projected fast
+# native legs, with leg 3 as the missing-projection fallback; other events run all three.
 # Keeping the steps here keeps ci.yaml within its size cap.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -35,12 +35,13 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    if: github.event_name != 'pull_request' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: ${{ github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] || fromJSON('[1, 2, 3]') }}
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
     # then the step's own 60 minutes, which is 66 under this limit of 70.
@@ -105,10 +106,11 @@ jobs:
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
       # go_legs.py lists the current package tests before assigning their anchored -run pattern.
       # pipefail preserves a refused listing; xargs -r starts no test on empty output.
+      # The manifest still has three groups; the PR matrix admits only its fast group.
       - name: Race-test the document service
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

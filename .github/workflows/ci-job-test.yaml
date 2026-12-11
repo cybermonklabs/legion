@@ -11,11 +11,9 @@ name: CI job test
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
 # test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# runs every job whole.
 #
-# The two are the halves of what was one job, and no step of either reads the event or a label:
+# The two are the halves of what was one job, and no step of either selects its job's events:
 # each step runs wherever its job runs.
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
@@ -23,9 +21,7 @@ name: CI job test
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
 # and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
-# libraries. Its `test` output is held back on a pull request without the label lane:test, so it
-# runs in the merge queue
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# libraries. Its complete native suite runs on each eligible pull request, merge group and daily run.
 #
 # The daemon's Go tests, which the test job used to carry, are
 # .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
@@ -185,8 +181,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-report.test.sh .github/scripts/ci-ok-report.test.sh
       - name: Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-reconcile.test.sh .github/scripts/ci-ok-reconcile.test.sh
-      - name: Test the large pull request's label and its approval-time ci-ok (a stand-in gh)
-        run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
       - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)

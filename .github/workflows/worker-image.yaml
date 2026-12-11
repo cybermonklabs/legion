@@ -4,6 +4,11 @@ on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
     inputs:
+      publish:
+        description: Push the image and permit its digest record and attestation; false for CI build-and-probe calls
+        type: boolean
+        required: false
+        default: true
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
         type: string
@@ -35,7 +40,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group; empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group or daily run; empty for every other caller
         type: string
         required: false
         default: ""
@@ -52,6 +57,11 @@ on:
   # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
   workflow_dispatch:
     inputs:
+      publish:
+        description: Push the image and permit its digest record and attestation
+        type: boolean
+        required: false
+        default: true
       pi_legion_version:
         description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image
         type: string
@@ -190,7 +200,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
-          push: ${{ github.event_name != 'merge_group' }}
+          push: ${{ inputs.publish && github.event_name != 'merge_group' }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
@@ -210,7 +220,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
       - name: Record digest
         id: record
-        if: github.event_name != 'merge_group'
+        if: inputs.publish && github.event_name != 'merge_group'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -267,7 +277,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && inputs.publish && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

@@ -765,9 +765,9 @@ def pin_inputs():
     f1("go-work-go-line.txt")
 
 
-# The test targets no unit holds whose test files a step of a job that runs on every change runs
-# itself, each with that job and the file its step names: lint runs them on every change, so no
-# unit needs to.
+# The test targets no unit holds whose test files a job's step runs itself, each with the job
+# and the file its step names: lint runs them in every merge group and the daily run, not on a
+# pull request, so no unit needs to.
 ALWAYS_RUN_STEPS = {
     "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),

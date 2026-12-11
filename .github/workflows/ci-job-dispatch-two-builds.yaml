@@ -9,9 +9,7 @@ name: CI job dispatch-two-builds
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# job whole.
 #
 # The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
 # `changes` output of the same name (dispatch_two_builds_go), selected by Bazel from that unit's
@@ -391,9 +389,8 @@ jobs:
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
-  # the merge and its wall time does not grow; so do the approval-time run of a large pull request
-  # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
-  # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
+  # the merge and its wall time does not grow; so does the daily scheduled run, which audits the
+  # queue's selection. A pull-request or
   # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
   # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
   # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
@@ -403,7 +400,7 @@ jobs:
   # Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
+    if: (github.event_name == 'merge_group' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

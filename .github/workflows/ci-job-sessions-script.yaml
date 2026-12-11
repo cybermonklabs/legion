@@ -7,9 +7,7 @@ name: CI job sessions-script
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# job whole.
 #
 # What runs here is scripts/sessions' own suite, which measures message-wait.ts over a session
 # store of its own: it creates a database on the server LEGION_TEST_PG_DSN names, writes the

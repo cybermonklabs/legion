@@ -1,7 +1,7 @@
 name: CI job envoy-go
 
 # The steps of `.github/workflows/ci.yaml#envoy-go` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Its five native unit legs run
+# The caller retains the non-path event and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
 # Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through
@@ -202,7 +202,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
@@ -350,7 +350,7 @@ jobs:
   # The rest of the plain run the race build cannot make, beside the legs.
   envoy-go-race-impossible:
     name: envoy-go (race-impossible share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
     # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 7 round-trip probe = 27 minutes.

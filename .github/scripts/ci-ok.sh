@@ -56,17 +56,12 @@
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
 #   NEEDS              `changes`' result and outputs, as `toJSON(needs.changes)` gives them, and
-#                      every other job's result, in the shape `toJSON(needs)` would give it. Two
-#                      of those outputs are no gate on a job: `bazel_units`, the tool's own answer
-#                      for every job before the label terms, which is how a job a pull request
-#                      held back is told from one the change never reached (ci-ok.jq), and
-#                      `selector_failed`, which `changes` writes `true` when it could not answer
-#                      which targets the change reaches: it then starts every job whole, so
-#                      every other rule here passes, and this verdict fails the run on that
-#                      output alone.
-#   EVENT              the event the run is judged as: `pull_request` where the changes job's
-#                      pull_request output says the run selects as a pull request (a dispatch
-#                      naming as-pull-request-labels does too), else `github.event_name`.
+#                      every other job's result, in the shape `toJSON(needs)` would give it.
+#                      `held_back` names the reached callers, jobs and matrix legs the validated
+#                      policy holds on a pull request; `bazel_units` keeps the raw graph reach.
+#                      `selector_failed` is true when the selector could not answer, and fails
+#                      this verdict even when all admitted jobs succeeded.
+#   EVENT              `pull_request` on a pull-request run, else `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
 #                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
@@ -75,18 +70,10 @@
 #                      EVENT is pull_request too.
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs.
 #   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
-#                      `github.event_name == 'merge_group'`: one is selected only when EVENT is
-#                      merge_group too, which it is on a merge_group run alone (EVENT above).
-#                      ci-ok-classes.sh reads it off ci.yaml's jobs. No pull request runs such a
-#                      job, so none holds it back, and its skip there gets no not-run line.
-#                      (A job an event must hold back in any other way needs no list: `changes`
-#                      sets its output false there, as it does
-#                      for the slow suites on a pull request without the job's own
-#                      lane:<output> label, whose skip this verdict accepts and whose line
-#                      says the pull request held it back. It also sets dispatch-browser-pr's
-#                      output false on a pull request whose run selects the full dispatch-browser
-#                      lane, which runs the subset's rows on the same head: that skip's line names
-#                      the full lane's coverage, and it gets no not-run line.)
+#                      `github.event_name == 'merge_group'`: selected on merge_group and schedule
+#                      when its selecting output is true. ci-ok-classes.sh reads it off ci.yaml.
+#                      Such a job does not run on a pull request and gets no held-work notice
+#                      unless the validated held_back projection names it.
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
@@ -106,21 +93,12 @@
 # prints every job's result and whether it was selected, and an `::error::` for each failure
 # naming the job, its result and why.
 #
-# A job the tool reached and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this
-# head, and the verdict accepts its skip as it accepts any job changes did not select. Its own
-# line reads `<job>: skipped (...)` among the jobs that ran, and the pass line says every job
-# changes selected succeeded, so a reader of a green ci-ok could take it for a job that passed.
-# So after the verdict, pass or fail, each such job gets a line of its own, `not run at this head:
-# <job> (reached by the tool, held back on a pull request; the merge queue runs the suites
-# bazel-diff reaches from its own base, which may be fewer than this head's selection, and
-# lane:<output> runs it here only for a need the pull request names)`, naming the job's
-# own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
-# and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
-# the pull request's page says what a green ci-ok did not run. A job that runs runs the units and
-# legs whose targets the tool reached, and a unit it skips is one the change does not reach, so a
-# success covers every part of the job the change can affect. A run that held nothing back writes
-# no summary and no notice: only a pull request can hold a job back, so ci-ok-report.sh's
-# merge-group calls, inside other jobs, never write one.
+# After the verdict, pass or fail, each caller, job and leg in `held_back` gets a line of its own:
+# `not run at this head: <job> (reached by the tool, held back on a pull request; <queue_runs>)`.
+# Names come from the called workflow's actual job names and matrix values, also inside a mixed
+# caller that succeeded. The job summary lists those lines apart from the callers that ran and
+# passed, and one notice annotation carries the same lines onto the pull request's checks.
+# A run that held nothing back writes no summary and no notice.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... MERGE_GROUP_ONLY=... ALWAYS_RUN=... \
@@ -175,6 +153,61 @@ if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
 fi
 
+# Render only the answer's validated held projection, never a second classification of jobs.
+# Reuse the expression library for the workflow's actual names and matrices. Non-PR verdicts
+# have no held work, including report calls from a merge group.
+held_names='{}'
+if [ "$EVENT" = pull_request ] && jq -e '(.changes.outputs.held_back // "{}") | fromjson | length > 0' \
+  <<<"$NEEDS" >/dev/null; then
+  held_names=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+scripts = Path(sys.argv[1])
+sys.path.insert(0, str(scripts))
+from ci_router_outputs import Evaluator, Refused, interpolate, known, resolved_matrix, workflow_inputs
+import yaml
+
+needs = json.loads(os.environ["NEEDS"])
+held = json.loads(needs["changes"]["outputs"]["held_back"])
+names = {}
+ci = None
+root = scripts.parent.parent
+context = {"github": {"event_name": os.environ["EVENT"]}, "needs": needs, "inputs": {}}
+for caller, jobs in held.items():
+    if jobs is None:
+        names[caller] = [caller]
+        continue
+    if ci is None:
+        ci = yaml.safe_load((root / ".github/workflows/ci.yaml").read_text())
+    call = ci["jobs"][caller]
+    workflow = yaml.safe_load((root / call["uses"].removeprefix("./")).read_text())
+    inputs = workflow_inputs(workflow, call.get("with") or {}, context)
+    matrix_context = dict(context, github={"event_name": "merge_group"}, inputs=inputs)
+    rendered = []
+    for job_id, legs in jobs.items():
+        job = workflow["jobs"][job_id]
+        matrix = (job.get("strategy") or {}).get("matrix")
+        if matrix is None:
+            rows = [{}]
+        else:
+            if legs is not None:
+                axes = [key for key in matrix if key not in ("include", "exclude")]
+                if len(axes) != 1:
+                    raise Refused(f"{caller}/{job_id}: held legs need one matrix axis")
+                matrix = dict(matrix, **{axes[0]: legs})
+            rows, unresolved = resolved_matrix(matrix, Evaluator(matrix_context))
+            if unresolved:
+                raise Refused(f"{caller}/{job_id}: cannot resolve held matrix: {unresolved}")
+        for row in rows:
+            name = known(interpolate(job.get("name", job_id), Evaluator(dict(context, inputs=inputs, matrix=row))))
+            rendered.append(f"{caller} / {name}")
+    names[caller] = rendered
+print(json.dumps(names))
+PY
+  )
+fi
+
 # One row per line, tab-separated: `info` and the line to print, `error` and the ::error:: text,
 # `passed` and a job that ended `success`, or `not_run` and the line naming a job a pull request
 # held back. Every job is printed in NEEDS order, after each ALWAYS_RUN job NEEDS lacks and before
@@ -211,7 +244,7 @@ include "ci-ok";
       (select($result != "success")
        | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"]),
       (select($out.selector_failed == "true")
-       | ["error", "changes could not answer which targets this change reaches (needs.changes.outputs.selector_failed is true), so it started every job whole and this run cannot pass; its log says what failed"])
+       | ["error", "changes could not answer which targets this change reaches (needs.changes.outputs.selector_failed is true), and this run cannot pass; its log says what failed"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -219,8 +252,6 @@ include "ci-ok";
     elif ($map | has($job)) then
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
-        (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (reached by the tool, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -235,11 +266,14 @@ include "ci-ok";
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
     ($needs | to_entries[] | rows(.key; .value.result // "absent")),
-    ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"))
+    ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
+    (($needs | keys_unsorted[]) as $job | $held_names[$job][]?
+     | ["not_run", "not run at this head: \(.) (reached by the tool, held back on a pull request; \(queue_runs))"])
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
-  --argjson mg "$MERGE_GROUP_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson mg "$MERGE_GROUP_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
+  --argjson held_names "$held_names" "$program" <<<"$NEEDS")
 
 errors=()
 passed=()

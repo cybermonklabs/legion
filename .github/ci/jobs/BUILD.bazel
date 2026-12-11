@@ -48,10 +48,12 @@ filegroup(
     srcs = [
         "//:.github/ci-images.yaml",
         "//:.github/ci-tools.yaml",
+        "//:.github/ci/pull-request-held-back.json",
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
+        "//.github/scripts:workflow_conditions.py",
         "//bazel:bazel-select.sh",
         "//bazel:bazel_patterns.py",
     ],
@@ -61,14 +63,19 @@ filegroup(
     name = "action_ci_ok_report",
     srcs = [
         "//.github/actions/ci-ok-report:all_files",
+        "//:.github/ci/pull-request-held-back.json",
+        "//:github_workflows",
         "//.github/scripts:ci-ok.jq",
         "//.github/scripts:ci-ok.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci-ok-classes.sh",
         "//.github/scripts:ci-ok-report.sh",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:ci_router_outputs.py",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:post-check-run.sh",
         "//.github/scripts:runner-shutdown.sh",
+        "//.github/scripts:workflow_conditions.py",
     ],
 )
 

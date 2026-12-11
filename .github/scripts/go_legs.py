@@ -7,12 +7,12 @@ prints on its standard output, one line each and nothing else, what the leg's `g
 given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
 directory of the repository, `packages/envoy`), each as `./<directory>/`, in the file's order,
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
-that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
-runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
-which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
-go test step pipes what this prints to xargs:
+that group's `-run=^(<name>|…)$` and then the package. <legs> is the job's full leg count in
+.github/go-legs.yaml, not the number of legs allocated by the current run's filtered matrix.
+The build flags are the leg's own `go test`'s (`-race`), under which a split package's tests are
+listed, so the listing is the build the run then reuses. A leg's go test step pipes this to xargs:
 
-    python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
+    python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} 5 | xargs go test …
 
 The native package-placement rules, errors and warnings are in
 .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
