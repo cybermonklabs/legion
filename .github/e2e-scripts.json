@@ -505,6 +505,18 @@
       "dispatch_only": true
     },
     {
+      "script": "first-message-stopped.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "FIRST_MESSAGE_STOPPED_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "issue-pod-start-small-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
