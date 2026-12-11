@@ -63,7 +63,10 @@ import { type CompositionStep, holdCompositionStep } from "./shared-undo";
  * after all of its words, stay where they are. Their words among the composition's own have no
  * place in the committed text, so they stand where the composition stood, and the committed text
  * goes in after them. A write of the editor's host made meanwhile, such as an upload's answer,
- * stays as a collaborator's change does (`asTheHost`).
+ * stays as a collaborator's change does (`asTheHost`). A DOM read triggered by a host call, such
+ * as Define (`defineSelection`), still belongs to the reader: the view's DOM observer reads
+ * outside the outer host scope (`asTheReader`), so the repair takes back the composition's
+ * pending edits along with its other reads.
  * A composition that held a line break at one of its updates and ends with no text, as when the
  * person cancels it, is taken back the same way, and no text goes in: what the composition replaced
  * comes back, with what a collaborator put in meanwhile, and nothing else changes. The cancel
@@ -624,14 +627,16 @@ function theirChanges(before: Node, after: Node): ReplaceStep[] {
   });
 }
 
-/** How many writes of the editor's host are in progress (`asTheHost`). */
+/** How many writes of the editor's host are in progress (`asTheHost`): while ProseMirror reads the
+ *  page, only those begun inside that read (`asTheReader`). */
 let hostWrites = 0;
 
 /**
  * Runs `write`, a write of the editor's host, and answers what it answers. A host write can land
  * while a composition is open or while its end waits, as an upload's answer can, and the repair
- * takes back only the reader's composition: each change of the document made meanwhile stays, as
- * a collaborator's change does (`recordedSteps`).
+ * takes back only the reader's composition: each change of the document the write makes stays, as
+ * a collaborator's change does (`recordedSteps`). A DOM read triggered by the write belongs to
+ * the reader, not the host (`asTheReader` in the plugin's view).
  */
 export function asTheHost<T>(write: () => T): T {
   hostWrites += 1;
@@ -1212,11 +1217,32 @@ export const wholeTextInputPlugin = $prose(() => {
         finishFirst(view);
       };
       for (const type of ACTS) editable.addEventListener(type, beforeAnAct, { capture: true });
+      // ProseMirror's native handlers, microtasks, timers and MutationObserver callback look up
+      // this observer's `flush` at each read, as `readThePage` and `finishFirst` do. A read belongs
+      // to the reader even inside a host call: its dispatches, including synthetic Enter and
+      // Backspace with no composition meta and appended transactions, remain reader-owned.
+      // Suspend only the outer host scope: an explicit `asTheHost` inside the read still counts.
+      const observer = domObserverOf(view);
+      const inherited = !Object.hasOwn(observer, "flush");
+      const { flush } = observer;
+      const asTheReader = function (this: unknown, ...args: unknown[]) {
+        const writes = hostWrites;
+        hostWrites = 0;
+        try {
+          return Reflect.apply(flush, this, args);
+        } finally {
+          hostWrites = writes;
+        }
+      };
+      observer.flush = asTheReader;
       return {
         destroy: () => {
           for (const type of ACTS) {
             editable.removeEventListener(type, beforeAnAct, { capture: true });
           }
+          if (observer.flush !== asTheReader) return;
+          if (inherited) Reflect.deleteProperty(observer, "flush");
+          else observer.flush = flush;
         },
       };
     },

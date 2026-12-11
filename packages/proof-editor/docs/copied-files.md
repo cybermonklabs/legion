@@ -267,6 +267,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 77. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
     It runs the handle's writes and the typed-block commands' `dispatch` through that module's host scope: the handle object is made through `writesOfTheHost`, and the `dispatch` it passes to `createTypedBlockCommands` calls `view.dispatch` inside `asTheHost`, so that a write of the host's made while the reader composes stays through the composition's repair.
+    DOM reads triggered by a host call, including `defineSelection`, remain reader-owned because the plugin suspends the outer host scope during the view's DOM observer `flush`, while an explicit host write nested inside that read still counts as the host's.
 
 78. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
     In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.

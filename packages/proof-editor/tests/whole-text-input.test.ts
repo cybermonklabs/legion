@@ -2342,3 +2342,124 @@ test("under shared Undo, Kilo typed right before a composition of Zed, which Pro
     { undo: "shared" }
   );
 });
+
+/** The input method's next edit of the composition `growOnThePage` grows, on the page alone: an o
+ *  put into the page's text right after the composed M, with the caret after it. ProseMirror's
+ *  `MutationObserver` holds the change until its microtask, so ProseMirror has not read it. The M
+ *  begins its block, so the o goes into the first text of the page that begins with an M. */
+function oAfterTheComposedM(view: EditorView): void {
+  const texts = view.dom.ownerDocument.createTreeWalker(view.dom, window.NodeFilter.SHOW_TEXT);
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    const text = node as Text;
+    if (!text.data.startsWith("M")) continue;
+    text.insertData(1, "o");
+    text.ownerDocument.getSelection()?.collapse(text, 2);
+    return;
+  }
+  throw new Error("no text of the page begins with the composed M");
+}
+
+// The host can have ProseMirror read the page while the reader composes, as its Define does before
+// it reads the selection (`defineSelection`): that read takes the edit the input method has made on
+// the page and ProseMirror has not read yet, an o after the composed M. The read is the reader's,
+// though the host's call made it: the repair takes it back with the composition's other reads, so
+// the cancel leaves `Alpha Bravo`, the commit the committed words alone, which one Undo takes back.
+// The read of a view's first DOM change calls `getComputedStyle` bare (`checkCSS`), so for the
+// host's call that global is the window's. The row fails where the read counts as a write of the
+// host's, which the repair keeps: the cancel then leaves `Alpha oBravo`.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, an edit of a multiline composition that ProseMirror reads for the host's defineSelection is one of the composition's reads, which go when it is ${cancelled ? "cancelled" : "committed"}`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ handle, press, view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          growOnThePage(view, caret);
+          oAfterTheComposedM(view);
+          const defined = withDomGlobals(["getComputedStyle"], () => handle.defineSelection());
+          expect(defined, "a collapsed selection defines nothing but still reads the page").toBe(
+            false
+          );
+          expect(blocks(view.state.doc), "ProseMirror read the o for the host").toEqual([
+            ["paragraph", "Alpha Zed"],
+            ["paragraph", "MoBravo"],
+          ]);
+          composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMo");
+          // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(
+            cancelled ? [["paragraph", "Alpha Bravo"]] : [["paragraph", "Alpha Zed⏎MoBravo"]]
+          );
+          press("Mod-z");
+          expect(blocks(view.state.doc), "one Undo gives back the document before it").toEqual([
+            ["paragraph", "Alpha Bravo"],
+          ]);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// A write of the host's can run inside that read, as where the host answers a transaction of the
+// editor's at once through the handle: here it settles the pending picture at the end of Charlie as
+// the read's transaction is dispatched. That write is the host's still, and the repair keeps it as
+// in the rows of the host's settlement above, while the o the read took goes with the
+// composition's other reads. The row fails where each change made inside the read counts as the
+// reader's, the host's write among them: the repair takes the settlement back, and the pending
+// picture comes back.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, the host's settlement of a pending picture made inside ProseMirror's read for the host's defineSelection stays when the multiline composition is ${cancelled ? "cancelled" : "committed"}, and one Undo keeps it`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async ({ handle, press, view }) => {
+          const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+          const picture = view.state.schema.nodes.image.create({
+            alt: "shot.png",
+            src: PENDING,
+            title: "",
+          });
+          view.dispatch(view.state.tr.insert(charlie, picture).setMeta("addToHistory", false));
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          const original = view.state.doc;
+          growOnThePage(view, caret);
+          oAfterTheComposedM(view);
+          // The host's answer to the first change dispatched while it defines: the read's.
+          const { dispatch } = view;
+          let reading = true;
+          const settled: boolean[] = [];
+          view.dispatch = (tr) => {
+            dispatch(tr);
+            if (!reading || !tr.docChanged) return;
+            reading = false;
+            settled.push(handle.resolvePendingPicture(PENDING, SETTLED));
+          };
+          try {
+            withDomGlobals(["getComputedStyle"], () => handle.defineSelection());
+          } finally {
+            view.dispatch = dispatch;
+          }
+          expect(settled, "the host settles it inside the read").toEqual([true]);
+          expect(blocks(view.state.doc), "ProseMirror read the o for the host").toEqual([
+            ["paragraph", "Alpha Zed"],
+            ["paragraph", "MoBravo"],
+            ["paragraph", "Charlie\uFFFC"],
+          ]);
+          const words = cancelled ? "" : "Zed\nMo";
+          composeOnThePage(view, "compositionend", words);
+          // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(blocksWith(original, caret, words));
+          expect(pictures(view.state.doc), "the settled picture stays").toEqual([STORED]);
+          press("Mod-z");
+          expect(blocks(view.state.doc)).toEqual(blocks(original));
+          expect(pictures(view.state.doc), "Undo keeps the settled picture").toEqual([STORED]);
+        },
+        { undo }
+      );
+    });
+  }
+}
