@@ -71,6 +71,7 @@ go_test(
         "exclusion_test.go",
         "unenforcing_replica_outcome_test.go",
         "unenforcing_replica_test.go",
+        "verdicts_test.go",
     ],
     data = [
         "testdata/nats-server-releases.json",

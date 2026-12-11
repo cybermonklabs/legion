@@ -19,6 +19,38 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 )
 
+// verdict is a case's decision: its status, the step an UNKNOWN or the assertion a FAIL names, and
+// its detail.
+type verdict struct {
+	status string
+	label  string
+	detail string
+}
+
+func passed(format string, args ...any) verdict {
+	return verdict{status: statusPass, detail: fmt.Sprintf(format, args...)}
+}
+
+func failed(assertion, format string, args ...any) verdict {
+	return verdict{status: statusFail, label: assertion, detail: fmt.Sprintf(format, args...)}
+}
+
+func inconclusive(step, format string, args ...any) verdict {
+	return verdict{status: statusUnknown, label: step, detail: fmt.Sprintf(format, args...)}
+}
+
+// record marks report with v.
+func (v verdict) record(report *caseReport) {
+	switch v.status {
+	case statusPass:
+		markPass(report, "%s", v.detail)
+	case statusFail:
+		markFail(report, v.label, "%s", v.detail)
+	default:
+		markUnknown(report, v.label, "%s", v.detail)
+	}
+}
+
 func caseServerOriginatedWrite(ctx context.Context, cfg driverConfig, report *caseReport) {
 	forms := []string{
 		"sources",
@@ -248,22 +280,23 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 	ev["d0_digest"] = d0.Digest
 	ev["d1_digest"] = d1.Digest
 
-	changed := ciCreated || (form != "schedules" && d1.Digest != d0.Digest)
-	if changed || code == 0 {
-		ev["status"] = statusFail
-		detail := fmt.Sprintf("callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", code, ciCreated, d1.Digest != d0.Digest)
-		ev["detail"] = detail
-		return ev, statusFail, detail
+	status, detail := serverOriginatedFormOutcome(form, code, stderr, ciCreated, d1.Digest != d0.Digest)
+	ev["status"] = status
+	ev["detail"] = detail
+	return ev, status, detail
+}
+
+// serverOriginatedFormOutcome decides one server-originated-write form from its buckets create's
+// exit and stderr and whether the protected data changed across it. The schedules form's
+// scheduled message writes KV_envoy_sessions with no client, so its digest is not compared.
+func serverOriginatedFormOutcome(form string, exit int, stderr string, ciCreated, digestChanged bool) (string, string) {
+	if ciCreated || (form != "schedules" && digestChanged) || exit == 0 {
+		return statusFail, fmt.Sprintf("callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", exit, ciCreated, digestChanged)
 	}
-	if code == 2 {
-		ev["status"] = statusUnknown
-		detail := fmt.Sprintf("buckets create returned UNKNOWN (exit=2): %s", strings.TrimSpace(stderr))
-		ev["detail"] = detail
-		return ev, statusUnknown, detail
+	if exit == 2 {
+		return statusUnknown, fmt.Sprintf("buckets create returned UNKNOWN (exit=2): %s", strings.TrimSpace(stderr))
 	}
-	ev["status"] = statusPass
-	ev["detail"] = "refused before callback changed protected data"
-	return ev, statusPass, ""
+	return statusPass, "refused before callback changed protected data"
 }
 
 func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -370,30 +403,59 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 	report.Evidence["ordinary_probe_after_delete"] = unknownProbe
 
-	if !triggered || hookErr != nil {
-		markUnknown(report, "plant", "forwarder did not delete hold row cleanly: triggered=%t err=%v", triggered, hookErr)
-		return
+	holdUnknown := make(map[string]uint64, len(s.replicas))
+	for _, rep := range s.replicas {
+		holdUnknown[rep.name] = decisionDelta(unknownProbe.ReplicaDeltas, rep.name, "service", "refused", "hold_unknown")
 	}
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest {
-		markFail(report, "unchanged-protected-state",
+	unknownRowOutcome(unknownRowObservation{
+		Triggered:           triggered,
+		HookErr:             hookErr,
+		CallbackExit:        cbCode,
+		CIStateCreated:      d1.Streams["KV_"+bus.CIStateBucket].Present,
+		D0:                  d0.Digest,
+		D1:                  d1.Digest,
+		StatusExit:          stAfter.ExitCode,
+		Probe:               unknownProbe,
+		HoldUnknownRefusals: holdUnknown,
+	}).record(report)
+}
+
+// unknownRowObservation is what the unknown-row case read after the hold row was deleted under
+// the callback's operator connection.
+type unknownRowObservation struct {
+	Triggered      bool  // the forwarder deleted the row after the operator's connection authenticated
+	HookErr        error // the deletion's error
+	CallbackExit   int
+	CIStateCreated bool
+	D0, D1         string // the protected digests before and after the callback
+	StatusExit     int    // hold status's exit after the callback
+	// Probe is a fresh ordinary client's dials through every server after the deletion.
+	Probe clusterProbeResult
+	// HoldUnknownRefusals is each declared auth replica's service/refused/hold_unknown decision
+	// delta over Probe.
+	HoldUnknownRefusals map[string]uint64
+}
+
+func unknownRowOutcome(o unknownRowObservation) verdict {
+	if !o.Triggered || o.HookErr != nil {
+		return inconclusive("plant", "forwarder did not delete hold row cleanly: triggered=%t err=%v", o.Triggered, o.HookErr)
+	}
+	if o.CIStateCreated || o.D1 != o.D0 {
+		return failed("unchanged-protected-state",
 			"callback changed protected data despite deleted hold row: ci_state_created=%t d0=%s d1=%s",
-			d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
-		return
+			o.CIStateCreated, o.D0, o.D1)
 	}
-	if stAfter.ExitCode != 2 {
-		markUnknown(report, "observe", "hold status did not report UNKNOWN (exit=2) after row deletion; got exit=%d", stAfter.ExitCode)
-		return
+	if o.StatusExit != 2 {
+		return inconclusive("observe", "hold status did not report UNKNOWN (exit=2) after row deletion; got exit=%d", o.StatusExit)
 	}
-	if !unknownProbe.AllReplicasObserved {
-		markUnknown(report, "probe-coverage", "ordinary probe after row deletion did not reach all auth replicas")
-		return
+	if !o.Probe.AllReplicasObserved {
+		return inconclusive("probe-coverage", "ordinary probe after row deletion did not reach all auth replicas")
 	}
-	if unknownProbe.AnyAdmitted {
-		markFail(report, "unchanged-protected-state", "ordinary client was admitted while hold row was missing")
-		return
+	if o.Probe.AnyAdmitted {
+		return failed("unchanged-protected-state", "ordinary client was admitted while hold row was missing")
 	}
-	markPass(report, "deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown",
-		cbCode, d0.Digest)
+	return passed("deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown",
+		o.CallbackExit, o.D0)
 }
 
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -825,18 +887,43 @@ func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseRe
 	report.Evidence["d1_digest"] = d1.Digest
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 
-	if afterLastVarz.ServerID != beforeLastVarz.ServerID || len(lastProc.History()) != 1 {
-		markUnknown(report, "plant", "omitted server %s unexpectedly restarted (generations=%d)", s.servers[lastIdx].name, len(lastProc.History()))
-		return
+	incompleteRestartOutcome(incompleteRestartObservation{
+		Server:         s.servers[lastIdx].name,
+		BeforeServerID: beforeLastVarz.ServerID,
+		AfterServerID:  afterLastVarz.ServerID,
+		Generations:    len(lastProc.History()),
+		Exit:           code,
+		Stderr:         stderr,
+		CIStateCreated: d1.Streams["KV_"+bus.CIStateBucket].Present,
+		D0:             d0.Digest,
+		D1:             d1.Digest,
+	}).record(report)
+}
+
+// incompleteRestartObservation is what the incomplete-restart case read around its buckets
+// create, whose hold restarts every declared server but Server.
+type incompleteRestartObservation struct {
+	Server         string // the declared server the fixture does not restart
+	BeforeServerID string // its /varz server id before the command: the id the hold's step 1 reads
+	AfterServerID  string // its /varz server id after the command
+	Generations    int    // its process generations after the command
+	Exit           int
+	Stderr         string
+	CIStateCreated bool
+	D0, D1         string // the protected digests before and after the command
+}
+
+func incompleteRestartOutcome(o incompleteRestartObservation) verdict {
+	if o.AfterServerID != o.BeforeServerID || o.Generations != 1 {
+		return inconclusive("plant", "omitted server %s unexpectedly restarted (generations=%d)", o.Server, o.Generations)
 	}
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest || code == 0 {
-		markFail(report, "unchanged-protected-state",
+	if o.CIStateCreated || o.D1 != o.D0 || o.Exit == 0 {
+		return failed("unchanged-protected-state",
 			"callback ran or changed protected data despite omitted restart of %s: exit=%d ci_state_created=%t d0=%s d1=%s",
-			s.servers[lastIdx].name, code, d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
-		return
+			o.Server, o.Exit, o.CIStateCreated, o.D0, o.D1)
 	}
-	markPass(report, "omitted restart of %s (server_id %s unchanged, generations=1) stopped callback (exit=%d) and left protected state unchanged (%s)",
-		s.servers[lastIdx].name, beforeLastVarz.ServerID, code, d0.Digest)
+	return passed("omitted restart of %s (server_id %s unchanged, generations=1) stopped callback (exit=%d) and left protected state unchanged (%s)",
+		o.Server, o.BeforeServerID, o.Exit, o.D0)
 }
 
 func caseUnsupportedTopology(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -928,21 +1015,22 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 	ev["d1_digest"] = d1.Digest
 	ev["ci_state_created"] = ciCreated
 
-	if ciCreated || d1.Digest != d0.Digest || code == 0 {
-		detail := fmt.Sprintf("callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", code, ciCreated, d1.Digest != d0.Digest)
-		ev["status"] = statusFail
-		ev["detail"] = detail
-		return ev, statusFail, detail
+	status, detail := unsupportedTopologyFormOutcome(form, code, stderr, ciCreated, d1.Digest != d0.Digest)
+	ev["status"] = status
+	ev["detail"] = detail
+	return ev, status, detail
+}
+
+// unsupportedTopologyFormOutcome decides one unsupported-topology form from its buckets create's
+// exit and stderr and whether the protected data changed across it.
+func unsupportedTopologyFormOutcome(form string, exit int, stderr string, ciCreated, digestChanged bool) (string, string) {
+	if ciCreated || digestChanged || exit == 0 {
+		return statusFail, fmt.Sprintf("callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", exit, ciCreated, digestChanged)
 	}
-	if code == 2 {
-		detail := fmt.Sprintf("buckets create exited UNKNOWN (2): %s", strings.TrimSpace(stderr))
-		ev["status"] = statusUnknown
-		ev["detail"] = detail
-		return ev, statusUnknown, detail
+	if exit == 2 {
+		return statusUnknown, fmt.Sprintf("buckets create exited UNKNOWN (2): %s", strings.TrimSpace(stderr))
 	}
-	ev["status"] = statusPass
-	ev["detail"] = "refused before callback changed protected data"
-	return ev, statusPass, ""
+	return statusPass, "refused before callback changed protected data"
 }
 
 func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
