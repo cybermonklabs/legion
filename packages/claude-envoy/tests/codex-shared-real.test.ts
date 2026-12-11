@@ -21,7 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { until as waitUntil } from "@legion/test-fixtures/wait"
+import { timeLeft, until as waitUntil } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -120,16 +120,18 @@ const titleLog = join(work, "title-requests.jsonl")
 
 /** Waits for what `read` finds until `deadline` (epoch ms), and fails then. Only `listed` and
  *  `absent` wait this way: their 10 s (`bound`) is the product's own limit for a thread to reach
- *  both rosters and to leave them, and each asserts the delay it measured. A model request the
- *  stand-in failed to answer ends the wait at once with its error. */
+ *  both rosters and to leave them, and each asserts the delay it measured. Each read receives
+ *  the wait's name and deadline so it cannot outlive the wait or fail on a separate budget.
+ *  A model request the stand-in failed to answer ends the wait at once with its error. */
 async function withinProductBound<T>(
   what: string,
   deadline: number,
-  read: () => T | undefined | Promise<T | undefined>,
+  read: (what: string, deadline: number) => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   while (true) {
     if (modelFailure !== undefined) throw modelFailure
-    const found = await read()
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
+    const found = await read(what, deadline)
     if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
     if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
@@ -274,7 +276,11 @@ async function modelResponse(request: Request, number: number): Promise<Response
     // Observe MCP liveness when the request arrives, not after carrying() polls it.
     ...(activeCase === "single-mcp" ? { liveMcp: livePluginLaunches() } : {}),
   }
-  if (ephemeralThreads.has(thread ?? "")) await roster()
+  if (ephemeralThreads.has(thread ?? ""))
+    await roster(
+      `ephemeral thread ${thread} to stay off both rosters at model request`,
+      Date.now() + timeLeft(),
+    )
   if (await auxiliaryTitleRequest(row)) {
     titleRequests.push(row)
     appendFileSync(
@@ -916,28 +922,51 @@ async function stopAppServer(home: Home, appServer: number) {
     await Bun.sleep(20)
   }
   const exitedAt = Date.now()
-  const atExit = await roster()
+  const atExit = await roster(
+    `both rosters at shared app server ${appServer}'s exit`,
+    Date.now() + timeLeft(),
+  )
   console.log(
     `shared app server ${appServer} exited ${elapsed(startedAt, exitedAt)} s after daemon stop, at ${exitedAt}`,
   )
   return { startedAt, exitedAt, atExit }
 }
 
-async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
-  const response = await fetch(url, {
-    ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
-    signal: AbortSignal.timeout(2_000),
-  })
-  if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
-  return (await response.json()) as SessionRow[]
+/** Reads JSON rows, including the body, only until the wait's deadline (epoch ms).
+ *  A read has no budget of its own; an abort names the wait whose deadline ended it. */
+async function jsonRows(
+  url: string,
+  what: string,
+  deadline: number,
+  token?: string,
+): Promise<SessionRow[]> {
+  const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
+  try {
+    const response = await fetch(url, {
+      ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
+      signal,
+    })
+    if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
+    return (await response.json()) as SessionRow[]
+  } catch (cause) {
+    if (
+      signal.aborted &&
+      (cause === signal.reason ||
+        (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")))
+    ) {
+      const pathname = new URL(url).pathname
+      throw new Error(`timed out waiting for ${what}: ${pathname} had not answered`, { cause })
+    }
+    throw cause
+  }
 }
 
-async function roster() {
+async function roster(what: string, deadline: number) {
   if (envoy === undefined || dispatch === undefined)
     throw new Error("verification stacks have not started")
   const [listener, agents] = await Promise.all([
-    jsonRows(`${envoy.envoyUrl}/v1/sessions`),
-    jsonRows(`${dispatch.url}/api/v1/agents`, dispatch.token),
+    jsonRows(`${envoy.envoyUrl}/v1/sessions`, what, deadline),
+    jsonRows(`${dispatch.url}/api/v1/agents`, what, deadline, dispatch.token),
   ])
   for (const id of ephemeralThreads) {
     expect(
@@ -979,7 +1008,10 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
   // SessionStart writes the TUI's real conversation id before its first model request.
   await observeCaseThreads()
   if (caseThreads.has(request.thread)) return false
-  const { listener, agents } = await roster()
+  const { listener, agents } = await roster(
+    `title thread ${request.thread} to stay off both rosters`,
+    Date.now() + timeLeft(),
+  )
   expect(
     listener.some((row) => row.session_id === request.thread),
     `title thread ${request.thread} is in GET /v1/sessions`,
@@ -995,8 +1027,8 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
   const rows = await withinProductBound(
     `${id} on the listener and Agents page within 10 s`,
     promptAt + bound,
-    async () => {
-      const { listener, agents } = await roster()
+    async (what, deadline) => {
+      const { listener, agents } = await roster(what, deadline)
       const envoyRows = listener.filter((row) => row.session_id === id)
       const dispatchRows = agents.filter((row) => row.session_id === id)
       expect(envoyRows.length, `${id} rows in GET /v1/sessions`).toBeLessThanOrEqual(1)
@@ -1022,16 +1054,20 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
 }
 
 async function absent(id: string, endedAt: number, other?: string) {
-  await withinProductBound(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
-    const { listener, agents } = await roster()
-    return (
-      [listener, agents].every(
-        (rows) =>
-          !rows.some((row) => row.session_id === id) &&
-          (other === undefined || rows.filter((row) => row.session_id === other).length === 1),
-      ) || undefined
-    )
-  })
+  await withinProductBound(
+    `${id} to leave both rosters within 10 s`,
+    endedAt + bound,
+    async (what, deadline) => {
+      const { listener, agents } = await roster(what, deadline)
+      return (
+        [listener, agents].every(
+          (rows) =>
+            !rows.some((row) => row.session_id === id) &&
+            (other === undefined || rows.filter((row) => row.session_id === other).length === 1),
+        ) || undefined
+      )
+    },
+  )
   expect(Date.now() - endedAt, `${id} deregistration delay in ms`).toBeLessThanOrEqual(bound)
   console.log(`${id} left both rosters after ${elapsed(endedAt)} s`)
 }
@@ -1086,7 +1122,11 @@ function completed(thread: Thread, turnID: string) {
 async function idle(thread: Thread, prompt = marker("ready")) {
   const started = await turn(thread, prompt)
   await untilFound(`turn ${started.id} to complete`, () => completed(thread, started.id))
-  if (ephemeralThreads.has(thread.id)) await roster()
+  if (ephemeralThreads.has(thread.id))
+    await roster(
+      `ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`,
+      Date.now() + timeLeft(),
+    )
   return started
 }
 
@@ -1138,8 +1178,10 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
 async function listenerRegistration(id: string, what: string) {
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
-  return untilFound(`listener registration of ${id} for ${what}`, async () =>
-    (await jsonRows(url)).find((row) => row.session_id === id),
+  const waitingFor = `listener registration of ${id} for ${what}`
+  const deadline = Date.now() + timeLeft()
+  return untilFound(waitingFor, async () =>
+    (await jsonRows(url, waitingFor, deadline)).find((row) => row.session_id === id),
   )
 }
 
@@ -1778,7 +1820,11 @@ scenario("first-prompt", () =>
     )
     expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
     console.log(`A's MCP server and all earlier standbys stopped after ${elapsed(endedAt)} s`)
-    expect((await roster()).listener.some(({ session_id }) => session_id === b.id)).toBe(false)
+    const { listener } = await roster(
+      `thread ${b.id} to stay off the listener before its first prompt`,
+      Date.now() + timeLeft(),
+    )
+    expect(listener.some(({ session_id }) => session_id === b.id)).toBe(false)
 
     const firstB = await idle(b)
     await listed(b.id, firstB.at)
@@ -1828,7 +1874,10 @@ scenario("ephemeral-first", () =>
     // over a window of the real binary has no event to await: the roster is read until it ends.
     const watchEnd = Date.now() + bound
     while (Date.now() < watchEnd) {
-      const { listener, agents } = await roster()
+      const { listener, agents } = await roster(
+        `thread ${a.id} to stay on both rosters after the ephemeral thread closed`,
+        Date.now() + timeLeft(),
+      )
       expect(
         listener.filter(({ session_id }) => session_id === a.id),
         `${a.id} rows in GET /v1/sessions ${elapsed(closedAt)} s after the ephemeral thread closed`,
@@ -2605,7 +2654,10 @@ describe("the Envoy plugin on the real Codex binary", () => {
         if (modelFailure !== undefined) throw modelFailure
         if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
           await observeCaseThreads()
-          await roster()
+          await roster(
+            `title and ephemeral threads to stay off both rosters after ${name}`,
+            Date.now() + timeLeft(),
+          )
         }
         // One read of the launch log for both, so a pass with no served-by line cannot escape.
         const started = launches()
@@ -2632,7 +2684,12 @@ describe("the Envoy plugin on the real Codex binary", () => {
             )
           }
         }
-        const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
+        // This read runs after the failure and decides no result, so it takes its 2 s from the
+        // time deadlineFor reserves for reporting, since the row's own deadline may have passed.
+        const rows = await roster(
+          `both rosters for the ${name} failure report`,
+          Date.now() + 2_000,
+        ).catch((cause: unknown) => ({ error: String(cause) }))
         console.error(`rosters: ${JSON.stringify(rows)}`)
         for (const log of [serverLog, hookErrors]) {
           if (existsSync(log)) {
