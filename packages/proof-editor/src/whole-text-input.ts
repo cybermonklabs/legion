@@ -28,6 +28,7 @@ import {
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
+import { composedTextPlugin } from "./composed-text";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
 import {
@@ -1961,7 +1962,63 @@ function offsetInto(doc: Node, end: number, text: string, offset: number): numbe
   return null;
 }
 
+/**
+ * Puts `data`, the text of `event`, a `beforeinput` of `insertText`, in place of the selection
+ * itself, and prevents the browser's edit: it offers the text to the `handleTextInput` props, as
+ * ProseMirror's own typing does, all but the input rules' where no rule may run on it, and
+ * dispatches `putOver`'s insert where none takes it. No rule runs on a text that holds a line
+ * break, nor, where `unruled` says so, on the insert of the key that ended a dropped composition,
+ * as when ProseMirror read that key while composing. Answers false, and leaves the event to the
+ * browser, where the selection is none that `putOver` takes.
+ */
+function putInsertedText(
+  view: EditorView,
+  event: InputEvent,
+  data: string,
+  unruled: boolean
+): boolean {
+  const { selection } = view.state;
+  if (!canPutOver(selection)) return false;
+  const { from, to } = selection;
+  const all = selection instanceof AllSelection;
+  const { text } = lineFeedText(data);
+  const insert = () =>
+    putOver(view.state, view.state.tr, from, to, all, text, view.state.storedMarks);
+  const inputRules =
+    unruled || LINE_BREAK.test(text)
+      ? customInputRulesKey.get(view.state)?.props.handleTextInput
+      : undefined;
+  const handled = view.someProp("handleTextInput", (handle) =>
+    handle === inputRules ? undefined : handle(view, from, to, text, insert)
+  );
+  // ProseMirror's own transaction flag, as `./trailing-newline-input.ts` sets it: applying this
+  // insert scrolls the caret's ancestors to keep it in sight, on the text the reader has just put
+  // in.
+  if (!handled) view.dispatch(insert().scrollIntoView());
+  event.preventDefault();
+  return true;
+}
+
+/**
+ * Which handling of an input method's composition the plugin runs. `"recording repair"` is the
+ * repair this file holds (`repair` and the plugin below), which records every read of a
+ * composition and takes those reads back at its end. `"held end, restarted write"` is the
+ * prototype of `./composed-text.ts`, which leaves a composition Chromium still holds alone until
+ * its end and writes its text then, and writes the text of a composition Chromium started again
+ * after each of its updates. The repair stays in this file, unused, so that the two can be
+ * compared.
+ */
+const COMPOSITION_HANDLING: "recording repair" | "held end, restarted write" =
+  "held end, restarted write";
+
 export const wholeTextInputPlugin = $prose(() => {
+  if (COMPOSITION_HANDLING === "held end, restarted write")
+    return composedTextPlugin({
+      canPutOver,
+      hostWrite,
+      putInsertedText: (view, event, data) => putInsertedText(view, event, data, false),
+      putOver,
+    });
   // The composition being recorded, as its `compositionstart` made it, until the recording ends. A
   // recording of an earlier composition, one that never ended, belongs to another composition.
   let composition: Composition | null = null;
@@ -2489,28 +2546,7 @@ export const wholeTextInputPlugin = $prose(() => {
             committed = true;
           }
           if (!data || (!unruled && !committed && !LINE_BREAK.test(data))) return false;
-          const { selection } = view.state;
-          if (!canPutOver(selection)) return false;
-          const { from, to } = selection;
-          const all = selection instanceof AllSelection;
-          const { text } = lineFeedText(data);
-          const insert = () =>
-            putOver(view.state, view.state.tr, from, to, all, text, view.state.storedMarks);
-          // No rule runs on a text that holds a line break, nor on the insert of the key that
-          // ended a dropped composition, as when ProseMirror read that key while composing.
-          const inputRules =
-            unruled || LINE_BREAK.test(text)
-              ? customInputRulesKey.get(view.state)?.props.handleTextInput
-              : undefined;
-          const handled = view.someProp("handleTextInput", (handle) =>
-            handle === inputRules ? undefined : handle(view, from, to, text, insert)
-          );
-          // ProseMirror's own transaction flag, as `./trailing-newline-input.ts` sets it: applying
-          // this insert scrolls the caret's ancestors to keep it in sight, on the text the reader
-          // has just put in.
-          if (!handled) view.dispatch(insert().scrollIntoView());
-          event.preventDefault();
-          return true;
+          return putInsertedText(view, event, data, unruled);
         },
         compositionstart(view) {
           unruledKey = null;
