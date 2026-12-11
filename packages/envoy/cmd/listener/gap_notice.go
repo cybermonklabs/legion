@@ -3,8 +3,7 @@
 // delivery.gap), by a frame that carries Envoy-Gap, and by the edge's repository mark, which is a
 // frame carrying Envoy-Gap too. A session that registers while its relay runs can be told one gap
 // twice, once by the answer and once by the run's next frame, in either order, so each session
-// keeps a mark between the two, and the gap outcome counts each notice once. No gap writes a log
-// line.
+// keeps a mark between the two.
 
 package main
 
@@ -29,8 +28,6 @@ const (
 	// gapFrameTold: pending, and the session's run has sent a frame with Envoy-Gap since, which
 	// told the same notice before the answer could.
 	gapFrameTold
-	// gapAnswered: a 200 answer told the gap; the run's next frame, with or without Envoy-Gap, is
-	// the same notice and tells no new one.
 	gapAnswered
 )
 

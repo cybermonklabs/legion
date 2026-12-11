@@ -910,7 +910,6 @@ func (m *sessionRelays) clk() clock.Clock {
 // drains it with stopAll before it reads ownership again or starts a gain's relays, so a loss and
 // a gain that reach the loop together still end every relay of the binding that was lost.
 // Neither transition changes the marks' epoch: each actual holder read does (bindEpoch).
-// A repeated true changes nothing.
 func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil {
 		return
