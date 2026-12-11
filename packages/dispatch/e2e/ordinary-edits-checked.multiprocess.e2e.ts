@@ -40,7 +40,13 @@ import {
   updateHolds,
 } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
-import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
+import {
+  deregisterKilledProcess,
+  killProcess,
+  restoreProcesses,
+  startProcess,
+  stopProcess,
+} from "./process-control";
 import {
   holdPersistenceOn,
   injectOutsideSchemaOn,
@@ -1130,6 +1136,7 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     await pinContext(receiver.context, "b");
     const before = lastSocket(receiver.transport);
     await killProcess("a");
+    await deregisterKilledProcess("a");
     const reconnected = await admittedSocket(receiver.transport, before);
     expect(await lastSocketUpstream(id)).toBe("b");
     const step2 = receiver.transport

@@ -395,18 +395,14 @@ function createProcessControl(
     );
   };
 
-  /** Routes the proxy around `target`, then ends the process it runs now with the supervisor's
-   *  `end`: `stopOne`'s SIGTERM or `killOne`'s SIGKILL. */
-  const endUnlocked = async (
-    target: DispatchProcess,
-    end: "stopOne" | "killOne"
-  ): Promise<void> => {
+  const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
     await notifyProxy("stopped", target);
     const state = managed[target];
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
-      await supervisor[end](running.child);
+      if (kill) await supervisor.killOne(running.child);
+      else await supervisor.stopOne(running.child);
     }
   };
 
@@ -422,7 +418,7 @@ function createProcessControl(
         await notifyProxy("started", target);
         return;
       }
-      await endUnlocked(target, "stopOne");
+      await stopUnlocked(target);
     }
     // run-server.sh runs the envoy-dispatch DISPATCH_E2E_SERVER_BIN names in place of the one
     // it builds, and serves the web dist DISPATCH_E2E_SERVER_WEB_DIST names.
@@ -453,6 +449,7 @@ function createProcessControl(
   };
 
   return {
+    kill: (target) => serialized(() => stopUnlocked(target, true)),
     restore: () =>
       serialized(async () => {
         for (const target of dispatchProcesses) {
@@ -466,8 +463,7 @@ function createProcessControl(
           }
         }
       }),
-    kill: (target) => serialized(() => endUnlocked(target, "killOne")),
     start: (target, startOptions) => serialized(() => startUnlocked(target, startOptions)),
-    stop: (target) => serialized(() => endUnlocked(target, "stopOne")),
+    stop: (target) => serialized(() => stopUnlocked(target)),
   };
 }
