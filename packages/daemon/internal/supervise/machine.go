@@ -1035,6 +1035,15 @@ func (c Claim) SignOffMarked() bool {
 		c.SignOffMarkAt.After(c.LastReady) && c.SignOffMarkAt.After(c.LastTurnStart)
 }
 
+// SignOffLaunchOwed is whether the launch the sign-off mark is for is still owed: the mark
+// stands and the claim has not reached its agent's ready (unready). That includes a launch the
+// boot restores as launch_uncertain and the queued claim its release leaves, as well as a launch
+// coming up. Running another start row against such a claim (Machine.StartedBy) would advance
+// LastStartRow and end the mark before that launch takes its place in the pacing.
+func (c Claim) SignOffLaunchOwed() bool {
+	return c.SignOffMarked() && slices.Contains(unready, c.State)
+}
+
 // endSignOffMark ends the claim's sign-off mark and keeps its row as the tombstone that holds a
 // retry of that row from marking the claim again (markSignOff, the store's MarkClaimSignOff). The
 // claim's next write ends it in the store too, and only where the store still holds that row.

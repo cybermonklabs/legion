@@ -48,9 +48,10 @@ const (
 	parkedWakeBound = 5 * time.Minute
 	// deliveryWakeInRelease is how long a delivery row waits before it reads its role again while
 	// a release of its issue's pod still stands or a start of its role is queued (wakeForDelivery).
-	// An unconditional merger-start row uses it while a marked start is queued or its valid first
-	// launch is paced (outbox.supervise). A listener's wake report uses the same delay to read a
-	// release again (workflow's wakeRetryInRelease). The teardown and starts run on the issue's lanes.
+	// An unconditional merger-start row uses it while a marked start is queued or its first launch
+	// is still owed, including one restored at boot (outbox.waitForMarkedMergerStart). A listener's
+	// wake report uses the same delay to read a release again (workflow's wakeRetryInRelease).
+	// The teardown and starts run on the issue's lanes.
 	deliveryWakeInRelease = 30 * time.Second
 	// A wake that has not reached the woken role's first turn within workflow.StrandedReleaseWake
 	// is the same fact two passes read: this one warns about it and marks it (R5), and the

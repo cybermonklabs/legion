@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-    Delivery and workflow wakes wait for a released merger's queued sign-off start, so its first launch keeps sign-off priority. An obsolete start that finishes without acting leaves the wake able to resume the role without a mark. Ordinary delivery wakes still heal an open resume.
+    Delivery and workflow wakes wait for a released merger's queued sign-off start, so its first launch keeps sign-off priority. An obsolete start that finishes without acting leaves the wake able to resume the role without a mark. Ordinary delivery wakes still heal an open resume. A launch the daemon restores after a restart keeps that priority too.
 time: 2026-12-11T07:53:04Z
 custom:
     Issue: pr8909

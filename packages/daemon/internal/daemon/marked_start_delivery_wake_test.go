@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,6 +266,129 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			}
 			if len(r.rt.fake().CallsOf("Resume")) != resumes || len(r.rt.launches()) != len(backlog)+1 {
 				t.Fatal("the wake resumed the merger a second time after the marked launch")
+			}
+		})
+	}
+
+	for _, released := range []bool{false, true} {
+		name := "workflow wake waits for a restored uncertain marked launch"
+		if released {
+			name = "workflow wake waits for a restored marked launch released to queued"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSignOffWakeRig(t)
+			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.runner.notices = &outboxPublisher{}
+			older := r.start(pods.WakeChecks)
+			key, token, start, m := signedOff(r)
+			wake := queueWake(r, key)
+			finishStart(r, start)
+			r.wantWaitingInThePacing(token)
+			if held := m.Claim(); !held.SignOffMarked() || held.LastStartRow != start.ID || held.Locator != nil {
+				t.Fatalf("the marked start left no processless marked launch to restore: %+v", held)
+			}
+			if got := r.queuedStarts(key, claim.RoleMerger); len(got) != 1 || got[0].ID != wake.ID || wake.ID <= start.ID {
+				t.Fatalf("the marked start left rows %+v, want only its newer wake %d after start %d", got, wake.ID, start.ID)
+			}
+
+			// Stop and read the stored claims as bootOwing does, but let the wake run between
+			// restoration and the boot's release or placement of the merger's unfinished launch.
+			r.sup.stop()
+			if err := r.st.PutDelivery(t.Context(), older.Token, supervise.Delivery{
+				ID: "owed-0", Task: "Owed work", QueuedAt: wakeOrigin.Add(-time.Hour),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.st = outboxTreeStore(t, r.pool)
+			claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.open()
+			r.rt.fake().InPod = true
+			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.runner.notices = &outboxPublisher{}
+			unfinished, err := r.sup.restore(t.Context(), claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			m, found = r.sup.Machine(token)
+			if !found || !slices.Contains(unfinished, token) {
+				t.Fatalf("the boot did not restore the merger among its unfinished launches: %v", unfinished)
+			}
+			if held := m.Claim(); held.State != supervise.StateLaunchUncertain || held.Locator != nil ||
+				!held.SignOffMarked() || held.LastStartRow != start.ID {
+				t.Fatalf("the boot did not restore the processless marked launch as uncertain: %+v", held)
+			}
+			s := supervision{supervisor: r.sup, log: quietLogger()}
+			wantState := supervise.StateLaunchUncertain
+			if released {
+				if outcome := s.releaseUnfinishedClaim(t.Context(), token, m); outcome != releaseQueued {
+					t.Fatalf("the boot's release returned %v, want the uncertain launch queued", outcome)
+				}
+				wantState = supervise.StateQueued
+			}
+			if held := m.Claim(); held.State != wantState || held.Locator != nil {
+				t.Fatalf("the wake will meet %+v, want %s with no locator", held, wantState)
+			}
+
+			err = r.runner.execute(t.Context(), wake)
+			at, until := wait.UntilAt(err)
+			if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !until ||
+				!at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
+				!strings.Contains(err.Error(), "waits for the marked merger start to finish its launch") {
+				t.Fatalf("the wake of the %s launch returned %v, want a routine wait for the marked launch", wantState, err)
+			}
+			if held := m.Claim(); held.State != wantState || held.Locator != nil ||
+				held.LastStartRow != start.ID || !held.SignOffMarked() {
+				t.Fatalf("the waiting wake superseded the restored marked launch: %+v", held)
+			}
+			if len(r.rt.launches()) != 0 || len(r.rt.fake().CallsOf("Resume")) != 0 {
+				t.Fatal("the waiting wake launched or resumed the restored merger")
+			}
+
+			if released {
+				// The pass would settle the merger's already released launch. Replay the other
+				// claim first, then place and post the merger as the pass does after release.
+				others := slices.DeleteFunc(unfinished, func(c claim.Token) bool { return c == token })
+				if refused := s.launchUnfinished(t.Context(), waitingLaunches(others), recordedDeaths(claims)...); len(refused) != 0 {
+					t.Fatalf("boot relaunches refused: %v", refused)
+				}
+				launch := &bootRelaunch{token: token, m: m, release: releaseQueued}
+				s.placeRelaunches([]*bootRelaunch{launch})
+				if err := m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Place: launch.place, Unfinished: true}); err != nil {
+					t.Fatalf("relaunch the boot's marked merger: %v", err)
+				}
+			} else if refused := s.launchUnfinished(t.Context(), waitingLaunches(unfinished), recordedDeaths(claims)...); len(refused) != 0 {
+				t.Fatalf("boot relaunches refused: %v", refused)
+			}
+			r.wantWaitingInThePacing(token)
+			launches := r.run(2)
+			r.wantWakeReason(token, "message", signOffReason)
+			r.wantWakeReason(older.Token, "other", "")
+			wantWakeOrder(t, launches, []claim.Token{token, older.Token})
+			r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+			readyUpAs(t.Context(), t, m, token, m.Claim().Session)
+			if held := m.Claim(); !supervise.SaidReady(held.State) || !held.LastReady.Equal(r.clock.Now()) ||
+				!held.LastReady.After(start.CreatedAt) || held.SignOffMarked() {
+				t.Fatalf("the restored marked launch did not reach ready and end its mark: %+v", held)
+			}
+			awaitSent(t, m)
+			takeHeldTask(t.Context(), t, m, token)
+			endTurn(t.Context(), t, m, token)
+			m.Wait()
+			if held := m.Claim(); held.State != supervise.StateIdle || held.Pending != nil {
+				t.Fatalf("the restored marked start's turn did not finish: %+v", held)
+			}
+			resumes := len(r.rt.fake().CallsOf("Resume"))
+			finishStart(r, wake)
+			if got := r.queuedStarts(key, claim.RoleMerger); len(got) != 0 {
+				t.Fatalf("the ready merger left wake starts queued: %+v", got)
+			}
+			if len(r.rt.fake().CallsOf("Resume")) != resumes || len(r.rt.launches()) != 2 {
+				t.Fatal("the wake resumed the merger a second time after the restored marked launch")
 			}
 		})
 	}

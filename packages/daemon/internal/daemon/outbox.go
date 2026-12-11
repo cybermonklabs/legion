@@ -3757,6 +3757,37 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
+// waitForMarkedMergerStart keeps an unconditional merger resume from overtaking a queued marked
+// start or superseding its first launch while that launch is still owed (Claim.SignOffLaunchOwed).
+// That includes a launch the boot restores as launch_uncertain and its release to queued, before
+// the launch takes its place in the pacing. The row stays retryable, with no phase fence of its
+// own: an obsolete marked start can finish without acting and this row still resumes the claim.
+// supervise calls this before every claim mutation, especially StartedBy and step preparation.
+// An older supervise start does not chronologically hold another supervise start
+// (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases the
+// lane for the marked start rather than waiting on a row held behind this one.
+func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.OutboxRow, issue record.Issue,
+	payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Op == "start" && payload.Role == claim.RoleMerger && payload.Generation == issue.Generation &&
+		payload.Phase == "" && !payload.AfterSignOff && workflowStart(payload) {
+		machine, found := r.supervisor.Machine(token)
+		var queued bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			queued, err = store.SignOffStartQueued(ctx, tx, row.Issue, token, payload.Generation)
+			return err
+		}); err != nil {
+			return err
+		}
+		markedLaunch := found && machine.Published().SignOffLaunchOwed()
+		if queued || markedLaunch {
+			return routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
+				fmt.Sprintf("start row %d of %s waits for the marked merger start to finish its launch", row.ID, issue.Key))}
+		}
+	}
+	return nil
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -3777,33 +3808,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	machine, found := r.supervisor.Machine(token)
-	// An unconditional merger resume must not overtake a queued marked start, or supersede that
-	// start while its first launch is still paced. Keep this row retryable, with no phase fence
-	// of its own: an obsolete marked start can finish without acting and this row still resumes
-	// the claim. This precedes every claim mutation, especially StartedBy and step preparation.
-	// An older supervise start does not chronologically hold another supervise start
-	// (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases
-	// the lane for the marked start rather than waiting on a row held behind this one.
-	if payload.Op == "start" && payload.Role == claim.RoleMerger && payload.Generation == issue.Generation &&
-		payload.Phase == "" && !payload.NeedsSlot && !payload.AfterSignOff && workflowStart(payload) && !payload.News {
-		var queued bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			queued, err = store.SignOffStartQueued(ctx, tx, row.Issue, token, payload.Generation)
-			return err
-		}); err != nil {
-			return err
-		}
-		markedLaunch := false
-		if found {
-			held := machine.Published()
-			markedLaunch = held.SignOffMarked() && (held.State == supervise.StateLaunching || held.Locator != nil)
-		}
-		if queued || markedLaunch {
-			return routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
-				fmt.Sprintf("start row %d of %s waits for the marked merger start to finish its launch", row.ID, issue.Key))}
-		}
+	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
+		return err
 	}
 	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
 	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
@@ -3916,6 +3922,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
+	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
 	case "start":
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
