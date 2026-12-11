@@ -715,6 +715,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		add(writerTreeRow{name: "Zed, Shift+Enter and a bold space: " + container.name},
 			container.seed, breakingThenTyping("Zed", "X"), replacingText("X", " ", "strong"))
 	}
+	add(writerTreeRow{name: "a bold space alone"}, "X\n", replacingText("X", " ", "strong"))
 	add(writerTreeRow{name: "a bold space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strong"))
 	add(writerTreeRow{name: "an italic space after Zed"}, "ZedX\n", replacingText("X", " ", "emphasis"))
 	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
@@ -945,6 +946,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"a bold space between Zed and More":                                                                           {"Ze&#100;**&#32;**&#77;ore\n", "Ze&#x64;**&#x20;**&#x4D;ore\n"},
 		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
 		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
+		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

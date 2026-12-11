@@ -46,8 +46,13 @@ export type Edit =
       readonly text: string;
       readonly mark?: "strong" | "emphasis" | "strike_through";
     }
-  /** Select `word` and type `text` over it. */
-  | { readonly kind: "replace"; readonly word: string; readonly text: string }
+  /** Select `word` and type `text` over it, with `mark` turned on where set. */
+  | {
+      readonly kind: "replace";
+      readonly word: string;
+      readonly text: string;
+      readonly mark?: "strong" | "emphasis" | "strike_through";
+    }
   /** Shift+Enter `breaks` times right after `word`, or where it stood where `empty` deletes it
    *  first; `deleteAfter` characters after the caret deleted first. */
   | {
@@ -338,6 +343,7 @@ for (const [container, seed] of [
     mark: "strong",
   });
 }
+add("a bold space alone", "X\n", { kind: "replace", word: "X", text: " ", mark: "strong" });
 add("a bold space between Zed and More", "ZedMore\n", {
   kind: "type-after",
   word: "Zed",
@@ -594,6 +600,8 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       view.dispatch(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + edit.word.length))
       );
+      if (edit.mark)
+        view.dispatch(view.state.tr.addStoredMark(view.state.schema.marks[edit.mark].create()));
       typeText(view, edit.text);
       return;
     }
