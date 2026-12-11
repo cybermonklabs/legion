@@ -22,7 +22,7 @@ import { expect, test } from "bun:test";
 import { pendingPictureAddress } from "@legion/contracts";
 import { customInputRulesKey } from "@milkdown/kit/prose";
 import { Fragment, type Mark, type Node, Slice } from "@milkdown/kit/prose/model";
-import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { AllSelection, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
@@ -2944,16 +2944,17 @@ test("the end of a composition whose text holds a line break runs no input rule 
 });
 
 // A composition's end waits a task for ProseMirror's read of its last edit, and the next
-// composition can start before that task. Its compositionstart finishes the end first, so the
-// repair takes back the first composition's reads alone, before the second one's read goes in. The
-// row fails where the second composition takes the first one's recording or shared step, which
-// leaves the browser's reads `Alpha Zed` and `MTwoBravo` unrepaired, or where the repair takes back
-// the second one's read. Under local Undo prosemirror-history joins the second composition's read,
-// right after the first one's words and soon after them, to their undo event, and a cancel leaves
-// no event; under shared Undo each composition is a step of its own, and a cancel leaves none.
+// composition can start before that task, as an input method that commits and starts the next
+// composition at once does. A repair at that start would draw again the paragraph that holds the
+// new composition's native anchor, so the repair waits for the new composition's end: its start
+// changes nothing, and once it ends the first composition is repaired with the text it committed
+// and the second one's text goes in after it, each an Undo step of its own, the newer one taken
+// back first. A cancel leaves no step. The row fails where the second composition's start
+// repairs the first one (the reads `Alpha Zed`, `MBravo` change there), where the second one takes
+// the first one's recording, which leaves the reads unrepaired, or where one Undo takes back both.
 for (const undo of ["local", "shared"] as const) {
   for (const cancelled of [true, false]) {
-    test(`under ${undo} Undo, a multiline composition ${cancelled ? "cancelled" : "committed"} and then a composition of Two started before the task its end waits for: the end is finished first, every character stays, and Undo takes back whole compositions`, async () => {
+    test(`under ${undo} Undo, a multiline composition ${cancelled ? "cancelled" : "committed"} and then a composition of Two started before the task its end waits for: nothing is drawn again as Two starts, every character stays, and Undo takes back Two, then the first composition`, async () => {
       await withMarksEditor(
         insideAParagraph.seed,
         async ({ press, view }) => {
@@ -2962,17 +2963,10 @@ for (const undo of ["local", "shared"] as const) {
           const original = view.state;
           growOnThePage(view, caret);
           composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMore");
+          const reads = view.state.doc;
           composeOnThePage(view, "compositionstart");
-          // The first composition's end is finished as the second one starts, with no task between.
           const ended = view.state;
-          if (cancelled) {
-            expect(ended.doc.toJSON()).toEqual(original.doc.toJSON());
-            expect(ended.selection.toJSON()).toEqual(original.selection.toJSON());
-          } else {
-            expect(blocks(ended.doc)).toEqual(blocksWith(original.doc, caret, "Zed\nMore"));
-            expect(marksBetween(ended.doc, caret, caret + 8)).toEqual(typedLines("Zed\nMore"));
-            expect(ended.selection.head, "the caret is after the words").toBe(caret + 8);
-          }
+          expect(ended.doc.eq(reads), "the second composition's start changes nothing").toBe(true);
           expect(view.composing, "ProseMirror composes the second composition").toBe(true);
           composeOnThePage(view, "compositionupdate", "Two");
           const next = ended.selection.head;
@@ -2982,13 +2976,12 @@ for (const undo of ["local", "shared"] as const) {
           const composed = [["paragraph", cancelled ? "Alpha TwoBravo" : "Alpha Zed⏎MoreTwoBravo"]];
           expect(blocks(view.state.doc)).toEqual(composed);
           expect(view.state.selection.toJSON()).toEqual(
-            TextSelection.create(view.state.doc, next + 3).toJSON()
+            TextSelection.create(view.state.doc, before(view.state.doc, "Bravo")).toJSON()
           );
           // Each document an Undo gives back, newest first.
-          const undone =
-            undo === "shared" && !cancelled
-              ? [blocks(ended.doc), blocks(original.doc)]
-              : [blocks(original.doc)];
+          const undone = cancelled
+            ? [blocks(original.doc)]
+            : [blocksWith(original.doc, caret, "Zed\nMore"), blocks(original.doc)];
           for (const back of undone) {
             press("Mod-z");
             expect(blocks(view.state.doc)).toEqual(back);
@@ -5005,6 +4998,114 @@ for (const undo of ["local", "shared"] as const) {
   }
 }
 
+/** The position inside the last text block of the first node of `doc` named `name`, at its start. */
+function insideTheLastTextblockOf(doc: Node, name: string): number {
+  let block: number | undefined;
+  let found: number | undefined;
+  doc.descendants((node, pos) => {
+    if (found !== undefined) return false;
+    if (block === undefined && node.type.name === name) {
+      block = pos;
+      node.descendants((child, at) => {
+        if (child.isTextblock) found = pos + 1 + at + 1;
+        return !child.isTextblock;
+      });
+    }
+    return true;
+  });
+  if (found === undefined) throw new Error(`the document holds no ${name} with a text block`);
+  return found;
+}
+
+// A host write can put in a list or a table at the composition's caret, and another person can
+// type in its last text block before the composition ends. The repair takes the write back around
+// their text and puts it in again; where no valid step lifts their text out of the write's
+// blocks, their text goes back in where the write began. The repair never stops there: each
+// character stands once, both editors hold one document, and the first Undo takes back the text.
+for (const undo of ["local", "shared"] as const) {
+  for (const block of ["bullet_list", "table"] as const) {
+    test(`under ${undo} Undo in two editors, a composition that Chromium starts again after the host puts in a ${block} at its caret, committed while another person types Q in it, keeps every character once`, async () => {
+      await withTwoEditors(
+        TWO_PARAGRAPHS,
+        async ({ alice, bob, sync }) => {
+          const caret = before(alice.state.doc, "Bravo") + "Bravo".length;
+          placeCaret(alice, caret);
+          composeOnThePage(alice, "compositionstart");
+          growAt(alice, caret, ["Zed", "Zed\nMore"]);
+          asTheHost(() => {
+            const { nodes } = alice.state.schema;
+            const words = (text: string) =>
+              nodes.paragraph.create(null, alice.state.schema.text(text));
+            const made =
+              block === "bullet_list"
+                ? nodes.bullet_list.create(null, nodes.list_item.create(null, words("Item")))
+                : nodes.table.create(null, [
+                    nodes.table_header_row.create(
+                      null,
+                      nodes.table_header.create(null, words("Head"))
+                    ),
+                    nodes.table_row.create(null, nodes.table_cell.create(null, words("Item"))),
+                  ]);
+            alice.dispatch(alice.state.tr.replaceSelectionWith(made));
+          });
+          expect(alice.composing, "ProseMirror still composes").toBe(true);
+          startedAgain(alice, "Zed\nMores", before(alice.state.doc, "Charlie"));
+          sync();
+          typeKeys(bob, insideTheLastTextblockOf(bob.state.doc, block) + "It".length, "Q");
+          sync();
+          composeOnThePage(alice, "compositionend", "Zed\nMores");
+          await endOfTask();
+          sync();
+          // A list item takes Q out of the list and back in again around it; a table's cell
+          // cannot be lifted out of its row, so Q goes back in where the table began.
+          const [composed, made] =
+            block === "bullet_list"
+              ? [
+                  ["paragraph", "Alpha BravoZed⏎Mores"],
+                  ["bullet_list", "ItQem"],
+                ]
+              : [
+                  ["paragraph", "Alpha BravoQZed⏎Mores"],
+                  ["table", "Head|Item"],
+                ];
+          const charlie = ["paragraph", "Charlie"];
+          for (const view of [alice, bob]) {
+            expect(outline(view.state.doc), "the repaired document").toEqual([
+              composed,
+              made,
+              charlie,
+            ]);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-z");
+          sync();
+          for (const view of [alice, bob]) {
+            expect(view.state.doc.textContent, "the first Undo takes back the text").not.toContain(
+              "Zed"
+            );
+            expect(view.state.doc.textContent.match(/Q/g), "Q stands once").toHaveLength(1);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          if (undo === "local") return;
+          for (const view of [alice, bob])
+            expect(outline(view.state.doc).slice(1)).toEqual([made, charlie]);
+          pressKey(alice, "Mod-z");
+          sync();
+          for (const view of [alice, bob]) {
+            expect(
+              outline(view.state.doc).some(([type]) => type === block),
+              "the next takes back the block"
+            ).toBe(false);
+            expect(view.state.doc.textContent.match(/Q/g), "Q stands once").toHaveLength(1);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        },
+        { awareness: true, blockSchema: serverBlockSchema, undo }
+      );
+    });
+  }
+}
+
 for (const undo of ["local", "shared"] as const) {
   for (const ended of ["commit", "key", "blur", "cancel", "Escape"] as const) {
     test(`under ${undo} Undo in two editors, a native composition after a click defers the dropped repair until its ${ended}, keeping its place and a newer Undo step`, async () => {
@@ -5103,4 +5204,249 @@ for (const undo of ["local", "shared"] as const) {
       );
     });
   }
+}
+
+/** Presses Undo in `editor` once for each document of `undone`, newest first, each giving back
+ *  that document (`blocks`). */
+function undoesBlocks(editor: MarksEditor, undone: readonly string[][][]): void {
+  for (const [index, back] of undone.entries()) {
+    editor.press("Mod-z");
+    expect(blocks(editor.view.state.doc), `Undo ${index + 1}`).toEqual(back);
+  }
+}
+
+// A dropped composition whose committed text begins with the words after its caret, `Bravo\nMore`
+// at `Alpha |Bravo`, then a new composition after a click in the Bravo after it, in an editor that
+// writes no authorship marks, so that no mark tells the composed Bravo from the one after it. The
+// new text goes where the click put the caret, over the transactions the repair applied. The row
+// fails where it is placed over a diff of the documents, which reads the committed text as put in
+// after `Alpha Bravo` and leaves the click before it (`Alpha BraQuvo⏎MoreBravo`).
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a new composition after a click in the Bravo after a dropped composition of Bravo\\nMore goes in at the clicked caret`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async (editor) => {
+        const { view } = editor;
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Bravo", "Bravo\nMore"]);
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha Bravo"],
+          ["paragraph", "MoreBravo"],
+        ]);
+        pressOnThePage(view);
+        const at = before(view.state.doc, "MoreBravo") + "MoreBra".length;
+        placeCaret(view, at);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, at, ["Q", "Qu"]);
+        composeOnThePage(view, "compositionend", "Qu");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Bravo⏎MoreBraQuvo"]]);
+        undoesBlocks(editor, [
+          [["paragraph", "Alpha Bravo⏎MoreBravo"]],
+          [["paragraph", "Alpha Bravo"]],
+        ]);
+      },
+      { proofMarks: false, undo }
+    );
+  });
+}
+
+// After a new composition that Chromium dropped too, a click inside the first composition's
+// reads, at `Ze|d`, and a key: the key commits both and goes in where the click put the caret, in
+// the first composition's committed text, which the second one's text after it does not move. The
+// row fails where the place is found from the end of the last text put in, after `Qu`, where no
+// `Zed\nMore` ends, so that x goes in after `Qu` (`…MoreBraQuxvo`).
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a key after a click inside a dropped composition, with a dropped new composition after it, goes in at the clicked caret`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ view }) => {
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        const at = before(view.state.doc, "Bravo") + "Bra".length;
+        placeCaret(view, at);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, at, ["Q", "Qu"]);
+        pressOnThePage(view);
+        placeCaret(view, before(view.state.doc, "Zed") + "Ze".length);
+        keyOnThePage(view, "x", 88);
+        expect(view.composing).toBe(false);
+        typeOnThePage(view, "x");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zexd⏎MoreBraQuvo"]]);
+      },
+      { undo }
+    );
+  });
+}
+
+// A composition Chromium still holds, a press, and a cut of `More`; Chromium then commits a text
+// that differs from the composition's last update, `Zed\nMore.`. The cut's place maps from the
+// last update onto the committed text through a diff of the two, so `More` stays cut, once, and
+// the `.` the commit added stays. Undo takes back the cut, then the composition. The row fails
+// where the cut's place is looked for with the last update's words, which no longer stand there:
+// the cut then lands after the committed text and cuts nothing (`Alpha Zed⏎More.Bravo`).
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo in two editors, a cut over More of a held composition that Chromium commits as Zed\\nMore. keeps More cut once and the full stop`, async () => {
+    await withTwoEditors(
+      insideAParagraph.seed,
+      async ({ alice, bob, sync }) => {
+        placeCaret(alice, before(alice.state.doc, "Bravo"));
+        composeOnThePage(alice, "compositionstart");
+        growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+        pressOnThePage(alice);
+        const more = before(alice.state.doc, "More");
+        alice.dispatch(
+          alice.state.tr.setSelection(TextSelection.create(alice.state.doc, more, more + 4))
+        );
+        clipboardOnThePage(alice, "cut");
+        composeOnThePage(alice, "compositionend", "Zed\nMore.");
+        await endOfTask();
+        sync();
+        for (const words of ["Alpha Zed⏎.Bravo", "Alpha Zed⏎More.Bravo", "Alpha Bravo"]) {
+          for (const view of [alice, bob])
+            expect(blocks(view.state.doc)).toEqual([["paragraph", words]]);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-z");
+          sync();
+        }
+      },
+      { awareness: true, undo }
+    );
+  });
+}
+
+// A second new composition after a click inside the first one's reads, at `Q|u`, both after a
+// dropped composition: it goes at that place in the first one's committed text. Each composition
+// is an Undo step of its own, the newest taken back first. The row fails where the place inside
+// the first new composition's reads is mapped over its take-back, which leaves it after `Qu`.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a second new composition after a click inside the first one's reads goes at that place in its committed text`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async (editor) => {
+        const { view } = editor;
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        pressOnThePage(view);
+        const at = before(view.state.doc, "Bravo") + "Bra".length;
+        placeCaret(view, at);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, at, ["Q", "Qu"]);
+        pressOnThePage(view);
+        const inside = before(view.state.doc, "Qu") + 1;
+        placeCaret(view, inside);
+        composeOnThePage(view, "compositionstart");
+        growAt(view, inside, ["X"]);
+        composeOnThePage(view, "compositionend", "X");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zed⏎MoreBraQXuvo"]]);
+        undoesBlocks(editor, [
+          [["paragraph", "Alpha Zed⏎MoreBraQuvo"]],
+          [["paragraph", "Alpha Zed⏎MoreBravo"]],
+          [["paragraph", "Alpha Bravo"]],
+        ]);
+      },
+      { undo }
+    );
+  });
+}
+
+// A dropped composition whose reads hold a hard break, and a node selection of that hard break
+// before a key: the repair puts the committed text in with its own hard break, which stays
+// selected. The row fails where the node selection maps over the repair, which takes the node out
+// and leaves a text selection at an end of the committed text.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a node selection of a hard break inside a dropped composition selects the committed text's hard break`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", "Zed\nMore");
+        const { schema } = view.state;
+        view.dispatch(
+          view.state.tr
+            .insert(caret, [
+              schema.text("Zed"),
+              schema.nodes.hardbreak.create({ isInline: false }),
+              schema.text("More"),
+            ])
+            .setMeta("composition", 1)
+        );
+        pressOnThePage(view);
+        const hardBreak = caret + "Zed".length;
+        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, hardBreak)));
+        keyOnThePage(view, "ArrowLeft", 37);
+        expect(view.composing).toBe(false);
+        expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zed⏎MoreBravo"]]);
+        const { selection } = view.state;
+        expect(selection instanceof NodeSelection, "a node stays selected").toBe(true);
+        expect(selection.from).toBe(before(view.state.doc, "More") - 1);
+        expect((selection as NodeSelection).node.type.name).toBe("hardbreak");
+      },
+      { undo }
+    );
+  });
+}
+
+// A paste of a heading over all of the second paragraph of a held composition's reads, `More` and
+// the Bravo after it: ProseMirror replaces the whole paragraph with the heading. The repair puts
+// the paste in again as the paste made it, from the paste's own steps: the heading stands where
+// that paragraph stood, after the composed `Zed`, and Undo takes back the paste, then the
+// composition. The row fails where the paste's content is read from the whole document's change
+// of size, which takes the heading's words without the heading (`Alpha Zed⏎Kilo`).
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo in two editors, a heading pasted over the paragraph of More of a held composition stays a heading through the repair`, async () => {
+    await withTwoEditors(
+      insideAParagraph.seed,
+      async ({ alice, bob, sync }) => {
+        placeCaret(alice, before(alice.state.doc, "Bravo"));
+        composeOnThePage(alice, "compositionstart");
+        growAt(alice, alice.state.selection.from, ["Zed", "Zed\nMore"]);
+        pressOnThePage(alice);
+        const more = before(alice.state.doc, "MoreBravo");
+        alice.dispatch(
+          alice.state.tr.setSelection(
+            TextSelection.create(alice.state.doc, more, more + "MoreBravo".length)
+          )
+        );
+        const clipboardData = new window.DataTransfer();
+        clipboardData.setData("text/html", "<h2>Kilo</h2>");
+        clipboardData.setData("text/plain", "Kilo");
+        const paste = new window.ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData,
+        });
+        withDomGlobals(DOM_GLOBALS, () => alice.dom.dispatchEvent(paste));
+        expect(outline(alice.state.doc), "the paste replaces the paragraph").toEqual([
+          ["paragraph", "Alpha Zed"],
+          ["heading", "Kilo"],
+        ]);
+        composeOnThePage(alice, "compositionend", "Zed\nMore");
+        await endOfTask();
+        sync();
+        for (const read of [
+          [
+            ["paragraph", "Alpha Zed"],
+            ["heading", "Kilo"],
+          ],
+          [["paragraph", "Alpha Zed⏎MoreBravo"]],
+          [["paragraph", "Alpha Bravo"]],
+        ]) {
+          for (const view of [alice, bob]) expect(outline(view.state.doc)).toEqual(read);
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+          pressKey(alice, "Mod-z");
+          sync();
+        }
+      },
+      { awareness: true, undo }
+    );
+  });
 }
