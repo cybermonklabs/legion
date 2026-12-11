@@ -3,15 +3,18 @@ import {
   type ReactNode,
   type Ref,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useDelayedFocus } from "../../components/reader-acts";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
@@ -19,6 +22,8 @@ import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
+import { focusIsLoose, isPageMainFocus } from "../shell/roving";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
@@ -40,6 +45,7 @@ import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
@@ -126,11 +132,16 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   };
   const readRetry = useRetryHandOff(afterRetry);
   const writeRetry = useRetryHandOff(afterRetry);
-  // The control of the row the focus was last on (`onFocus` below); each agent's Unsubscribe as
-  // the last drawing left it, with the session it is of; and the session whose Unsubscribe the
-  // reader pressed and confirmed, until that Unsubscribe leaves the page or its write fails, which
-  // took nothing away.
-  const held = useRef<Element | null>(null);
+  // The control of the row the focus is on (`onFocus` below), held while the focus stays in the
+  // row (`useLeavingWatch`): an Unsubscribe that leaves once the reader has moved the focus out of
+  // the row, or pressed outside it, did not hold the focus, and the body keeps it. One that leaves
+  // while it is held hands on a focus on the body, or on an element that holds the row, where
+  // Safari's pointer press in the row puts it (`focusIsLoose`). The Confirm dialog is drawn inside
+  // the row, so its round trip keeps the watch, and its give-back names the Unsubscribe again.
+  // Then each agent's Unsubscribe as the last drawing left it, with the session it is of; and the
+  // session whose Unsubscribe the reader pressed and confirmed, until that Unsubscribe leaves the
+  // page or its write fails, which took nothing away.
+  const focusInRow = useLeavingWatch<Element>();
   const unsubscribes = useRef<
     readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
   >([]);
@@ -154,9 +165,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
     // A press belongs to the Unsubscribe it was made on: once that leaves, with the focus or not,
     // the press answers no later loss.
     unsubscribing.current = null;
-    if (held.current !== gone) return;
-    held.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    if (focusInRow.held() !== gone) return;
+    focusInRow.take();
+    if (!focusIsLoose(subscribersRow.current)) return;
     const next =
       now.slice(at).find((control) => !control.disabled) ??
       now
@@ -168,9 +179,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   return (
     <>
       <WideRow
-        onFocus={(event) => {
-          held.current = event.target;
-        }}
+        onFocus={(event) =>
+          focusInRow.start(event.target, (node) => subscribersRow.current?.contains(node) === true)
+        }
         ref={subscribersRow}
       >
         <button
@@ -308,9 +319,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * it and Details shut holds none.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
-  const { hash, pathname, search } = useLocation();
+  const location = useLocation();
+  const { hash, pathname, search } = location;
   const following = useFollowing();
   const navigate = useNavigate();
+  const { navigator } = useContext(UNSAFE_NavigationContext);
   const route = parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -341,6 +354,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const openDetails = drawer?.setOpen;
   const openDetailsAt = useOpenDetailsAt();
   const holdLandedPlace = useLandedPlaceHold(drawer?.open);
+  const addressActs = useFollowingReaderActs();
+  const watchAddress = useDelayedFocus();
+  const watchChord = useDelayedFocus();
   // Details opens once per following of an address that opens it (`opensPanel`): a link the reader
   // follows to the address they are on, and a fragment the browser changes under the one key it
   // gives every entry it makes, are each a following of their own and open it again, and the
@@ -351,26 +367,78 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // of `/activity` or `/collaborators` from an address that opens no Details opens it again. Where
   // Details has no drawer to open, each following is noted as opened all the same.
   const openedFor = useRef<string | undefined>(undefined);
+  // A reveal outlives a reader act, but not the following or the page that asked for it.
+  const addressWait = useRef<AbortController | undefined>(undefined);
+  // A chord owns its open and landing. Its next navigation consumes this mark once, so the
+  // address effect does not start a second request; Back/Forward is a fresh address following.
+  const commandedAddress = useRef<
+    { readonly source: typeof location; readonly address: string } | undefined
+  >(undefined);
+  useEffect(
+    () => () => {
+      addressWait.current?.abort();
+      if (openedFor.current === following) openedFor.current = undefined;
+    },
+    [following]
+  );
   useEffect(() => {
     if (openedFor.current === following) return;
     openedFor.current = opensPanel ? following : undefined;
+    const command = commandedAddress.current;
+    if (command !== undefined && command.source !== location) {
+      commandedAddress.current = undefined;
+      if (command.address === `${pathname}${search}${hash}`) return;
+    }
     if (!opensPanel || openDetails === undefined) return;
-    openDetails(true);
-    // At the collaborators' row, its control focused, with the People section that holds it
-    // opened if the reader closed it, and the control kept where it lands while the rows above it
-    // grow (`useLandedPlaceHold`). The panel hears that request only once it is placed in
-    // Details - on a fresh load, a commit or more after this one - so it is sent once Details
-    // draws this history, which stands in the same panel; and a frame on, outside this effect,
-    // where the section's own synchronous open could not run.
+    const landing = watchAddress(
+      (into) =>
+        isPageMainFocus(into) ||
+        detailsDestination(
+          into,
+          opensCollaborators ? `${COLLABORATORS_ROW} button` : HISTORY_IN_DETAILS,
+          drawer?.open === false
+        ),
+      addressActs.current?.signal
+    );
+    const expired = landing.signal.aborted;
+    if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
+      openDetails(true, "automatic");
+    }
+    // An expired desktop address still reveals People without focus; a phone keeps its modal
+    // closed. See the module doc of `components/focus-place.ts`. A reader-close choice also keeps
+    // the drawer closed, without cancelling the live following's row reveal and placement.
     if (opensCollaborators) {
+      const waiting = new AbortController();
+      addressWait.current = waiting;
       requestAnimationFrame(() =>
-        onceInDetails(HISTORY, () => {
-          openDetailsAt("collaborators");
-          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-        })
+        onceInDetails(
+          COLLABORATORS_ROW,
+          () => {
+            openDetailsAt("collaborators", false, { focus: landing, reveal: waiting.signal });
+            if (!landing.signal.aborted) holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
+          },
+          DRAWING_FRAMES,
+          waiting,
+          false
+        )
       );
     }
-  }, [following, holdLandedPlace, openDetails, openDetailsAt, opensCollaborators, opensPanel]);
+  }, [
+    addressActs,
+    drawer,
+    following,
+    holdLandedPlace,
+    hash,
+    location,
+    openDetails,
+    openDetailsAt,
+    opensCollaborators,
+    opensPanel,
+    pathname,
+    search,
+    watchAddress,
+  ]);
   const drawsHistory = drawer?.open === true || opensHistory;
   // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
   const open = drawer === undefined || drawer.open;
@@ -398,9 +466,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t v",
       label: CONTROL_LABELS.open_history,
       run: () => {
-        navigate(buildIssuePath({ key: issue.key, kind: "activity" }));
-        openDetails?.(true);
-        requestAnimationFrame(() => reachInDetails(HISTORY));
+        const landing = watchChord((into) =>
+          detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
+        );
+        const address = buildIssuePath({ key: issue.key, kind: "activity" });
+        commandedAddress.current = { source: location, address: navigator.createHref(address) };
+        navigate(address);
+        openDetails?.(true, "reader");
+        requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
         holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
       },
     },
@@ -410,8 +483,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
-        navigate(buildIssuePath({ key: issue.key, kind: "collaborators" }));
+        const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
+        commandedAddress.current = { source: location, address: navigator.createHref(address) };
         openDetailsAt("collaborators");
+        navigate(address);
         holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
       },
     },
@@ -499,18 +574,23 @@ function AddressedHistoryTurn({
 }
 
 /**
- * Runs `then` with what `selector` names inside Details, once Details has drawn it: a key or an
- * address opens Details, and what that opens is on the page a frame or two later. A part inside
- * a hidden element is not drawn, and a page that never draws it runs nothing.
+ * Runs `then` with what a Details-scoped `selector` names once it is mounted; normally it must
+ * also be drawn, but an address can first reveal a row inside a closed section or drawer.
+ * The selector includes its `aside`. A page that never mounts it runs nothing.
  */
 function onceInDetails(
   selector: string,
   then: (found: HTMLElement) => void,
-  left = DRAWING_FRAMES
+  left = DRAWING_FRAMES,
+  landing?: AbortController,
+  drawn = true
 ): void {
-  const found = document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}] ${selector}`);
-  if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => onceInDetails(selector, then, left - 1));
+  if (landing?.signal.aborted === true) return;
+  const found = document.querySelector<HTMLElement>(selector);
+  if (found === null || (drawn && found.closest("[hidden]") !== null)) {
+    if (left > 0)
+      requestAnimationFrame(() => onceInDetails(selector, then, left - 1, landing, drawn));
+    else landing?.abort();
     return;
   }
   then(found);
@@ -518,11 +598,28 @@ function onceInDetails(
 
 /** Puts the focus on what `selector` names inside Details, once Details has drawn it; a page
  *  that never draws it leaves the focus where it was. */
-function reachInDetails(selector: string): void {
-  onceInDetails(selector, (found) => {
-    found.focus({ preventScroll: true });
-    placeInView(found, { block: "nearest" });
-  });
+function reachInDetails(selector: string, landing: AbortController): void {
+  onceInDetails(
+    selector,
+    (found) => {
+      landing.abort();
+      found.focus({ preventScroll: true });
+      placeInView(found, { block: "nearest" });
+    },
+    DRAWING_FRAMES,
+    landing
+  );
+}
+
+/** The drawer's opening stop and this request's destination, not another row's controls. */
+function detailsDestination(into: Node, target: string, opening: boolean): boolean {
+  return (
+    into instanceof Element &&
+    ((opening &&
+      (into.matches(`aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"]`) ||
+        detailsDialogOpeningFocus(into))) ||
+      into === document.querySelector(target))
+  );
 }
 
 /**

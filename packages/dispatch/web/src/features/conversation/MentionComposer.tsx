@@ -703,7 +703,8 @@ interface MentionComposerProps {
   readonly anchorRefusal?: AnchorRefusal;
   /** Focuses the field once, on the first render this is true. A host that keeps the composer
    *  mounted out of sight - the margin's, under its collapsed sheet, its rail or the Pinned tab -
-   *  passes it once the composer is on screen, since a field out of sight takes no focus. */
+   *  passes it once the composer is on screen, since a field out of sight takes no focus. Where
+   *  the host passes `takeAutoFocus` too, the field takes the focus only once that answers true. */
   readonly autoFocus?: boolean;
   /** Which box of the writing list this mount is: the composer draws the shared field, which
    *  reads that box's row for the write the composer is making (`DISPATCH_WRITING_BOXES`). The
@@ -786,6 +787,12 @@ interface MentionComposerProps {
    *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
    *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
   readonly palette?: keyof typeof TONES;
+  /** The host drew `replyTo` again as it mounted, from the send the tab holds for it, with no set
+   *  of its own since - the reader's Reply, their end of it (`useHeldReplyTo`): the composer shows
+   *  that reply with its draft and its refusal and takes no focus for it, since the Reply that
+   *  asked for the focus has ended; the module doc of `components/focus-place.ts` states the
+   *  rule. */
+  readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
    *  deletion and edit the quote marks. `replyTo` is a copy taken when Reply was pressed, which a
@@ -812,6 +819,11 @@ interface MentionComposerProps {
    *  (`OfferedDraft`): the composer offers it beside its own draft, saying it may have been
    *  delivered, and Use my draft carries it here, still that send. */
   readonly stoppedAside?: OfferedDraft;
+  /** The one focus landing that put this composer on screen (`useFocusGrant`'s `take`): a compose
+   *  request, a live arrival, or the reader's explicit opening. Asked as `autoFocus` comes true,
+   *  and again each time the host hands a new function, until it answers true. Later openings
+   *  keep autofocus-once; see the module doc of `components/focus-place.ts`. */
+  readonly takeAutoFocus?: () => boolean;
   /** Shows the Comment / Suggest / Ask switch and hands each pick to the host, which answers
    *  through `kind` - a selected document mark is the only surface where the kind can change, and
    *  its mark has to change with it (the margin retypes it) - or returns, in the reader's words,
@@ -848,11 +860,13 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  replyKept = false,
   replyParent,
   replyTo = null,
   saveEdit,
   standing = false,
   stoppedAside,
+  takeAutoFocus,
 }: MentionComposerProps): ReactNode {
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
@@ -1153,7 +1167,14 @@ export function MentionComposer({
           error: editRead.failed.error,
           words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
         };
-  useComposerFocus(autoFocus, field, askOptions.length, optionLabelFields, focusAddedOption);
+  useComposerFocus(
+    autoFocus,
+    takeAutoFocus,
+    field,
+    askOptions.length,
+    optionLabelFields,
+    focusAddedOption
+  );
   /** Whether a send of this composer's holds its draft: out, or refused. */
   const holdsSend = outgoing.held !== undefined;
   useReplyPrefill({
@@ -1166,6 +1187,7 @@ export function MentionComposer({
     previousBody,
     previousReplyRef: previousReply,
     replaceDraft,
+    replyKept,
     replySeedsRef: replySeeds,
     replyTo,
     standing,

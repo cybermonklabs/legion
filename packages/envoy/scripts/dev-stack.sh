@@ -30,7 +30,9 @@
 # and dev-airlock-stands as well under --project-access, each an executable file, and refuses
 # before it creates or starts anything -- no database, no port, no process -- when one is missing
 # or is not, naming each such file. It copies them into this run's own bin directory, where a
-# build would have put them, so everything after that step is the same either way.
+# build would have put them, so everything after that step is the same either way. They must be
+# built from this revision: natsd above all, which this script starts with -claim-for (below), a
+# flag a natsd built before it existed refuses at its start ("flag provided but not defined").
 #
 # With --project-access the broker asks this run's Dispatch whether a project is private and who
 # may see it, and the stack runs the airlock beside it: the broker's own proxy, and
@@ -45,16 +47,19 @@
 # "issuer listening url=", the broker's JSON "broker listening" addr, natsd's "Listening for
 # client connections on", the listener's JSON "envoy-listener listening" addr, and Dispatch's
 # "dispatch: listening" addr. So a URL this script prints can only ever name this run's own
-# process, never one left over from another. Two of the five are the exceptions to "bind, then
-# report", and both serve on a socket a keeper (scripts/e2e/lib/held-port.py keep) opened on a
-# port the kernel chose and holds for the whole run (as docs/site/media/broker/rig.sh does):
-# Dispatch, because the broker must name its machine-login page before it starts while Dispatch
-# must name the broker's URL before it starts, so Dispatch serves on a copy of its keeper's socket
-# (DISPATCH_LISTEN_FD); and the listener, because it must be told its own public origin before it
-# starts, the origin a DPoP proof's target URI is checked against (ENVOY_PUBLIC_URL), so it serves
-# on a copy of its keeper's socket (ENVOY_LISTEN_FD) and that port goes in that one variable,
-# which a restart (below) serves again. Each still reports its port in its own listening line, and
-# those lines are what this script reads.
+# process, never one left over from another. natsd's line also names the address it listens on: a
+# loopback address of its own, claimed for this script, on Linux, and 127.0.0.1 elsewhere ("The
+# bus", below), so no client of another stack on this machine reaches it. Two of the five are the
+# exceptions to "bind, then report", and both serve on a socket a keeper
+# (scripts/e2e/lib/held-port.py keep) opened on a port the kernel chose and holds for the whole run
+# (as docs/site/media/broker/rig.sh does): Dispatch, because the broker must name its
+# machine-login page before it starts while Dispatch must name the broker's URL before it starts,
+# so Dispatch serves on a copy of its keeper's socket (DISPATCH_LISTEN_FD); and the listener,
+# because it must be told its own public origin before it starts, the origin a DPoP proof's target
+# URI is checked against (ENVOY_PUBLIC_URL), so it serves on a copy of its keeper's socket
+# (ENVOY_LISTEN_FD) and that port goes in that one variable, which a restart (below) serves again.
+# Each still reports its port in its own listening line, and those lines are what this script
+# reads.
 #
 # Dispatch runs on its dev sign-in route (DISPATCH_DEV_SIGNIN=1), so a browser on this machine is
 # signed in as any person it names with no sign-in pool, and the broker's approval page signs a
@@ -110,14 +115,14 @@
 #
 # It then stays in the foreground until it is interrupted or any process it started stops, and
 # restarts two of them in place when it is asked, for a proof that a client keeps receiving across
-# a restart (scripts/e2e/nats-callout-sessions.sh): SIGUSR1 restarts natsd on the client port it
-# served, its monitor port with --callout, the same JetStream store and the same callout keys;
-# SIGUSR2 restarts the listener on its keeper's socket, so on the same port. Each stops the old
-# process by its pid, keeps its log as <name>.log.<n>, and prints "dev-stack: natsd restarted (pid
-# <old> -> <new>) <url>" or "dev-stack: listener restarted (pid <old> -> <new>) <url>" once the new
-# one serves; a process that comes back on another port stops the whole stack, naming both ports,
-# since every client of the stack was told the old one. The banner exports DEV_STACK_PID, this
-# script's pid, which those signals go to.
+# a restart (scripts/e2e/nats-callout-sessions.sh): SIGUSR1 restarts natsd on the address and
+# client port it served, its monitor port with --callout, the same JetStream store and the same
+# callout keys; SIGUSR2 restarts the listener on its keeper's socket, so on the same port. Each
+# stops the old process by its pid, keeps its log as <name>.log.<n>, and prints "dev-stack: natsd
+# restarted (pid <old> -> <new>) <url>" or "dev-stack: listener restarted (pid <old> -> <new>)
+# <url>" once the new one serves; a process that comes back on another address or port stops the
+# whole stack, naming both, since every client of the stack was told the old one. The banner
+# exports DEV_STACK_PID, this script's pid, which those signals go to.
 #
 # One trap stops every process by the pid this script started it as, drops the two databases it
 # created and nothing else, and leaves the logs; it runs on a normal exit, on Ctrl-C, on SIGTERM
@@ -156,7 +161,7 @@ set -euo pipefail
 # VERSION, where MAJOR.MINOR is older than 5.1. The wait at the end (`wait -n -p`, which names the
 # process that stopped) is bash 5.1's: an older bash refuses -p there, and the loop around it never
 # sees a process stop and spins at once forever. So the first command hands it this bash's own
-# version, before anything is created or started; scripts/dev-stack.test.sh runs it with others.
+# version, before anything is created or started.
 refuse_old_bash() {
   if (($1 < 5 || ($1 == 5 && $2 < 1))); then
     echo "dev-stack: needs bash 5.1 or newer (for wait -n -p), and this is bash $3" >&2
@@ -178,8 +183,7 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
-# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below). Each is a
-# line of its own: scripts/dev-stack.test.sh reads both here rather than copying the numbers.
+# DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
 DEFAULT_STOP_GRACE_SECONDS=10
 DEFAULT_READINESS_REQUEST_SECONDS=5
 
@@ -200,6 +204,8 @@ With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, a
 agent-secrets-helper, natsd and natsprobe in <dir> in place of building them, and
 dev-airlock-stands too under --project-access; a directory short of any of them, or holding one
 that is not an executable file, is refused, naming each, before anything is created or started.
+Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
+passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
@@ -330,7 +336,7 @@ fi
 # created: a value bash arithmetic cannot read would end the stop between the kills and the drops,
 # and one with a leading zero it reads as octal. A variable that is set is checked even when
 # empty, which would otherwise read as unset. The stop reads its grace where it runs
-# (stop_bounded), so scripts/dev-stack.test.sh can run it alone. ---
+# (stop_bounded). ---
 for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; do
   if [[ -v $bound ]] && ! [[ ${!bound} =~ ^[1-9][0-9]{0,3}$ ]]; then
     echo "dev-stack: $bound must be a whole number of seconds from 1 to 9999, not '${!bound}'" >&2
@@ -814,9 +820,9 @@ answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null
 
 issuer_url_in() { grep -o 'issuer listening url=[^ ]*' "$1" | head -n1 | cut -d= -f2-; }
 broker_addr_in() { jq -Rnr '[inputs | fromjson? | select(.message == "broker listening") | .addr][0] // empty' "$1"; }
-nats_port_in() {
+nats_address_in() {
   grep -q 'Server is ready' "$1" || return 1
-  sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$1" | head -n1
+  sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
 dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
@@ -874,28 +880,38 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 # nats-server's own "choose a port". With --callout it runs behind the auth callout, whose seeds
 # it makes before it serves, so it starts before the brokers that read them.
 #
+# natsd listens on a loopback address of its own (127.0.0.1 off Linux), so no client of another
+# stack on this machine reaches it, and every URL here is built from the address it reports. The
+# first start claims that address for this script (-claim-for $$), so the claim outlasts a restart
+# and no other stack's natsd takes the address while this one is down. Nothing removes the claim's
+# file: it names this script's process, so once this script has exited the address is free, and
+# the next claim on this machine sweeps the file (internal/testport's Claim).
+#
 # start_natsd PORT MONITOR starts it on the client port PORT and, with --callout, the monitor port
 # MONITOR in place of callout_natsd_args's -1: -1 both at the start, and at a restart the ports it
-# reported then, since every client of the stack was told them. The store and the callout seeds
-# are the same at every start, and natsd keeps the seeds it finds (internal/testnats/cmd/natsd), so
-# the brokers' auth service still answers a restarted server. It sets NATS_PID, and NATS_PORT to
-# the client port the server itself reported; callout_after_natsd, after it, waits for the monitor
-# port. ---
+# reported then, on the address it reported then (NATS_HOST, -a), since every client of the stack
+# was told them. The store and the callout seeds are the same at every start, and natsd keeps the
+# seeds it finds (internal/testnats/cmd/natsd), so the brokers' auth service still answers a
+# restarted server. It sets NATS_PID, and NATS_HOST and NATS_PORT to the client address the server
+# itself reported; callout_after_natsd, after it, waits for the monitor port. ---
+NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at
+  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
   for at in "${!natsd_args[@]}"; do
     [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
   done
+  [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
-  env -i PATH="$PATH" "$BIN_DIR/natsd" -p "$1" -store_dir "$WORK_DIR/nats-store" "${natsd_args[@]}" \
-    >"$NATS_LOG" 2>&1 &
+  env -i PATH="$PATH" "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
+    "${natsd_args[@]}" >"$NATS_LOG" 2>&1 &
   NATS_PID=$!
-  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client port' nats_port_in
-  NATS_PORT="$awaited"
+  await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client address' nats_address_in
+  NATS_HOST="${awaited%:*}"
+  NATS_PORT="${awaited##*:}"
 }
 echo "dev-stack: starting natsd..." >&2
 start_natsd -1 -1
-NATS_URL="nats://127.0.0.1:$NATS_PORT"
+NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
 
@@ -1253,35 +1269,40 @@ mkdir -p "$BOX2_HOME" "$BOX2_RUNTIME_DIR" "$BOX2_STATE_DIR" "$BOX2_KEY_DIR" "$BO
 chmod 700 "$BOX2_DIR" "$BOX2_HOME" "$BOX2_RUNTIME_DIR" "$BOX2_STATE_DIR" "$BOX2_KEY_DIR" "$BOX2_SIGNIN_DIR"
 echo "$APPROVER_LOGIN" >"$BOX2_OPERATOR_FILE"
 
+# Each path below is printed with printf %q, and each variable a pasted command names a path by is
+# in double quotes wherever the shell would split it (an env argument, a test, a cat), so every
+# path is one shell word for the shell that sources or runs a line, whatever TMPDIR's name holds.
+# The last line below is DEV_STACK_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-stack: ready.
 
-  export PATH=$BIN_DIR:\$PATH
+  export PATH=$(printf %q "$BIN_DIR"):\$PATH
   export AGENT_SECRETS_URL=$BROKER_URL
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$ACCOUNT_TOKEN_FILE")
   export AGENT_SECRETS_APPROVER=$APPROVER_LOGIN
   export AGENT_SECRETS_APPROVE_URL=$DISPATCH_URL
-  export AGENT_SECRETS_HELPER_SOCK=$WORK_DIR/helper.sock
-  export AGENT_SECRETS_OPERATOR_FILE=$OPERATOR_FILE
-  export AGENT_SECRETS_MACHINE_FILE=$WORK_DIR/machine.json
-  export AGENT_SECRETS_STATE_FILE=$WORK_DIR/sessions.json
-  export AGENT_SECRETS_KEY_DIR=$WORK_DIR/keys
+  export AGENT_SECRETS_HELPER_SOCK=$(printf %q "$WORK_DIR/helper.sock")
+  export AGENT_SECRETS_OPERATOR_FILE=$(printf %q "$OPERATOR_FILE")
+  export AGENT_SECRETS_MACHINE_FILE=$(printf %q "$WORK_DIR/machine.json")
+  export AGENT_SECRETS_STATE_FILE=$(printf %q "$WORK_DIR/sessions.json")
+  export AGENT_SECRETS_KEY_DIR=$(printf %q "$WORK_DIR/keys")
   export DISPATCH_URL=$DISPATCH_URL
   export DISPATCH_TOKEN=$DISPATCH_TOKEN_VALUE
   export ENVOY_URL=$LISTENER_URL
   export ENVOY_TOKEN=$LISTENER_API_TOKEN
   export NATS_URLS=$NATS_URL
-  export DEV_STACK_DIR=$WORK_DIR
+  export DEV_STACK_DIR=$(printf %q "$WORK_DIR")
   export DEV_STACK_PID=$$
   export DEV_STACK_ISSUER_URL=$ISSUER_URL
-  export DEV_STACK_EXCHANGE_TOKEN_FILE=$EXCHANGE_TOKEN_FILE
-  export DEV_STACK_POD_TOKEN_FILE=$POD_TOKEN_FILE
-  export DEV_STACK_REGISTRAR_TOKEN_FILE=$REGISTRAR_TOKEN_FILE
-  export DEV_STACK_LISTENER_TOKEN_FILE=$LISTENER_TOKEN_FILE
+  export DEV_STACK_EXCHANGE_TOKEN_FILE=$(printf %q "$EXCHANGE_TOKEN_FILE")
+  export DEV_STACK_POD_TOKEN_FILE=$(printf %q "$POD_TOKEN_FILE")
+  export DEV_STACK_REGISTRAR_TOKEN_FILE=$(printf %q "$REGISTRAR_TOKEN_FILE")
+  export DEV_STACK_LISTENER_TOKEN_FILE=$(printf %q "$LISTENER_TOKEN_FILE")
   export DEV_STACK_MACHINE_ACCOUNT=$FLEET_ACCOUNT
   export DEV_STACK_PERSON_MACHINE_ACCOUNT=$PERSON_FLEET_ACCOUNT
-  export DEV_STACK_METADATA_SCRIPT=$METADATA_SCRIPT$callout_exports
+  export DEV_STACK_METADATA_SCRIPT=$(printf %q "$METADATA_SCRIPT")$callout_exports
 $(project_access_exports)
 $(approve_exports)
 
@@ -1300,7 +1321,7 @@ $(approve_exports)
   $EXCHANGE_PROJECT. Start one of each, on ports of their own, to drive both.
   export AGENT_SECRETS_SIGNIN_ISSUER=$ISSUER_URL
   export AGENT_SECRETS_SIGNIN_CLIENT_ID=$DEVICE_CLIENT_ID
-  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$DEVICE_SECRET_FILE
+  export AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=$(printf %q "$DEVICE_SECRET_FILE")
 
   binaries:   $BIN_DIR
   logs:       $LOG_DIR  (one per process)
@@ -1314,9 +1335,9 @@ $(approve_exports)
   Compute Engine metadata server, written for you at $METADATA_SCRIPT. Start it and point the
   client at it (it mints through dev-oidc-issuer's device grant for $FLEET_ACCOUNT):
 
-    python3 $METADATA_SCRIPT >$LOG_DIR/dev-metadata.log 2>&1 &
-    until [ -s $WORK_DIR/metadata-port ]; do sleep 0.1; done
-    export GCE_METADATA_HOST=127.0.0.1:\$(cat $WORK_DIR/metadata-port)
+    python3 $(printf %q "$METADATA_SCRIPT") >$(printf %q "$LOG_DIR/dev-metadata.log") 2>&1 &
+    until [ -s $(printf %q "$WORK_DIR/metadata-port") ]; do sleep 0.1; done
+    export GCE_METADATA_HOST=127.0.0.1:\$(cat $(printf %q "$WORK_DIR/metadata-port"))
 
   With that and the client's variables above, in a shell with no AGENT_SECRETS_HELPER_SOCK,
   \`agent-secrets FLEET_TOKEN -- <command>\` trades this machine's identity for a launcher
@@ -1332,17 +1353,17 @@ $(approve_exports)
   stand-in of its own on a port of its own. Each is the variable it stands for under
   DEV_STACK_BOX2_:
 
-  export DEV_STACK_BOX2_DIR=$BOX2_DIR
-  export DEV_STACK_BOX2_HOME=$BOX2_HOME
-  export DEV_STACK_BOX2_XDG_RUNTIME_DIR=$BOX2_RUNTIME_DIR
-  export DEV_STACK_BOX2_XDG_STATE_HOME=$BOX2_STATE_DIR
-  export DEV_STACK_BOX2_AGENT_SECRETS_KEY_DIR=$BOX2_KEY_DIR
-  export DEV_STACK_BOX2_AGENT_SECRETS_MACHINE_FILE=$BOX2_MACHINE_FILE
-  export DEV_STACK_BOX2_AGENT_SECRETS_STATE_FILE=$BOX2_STATE_FILE
-  export DEV_STACK_BOX2_AGENT_SECRETS_SIGNIN_DIR=$BOX2_SIGNIN_DIR
-  export DEV_STACK_BOX2_AGENT_SECRETS_OPERATOR_FILE=$BOX2_OPERATOR_FILE
-  export DEV_STACK_BOX2_AGENT_SECRETS_HELPER_SOCK=$BOX2_HELPER_SOCK
-  export DEV_STACK_BOX2_METADATA_PORT_FILE=$BOX2_METADATA_PORT_FILE
+  export DEV_STACK_BOX2_DIR=$(printf %q "$BOX2_DIR")
+  export DEV_STACK_BOX2_HOME=$(printf %q "$BOX2_HOME")
+  export DEV_STACK_BOX2_XDG_RUNTIME_DIR=$(printf %q "$BOX2_RUNTIME_DIR")
+  export DEV_STACK_BOX2_XDG_STATE_HOME=$(printf %q "$BOX2_STATE_DIR")
+  export DEV_STACK_BOX2_AGENT_SECRETS_KEY_DIR=$(printf %q "$BOX2_KEY_DIR")
+  export DEV_STACK_BOX2_AGENT_SECRETS_MACHINE_FILE=$(printf %q "$BOX2_MACHINE_FILE")
+  export DEV_STACK_BOX2_AGENT_SECRETS_STATE_FILE=$(printf %q "$BOX2_STATE_FILE")
+  export DEV_STACK_BOX2_AGENT_SECRETS_SIGNIN_DIR=$(printf %q "$BOX2_SIGNIN_DIR")
+  export DEV_STACK_BOX2_AGENT_SECRETS_OPERATOR_FILE=$(printf %q "$BOX2_OPERATOR_FILE")
+  export DEV_STACK_BOX2_AGENT_SECRETS_HELPER_SOCK=$(printf %q "$BOX2_HELPER_SOCK")
+  export DEV_STACK_BOX2_METADATA_PORT_FILE=$(printf %q "$BOX2_METADATA_PORT_FILE")
   export DEV_STACK_BOX2_SESSION=$BOX2_SESSION
 
   Its metadata stand-in is the one script above on a port of its own, which it takes from
@@ -1352,24 +1373,24 @@ $(approve_exports)
 
     DEV_STACK_METADATA_PORT_FILE=\$DEV_STACK_BOX2_METADATA_PORT_FILE \\
       DEV_STACK_METADATA_ACCOUNT=$PERSON_FLEET_ACCOUNT \\
-      python3 $METADATA_SCRIPT >$BOX2_METADATA_LOG 2>&1 &
-    until [ -s \$DEV_STACK_BOX2_METADATA_PORT_FILE ]; do sleep 0.1; done
+      python3 $(printf %q "$METADATA_SCRIPT") >$(printf %q "$BOX2_METADATA_LOG") 2>&1 &
+    until [ -s "\$DEV_STACK_BOX2_METADATA_PORT_FILE" ]; do sleep 0.1; done
 
-    env HOME=\$DEV_STACK_BOX2_HOME \\
-      XDG_RUNTIME_DIR=\$DEV_STACK_BOX2_XDG_RUNTIME_DIR \\
-      XDG_STATE_HOME=\$DEV_STACK_BOX2_XDG_STATE_HOME \\
-      AGENT_SECRETS_KEY_DIR=\$DEV_STACK_BOX2_AGENT_SECRETS_KEY_DIR \\
-      AGENT_SECRETS_MACHINE_FILE=\$DEV_STACK_BOX2_AGENT_SECRETS_MACHINE_FILE \\
-      AGENT_SECRETS_STATE_FILE=\$DEV_STACK_BOX2_AGENT_SECRETS_STATE_FILE \\
-      AGENT_SECRETS_SIGNIN_DIR=\$DEV_STACK_BOX2_AGENT_SECRETS_SIGNIN_DIR \\
-      AGENT_SECRETS_OPERATOR_FILE=\$DEV_STACK_BOX2_AGENT_SECRETS_OPERATOR_FILE \\
-      AGENT_SECRETS_HELPER_SOCK=\$DEV_STACK_BOX2_AGENT_SECRETS_HELPER_SOCK \\
+    env HOME="\$DEV_STACK_BOX2_HOME" \\
+      XDG_RUNTIME_DIR="\$DEV_STACK_BOX2_XDG_RUNTIME_DIR" \\
+      XDG_STATE_HOME="\$DEV_STACK_BOX2_XDG_STATE_HOME" \\
+      AGENT_SECRETS_KEY_DIR="\$DEV_STACK_BOX2_AGENT_SECRETS_KEY_DIR" \\
+      AGENT_SECRETS_MACHINE_FILE="\$DEV_STACK_BOX2_AGENT_SECRETS_MACHINE_FILE" \\
+      AGENT_SECRETS_STATE_FILE="\$DEV_STACK_BOX2_AGENT_SECRETS_STATE_FILE" \\
+      AGENT_SECRETS_SIGNIN_DIR="\$DEV_STACK_BOX2_AGENT_SECRETS_SIGNIN_DIR" \\
+      AGENT_SECRETS_OPERATOR_FILE="\$DEV_STACK_BOX2_AGENT_SECRETS_OPERATOR_FILE" \\
+      AGENT_SECRETS_HELPER_SOCK="\$DEV_STACK_BOX2_AGENT_SECRETS_HELPER_SOCK" \\
       AGENT_SECRETS_URL=$BROKER_URL \\
       AGENT_SECRETS_MACHINE_IDENTITY=metadata \\
       AGENT_SECRETS_MACHINE_AUDIENCE=$MACHINE_CLIENT_ID \\
       AGENT_SECRETS_SESSION=\$DEV_STACK_BOX2_SESSION \\
-      GCE_METADATA_HOST=127.0.0.1:\$(cat \$DEV_STACK_BOX2_METADATA_PORT_FILE) \\
-      $BIN_DIR/agent-secrets-helper serve >$BOX2_HELPER_LOG 2>&1 &
+      GCE_METADATA_HOST=127.0.0.1:\$(cat "\$DEV_STACK_BOX2_METADATA_PORT_FILE") \\
+      $(printf %q "$BIN_DIR/agent-secrets-helper") serve >$(printf %q "$BOX2_HELPER_LOG") 2>&1 &
 
   That helper trades this box's identity for a launcher credential of its own, bound to the key it
   keeps under its own HOME, so the broker holds one live credential for each of the two boxes and a
@@ -1415,18 +1436,18 @@ stop_process() {
 natsd_restarts=0
 restart_natsd() {
   # The monitor port is callout_monitor_url's (callout_after_natsd), and none without --callout.
-  local old="$NATS_PID" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
+  local old="$NATS_PID" host="$NATS_HOST" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
   monitor="${monitor##*:}"
   natsd_restarts=$((natsd_restarts + 1))
-  echo "dev-stack: restarting natsd (pid $old) on port $port..." >&2
+  echo "dev-stack: restarting natsd (pid $old) on $host:$port..." >&2
   stop_process "$old"
   mv "$NATS_LOG" "$NATS_LOG.$natsd_restarts"
   start_natsd "$port" "$monitor"
   callout_after_natsd
   came_back="${callout_monitor_url:-}"
   came_back="${came_back##*:}"
-  if [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
-    echo "dev-stack: natsd came back on port $NATS_PORT (monitor ${came_back:-none}), not port $port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
+  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
+    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}), not $host:$port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
     return 1
   fi
   echo "dev-stack: natsd restarted (pid $old -> $NATS_PID) $NATS_URL" >&2

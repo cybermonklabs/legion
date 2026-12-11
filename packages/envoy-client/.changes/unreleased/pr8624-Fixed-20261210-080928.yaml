@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`dispatch read --issue` asks Dispatch only for the `child_of` and `blocked_by` edges into the issue, the only ones its `Referenced by:` prints beside the references read''s rows. It used to ask for every edge into the issue, so Dispatch read and named each block, comment and document that mentions the issue, about 22,000 shared blocks of the database for an issue that 550 blocks and 300 comments mention, and the command dropped them. Where the references read is refused or unavailable, or comes from a build before the one-hop read, the command still prints every edge into the issue, which it then reads.'
+time: 2026-12-10T08:09:28Z
+custom:
+    Issue: pr8624

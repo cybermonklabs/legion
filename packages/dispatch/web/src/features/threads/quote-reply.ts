@@ -107,14 +107,21 @@ interface HandedQuote {
  * before it, such as a reply's prefill in the same commit. The placement waits for the render
  * that holds the quote rather than for the next commit: a box the press itself opened runs its
  * effects before that render, and would measure and focus an empty box.
+ *
+ * A deferred box can pass `takeFocus`: false keeps the quote's text without placing its focus
+ * or scrolling, so the box takes the owner's write alone, as the browser's own edit would move
+ * the focus to it. See the module doc of `components/focus-place.ts`.
  */
 export function useQuotePlacement(
   field: RefObject<HTMLTextAreaElement | null>,
   text: string,
-  placed?: () => void
+  placed?: () => void,
+  takeFocus?: () => boolean
 ): (blocks: readonly string[], commit: (text: string) => void) => void {
   const handed = useRef<HandedQuote[]>([]);
   const [, handOver] = useState(0);
+  // Whether the newest quote handed over may place the focus (`takeFocus`), asked once for it.
+  const lands = useRef(true);
   const pending = useRef<Quoted | null>(null);
   const grew = useRef(false);
   useLayoutEffect(() => {
@@ -122,14 +129,17 @@ export function useQuotePlacement(
     if (handed.current.length > 0) {
       const quotes = handed.current;
       handed.current = [];
+      let landing: boolean | undefined;
       // Each quote goes at the end of the text the one before it left.
       let current = text;
       for (const { blocks, commit } of quotes) {
         const edit = quoteEdit(current, blocks);
         if (edit === null) continue;
+        landing ??= takeFocus?.() !== false;
         const write = () => commit(edit.quoted.text);
         if (
           element === null ||
+          !landing ||
           element.value !== current ||
           replaceInTextareaByOwner(element, edit.start, edit.end, edit.text, write) !== "made"
         ) {
@@ -139,6 +149,7 @@ export function useQuotePlacement(
         pending.current = edit.quoted;
         current = edit.quoted.text;
       }
+      if (landing !== undefined) lands.current = landing;
     }
     if (element === null) return;
     if (text === "" && grew.current) {
@@ -148,6 +159,7 @@ export function useQuotePlacement(
     const quoted = pending.current;
     if (quoted === null || quoted.text !== text) return;
     pending.current = null;
+    if (!lands.current) return;
     grew.current = true;
     const frame = element.offsetHeight - element.clientHeight;
     element.style.height = "auto";
