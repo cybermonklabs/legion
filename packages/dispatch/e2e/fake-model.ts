@@ -56,6 +56,14 @@ export interface FakeModelRequest {
   readonly stream: boolean;
   /** The request's JSON body. */
   readonly body: unknown;
+  /** Wall-clock milliseconds when the call arrived, before any scripted delay. */
+  readonly receivedAt: number;
+  /** Set only when the listener returns its response, after the delay; absent while pending. */
+  answeredAt?: number;
+  /** The actual response's HTTP status, absent while pending. */
+  status?: number;
+  /** The actual response body, including protocol framing for a streamed reply. */
+  answer?: string;
 }
 
 /** What `GET /__fixture/requests` answers: every request since the last reset, oldest first. */
@@ -247,6 +255,7 @@ async function serveModel(
     path: url.pathname,
     protocol,
     query: url.search.replace(/^\?/, ""),
+    receivedAt: Date.now(),
     stream: wire.stream === true,
     text: [
       ...textsOf(wire.system),
@@ -256,13 +265,20 @@ async function serveModel(
   state.requests.push(request);
   const reply = answer(request);
   if (reply?.delayMs) await Bun.sleep(reply.delayMs);
-  if (reply === undefined) return errorResponse(protocol, 500, unscripted);
-  if (reply.status !== undefined && reply.status !== 200) {
-    return errorResponse(protocol, reply.status, reply.text ?? "");
+  let response: Response;
+  if (reply === undefined) {
+    response = errorResponse(protocol, 500, unscripted);
+  } else if (reply.status !== undefined && reply.status !== 200) {
+    response = errorResponse(protocol, reply.status, reply.text ?? "");
+  } else if (protocol === "anthropic") {
+    response = anthropicResponse(request, reply.text ?? "");
+  } else {
+    response = chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
   }
-  return protocol === "anthropic"
-    ? anthropicResponse(request, reply.text ?? "")
-    : chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
+  request.answer = await response.clone().text();
+  request.answeredAt = Date.now();
+  request.status = response.status;
+  return response;
 }
 
 // FAKE_MODEL_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
