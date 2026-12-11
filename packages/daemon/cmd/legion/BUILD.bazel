@@ -338,6 +338,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
