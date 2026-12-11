@@ -1661,6 +1661,17 @@ type MergeSnapshotRead struct {
 
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
 
+// ForwardMergeComputed is one outbox delivery's answer from Dispatch's conflict worker.
+// Read identifies the pending observation, including its generation and task. Applying this
+// fact records Answer alone; it sends no message and changes no approval or workflow position.
+type ForwardMergeComputed struct {
+	Issue  string
+	Read   record.ForwardMergeRead
+	Answer dispatch.ForwardMergeAnswer
+}
+
+func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
+
 // MergeRead is the outbox's read of an older issue's merge (record.MergeRead) finding it, carried
 // back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
 // the newest merged pull request that names the issue, as GitHub answered it, in the snapshot's
