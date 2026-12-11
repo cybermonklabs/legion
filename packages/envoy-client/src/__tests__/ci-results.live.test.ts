@@ -24,6 +24,7 @@ import {
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { spawnWatched } from "../process-group";
 
 // The v-recorder path over its whole length: a CI job's own GitHub token, traded by the real
 // `agent-secrets result-grant` at the real secrets broker (./cmd/cipherd) under a real result
@@ -930,7 +931,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     const firstExit = join(gate, "first.exit");
     const go = join(gate, "go");
 
-    const step = exec(
+    const { child, endGroup } = spawnWatched(
       live.jobCommand([
         "sh",
         "-c",
@@ -939,12 +940,21 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         gate,
         ...resultArgv(live.project, at, PROBE_CHECK, []),
       ]),
-      env
+      {
+        env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
     );
-    const stepEnded = step.then(
-      () => undefined,
-      () => undefined
-    );
+    const output = [
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ] as const;
+    const step = Promise.all(output).then(([stdout, stderr, code]) => ({ code, stdout, stderr }));
+    // Observe rejection now, and drain both streams even if another part rejects first.
+    const stepEnded = Promise.allSettled([step, ...output]);
+    let bodyCompleted = false;
     try {
       const first = await until("gated child to write first.exit", () =>
         existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
@@ -1008,15 +1018,30 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         ],
         access: [],
       });
+      bodyCompleted = true;
     } finally {
-      // The row writes the gate's `go` file before it awaits the step, and nothing removes it, so
-      // it is missing here only while the row's own error propagates.
+      const cleanupErrors: unknown[] = [];
       try {
         if (!existsSync(go)) writeFileSync(go, "");
-      } catch {
-        // Dropped, so the row's own error propagates and the drain below still runs.
+      } catch (error) {
+        cleanupErrors.push(error);
       }
-      await stepEnded;
+      // End only this command's group, including descendants holding its output open, and close
+      // the watch's pipe on success too. Raw awaits can still reap after the row's wait expired.
+      try {
+        endGroup();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      const [, ...drained] = await stepEnded;
+      for (const result of drained) {
+        if (result.status === "rejected") cleanupErrors.push(result.reason);
+      }
+      if (cleanupErrors.length > 0) {
+        const error = new AggregateError(cleanupErrors, "A4 gated-command cleanup failed");
+        if (bodyCompleted) throw error;
+        console.error("A4 cleanup also failed while the row's error propagates:", error);
+      }
     }
   }, 180_000);
 });
