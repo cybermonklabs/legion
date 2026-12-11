@@ -23,7 +23,11 @@ func recoveryOf(jobs []RunJob, setupOnly map[int]string) Recovery {
 		if job.Conclusion == "cancelled" || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Conclusion != "failure" || job.Name == CIOKCheck || lostStagingRunner(job) {
+		if job.Name == CIOKCheck || lostStagingRunner(job) {
+			continue
+		}
+		switch job.Conclusion {
+		case "", "success", "neutral", "skipped", "cancelled":
 			continue
 		}
 		knownSetup := false
@@ -57,8 +61,9 @@ func lostStagingRunner(job RunJob) bool {
 
 // These are workflow step identities, not words searched in a failure message.
 // Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
-// Sources: ci.yaml and its ci-job-*, dispatch-browser and ci-image-build calls.
+// Sources: GitHub runner setup, ci.yaml and the workflows/actions it calls.
 var stagingSetupSteps = [...]string{
+	"Set up job",
 	"Run actions/checkout",
 	"Run actions/setup-go",
 	"Run actions/setup-node",

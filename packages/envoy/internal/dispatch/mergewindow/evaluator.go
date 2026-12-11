@@ -98,7 +98,7 @@ type Evaluator struct {
 	// GitHub delays every post of the pass. It is the merge bot's seam (package mergebot, which
 	// imports this one); this package imports nothing of the bot.
 	OnEvaluation func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	// WantsJudgement requests bot metadata only for repositories in print mode.
+	// WantsJudgement requests bot metadata for enabled bot repositories.
 	// Nil requests none. Allocation failure still delivers the evaluation with
 	// zero metadata and never suppresses the window's own publication.
 	WantsJudgement func(repo string) bool
@@ -116,6 +116,18 @@ type Evaluator struct {
 	work              map[string]*workerMemo
 	// mintFailures bounds failed check-token mints and installation lookups within this replica.
 	mintFailures map[string]mintFailure
+	// botInputs is the last usable input this process delivered to each bot.
+	// Another replica completing an input does not refresh this process's bot.
+	botInputs map[string]string
+}
+
+func (e *Evaluator) needsInputJudgement(repo, input string) bool {
+	if e.OnEvaluation == nil || e.WantsJudgement == nil || !e.WantsJudgement(repo) {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.botInputs[repo] != input
 }
 
 func (e *Evaluator) clock() clock.Clock {
@@ -637,7 +649,13 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 			m.mintGiveWaySince = since
 		}
 	}
+	recordedInput := state.pending
+	if recordedInput == "" {
+		recordedInput = state.completed
+	}
 	switch {
+	case recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
+		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		m.class = classCurrent
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
@@ -704,6 +722,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	cancel()
 	evaluation := w.evaluate(answers)
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+		evaluation.InputFingerprint = m.fingerprint
 		// Bot metadata is optional to the window. The single statement uses the already-held
 		// lease connection; its implicit transaction leaves no aborted block on failure.
 		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
@@ -713,6 +732,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)
+		if evaluation.Judgement > 0 && !evaluation.PassAt.IsZero() {
+			e.mu.Lock()
+			if e.botInputs == nil {
+				e.botInputs = map[string]string{}
+			}
+			e.botInputs[m.repo] = m.fingerprint
+			e.mu.Unlock()
+		}
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)

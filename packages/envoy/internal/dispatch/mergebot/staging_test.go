@@ -202,6 +202,12 @@ func newStagingRig(t *testing.T) *stagingRig {
 }
 func (r *stagingRig) recordGroup(t *testing.T) {
 	t.Helper()
+	if r.readiness.Evaluation.InputFingerprint == "" {
+		r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
+	}
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, stagingRepo, r.readiness.Evaluation.InputFingerprint); err != nil {
+		t.Fatal(err)
+	}
 	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
 	for _, m := range r.group.Members {
 		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
