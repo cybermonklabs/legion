@@ -234,3 +234,36 @@ func TestACreateWritingItsPromptHoldsNoOtherClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	trace := &claimsTrace{}
+	st := tracedStore(t, cfg.PostgresDSN, trace)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateQueued}
+	if err := st.PutClaim(r.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	existing, release, found, err := r.sup.MachineOf(r.ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load stored claim: found=%t err=%v", found, err)
+	}
+	defer release()
+	mark := trace.mark()
+	again, releaseAgain, created, err := r.sup.Create(r.ctx, c, "must not write")
+	if releaseAgain != nil {
+		defer releaseAgain()
+	}
+	if err != nil || created || again != existing {
+		t.Fatalf("Create of supervised claim: machine=%p want %p, created=%t err=%v", again, existing, created, err)
+	}
+	if sent := trace.since(mark); len(sent) != 0 {
+		t.Fatalf("Create of supervised claim sent %d database statements: %+v", len(sent), sent)
+	}
+	if _, err := os.Stat(rolePromptPath(r.sup.stateDir, token)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Create of supervised claim wrote a prompt or could not check it: %v", err)
+	}
+}

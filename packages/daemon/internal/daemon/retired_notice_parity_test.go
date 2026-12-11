@@ -3,17 +3,22 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type retiredNoticeResult struct {
@@ -149,5 +154,162 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	}
 	if evictedAttempts != 0 || !strings.Contains(evicted, "current=round-old") {
 		t.Fatalf("retired ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
+	}
+}
+
+type retiredMergeForwardResult struct {
+	attempts   int
+	remaining  int
+	sentLaunch uint64
+	logState   string
+}
+
+func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResult {
+	t.Helper()
+	ctx := context.Background()
+	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+	publisher := &holderPublisher{}
+	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
+		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, release, found, err := sup.MachineOf(ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
+		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
+	drainAt(t, runner, 0, "the retired implementer's ask")
+	attempts, _ := publisher.snapshot()
+	lines := loggedLines(t, logs.String(), mergeForwardEnded)
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: merge-forward end lines = %v, want one", keep, lines)
+	}
+	var sent uint64
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.MergeForward == nil {
+			return errors.New("the merge-forward record is missing")
+		}
+		sent = pr.MergeForward.SentLaunch
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := lines[0]["state"].(string)
+	return retiredMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, logState: state}
+}
+
+func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
+	t.Parallel()
+	retained := retiredMergeForwardOutcome(t, true)
+	evicted := retiredMergeForwardOutcome(t, false)
+	if retained != evicted {
+		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
+	}
+	if evicted.attempts != 0 || evicted.remaining != 0 || evicted.sentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
+		t.Fatalf("retired merge-forward ask = %+v, want no publish, no row, no credited launch and the retired log", evicted)
+	}
+}
+
+type retiredConflictResult struct {
+	attempts  int
+	remaining int
+	notice    record.ConflictNoticeState
+	logState  string
+}
+
+func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
+	t.Helper()
+	ctx := context.Background()
+	publisher := &holderPublisher{}
+	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, release, found, err := sup.MachineOf(ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	drainAt(t, runner, 0, "the retired tester's conflict notice")
+	attempts, _ := publisher.snapshot()
+	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the role's claim has failed or retired")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
+	}
+	var notice record.ConflictNoticeState
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ConflictNotice == nil {
+			return errors.New("the conflict notice record is missing")
+		}
+		notice = *pr.ConflictNotice
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := lines[0]["state"].(string)
+	return retiredConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, logState: state}
+}
+
+func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
+	t.Parallel()
+	retained := retiredConflictOutcome(t, true)
+	evicted := retiredConflictOutcome(t, false)
+	if retained != evicted {
+		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
+	}
+	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
+		t.Fatalf("retired conflict notice = %+v, want no publish, no credited launch and the retired log", evicted)
 	}
 }
