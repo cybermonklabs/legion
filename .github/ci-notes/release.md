@@ -10,7 +10,7 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
-Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
+Every job declares its own permissions (legion_build, legion_names, pi_envoy_build,
 pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
 publish, worker_image, worker_image_attest, worker_image_release); nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
@@ -31,8 +31,7 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner six times: for the ref job, which decides whether the run is on
-main; for the four build jobs together; for their names
+So a release waits for a runner five times: for the four build jobs together; for their names
 jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
@@ -166,15 +165,15 @@ attested on main when asked for `refs/heads/Main`, so a deployment's check, whic
 `refs/heads/main`, refuses an attestation made on `Main`. The npm publishes and the GitHub
 releases and tags check nothing of the kind; the listener's `latest` step alone also checks that
 its commit is on main. The `github.ref` comparisons that stay, in cache conditions
-(setup-bun's `no-cache`, `.github/workflows/worker-image.yaml#cache-to`, the `restore-keys` lines) and in
-worker_image_attest's `skip_attest`, still take `Main` for main. On `Main`, `no-cache` and
-`cache-to` write only `Main`'s own cache scope, the `restore-keys` lines write nothing and only
-restore less, and `skip_attest` skips an attestation.
+(setup-bun's `no-cache`, `.github/workflows/worker-image.yaml#cache-to`, the `restore-keys` lines)
+still take `Main` for main. On `Main`, `no-cache` and
+`cache-to` write only `Main`'s own cache scope, and the `restore-keys` lines write nothing and only
+restore less.
 
 `github.ref_protected` would answer only while the rulesets protect `main` and no branch named
 `Main`, which a settings change outside this tree can alter. The `ref` job holds no permission
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
-bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
+bounds a lost runner only. It is a job of its own, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
 release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
 dispatch-grant-backfill.yaml carry copies of it.
@@ -184,9 +183,8 @@ dispatch-grant-backfill.yaml carry copies of it.
 The Go `legion`: linux and darwin archives of the binary, which embeds its role prompts, with
 its THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
 committed: a Go module carries no version file, so the tag alone records the version, and
-`legion version` names it. Only main releases one: a workflow_dispatch from another branch skips
-this job, and the worker image job, worker_image, then publishes that commit's sha- tag alone, as it does
-for any branch.
+`legion version` names it. Only main releases one: a workflow_dispatch from another branch fails
+this job.
 
 legion_build versions, builds and smoke-tests the archives and hands them to publish as an
 artifact. It runs the module's code and every third-party module it links, so it holds no write
@@ -217,7 +215,7 @@ plugin pair" refuses to release this legion unless npm then carries exactly this
 
 ## How legion_build stamps the contract order
 
-The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
+The checkout fetches every commit and tag, without the file versions of older commits, so `daemon-contract-order.sh --stamp HEAD` can read main's
 merge order before dependency code runs. The build links that stamp into the archive.
 The smoke test checks the version, commit and linked plugins, then checks the contract
 count and every entry's number and slug against the stamp. An unstamped archive reports
@@ -249,7 +247,7 @@ GitHub release. Nothing is committed: the tag records the version.
 
 ## Why only main publishes a plugin
 
-Only main publishes: a workflow_dispatch from another branch skips this job and publish, so
+Only main publishes: a workflow_dispatch from another branch fails this job and publish, so
 no branch build ever reaches npm or moves `latest` (CONTRIBUTING.md, "Deploys come only from
 main"). A workflow_dispatch on main runs it as a push does.
 
@@ -503,9 +501,8 @@ version and tag are the job's outputs, which worker_image_release names the work
 ## What the worker image build is given and what it pushes
 
 The worker image of this run's commit. This first call of worker-image.yaml builds it with the
-plugin pair legion_build decided (empty off main, where legion_build skips and the Dockerfile
-links none), labels it with the legion version legion_build decided (`legion_version`; empty when
-legion_build skips or has nothing to release, which leaves the label `sha-<short>`) and pushes its
+plugin pair legion_build decided, labels it with the legion version legion_build decided (`legion_version`; empty when
+legion_build has nothing to release, which leaves the label `sha-<short>`) and pushes its
 sha- tag only (`skip_attest`): worker_image_attest attests a digest this call built and pushed,
 and worker_image_release tags it with that version and names it on the legion release once
 publish released it and its attestation verifies. Where the tag already exists, the call keeps
@@ -541,10 +538,7 @@ worker_image built is attested on main only once both plugins it links are on np
 attests only when publish's pair_ok says so of the pair legion_build decided, which that image
 links. That condition is the `skip_attest` input rather than this job's `if:`, because
 check-image-trigger-paths.sh reads the `if:` of a job calling worker-image.yaml as an image gate
-and refuses one that tests another job's outputs or the ref. Off main (a workflow_dispatch from a
-branch) publish skips and an image this run built and pushed is attested; on a
-branch named `Main` or `MAIN`, which that `github.ref` comparison takes for main, publish skips
-and the image is not attested.
+and refuses one that tests another job's outputs or the ref.
 The call also sets `skip_attest` when worker_image's `kept` output is `true`: it attests nothing when the build call kept an image.
 When the build call kept an image, the attest-only call's build and attest jobs both skip, so the call reports `skipped`.
 worker_image_release admits that result only together with worker_image's `kept=true`, then verifies the kept digest before tagging or naming it.

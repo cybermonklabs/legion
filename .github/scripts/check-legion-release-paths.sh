@@ -18,10 +18,13 @@
 #     step reads it so is the rule it holds, from that step's text and GitHub Actions' scoping: it
 #     fails when no step or more than one runs that command; when that step's `run:`, comment
 #     lines and blank lines apart, is anything but the command and its `>> "$GITHUB_OUTPUT"`;
-#     when a step of its job before it has a `run:`, whatever it runs, since GitHub gives a later
-#     step what such a step writes to $GITHUB_ENV or $GITHUB_PATH under any name for them
-#     (${GITHUB_ENV}, ${{ github.env }}); when its job's env or its own sets the variable; when
-#     the workflow's, the job's or the step's env sets BASH_ENV, ENV, SHELLOPTS or BASHOPTS, the
+#     when a step of its job before it has a `run:`, since GitHub gives a later step what such a
+#     step writes to $GITHUB_ENV or $GITHUB_PATH under any name for them (${GITHUB_ENV},
+#     ${{ github.env }}), unless that `run:`, stripped, is exactly
+#     `[ "$GITHUB_REF" = refs/heads/main ]`, the test that fails the job off main and writes
+#     nothing, the step sets no env, shell or working-directory, and its job's defaults and the
+#     workflow's leave it in bash; when its job's env or its own sets the variable; when the
+#     workflow's, the job's or the step's env sets BASH_ENV, ENV, SHELLOPTS or BASHOPTS, the
 #     names through which bash or sh reads a startup file or its options from the environment;
 #     and when a working directory, or a shell other than bash, is set for it at the step, its
 #     job's defaults or the workflow's. It does not read what an action an earlier step uses
@@ -118,6 +121,9 @@ import yaml
 RELEASE = Path(sys.argv[1])
 COMMAND = ".github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS"
 LINE = f'{COMMAND} >> "$GITHUB_OUTPUT"'
+# The one command a step before the version step may run: the test that fails the job off main,
+# which writes nothing a later step reads.
+MAIN_TEST = '[ "$GITHUB_REF" = refs/heads/main ]'
 # The names through which bash or sh reads a startup file or its options from the environment.
 STARTUP = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
 
@@ -158,11 +164,20 @@ def label(step: dict, at: int) -> str:
     return str(step.get("name") or step.get("id") or step.get("uses") or f"number {at + 1}")
 
 
+def main_test(earlier: dict) -> bool:
+    """Whether a step before the version step runs MAIN_TEST alone, in bash, with no env, shell
+    or working-directory of its own, so that it writes nothing to $GITHUB_ENV or $GITHUB_PATH."""
+    return (str(earlier.get("run", "")).strip() == MAIN_TEST
+            and not any(key in earlier for key in ("env", "shell", "working-directory"))
+            and (run_default(job, "shell") or run_default(document, "shell")) in (None, "bash"))
+
+
 problems = []
 if (run := commands(step)) != [LINE]:
     problems.append(f"runs {' and '.join(f'`{line}`' for line in run)}, not `{LINE}` alone")
-problems += [f'comes after the step "{label(earlier, at)}", which runs a command'
-             for at, earlier in enumerate(job["steps"][:index]) if "run" in earlier]
+problems += [f'comes after the step "{label(earlier, at)}", which runs a command (only `{MAIN_TEST}` alone, '
+             "in bash, with no env, shell or working-directory of its own, may come before it)"
+             for at, earlier in enumerate(job["steps"][:index]) if "run" in earlier and not main_test(earlier)]
 envs = (("the workflow's env", document.get("env")), ("its job's env", job.get("env")), ("its env", step.get("env")))
 problems += [f"sets LEGION_VERSION_ARGS in {where}" for where, env in envs[1:]
              if isinstance(env, dict) and "LEGION_VERSION_ARGS" in env]
