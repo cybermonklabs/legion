@@ -177,7 +177,7 @@ func TestTheStubEmbedderHoldsEachAnswerItsLatency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts.lg = log.New(&syncBuffer{}, "", 0)
+		opts.lg = log.New(&logtest.Buffer{}, "", 0)
 		stub, err := newStubEmbed(opts)
 		if err != nil {
 			t.Fatal(err)
