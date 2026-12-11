@@ -3432,6 +3432,40 @@ for (const [name, declaration, refused] of [
     rowLimit("short")
   );
 
+for (const [name, declaration, refused] of [
+  [
+    "status words in a mark destructured from the real require pass",
+    'const {StatusPill: Mark} = require("../../components/list/status");',
+    false,
+  ],
+  [
+    "status words in a mark destructured from a shadowed require fail",
+    'function require(_path: string) { return {StatusPill: "span" as const}; } const {StatusPill: Mark} = require("../../components/list/status");',
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      built.files["features/consumer/Consumer.tsx"] +=
+        `import {statusLabel} from "../project/board-model"; ${declaration} export const Head = () => <Mark>{statusLabel("todo")}</Mark>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/consumer\/Consumer\.tsx:\d+: outside-the-set status: status words drawn in <Mark>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 for (const [name, change, expected] of [
   [
     "duplicate-definition",
