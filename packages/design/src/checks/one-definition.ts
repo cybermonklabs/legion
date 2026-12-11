@@ -54,7 +54,12 @@ export function markScan(
   return { lines, stale };
 }
 
-export function createDefinitionCheck(app: DesignApp) {
+/** The one-definition check of `app`. `appMarksOf` gives the marks of the app's own that a file
+ *  earns beside the shared ones, by the file's path under its source root; none by default. */
+export function createDefinitionCheck(
+  app: DesignApp,
+  appMarksOf: (relativePath: string) => readonly Mark[] = () => []
+) {
   // Stop at the end of the element's opening tag, but not at an arrow in a callback or a `>` in
   // a quoted prop. The mark must not read an attribute on the next element as the element's.
   const TAG_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
@@ -206,23 +211,14 @@ export function createDefinitionCheck(app: DesignApp) {
   }
 
   /** Every refusal one file earns, each naming the file, the line and what was found there.
-   *  `source` is the file as it stands on disk; its comments are stripped here. `appMarks` are
-   *  marks of the app's own, scanned beside the shared ones. */
-  function refusals(
-    relativePath: string,
-    source: string,
-    appMarks: readonly Mark[] = []
-  ): string[] {
-    return codeRefusals(relativePath, stripComments(source, relativePath), appMarks);
+   *  `source` is the file as it stands on disk; its comments are stripped here. */
+  function refusals(relativePath: string, source: string): string[] {
+    return codeRefusals(relativePath, stripComments(source, relativePath));
   }
 
   /** `refusals` of a file's text whose comments are stripped already. */
-  function codeRefusals(
-    relativePath: string,
-    code: string,
-    appMarks: readonly Mark[] = []
-  ): string[] {
-    const scans = [...SHARED_MARKS, ...appMarks].map((mark) => ({
+  function codeRefusals(relativePath: string, code: string): string[] {
+    const scans = [...SHARED_MARKS, ...appMarksOf(relativePath)].map((mark) => ({
       mark,
       ...markScan(relativePath, code, mark),
     }));

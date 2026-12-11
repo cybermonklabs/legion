@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -414,13 +413,23 @@ function descendants(root: string): string[] {
   });
 }
 
+/** `path` with its symbolic links resolved, or `undefined` where nothing is there. */
+function existingRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /** Throws, naming both paths, unless `DESIGN_FAULT_CLONE` names `checkout`: dispatch-faults.sh
  *  sets it to the fresh clone it made, and in any other checkout a planted fault would overwrite
  *  the files of a tree someone works in. */
 function refuseOutsideFaultClone() {
   const target = realpathSync(checkout);
   const clone = process.env.DESIGN_FAULT_CLONE;
-  const named = clone && existsSync(clone) ? realpathSync(clone) : undefined;
+  const named = clone ? existingRealpath(clone) : undefined;
   if (named === target) return;
   const given = !clone
     ? "unset"
@@ -432,10 +441,8 @@ function refuseOutsideFaultClone() {
   );
 }
 
-/** These mutators write into `checkout`, this file's own repository, so they run only in the
- *  fresh clone dispatch-faults.sh makes: the script passes the clone's path in
- *  `DESIGN_FAULT_CLONE`, and `refuseOutsideFaultClone` refuses any other checkout before the
- *  first write. */
+/** These mutators write into `checkout`; `refuseOutsideFaultClone` keeps them to the clone
+ *  dispatch-faults.sh makes. */
 function plantDispatch(name: string) {
   refuseOutsideFaultClone();
   const appSource = "packages/dispatch/web/src";

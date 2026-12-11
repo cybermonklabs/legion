@@ -17,8 +17,10 @@ const CHIP_EXCEPTIONS = designApp.exemptions.chip;
 if (CHIP_EXCEPTIONS === undefined) {
   throw new Error("Dispatch DesignApp invariant: chip exceptions are not configured.");
 }
-const check = createDefinitionCheck(designApp);
-const { codeOf, HAND_BUILT_CHIP, SHARED_MARKS } = check;
+const { refusals, codeRefusals, codeOf, HAND_BUILT_CHIP, SHARED_MARKS } = createDefinitionCheck(
+  designApp,
+  addressMarksOf
+);
 
 /** The queries joined by hand that are requests to an API rather than addresses of the app, each
  *  excepted as its one expression. */
@@ -145,16 +147,6 @@ function addressMarksOf(relativePath: string): readonly Mark[] {
   return ADDRESS_FEATURES.some((feature) => relativePath.startsWith(`features/${feature}/`))
     ? ADDRESS_MARKS
     : [];
-}
-
-/** The package's `codeRefusals`, with the address marks scanned beside the shared ones. */
-function codeRefusals(relativePath: string, code: string): string[] {
-  return check.codeRefusals(relativePath, code, addressMarksOf(relativePath));
-}
-
-/** The package's `refusals` of a file as it stands on disk, with the address marks too. */
-function refusals(relativePath: string, source: string): string[] {
-  return check.refusals(relativePath, source, addressMarksOf(relativePath));
 }
 
 describe("no page builds a control or an address of its own", () => {
