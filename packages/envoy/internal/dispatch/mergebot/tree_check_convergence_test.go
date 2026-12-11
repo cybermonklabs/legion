@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -678,5 +679,50 @@ func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 				t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d dispatches=%d row=%+v", after.CISends, len(h.w.dispatches), after)
 			}
 		})
+	}
+}
+
+type slowCheckPost struct {
+	mergebot.LandWrites
+	hasDeadline bool
+	allowance   time.Duration
+	err         error
+}
+
+func (w *slowCheckPost) PostCheck(ctx context.Context, _ string, _ githubapp.CheckRunPost) (int64, error) {
+	deadline, ok := ctx.Deadline()
+	w.hasDeadline = ok
+	if !ok {
+		return 0, context.DeadlineExceeded
+	}
+	w.allowance = time.Until(deadline)
+	<-ctx.Done()
+	w.err = ctx.Err()
+	return 0, w.err
+}
+
+func TestMergeBotGroupCheckSlowPostStopsAtItsReadDeadline(t *testing.T) {
+	t.Parallel()
+	h := newTreeHarness(t)
+	h.group(treeQueue())
+	slow := &slowCheckPost{LandWrites: h.w}
+	h.bot.Writes = slow
+	started := time.Now()
+	h.step()
+	elapsed := time.Since(started)
+	if !slow.hasDeadline {
+		t.Fatal("postTreeCheck gave the slow writer no deadline")
+	}
+	if slow.allowance <= 0 || slow.allowance > mergebot.OutcomeReadTimeout {
+		t.Fatalf("post allowance=%s, want a positive bound at most %s", slow.allowance, mergebot.OutcomeReadTimeout)
+	}
+	if slow.err != context.DeadlineExceeded {
+		t.Fatalf("slow post returned %v instead of its deadline", slow.err)
+	}
+	if elapsed > mergebot.OutcomeReadTimeout+5*time.Second {
+		t.Fatalf("slow post took %s beyond its %s bound", elapsed, mergebot.OutcomeReadTimeout)
+	}
+	if h.row().State != mergebot.TreePostSending || len(h.w.posts) != 0 || len(h.w.dispatches) != 0 {
+		t.Fatalf("uncertain post did not retain its recovery claim: %+v", h.row())
 	}
 }

@@ -332,6 +332,8 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 }
 
 func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, error) {
+	ctx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
+	defer cancel()
 	ids, err := b.TreeGitHub.CheckRunsByExternalID(ctx, c.Repo, c.HeadSHA, c.ID.String())
 	if err != nil {
 		return c, err
