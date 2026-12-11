@@ -287,11 +287,15 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
             inbox,
             "focus is already on Inbox before its empty read answers"
           ).toBeFocused();
+          const retainedInbox = await captureControl(inbox, "Inbox before the read answers");
           await read.release();
           await expect(inboxRow(page, ask.id)).toHaveCount(0);
           await expect(paneScroller(page)).toHaveCount(0);
           await afterPress(page);
-          await expect(inbox, "the empty read preserves focus that was not lost").toBeFocused();
+          await expectFocus(retainedInbox, {
+            expected: "the same outer Inbox node",
+            message: "the empty read preserves focus that was not lost",
+          });
         }
       } finally {
         await read?.release();
