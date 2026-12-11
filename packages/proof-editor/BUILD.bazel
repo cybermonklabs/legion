@@ -84,11 +84,13 @@ filegroup(
 
 # The helpers of tests/ that pmdoc's fixture generator runs (gen/gen.ts and gen/capture-main-live.ts
 # in packages/envoy/internal/dispatch/pmdoc): tests/live-paste.ts, the live editor's own parse and
-# its plain-text paste, step by step, and the helpers it builds that editor and pastes with
+# its plain-text paste, step by step, and the helpers it builds that editor and pastes with,
+# tests/block-schema-fixture.ts among them, which tests/marks-editor.ts imports
 # (//packages/envoy/internal/dispatch/pmdoc/gen:check and :typecheck).
 filegroup(
     name = "reads_pmdoc_gen",
     srcs = [
+        "tests/block-schema-fixture.ts",
         "tests/dom-window.ts",
         "tests/live-paste.ts",
         "tests/marks-editor.ts",
