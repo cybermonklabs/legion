@@ -881,10 +881,13 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
+			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
 		}
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
@@ -897,7 +900,7 @@ func TestPostMessageSendsBodyWithoutAnUnsupportedIdempotencyKey(t *testing.T) {
 			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no unsupported idempotency key", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`

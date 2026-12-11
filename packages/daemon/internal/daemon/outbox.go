@@ -2429,8 +2429,8 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-// message posts once under a row's key. It first checks the marker left by earlier daemons.
-// A linked artifact is put on the issue before the message (messageArtifact).
+// message posts under a row's key and checks the marker first. The marker also settles a retry
+// after KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
