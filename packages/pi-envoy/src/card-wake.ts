@@ -516,7 +516,7 @@ export class CardWake {
   }
 
   /** The host may be idle: at a `session_switch` (a switch to a new or resumed session aborted any
-   *  run unseen, `agent-session.ts` 18014-18016, 20116-20117), a `session_compact` (so did a
+   *  run unseen, `agent-session.ts` 18007-18009, 20109-20110), a `session_compact` (so did a
    *  manual or extension compaction, `session-maintenance.ts` 1588-1589), or a typed input.
    *  If it is, no run is active. A busy host there runs a live run (a fork, an automatic
    *  compaction), sets a prompt up or settles, which changes nothing. */

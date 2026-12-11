@@ -373,7 +373,7 @@ export interface AgentEndMessage {
  * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1341-1360` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
  * (`packages/agent/src/agent-loop.ts:3330-3368`, `sdk.ts:5460-5474`,
- * `extensibility/extensions/runner.ts:2299-2340` at that tag), and a run keeps one route from its
+ * `extensibility/extensions/runner.ts:2277-2318` at that tag), and a run keeps one route from its
  * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
