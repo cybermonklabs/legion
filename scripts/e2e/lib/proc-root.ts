@@ -15,8 +15,6 @@ import { join } from "node:path";
 // own files and
 // signals their real pids, and its work is the test's processes rather than the host's. A harness
 // shell makes the same root for itself with one `ln -s` an entry.
-// unrealReader adds an entry at pid_max + 1 with a FIFO command line and answers whether a walk
-// read it, for lib/claude-backend-app-secrets.test.ts.
 
 /** A fresh proc root under `dir`: a link to /proc/<pid> for each of `pids` still running. */
 export function procRootOf(dir: string, pids: readonly number[]): string {
