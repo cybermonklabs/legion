@@ -127,6 +127,7 @@ jobs:
         -//packages/envoy/internal/pglisten:pglisten_alone_test
         -//packages/envoy/internal/legionagents:legionagents_alone_test
         -//packages/envoy/internal/cipher/natscallout:natscallout_alone_test
+        -//packages/envoy/internal/topology/realhub:all
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         -//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
