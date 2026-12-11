@@ -741,10 +741,15 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 // validateCreateMessage holds a send to what a message may carry and leaves input ready to store:
 // the body with line feeds alone, and the target as validateMessageDelivery resolved it. A body is
 // markdown a reader is shown, so it reaches the store the way text written into a document reaches
-// it (pmdoc.LineFeeds), and every surface that reads it back - the message row, its event, its
-// delivery and the tree the display read makes of it - sees one line ending.
+// it, and every surface that reads it back - the message row, its event, its delivery and the tree
+// the display read makes of it - sees one line ending, but in the body of a display formula, whose
+// bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds).
 func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
+	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	if err != nil {
+		return "", err
+	}
+	input.Body = lineFed
 	if strings.TrimSpace(input.Body) == "" {
 		return "", errorf(apicode.InvalidMessage, "message body is required")
 	}

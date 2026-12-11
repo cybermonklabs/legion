@@ -2521,7 +2521,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.
 
-  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns with `pmdoc.LineFeeds` before decoding character references.
+  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns to line feeds before decoding character references.
+  A display formula's body is the exception wherever the grammar reads that formula:
+  a write, a stored version's read and the display read keep each byte of it, carriage returns included, since they are bytes of the formula.
+  A comment's, a message's and an answer's body is stored the same way.
+  A replace inside a display formula writes its `with` as the formula's source, carriage returns included.
   A carriage return decoded from a reference stays in the text.
   An exchange's code and front matter bodies keep their bytes, carriage returns included.
 

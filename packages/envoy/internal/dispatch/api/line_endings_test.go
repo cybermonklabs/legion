@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Text a caller writes reaches the document with line feeds alone: a CR LF and a lone carriage
@@ -259,5 +261,43 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// On a build that creates math, a comment's body keeps every byte of the body of its display
+// formula, a CR LF and a lone carriage return among them, and is stored with each other line
+// ending a line feed: the body a later read lists, and the display read of it a reader is shown,
+// give the formula the source it was sent with.
+func TestACommentBodyKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
+	handler, _ := blockAskHandler(t)
+	defer pmdoc.CreateStagedForTest()()
+	key := createInteractionIssue(t, handler, "CRLF", "line endings of a formula", "Intro.\n").Key
+	const sent = "Lead.\r\n\r\n$$\r\na\r\nb\rc\n$$\r\n\r\nAfter.\r\n"
+	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": sent}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("create comment: status=%d body=%s", written.Code, written.Body.String())
+	}
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	comments := decodeBody[[]model.Comment](t, listed)
+	if len(comments) != 1 {
+		t.Fatalf("the issue lists %d comments, want the one written", len(comments))
+	}
+	const stored = "Lead.\n\n$$\na\r\nb\rc\n$$\n\nAfter.\n"
+	if body := comments[0].Body; body != stored {
+		t.Fatalf("the store holds %q, want %q", body, stored)
+	}
+	var sources []string
+	pmdoc.Walk(pmdoc.ReadForDisplay(comments[0].Body, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
+		if node.Type == "math_block" {
+			sources = append(sources, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	if want := []string{"a\r\nb\rc"}; !slices.Equal(sources, want) {
+		t.Errorf("the stored body %q draws the display sources %q, want %q", comments[0].Body, sources, want)
 	}
 }

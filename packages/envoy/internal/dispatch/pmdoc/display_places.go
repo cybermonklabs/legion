@@ -51,11 +51,12 @@ func (places displayPlaces) drawsCode() bool {
 // (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, grammar DisplayGrammar, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, grammar, &read), mode), start, stop, false)
+	doc, lineFed := readForDisplay(markdown, mode, grammar, &read)
+	_, marks := highlightSnippet(displayModeSteps(doc, mode), start, stop, false)
 	if read.noTree {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}
-	back := offsetsBack(markdown)
+	back := offsetsBack(markdown, lineFed)
 	return displayPlaces{
 		code:    mergedRanges(mappedBack(read.code, back)),
 		skipped: mergedRanges(mappedBack(read.skipped, back)),
@@ -167,20 +168,22 @@ func (read *placesRead) skip(opened int) {
 	}
 }
 
-// offsetsBack is, for markdown as ReadForDisplay writes it (LineFeeds, then nulAsReplacement), the
-// byte of markdown each byte of the written text stands for, and the end of markdown after them;
-// nil where every byte stands at its own offset. The line feed a CR LF is written as stands for the
-// carriage return, so a range that holds it holds both bytes, and each of the three bytes of the
-// U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage return is written as one
-// line feed, which stands at its own offset.
-func offsetsBack(markdown string) []int {
-	if !strings.Contains(markdown, "\r\n") && strings.IndexByte(markdown, 0) < 0 {
+// offsetsBack is, for markdown as ReadForDisplay writes it (lineFed, its line endings as the read
+// reads them, DisplayGrammar.LineFeeds, then nulAsReplacement), the byte of markdown each byte of
+// the written text stands for, and the end of markdown after them; nil where every byte stands at
+// its own offset. lineFed is markdown with CR LFs written as one line feed, each the carriage
+// return's, and lone carriage returns as line feeds in place, and holds every other byte as
+// markdown does, a display formula's CR LF among them, so a CR LF of markdown is one line feed
+// where lineFed holds a line feed in its place: a range that holds that line feed holds both
+// bytes. Each of the three bytes of the U+FFFD a U+0000 is written as stands for the U+0000.
+func offsetsBack(markdown, lineFed string) []int {
+	if len(lineFed) == len(markdown) && strings.IndexByte(markdown, 0) < 0 {
 		return nil
 	}
-	back := make([]int, 0, len(markdown)+2*strings.Count(markdown, "\x00")+1)
-	for at := 0; at < len(markdown); at++ {
+	back := make([]int, 0, len(lineFed)+2*strings.Count(markdown, "\x00")+1)
+	for at, fed := 0, 0; at < len(markdown); at, fed = at+1, fed+1 {
 		switch {
-		case markdown[at] == '\r' && at+1 < len(markdown) && markdown[at+1] == '\n':
+		case markdown[at] == '\r' && at+1 < len(markdown) && markdown[at+1] == '\n' && lineFed[fed] == '\n':
 			back = append(back, at)
 			at++
 		case markdown[at] == 0:

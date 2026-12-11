@@ -880,11 +880,22 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // createArtifactCommentV2).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
-	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
-	// mention delivery and the tree the display read makes of the body all see one line ending.
-	input.Body = pmdoc.LineFeeds(input.Body)
+	// the way text written into a document reaches it: the row, the event, the mention delivery and
+	// the tree the display read makes of the body all see one line ending, the line feed, but in
+	// the body of a display formula this build's grammar reads, whose bytes are the formula's
+	// (pmdoc.DisplayGrammar.LineFeeds). The suggestion is request input until it is accepted, which
+	// reads it again in the grammar of the document it lands in (docs' AcceptSuggestion).
+	lineFeeds := pmdoc.DisplayGrammarNow().LineFeeds
+	var err error
+	if input.Body, err = lineFeeds(input.Body); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
+		if input.Suggestion.ReplaceWith, err = lineFeeds(input.Suggestion.ReplaceWith); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -1293,15 +1304,18 @@ type issueComment struct {
 // suggestion, so its row stores no suggestion and no kind (queueCommentRow).
 //
 // The body takes the comment route's own checks (createCommentFor): its line endings become line
-// feeds (pmdoc.LineFeeds), then the block bounds and the refusal of a decision block hold it
-// (itemblocks.Check), answered as that route answers them (blockBoundError), so a body they refuse
-// is refused as the route refuses it and the write that leaves it rolls back. A blank body is a
-// fault of the caller's own, and is refused as one. It answers the comment's event and its body as
-// the row holds it.
+// feeds but in a display formula's body (pmdoc.DisplayGrammar.LineFeeds), then the block bounds
+// and the refusal of a decision block hold it (itemblocks.Check), answered as that route answers
+// them (blockBoundError), so a body they refuse is refused as the route refuses it and the write
+// that leaves it rolls back. A blank body is a fault of the caller's own, and is refused as one.
+// It answers the comment's event and its body as the row holds it.
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
+	body, err := pmdoc.DisplayGrammarNow().LineFeeds(body)
+	if err != nil {
+		return nil, "", err
+	}
 	if strings.TrimSpace(body) == "" {
 		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
 	}

@@ -1989,9 +1989,14 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
-	for index, op := range ops {
-		// validate and the write read one operation: the one whose text is in line feeds alone.
-		op = withLineFeeds(op)
+	for index, sent := range ops {
+		// Normalize structural Markdown line endings before validation. applyOperation keeps
+		// a literal math-block replacement's source bytes as sent: validation reads its target,
+		// and the checks after the write inspect the resulting tree.
+		op, err := withLineFeeds(sent, tree.node)
+		if err != nil {
+			return editBatch{}, stampOperation(index, err)
+		}
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
 		}
@@ -2004,11 +2009,10 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		// removed are read from that one resolution (deleteOperation).
 		var deleted deleteTarget
 		var next *pmdoc.Node
-		var err error
 		if op.Op == "delete" {
 			deleted, next, err = deleteOperation(tree, op)
 		} else {
-			next, err = applyOperation(tree, op, budget, backs)
+			next, err = applyOperation(tree, op, sent.With, budget, backs)
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
@@ -2346,30 +2350,38 @@ func (s *Service) rejectLiveTableAnchors(ctx context.Context, artifactID, axis s
 	}
 }
 
-// withLineFeeds is op with every text it writes - a replace's with, an insert's markdown, whether
-// it becomes blocks or table rows, and a retype's attributes - in line feeds alone
-// (pmdoc.LineFeeds), as it reaches the document. applyBatch gives each operation them before
-// anything reads it, so an operation's guard and its write read the same text.
-func withLineFeeds(op model.EditOp) model.EditOp {
-	op.With = pmdoc.LineFeeds(op.With)
-	op.Markdown = pmdoc.LineFeeds(op.Markdown)
+// withLineFeeds normalizes the structural line endings in op's Markdown and attributes. It keeps
+// the body of each display formula the write into held reads (pmdoc.FragmentLineFeeds). A literal
+// math-block replacement's source is passed separately to applyOperation, since those bytes are
+// not Markdown: guards inspect its target, and the checks after the write inspect the written
+// tree. A panic reading the line endings is returned as pmdoc.ErrPanic.
+func withLineFeeds(op model.EditOp, held *pmdoc.Node) (model.EditOp, error) {
+	var err error
+	if op.With, err = pmdoc.FragmentLineFeeds(op.With, held); err != nil {
+		return model.EditOp{}, err
+	}
+	if op.Markdown, err = pmdoc.FragmentLineFeeds(op.Markdown, held); err != nil {
+		return model.EditOp{}, err
+	}
 	op.Attributes = pmdoc.LineFeedAttrs(op.Attributes)
-	return op
+	return op, nil
 }
 
-// applyOperation applies op, its text in line feeds alone (withLineFeeds), to tree, padding the
-// tables and table rows it writes on budget, its batch's. A delete is deleteOperation's. Every
-// pmdoc call of it that would validate the tree takes the batch's one validation of it instead
-// (batchTree). backs is its run's read-backs (runBatch): nil runs none of the checks that read
-// what the operation wrote back, which a run of the same batch over the same trees made already.
-func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+// applyOperation applies op, whose structural line endings withLineFeeds normalized, to tree,
+// padding the tables and table rows it writes on the batch's budget. sentWith is the replace's
+// with as its caller sent it, which a replace inside a display formula writes as the formula's source
+// (applyReplace). A delete is deleteOperation's. Every pmdoc call of it that would validate the
+// tree takes the batch's one validation of it instead (batchTree). backs is its run's read-backs
+// (runBatch): nil runs none of the checks that read what the operation wrote back, which a run of
+// the same batch over the same trees made already.
+func applyOperation(tree *batchTree, op model.EditOp, sentWith string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	into, inside, err := intoBlock(op)
 	if err != nil {
 		return nil, err
 	}
 	switch op.Op {
 	case "replace":
-		return applyReplace(tree, op, budget, backs)
+		return applyReplace(tree, op, sentWith, budget, backs)
 	case "insert":
 		if op.Markdown == "" {
 			return nil, invalidOp("markdown")
@@ -3643,13 +3655,15 @@ func unreadableReason(with string, unreadable error) string {
 
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
 // A match that reaches into an inline formula's source is written there as literal source, or
-// refused (formulaSourceSplice). Any other `with` goes one of two ways, and the arm stands apart
-// from the operation switch because the two ways meet again in the steps that follow the splice:
-// a `with` naming blocks of its own is written as blocks over the match (blockReplacement), and
-// one of a single paragraph continues the textblock the match sits in (inlineReplacement). Which
-// way it goes is readReplacementWith's, whose reading the block guard takes too
-// (rewrittenTypedBlock).
-func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
+// refused (formulaSourceSplice). A match in a code block is written as literal code, with line
+// feeds alone, and one in a display formula as literal source, sentWith, the with as its caller
+// sent it: a carriage return there is a byte of the formula's source, not a line ending of
+// markdown. Any other `with` goes one of two ways, and the arm stands apart from the operation
+// switch because the two ways meet again in the steps that follow the splice: a `with` naming
+// blocks of its own is written as blocks over the match (blockReplacement), and one of a single
+// paragraph continues the textblock the match sits in (inlineReplacement). Which way it goes is
+// readReplacementWith's, whose reading the block guard takes too (rewrittenTypedBlock).
+func applyReplace(tree *batchTree, op model.EditOp, sentWith string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
 	}
@@ -3688,7 +3702,14 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	// again over it, and the write cuts exactly it (settleBlockReplacement).
 	var removed pmdoc.Range
 	if literal {
-		with = codeReplacement(op.With)
+		// A literal with is written as it is, never read as markdown. In code every line ending
+		// of it is a line feed, as every write of code text has it; in a display formula it is the
+		// formula's source, every byte of it as sent.
+		literalWith := pmdoc.LineFeeds(op.With)
+		if at.Node.Type == "math_block" {
+			literalWith = sentWith
+		}
+		with = codeReplacement(literalWith)
 	} else {
 		read, err := readReplacementWith(tree, at, r, op, byMarker)
 		if err != nil {

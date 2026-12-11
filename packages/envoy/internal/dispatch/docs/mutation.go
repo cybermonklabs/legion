@@ -1788,11 +1788,14 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // own markdown rather than the live tree: the version read by stamp with a block-id mint of
 // its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
 // (renderDocumentTree). It also returns that rendering's grammar; the byte ranges index that markdown.
-// The parse reads stored with each CR LF and each lone carriage return written as a line feed
-// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line in CommonMark and in
-// the browser editor, while the parser ends one at a line feed alone, and a version an older write
-// stored can hold them, so its typed block's opening line would keep a carriage return the parser
-// refuses. A version with line feeds alone is parsed as stored, with no copy.
+// The parse reads stored with each CR LF and each lone carriage return written as a line feed, as
+// pmdoc.VersionSource reads a version: both end a line in CommonMark and in the browser editor,
+// while the parser ends one at a line feed alone, and a version an older write stored can hold
+// them, so its typed block's opening line would keep a carriage return the parser refuses. A
+// display formula its stamp's grammar reads keeps each byte of its body as stored, carriage
+// returns included (pmdoc.RenderingLineFeeds), since they are bytes of the formula, which a read of
+// the stored version without blocks serves as stored. A version with line feeds alone is parsed as
+// stored, with no copy.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
 // one. The mint names the id of every other block from the stored text, line endings and all: its
 // n-th id, n from 0, is the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace)
@@ -1820,7 +1823,11 @@ func VersionRenderingBlocks(stored string, stamp *int) (string, []model.Artifact
 		n++
 		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored), stamp, mint)
+	lineFed, err := pmdoc.RenderingLineFeeds(stored, pmdoc.StampReadsMath(stamp))
+	if err != nil {
+		return "", nil, false, documentSchemaError(err)
+	}
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(lineFed, stamp, mint)
 	if err != nil {
 		return "", nil, false, documentSchemaError(err)
 	}

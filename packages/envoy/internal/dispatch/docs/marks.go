@@ -414,10 +414,14 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return write(next)
 		}
 
-		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
+		// A suggestion's text reaches the document with line feeds alone, but in the body of a
+		// display formula the write reads, which keeps its bytes (pmdoc.FragmentLineFeeds). It is
 		// stored so when the suggestion is created, but one created before that holds its text as
 		// sent.
-		with := pmdoc.LineFeeds(replaceWith)
+		with, err := pmdoc.FragmentLineFeeds(replaceWith, tree)
+		if err != nil {
+			return err
+		}
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
@@ -427,7 +431,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		code := at.Node.Type == "code_block"
 		var replacement *pmdoc.Node
 		if code {
-			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
+			// Code text is written as it is, never read as markdown, so it holds no formula and
+			// every line ending of it is a line feed.
+			replacement = codeReplacement(acceptedCode(tree, pmdoc.LineFeeds(with), at, range_))
 		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}

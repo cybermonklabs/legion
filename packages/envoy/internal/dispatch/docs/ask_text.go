@@ -245,7 +245,8 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 // withBlocks. A markdown that holds no ask block's opener (holdsAskOpener) is served without
 // blocks as it is stored, with no parse, as askedText serves such a document. Every other read
 // reads the markdown back into a tree by its stamp (pmdoc.ParseStoredRendering) once, with each
-// CR LF and each lone carriage return read as a line feed (pmdoc.LineFeeds), as
+// CR LF and each lone carriage return read as a line feed but in the body of a display formula its
+// stamp's grammar reads, which keeps its bytes (pmdoc.RenderingLineFeeds), as
 // VersionRenderingBlocks reads a version, and serves it from that tree (servedText): rendered
 // again where withBlocks, with its blocks, which for a version that holds no ask block are the
 // version's rendering and its blocks as VersionRenderingBlocks gives them but for the id of a
@@ -266,15 +267,19 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 		math := pmdoc.StampReadsMath(stamp)
 		return AskedText{Markdown: markdown, Math: math, Kept: markdown, KeptMath: math}, nil
 	}
-	tree, err := pmdoc.ParseStoredRendering(pmdoc.LineFeeds(markdown), stamp)
+	lineFed, err := pmdoc.RenderingLineFeeds(markdown, pmdoc.StampReadsMath(stamp))
+	if err != nil {
+		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
+	}
+	tree, err := pmdoc.ParseStoredRendering(lineFed, stamp)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
 	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown, Math: pmdoc.StampReadsMath(stamp)}, tree, withBlocks, kept)
 }
 
-// servedText is text, whose markdown, or its line-feed copy (pmdoc.LineFeeds), tree was read back
-// from, as the text routes serve it, from the tree the read serves (servedAskTree): where
+// servedText is text, whose markdown, or its line-feed copy (pmdoc.RenderingLineFeeds), tree was
+// read back from, as the text routes serve it, from the tree the read serves (servedAskTree): where
 // withBlocks, that tree's rendering and its blocks; else its markdown as text holds it, rendered
 // from that tree again only where an ask block of it held an attribute the read takes off; and the
 // asks of that tree (textAsks). The token is text's, and its kept form is text's markdown as its

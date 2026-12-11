@@ -37,6 +37,90 @@ func TestApplyOperationReplacesDisplayMathAsLiteralSource(t *testing.T) {
 	}
 }
 
+// An insert written into a live document on a build that creates math keeps every byte of the
+// body of each display formula it writes, a CR LF and a lone carriage return among them, and
+// writes each other line ending as a line feed, at the top level and in a quote: the document
+// holds each formula with the source the inserted bytes read as, and reads back as itself.
+func TestAnInsertKeepsEachCarriageReturnOfItsDisplayFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	tree, err := parseInput("Before.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inserted = "$$\r\na\r\nb\rc\n$$\r\n\r\n> $$\r\n> d\r\n> e\r> f\r\n> $$\r\n"
+	next, err := applyAlone(tree, model.EditOp{Op: "insert", After: "end", Markdown: inserted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	pmdoc.Walk(next, func(node *pmdoc.Node) bool {
+		if node.Type == "math_block" {
+			sources = append(sources, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	if want := []string{"a\r\nb\rc", "d\r\ne\rf\r"}; !reflect.DeepEqual(sources, want) {
+		t.Fatalf("inserting %q writes the display sources %q, want %q", inserted, sources, want)
+	}
+	if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+		rendered, _ := pmdoc.Render(next)
+		t.Fatalf("the insert does not read back from %q: %v", rendered, err)
+	}
+}
+
+// A replace inside a display formula writes its with as the formula's source, every byte as sent:
+// a CR LF and a lone carriage return there are bytes of the source, which the formula keeps, the
+// rendering stores, and a read of that stored rendering gives back. A replace inside code writes
+// its with with line feeds alone, as code text has always been written.
+func TestAReplaceInsideADisplayFormulaKeepsTheCarriageReturnsOfItsWith(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	restore := pmdoc.CreateStagedForTest()
+	tree, err := parseInput("Before.\n\n$$\nx_1 + \\text{CORE-1}\n$$\n\n```\ncode CORE-2\n```\n")
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const with = "a\r\nb\rc"
+	next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: `\text{CORE-1}`, With: with})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const source = "x_1 + " + with
+	if formula := next.Children[1]; formula.Type != "math_block" || pmdoc.MathSource(formula) != source {
+		t.Fatalf("the replace writes the formula %#v, want the source %q", formula, source)
+	}
+	rendered, err := pmdoc.Render(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "$$\n" + source + "\n$$\n"; !strings.Contains(rendered, want) {
+		t.Fatalf("the document is stored as %q, which does not hold the formula's bytes %q", rendered, want)
+	}
+	stamp := pmdoc.MathRendererVersion
+	lineFed, err := pmdoc.RenderingLineFeeds(rendered, pmdoc.StampReadsMath(&stamp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := pmdoc.ParseStoredRendering(lineFed, &stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if formula := stored.Children[1]; formula.Type != "math_block" || pmdoc.MathSource(formula) != source {
+		t.Fatalf("the stored rendering %q reads back the formula %#v, want the source %q", rendered, formula, source)
+	}
+	if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+		t.Fatalf("the replace does not read back from %q: %v", rendered, err)
+	}
+	coded, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "CORE-2", With: with})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := coded.Children[2]; code.Type != "code_block" || pmdoc.TextContent(code) != "code a\nb\nc" {
+		t.Fatalf("the replace writes the code %#v, want the text %q", code, "code a\nb\nc")
+	}
+}
+
 // inlineMathDocument holds three inline formulas: one between plain text, one inside a link and
 // one inside strong text, each source written once in it.
 const inlineMathDocument = "Before $a \\, b + x_1$ after.\n\nSee [the $u_1$ sum](https://example.com/a) and **bold $v^2$ text** here.\n"

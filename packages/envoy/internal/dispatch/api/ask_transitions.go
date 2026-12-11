@@ -75,17 +75,19 @@ type answerOptions struct {
 // configured options.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
 	// A block ask's answer is written into its document, where text reaches the parser with line
-	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text, so settlement, which writes
-	// the row's answer onto the block, agrees with it.
-	if text != nil {
-		lined := pmdoc.LineFeeds(*text)
-		text = &lined
-	}
+	// feeds alone; the ask's row takes the same text, so settlement, which writes the row's answer
+	// onto the block, agrees with it. The answer is markdown a reader is shown (its display tree),
+	// so the body of a display formula keeps its bytes, which are the formula's (answerLineFeeds).
+	// A read of the line endings that fails refuses the answer.
+	text, lineFeedsErr := answerLineFeeds(text)
 	var previousAnswer *model.AskAnswer
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			if lineFeedsErr != nil {
+				return model.Ask{}, lineFeedsErr
+			}
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
 					apicode.AskEdited,
@@ -166,6 +168,20 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 		},
 	}
+}
+
+// answerLineFeeds is an answer's text as its ask stores it, nil for none: with line feeds alone
+// but in the body of a display formula, whose bytes are the formula's
+// (pmdoc.DisplayGrammar.LineFeeds), or the error of a read of its line endings that panicked.
+func answerLineFeeds(text *string) (*string, error) {
+	if text == nil {
+		return nil, nil
+	}
+	lined, err := pmdoc.DisplayGrammarNow().LineFeeds(*text)
+	if err != nil {
+		return nil, err
+	}
+	return &lined, nil
 }
 
 // parseAnswerPrecondition decodes one of an answer's tri-state precondition fields, named field.
@@ -270,13 +286,18 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
 	// beside whoever asked and each follower, read from the text as the ask stores it
-	// (answerTransition's line feeds). Nothing they name refuses the answer. An approve-only
-	// token's answer names nobody: Dispatch serves that token no comment and no message
-	// (approveList), so its text reaches whoever asked and the followers alone.
+	// (answerLineFeeds). Nothing they name refuses the answer. An approve-only token's answer
+	// names nobody: Dispatch serves that token no comment and no message (approveList), so its
+	// text reaches whoever asked and the followers alone.
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(pmdoc.LineFeeds(*input.Text), s.deps.Origins)
+		lined, err := answerLineFeeds(input.Text)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		named = answerPartiesOf(*lined, s.deps.Origins)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},

@@ -277,12 +277,18 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
 // transaction once its writes have run.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
-	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
+	// An edit stores line feeds alone, as a comment's creation does (writeComment), but in the body
+	// of a display formula, whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
-	// dashboard editor's, and a ProseMirror document holds no carriage return, so no offset this
-	// normalisation shortens is one a caller sent.
-	input.Body = pmdoc.LineFeeds(input.Body)
+	// dashboard editor's, whose document holds a carriage return only in a formula's source, which
+	// this normalisation keeps, so no offset it shortens is one a caller sent.
+	lineFed, err := pmdoc.DisplayGrammarNow().LineFeeds(input.Body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	input.Body = lineFed
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return

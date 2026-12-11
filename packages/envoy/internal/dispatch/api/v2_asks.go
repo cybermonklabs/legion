@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -870,10 +869,12 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sent, current := body, body
-			if sent.Text != nil {
-				lined := pmdoc.LineFeeds(*sent.Text)
-				sent.Text = &lined
+			sentText, err := answerLineFeeds(sent.Text)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
+			sent.Text = sentText
 			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
 			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
 				written.writeUnchanged(w, r, http.StatusOK, id)

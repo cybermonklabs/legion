@@ -201,7 +201,10 @@ func (g DisplayGrammar) CanStore(markdown string) bool {
 // directive opener to be refused, and leaves a lone carriage return inside a text node, which
 // HTML draws as no break at all. Normalizing here, above every split, is what keeps the whole
 // read - the parse, the fence lines it draws and the literal text it falls back to - seeing one
-// line ending.
+// line ending. The body of a display formula the read's grammar reads keeps every byte as written
+// (DisplayGrammar.LineFeeds), since a CR in it is a byte of the formula, which the browser's reader
+// keeps too; the literal text a refused block or document falls back to is written with line feeds
+// alone all the same.
 //
 // Every U+0000 is read as U+FFFD (nulAsReplacement) before any parser sees a byte of the text,
 // as CommonMark requires of a reader (§2.3 Insecure characters), as Parse does at the same seam
@@ -227,7 +230,8 @@ func ReadForDisplay(markdown string, mode DisplayMode) *Node {
 // ReadForDisplay is the display read of markdown in g: the one body of every display read,
 // which ReadForDisplay calls in this build's grammar for text with no stamp.
 func (g DisplayGrammar) ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return displayModeSteps(readForDisplay(markdown, mode, g, unvisitedDisplay{}), mode)
+	doc, _ := readForDisplay(markdown, mode, g, unvisitedDisplay{})
+	return displayModeSteps(doc, mode)
 }
 
 // displayModeSteps is doc, a tree the display read drew in mode (readForDisplay), rewritten in
@@ -248,15 +252,24 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 // readForDisplay is ReadForDisplay's read of markdown in mode, handing visit where what it draws
 // stands in the text it reads (displayVisitor), up to the steps that rewrite the tree it draws for
-// the mode (displayModeSteps), which its callers take. It is the display read's one driver: the
-// read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
-// its reader is shown, so that read is of the trees ReadForDisplay draws.
-func readForDisplay(markdown string, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) *Node {
-	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, grammar, visit)
+// the mode (displayModeSteps), which its callers take, with lineFed, the text as the read in
+// grammar reads its line endings (DisplayGrammar.LineFeeds), which that text is. A read of the
+// line endings that panics leaves no tree, as a panic of the read itself does: the document is
+// its literal text (literalDocument) and lineFed is empty. It is the display read's one driver:
+// the read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the
+// tree its reader is shown, so that read is of the trees ReadForDisplay draws.
+func readForDisplay(markdown string, mode DisplayMode, grammar DisplayGrammar, visit displayVisitor) (doc *Node, lineFed string) {
+	lineFed, err := grammar.LineFeeds(markdown)
+	if err != nil {
+		visit.literal()
+		return literalDocument(nulAsReplacement(markdown)), ""
+	}
+	return displayDocument(nulAsReplacement(lineFed), mode, grammar, visit), lineFed
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
-// the text it reads, which is the text as ReadForDisplay writes it (LineFeeds, nulAsReplacement).
+// the text it reads, which is the text as ReadForDisplay writes it (DisplayGrammar.LineFeeds,
+// nulAsReplacement).
 type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.
@@ -440,7 +453,7 @@ func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode Display
 			return children
 		}
 	}
-	text := strings.Trim(string(part), "\n")
+	text := strings.Trim(LineFeeds(string(part)), "\n")
 	if strings.TrimLeft(text, " \t\n") == "" {
 		return nil
 	}
@@ -448,12 +461,13 @@ func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode Display
 }
 
 // literalDocument is markdown read as nothing but its own text: one paragraph of literal text per
-// part between blank lines. It answers the refusals no block can be named for (ReadForDisplay)
-// without parsing the markdown again, which is what a document past the element limit must not
-// pay for.
+// part between blank lines, its line endings line feeds alone, a display formula's carriage returns
+// among them, since literal text holds no formula. It answers the refusals no block can be named
+// for (ReadForDisplay) without parsing the markdown again, which is what a document past the
+// element limit must not pay for.
 func literalDocument(markdown string) *Node {
 	doc := &Node{Type: "doc"}
-	for _, part := range displayParts(markdown) {
+	for _, part := range displayParts(LineFeeds(markdown)) {
 		doc.Children = append(doc.Children, &Node{Type: "paragraph", Children: displayLiteral(part)})
 	}
 	if len(doc.Children) == 0 {
@@ -488,14 +502,15 @@ func displayParts(text string) []string {
 
 // displayLiteral is text as one paragraph's inline content: each of its lines a text node, with a
 // hard break between them, so the paragraph shows the markdown exactly as it is written. The text
-// reaches it with line feeds alone (ReadForDisplay), so a line ends here where it ends for the
-// browser's reader.
+// the display read reads has line feeds alone but in a display formula's body (ReadForDisplay),
+// and literal text holds no formula, so each CR LF and lone carriage return ends a line here too
+// (LineFeeds), where it ends for the browser's reader.
 //
 // The room is counted line by line rather than reckoned as twice their number, which is a
 // multiplication a reader of the allocation cannot see a bound on: the count is exact, and a sum
 // of a text's lines and its line breaks can no more overflow than the text itself can.
 func displayLiteral(text string) []*Node {
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(LineFeeds(text), "\n")
 	room := len(lines) - 1
 	for _, line := range lines {
 		if line != "" {

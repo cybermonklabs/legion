@@ -265,7 +265,11 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	lineFed, err := blockReader.lineFeeds(markdown, true)
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	doc, err := parseUnstamped(lineFed, fromStart, true, NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -337,16 +341,25 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
-// into.
+// into. The markdown's line endings are read as its reader reads them (lineFeeds).
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	// A write reads math where this build creates it (blockReader), and where held holds math
-	// whatever this build creates: a held document's canonical math uses dollars, and its
-	// math-language fences are code.
-	reader := blockReader
-	if holdsMath(held) {
-		reader = blockReader.withMath(true, live != nil)
+	reader := writeReader(live, held)
+	lineFed, err := reader.lineFeeds(markdown, readFrontmatter)
+	if err != nil {
+		return nil, err
 	}
-	return parseForWriteWithReader(reader, LineFeeds(markdown), live, held, readFrontmatter, within, budget)
+	return parseForWriteWithReader(reader, lineFed, live, held, readFrontmatter, within, budget)
+}
+
+// writeReader is the reader a write of caller markdown reads with (parseForWriteHolding), live and
+// held being its live document and the tree it holds: math where this build creates it
+// (blockReader), and where held holds math whatever this build creates, since a held document's
+// canonical math uses dollars, and its math-language fences are code where the write replaces live.
+func writeReader(live, held *Node) markdownReader {
+	if holdsMath(held) {
+		return blockReader.withMath(true, live != nil)
+	}
+	return blockReader
 }
 
 // parseForWriteWithReader shares the write's budget, validation and block IDs across request
@@ -375,7 +388,9 @@ func parseForWriteWithReader(reader markdownReader, markdown string, live, held 
 // end a line in CommonMark and in the browser editor, so text a caller writes into a document is
 // converted where it enters (ParseForWrite, ParseInline, and the server's other writes of caller
 // text), so the parser sees line feeds alone; a carriage return a character reference decodes
-// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape).
+// stays in the text, and the renderer writes it back as `&#13;` (needsInlineEscape). A reader of a
+// text that can hold a display formula reads its line endings with lineFeeds instead, which keeps
+// each byte of a formula's body, and is this function where its grammar reads no formula.
 func LineFeeds(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
