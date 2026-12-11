@@ -109,9 +109,6 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if verdict.action != framePass {
 		return verdict, nil
 	}
-	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
-		return noticeHold(withheldNoticeNotCanonical), err
-	}
 	socket.endNoticeHolds()
 	return verdict, nil
 }
