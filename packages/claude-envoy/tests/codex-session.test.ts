@@ -87,7 +87,7 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { recoveryEndedLine, recoveryQueuedLine } from "../src/user-turn-router"
 import {
   readUserTurnState,
@@ -2116,6 +2116,94 @@ test("Codex transcript replay indexes every native receipt before any expectatio
   }
 })
 
+// The router expects an accepted Send's row with its write receipt (`unwritten`), and then the
+// server's `codex queue` call expects the same row again, as the framed prompt it queues, with a
+// view-only tag (`codexTakes`, the `legacy` expectation). A message holds one expectation, so
+// that later tag must not replace the receipt, or the row would confirm no write; nor may its
+// undo, which runs when the queue call fails, drop the receipt it never replaced. A tag the queue
+// set alone is withdrawn by its undo: a later unmarked row with its words is shown as no message,
+// where the same row of a tag still standing is shown as its message.
+test("a Codex queue's own tag of a Send neither replaces nor withdraws the router's write receipt, and its undo withdraws a tag of its own", async () => {
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({ connection: nats, sessionId: "queued-tag" })
+  const subject = agentStreamControlSubject("queued-tag")
+  const retried = `${MESSAGE}-retried`
+  const kept = `${MESSAGE}-kept`
+  const withdrawn = `${MESSAGE}-withdrawn`
+  const written: string[] = []
+  const receipt = {
+    receipt: "unwritten",
+    confirmWrite: async (row: string) => {
+      written.push(row)
+    },
+  } as const
+  try {
+    // The queue's tag comes after the router's receipt: the marked row still confirms the write.
+    stream.expect("stored words", MESSAGE, receipt)
+    stream.expect(dispatchPrompt(MESSAGE, "stored words"), MESSAGE, { receipt: "legacy" })
+    stream.event({
+      kind: "user",
+      id: "marked-row",
+      at: 1,
+      text: dispatchPrompt(MESSAGE, "stored words"),
+    })
+    expect(written).toEqual(["marked-row"])
+
+    // The queue call failed and undid its tag, then Codex wrote the Send all the same.
+    stream.expect("retried words", retried, receipt)
+    const failedQueue = stream.expect(dispatchPrompt(retried, "retried words"), retried, {
+      receipt: "legacy",
+    })
+    failedQueue()
+    stream.event({
+      kind: "user",
+      id: "retried-row",
+      at: 2,
+      text: dispatchPrompt(retried, "retried words"),
+    })
+    expect(written).toEqual(["marked-row", "retried-row"])
+
+    // Two tags alone, one undone before its row.
+    stream.expect("kept words", kept, { receipt: "legacy" })
+    const withdraw = stream.expect("withdrawn words", withdrawn, { receipt: "legacy" })
+    withdraw()
+    stream.event({ kind: "user", id: "kept-row", at: 3, text: "kept words" })
+    stream.event({ kind: "user", id: "withdrawn-row", at: 4, text: "withdrawn words" })
+    // A tag alone has no write to confirm: neither row confirms anything.
+    expect(written).toEqual(["marked-row", "retried-row"])
+    nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+    nats.emit(
+      subject,
+      JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+      "_INBOX.replay",
+    )
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.replay").length > 0,
+      "the replay of the tagged rows",
+    )
+    const replay = JSON.parse(nats.repliesOn("_INBOX.replay")[0] ?? "null") as {
+      frames: {
+        kind: string
+        message?: { role?: string; parts?: { text?: string }[]; dispatchMessageId?: string }
+      }[]
+    }
+    expect(
+      replay.frames.flatMap(({ kind, message }) =>
+        kind === "message" && message?.role === "user"
+          ? [[message.parts?.[0]?.text, message.dispatchMessageId]]
+          : [],
+      ),
+    ).toEqual([
+      ["stored words", MESSAGE],
+      ["retried words", retried],
+      ["kept words", kept],
+      ["withdrawn words", undefined],
+    ])
+  } finally {
+    stream.stop()
+  }
+})
+
 test("a positive receipt lost after frame settlement recovers on restart without another frame or turn", async () => {
   const file = userTurnStateFile(directory, "lost-positive-receipt")
   const { connection } = fakeConnection()
@@ -2380,6 +2468,96 @@ test("a heartbeat while a Codex Send's native row is being saved waits behind it
     stream.stop()
   }
 })
+
+// A Codex Send's take is the row Codex wrote of it, recorded as a row is on the other hosts: once
+// the record that the row shows the Send (`state.delivered`) is saved, and under the session that
+// accepted the Send, which a `/new` before the row arrives does not change. The record's save is
+// held here, so a take recorded before the save ends shows; and a take recorded under the live
+// session's id shows under that id.
+for (const moved of [false, true]) {
+  test(`a Codex Send's marked row records its take under the session that accepted it only once the row is saved${moved ? ", after the live session moved" : ""}`, async () => {
+    const file = userTurnStateFile(directory, `take-after-row-save-${moved}`)
+    const takeDirectory = `${file}.takes`
+    const key = `${MESSAGE}#1`
+    const body = "queued words"
+    let live = "s1"
+    const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
+    const stream = startCodexAgentStream({
+      connection: fakeConnection().connection,
+      sessionId: "s1",
+    })
+    const state = userTurnState(file, await readUserTurnState(file))
+    const recording = Promise.withResolvers<void>()
+    const saving = Promise.withResolvers<void>()
+    // The real record of a row's message, whose returned save the test holds once it has ended.
+    const held: UserTurnState = {
+      ...state,
+      delivered: (row, messageId) => {
+        const saved = state.delivered(row, messageId)
+        recording.resolve()
+        return saved.then(() => saving.promise)
+      },
+    }
+    const taken: TakenMessage[] = []
+    const writes: Promise<void>[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      taken: (take) => {
+        taken.push(take)
+        writes.push(recordTakenMessage(takeDirectory, take))
+      },
+      sessionId: () => live,
+      state: held,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => answer,
+          confirmMessageDeliveryWritten: async () => ({ ...answer, write_receipt: "written" }),
+        }) as unknown as DispatchClient,
+      nativeAdmission: { ready: () => true, held: () => false },
+      deliver: async () => undefined,
+      expect: stream.expect,
+      wasWritten: (id) => stream.hasWritten(id),
+      reply: async () => {
+        throw new Error("a queued Send needs no reply")
+      },
+      ask: async () => {
+        throw new Error("a plain Send has no side question")
+      },
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    try {
+      const prepared = await router.prepare(
+        frame("steer", body),
+        () => undefined,
+        () => undefined,
+      )
+      await prepared?.handoff()
+      if (moved) live = "s2"
+      stream.event({ kind: "user", id: "native-row", at: 1, text: dispatchPrompt(MESSAGE, body) })
+      await recording.promise
+      expect(taken).toEqual([])
+      expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
+      saving.resolve()
+      await until("the Send's take", () => taken.length > 0)
+      await Promise.all(writes)
+      expect(taken).toEqual([{ sessionId: "s1", messageId: MESSAGE }])
+      expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set([MESSAGE]))
+      expect(await recordedTakes(takeDirectory, "s2")).toEqual(new Set())
+      await until("the Send's write receipt", () => state.receiptConfirmed(key))
+      await state.idle()
+      expect((await readUserTurnState(file)).rows).toEqual([
+        { row: "native-row", message_id: MESSAGE },
+      ])
+      expect(taken).toHaveLength(1)
+      expect(warnings).toEqual([])
+    } finally {
+      saving.resolve()
+      stream.stop()
+    }
+  })
+}
 
 for (const capability of ["missing", "disabled", "untrusted", "unknown"] as const) {
   for (const reserved of [false, true]) {
