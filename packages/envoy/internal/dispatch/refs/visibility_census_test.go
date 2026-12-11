@@ -190,7 +190,7 @@ var readsWithoutAViewer = map[string]string{
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
-	"DeriveBlockIndex": serverWork + " - a version write streams the document's index and keeps only the rows its version changes",
+	"DeriveBlockIndex":     serverWork + " - a version write streams the document's index and keeps only the rows its version changes",
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
 	"DocumentIsCited":      noNode,

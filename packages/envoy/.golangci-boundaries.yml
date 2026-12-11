@@ -1105,6 +1105,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
@@ -1281,6 +1282,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/specsource$
             - github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
+            - github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits$
             - github.com/sjawhar/envoy/internal/dispatch/processes$
             - github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - github.com/sjawhar/envoy/internal/dispatch/startup$
@@ -1425,6 +1427,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$
@@ -1611,6 +1614,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/processes/processestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/startup$

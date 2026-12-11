@@ -316,4 +316,3 @@ func marksOfYAttributes(dst []Mark, attrs crdt.Attributes) ([]Mark, error) {
 	sortMarks(dst)
 	return dst, nil
 }
-

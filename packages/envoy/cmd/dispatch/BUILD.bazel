@@ -16,6 +16,7 @@ ALONE = [
 go_library(
     name = "dispatch_lib",
     srcs = [
+        "agent_edit_share.go",
         "answerer.go",
         "boot_config.go",
         "boot_config_core.go",
@@ -96,6 +97,8 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/agentedits",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
@@ -178,6 +181,9 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
+        "agent_edit_share_diagnostic_test.go",
+        "agent_edit_share_test.go",
+        "agent_edit_tally_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -209,6 +215,7 @@ go_test(
         "dispatch_rooms_test.go",
         "document_gone_test.go",
         "early_builds_test.go",
+        "edit_cost_helpers_test.go",
         "edit_memory_test.go",
         "edit_notice_restart_test.go",
         "embed_queue_registration_test.go",

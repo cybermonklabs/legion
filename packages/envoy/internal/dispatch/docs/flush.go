@@ -92,7 +92,6 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 	return encoded, point, read, nil
 }
 
-
 // treePoint is the tree live, the room document resident for room, holds as of an exact commit
 // position (readSettlementTree): an owned tree read inside one live-document read
 // (pmdoc.ReadOwnedInView) and validated once the read returns (pmdoc.ValidateReadDocument,

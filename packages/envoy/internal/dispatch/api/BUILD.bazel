@@ -861,6 +861,7 @@ go_test(
         "agent_create_recipient_test.go",
         "agent_create_v2_test.go",
         "agent_dismissed_root_race_test.go",
+        "agent_edit_route_bench_test.go",
         "agent_interrupts_test.go",
         "agent_message_repeat_test.go",
         "agent_state_test.go",
@@ -1122,6 +1123,8 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "edit_commit_error_test.go",
+        "edit_read_back_moves_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "embedding_project_key_test.go",
@@ -1486,6 +1489,7 @@ go_test(
         "related_terms_refresh_test.go",
         "related_terms_test.go",
         "related_trees_test.go",
+        "released_write_test.go",
         "removal_indexed_check_test.go",
         "removed_block_visibility_test.go",
         "removed_in_batch_test.go",
@@ -2048,15 +2052,17 @@ go_test_part(
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# The seven tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
+# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other five are in
 # //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
 # of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
 # read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
-# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1).
+# the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
+# unless DISPATCH_APPEND_COST is 1); and the room holder of the agent edit route's benchmark
+# (agent_edit_route_bench_test.go), which runs only in the copy of the test binary the benchmark
+# starts, and skips here.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2064,6 +2070,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAgentEditRoutePeerChild",
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
