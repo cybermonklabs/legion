@@ -273,8 +273,6 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 }
 
-// failingLeaderReadKV counts deletes handed to the bucket and answers every read from the stream's
-// leader (LeaderReads) with leaderErr, recording how many deletes had run before that read.
 type failingLeaderReadKV struct {
 	nats.KeyValue
 	leaderErr     error
