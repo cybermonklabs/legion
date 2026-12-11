@@ -400,10 +400,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"},
 				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "legion"}),
 			want: CloseWait{Unapproved: true}},
-		{name: "row 28: a check block whose approved version held subject production and that gained program",
+		{name: "row 28: the approved check keeps subject production and only gains program dispatch",
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction},
-				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}),
-			want: CloseWait{Unapproved: true}},
+				map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"})},
 		{name: "row 29: a check block whose subject changed from production to code",
 			facts: approved(map[string]string{"subject": dispatch.CheckSubjectProduction}, map[string]string{"subject": dispatch.CheckSubjectCode}),
 			want:  CloseWait{Unapproved: true}},
@@ -560,10 +559,10 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 
 // TestUnapprovedChecksNamesEachRemovedOrRewordedCheck holds the approved-set test to the ids it
 // names, which the stored wait lists: each check block of the approved version that the current
-// version removed or reworded, in the approved version's order. A block that only gained
-// subject, program or both, where the approved block held neither, is the approved check and is
-// not named, and no approval names a check added after it. With no approved version, nothing is
-// named.
+// version removed or reworded, in the approved version's order. A block that only gained subject
+// and/or program where the approved block lacked that mark is the approved check and is not named.
+// Its text, other attributes and each mark held at approval must stay unchanged. No approval names
+// a check added after it. With no approved version, nothing is named.
 func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 	reworded := cwBlock("c-reworded", nil)
 	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
@@ -586,6 +585,19 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 			want: []string{"c-reworded"}},
 		{name: "one check that only gained subject and program, where the approved block held neither",
 			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", marked)})},
+		{name: "the approved check keeps subject production and only gains program dispatch",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", marked)})},
+		{name: "one check changes subject from code to production and gains program dispatch",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectCode})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", marked)}),
+			want: []string{"c-live"}},
+		{name: "the approved check keeps program dispatch alone and changes nothing else",
+			approval: cwApproval(
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})},
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": "dispatch"})})},
 		{name: "a removed check and a reworded one, in the approved version's order",
 			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-removed", nil), cwBlock("c-live", nil), cwBlock("c-reworded", nil)},
 				[]dispatch.DocumentBlock{reworded, cwBlock("c-live", marked)}),

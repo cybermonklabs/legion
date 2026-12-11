@@ -64,8 +64,8 @@ type CloseWait struct {
 	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
 	// Unapproved says that a check was removed or reworded since the Verification document's
-	// approved version. A block that only gains subject, program or both, where the approved
-	// block held neither, is not reworded. Any other change of them is.
+	// approved version. A block may gain subject and/or program where it lacked that mark at
+	// approval. Its text, other attributes and each mark held at approval must stay unchanged.
 	Unapproved bool
 	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
 	// a read before the newest entry into verifying, or a check whose basis does not count for
@@ -190,8 +190,9 @@ type CheckApproval struct {
 // checkBlockType is the block type of a check in a document version's blocks.
 const checkBlockType = "check"
 
-// The two attributes a check block may gain after its approval without rewording the check,
-// where the approved block held neither: what the check reads, and the program it reads.
+// The two attributes a check block may gain after approval where it lacked that mark: what the
+// check reads, and the program it reads. Its text, other attributes and approved marks must stay
+// unchanged.
 const (
 	checkSubjectAttribute = "subject"
 	checkProgramAttribute = "program"
@@ -508,13 +509,11 @@ func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks
 // UnapprovedChecks is the id of each check block of the approved version that the current version
 // removed or reworded, in the approved version's order: the checks the stored wait names as
 // waiting for a person's approval. A block the current version holds as it was approved is the
-// approved check. So is a block whose only difference is the attributes subject and program,
-// where the approved block held neither: the comparison takes the two out of both blocks, and
-// reads equal blocks as the approved check only where the approved block holds neither. Every
-// other difference is a rewording: a changed value, a removed value, and a mark gained where the
-// approved block held one of the two. A check added after the approval is no rewording: it holds
-// the close like any other check. Where no version is approved, no approved set exists to
-// weaken, and it is nil.
+// approved check. So is a block that only gained subject and/or program where the approved block
+// lacked that mark. Its text, other attributes and each mark the approved block held must stay
+// unchanged. A changed or removed mark, changed text or any other changed attribute is a
+// rewording. A check added after the approval is no rewording: it holds the close like any other
+// check. Where no version is approved, no approved set exists to weaken, and it is nil.
 func UnapprovedChecks(approval *CheckApproval) []string {
 	if approval == nil || approval.Version == 0 {
 		return nil
@@ -537,30 +536,29 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	return unapproved
 }
 
-// sameCheckBlock says whether now is the check approved approved: the same text and attributes,
-// or, where the approved block holds neither subject nor program, the same once both are taken
-// out of each.
+// sameCheckBlock says whether now is the approved check: its text and attributes are unchanged,
+// except that it may gain subject and/or program where approved lacked that mark. Each mark
+// approved held must stay unchanged.
 func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
 	if approved.Text != now.Text {
 		return false
 	}
-	if maps.Equal(approved.Attributes, now.Attributes) {
-		return true
+	attributes := now.Attributes
+	cloned := false
+	for _, mark := range [...]string{checkSubjectAttribute, checkProgramAttribute} {
+		if _, held := approved.Attributes[mark]; held {
+			continue
+		}
+		if _, present := attributes[mark]; !present {
+			continue
+		}
+		if !cloned {
+			attributes = maps.Clone(attributes)
+			cloned = true
+		}
+		delete(attributes, mark)
 	}
-	_, subject := approved.Attributes[checkSubjectAttribute]
-	_, program := approved.Attributes[checkProgramAttribute]
-	if subject || program {
-		return false
-	}
-	return maps.Equal(withoutMarks(approved.Attributes), withoutMarks(now.Attributes))
-}
-
-// withoutMarks is attributes without subject and program.
-func withoutMarks(attributes map[string]string) map[string]string {
-	kept := maps.Clone(attributes)
-	delete(kept, checkSubjectAttribute)
-	delete(kept, checkProgramAttribute)
-	return kept
+	return maps.Equal(approved.Attributes, attributes)
 }
 
 // sameCommit says whether two commits name one: both known and equal, in either case of their hex
