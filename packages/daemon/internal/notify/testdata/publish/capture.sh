@@ -158,22 +158,37 @@ wrong_bearer=$work/bearer.wrong
 
 pids=()
 cleanup() {
-	local pid
+	local status=$? pid log
 	for pid in "${pids[@]}"; do
 		kill -CONT "$pid" 2>/dev/null || true
 		kill "$pid" 2>/dev/null || true
 	done
 	wait 2>/dev/null || true
+	if [ "$status" -ne 0 ]; then
+		mkdir -p "$out/logs" ||
+			echo "capture.sh: could not create $out/logs for failure logs" >&2
+		# Copy only log files, never directories: out may be inside work or logs itself.
+		for log in "$logs"/*.log; do
+			[ -f "$log" ] || continue
+			if [ ! "$log" -ef "$out/logs/${log##*/}" ]; then
+				cp "$log" "$out/logs/" ||
+					echo "capture.sh: could not retain $log in $out/logs" >&2
+			fi
+			echo "capture.sh: the last 40 lines of $log:" >&2
+			tail -n 40 -- "$log" >&2 || true
+		done
+	fi
 	git -C "$repo" worktree remove --force "$work/listener" 2>/dev/null || true
+	return "$status"
 }
 trap cleanup EXIT
 
-# start <name> <command...> runs the command in the background, its output in logs/<name>.log,
-# and leaves its pid in started.
+# start <name> <command...> runs the command in the background, appending its output to
+# logs/<name>.log so a restart keeps the earlier output, and leaves its pid in started.
 start() {
 	local name=$1
 	shift
-	"$@" >"$logs/$name.log" 2>&1 &
+	"$@" >>"$logs/$name.log" 2>&1 &
 	started=$!
 	pids+=("$started")
 }

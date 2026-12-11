@@ -170,6 +170,12 @@ Its environment:
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
 
+On a failed run, after stopping its processes, the script copies the `.log` files from
+`CAPTURE_WORK/logs` to `CAPTURE_OUT/logs` and prints each log's last 40 lines, labeled by its path.
+This includes every started listener's log and the NATS logs, even when `CAPTURE_OUT` is outside
+`CAPTURE_WORK`; without `CAPTURE_OUT`, the copies go to `CAPTURE_WORK/fixtures/logs`.
+A restarted listener appends to the same named log, keeping its earlier output.
+
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
 value of `CAPTURE_RUN`. The capture program and the test binary are built from the checkout's
