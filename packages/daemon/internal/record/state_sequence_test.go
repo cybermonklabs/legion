@@ -118,17 +118,12 @@ func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []Outbo
 	if err != nil {
 		t.Fatalf("list the due rows of %s through the general list: %v", issue, err)
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
-			t.Fatalf("read a due row of %s through the general list: %v", issue, err)
-		}
-		ids = append(ids, row.ID)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("list the due rows of %s through the general list: %v", issue, err)
+	ids, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (int64, error) {
+		row, err := scanOutbox(r)
+		return row.ID, err
+	})
+	if err != nil {
+		t.Fatalf("read the due rows of %s through the general list: %v", issue, err)
 	}
 	slices.Sort(ids)
 	return ids
@@ -284,8 +279,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	// Every row of one transaction shares its time and its transaction, in the order queued.
 	together := begin()
 	enqueue(together, change(project, "LEGION-6"))
-	enqueue(together, stateRow(project, StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{"cap":4}`)}))
-	enqueue(together, stateRow(project, StateBoot{Project: project, Run: stateRun, Settings: json.RawMessage(`{"dispatch_url":"https://dispatch.example"}`)}))
+	enqueue(together, stateRowOf(t, project, OutboxKindStateAdmission, now))
+	enqueue(together, stateRowOf(t, project, OutboxKindStateBoot, now))
 	commit(together)
 	rows = committed()
 	group := rows[3:]

@@ -94,20 +94,26 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 	records := NewStore()
 	now := time.Now().UTC()
 	queued := now.Add(-time.Minute)
-	const project = "LEGION"
+	const (
+		project             = "LEGION"
+		headRows            = 3
+		backlogTransactions = 20
+		perTransaction      = 1000
+		totalRows           = headRows + backlogTransactions*perTransaction
+	)
 	inTx(t, st, func(tx pgx.Tx) {
-		for range 3 {
+		for range headRows {
 			must(t, records.Enqueue(ctx, tx, stateRowOf(t, project, OutboxKindStateChange, queued)))
 		}
 	})
 	backlog := stateRowOf(t, project, OutboxKindStateChange, queued)
-	for range 20 {
-		// Each statement commits on its own, so the commit trigger gives its 1,000 rows the
-		// sequences after the previous transaction's, and one transaction id.
+	for range backlogTransactions {
+		// Each statement commits on its own, so the commit trigger gives its rows the sequences
+		// after the previous transaction's, and one transaction id.
 		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select $1::text, $2::text, $3::jsonb, 0, $4::timestamptz, '' from generate_series(1, 1000)`,
-			string(backlog.Kind), backlog.Issue, string(backlog.Payload), backlog.NextAt); err != nil {
-			t.Fatalf("queue 1,000 state rows behind the head: %v", err)
+			select $1::text, $2::text, $3::jsonb, 0, $4::timestamptz, '' from generate_series(1, $5::int)`,
+			string(backlog.Kind), backlog.Issue, string(backlog.Payload), backlog.NextAt, perTransaction); err != nil {
+			t.Fatalf("queue %d state rows behind the head: %v", perTransaction, err)
 		}
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -119,8 +125,8 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 		where issue = $1 and state_seq is not null`, project).Scan(&sequenced, &last); err != nil {
 		t.Fatalf("count the state rows of %s: %v", project, err)
 	}
-	if sequenced != 20_003 || last != 20_003 {
-		t.Fatalf("%s holds %d state rows with a sequence, the last at %d, want 20,003 at sequences 1 to 20,003", project, sequenced, last)
+	if sequenced != totalRows || last != totalRows {
+		t.Fatalf("%s holds %d state rows with a sequence, the last at %d, want %d at sequences 1 to %d", project, sequenced, last, totalRows, totalRows)
 	}
 	if _, err := st.Pool().Exec(ctx, `analyze outbox`); err != nil {
 		t.Fatalf("analyze outbox: %v", err)

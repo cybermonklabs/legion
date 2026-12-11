@@ -125,14 +125,13 @@ func (r *stateRig) getState(t *testing.T) []byte {
 // stateWrite is one write a test commits through records.
 type stateWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 
-// commit runs write through records in a transaction of its own, under the commit scope the
+// commitIDs runs write through records in a transaction of its own, under the commit scope the
 // daemon's facts run in (store.Transact, whose hooks run once it commits), and answers the ids of
 // the state rows it queued, read inside the transaction while they still carry no sequence: every
 // committed state row has one (record.OutboxRow.StateSeq).
-func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) []int64 {
-	t.Helper()
+func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write stateWrite) ([]int64, error) {
 	var ids []int64
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := write(ctx, tx, records); err != nil {
 			return err
 		}
@@ -142,7 +141,14 @@ func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) 
 		}
 		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		return err
-	}); err != nil {
+	})
+	return ids, err
+}
+
+func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) []int64 {
+	t.Helper()
+	ids, err := r.commitIDs(context.Background(), records, write)
+	if err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	return ids
@@ -628,25 +634,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			}
 			// Every message of the split transaction but its last says the transaction goes on in
 			// the next message, and the last says nothing: the key is absent from it, never false.
-			encoded, err := json.Marshal(r.publisher.publishes()[i].payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var keys map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &keys); err != nil {
-				t.Fatal(err)
-			}
-			more, carried := keys["more"]
-			if last := i == len(published)-1; last && carried {
-				t.Fatalf("the transaction's last message carries more = %s, want the key absent", more)
-			} else if !last && (!carried || string(more) != "true") {
-				t.Fatalf("message %d of the split transaction carries more = %s (on the wire = %v), want true: the transaction goes on in the next message", i, more, carried)
-			}
-			if carried := stateCarried(encoded); carried > stateMessageBound {
-				t.Fatalf("message %d takes %d bytes as the envelope carries it, past the bound of %d", i, carried, stateMessageBound)
-			} else {
-				t.Logf("message %d carries events %d-%d in %d bytes as the envelope carries it, more = %v", i, state.message.FirstSeq, state.message.Seq, carried, state.message.More)
-			}
+			carried := requireMoreAndBound(t, r.publisher.publishes()[i].payload, i == len(published)-1, fmt.Sprintf("message %d of the split transaction", i))
+			t.Logf("message %d carries events %d-%d in %d bytes as the envelope carries it, more = %v", i, state.message.FirstSeq, state.message.Seq, carried, state.message.More)
 			events = append(events, state.message.Events...)
 		}
 		whole, err := json.Marshal(stateMessage{Project: "LEGION", Run: stateTestRun, StateID: published[0].message.StateID,
@@ -692,6 +681,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		events    []stateEvent
 		ids       []int64
 		oversized bool
+		messages  int
 	}
 	transactions := make([]transaction, backlogTransactions+concurrentTransactions)
 	var backlogRows, concurrentRows, backlogMessageCount, concurrentMessageCount int
@@ -699,7 +689,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		want := &transactions[i]
 		key := fmt.Sprintf("LEGION-%d", i+1)
 		want.oversized = i == backlogTransactions/2 || i == backlogTransactions+concurrentTransactions/2
-		messages := 1
+		want.messages = 1
 		if want.oversized {
 			// Two blocks fit in a message and a third does not. The issue key identifies the
 			// transaction and cap identifies each event's position within it.
@@ -710,7 +700,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 				}
 				want.events = append(want.events, stateEvent{Kind: "admission", Admission: block})
 			}
-			messages = 2
+			want.messages = 2
 		} else {
 			for j := range 1 + i%3 {
 				old := json.RawMessage(`null`)
@@ -723,10 +713,10 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		}
 		if i < backlogTransactions {
 			backlogRows += len(want.events)
-			backlogMessageCount += messages
+			backlogMessageCount += want.messages
 		} else {
 			concurrentRows += len(want.events)
-			concurrentMessageCount += messages
+			concurrentMessageCount += want.messages
 		}
 	}
 	writeTransaction := func(want *transaction) stateWrite {
@@ -766,7 +756,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	firstCommit := make(chan struct{})
 	committed := make(chan struct{}, 1)
 	producerDone := make(chan struct{})
-	producerErrors := make(chan error, 1)
 	r.runner.notices = &stateProgressNotices{outboxNotices: r.publisher, afterPublish: func(ctx context.Context) {
 		if publishedCount() == 50 {
 			close(publishing)
@@ -780,48 +769,39 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		}
 	}}
 	var publishedAtProducerStart, publishedAtProducerDone, commitsBeforeBacklogDrained int
+	var producerErr error
+	produce := func() error {
+		select {
+		case <-publishing:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		publishedAtProducerStart = publishedCount()
+		workerCtx := store.ForConcurrentWorker(ctx)
+		for i := backlogTransactions; i < len(transactions); i++ {
+			want := &transactions[i]
+			ids, err := r.commitIDs(workerCtx, r.records, writeTransaction(want))
+			if err != nil {
+				return fmt.Errorf("commit concurrent transaction %d: %w", i, err)
+			}
+			want.ids = ids
+			if publishedCount() < backlogMessageCount {
+				commitsBeforeBacklogDrained++
+			}
+			if i == backlogTransactions {
+				close(firstCommit)
+			}
+			select {
+			case committed <- struct{}{}:
+			default:
+			}
+		}
+		publishedAtProducerDone = publishedCount()
+		return nil
+	}
 	go func() {
 		defer close(producerDone)
-		producerErrors <- func() error {
-			select {
-			case <-publishing:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			publishedAtProducerStart = publishedCount()
-			workerCtx := store.ForConcurrentWorker(ctx)
-			for i := backlogTransactions; i < len(transactions); i++ {
-				want := &transactions[i]
-				write := writeTransaction(want)
-				// Like stateRig.commit, read the ids before commit assigns their sequences.
-				// Return errors instead of calling testing.T.Fatal from this goroutine.
-				if err := store.Transact(workerCtx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := write(ctx, tx, r.records); err != nil {
-						return err
-					}
-					rows, err := tx.Query(ctx, `select id from outbox where kind = any($1) and state_seq is null order by id`, stateKindNames())
-					if err != nil {
-						return err
-					}
-					want.ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
-					return err
-				}); err != nil {
-					return fmt.Errorf("commit concurrent transaction %d: %w", i, err)
-				}
-				if publishedCount() < backlogMessageCount {
-					commitsBeforeBacklogDrained++
-				}
-				if i == backlogTransactions {
-					close(firstCommit)
-				}
-				select {
-				case committed <- struct{}{}:
-				default:
-				}
-			}
-			publishedAtProducerDone = publishedCount()
-			return nil
-		}()
+		producerErr = produce()
 	}()
 	defer func() {
 		cancel()
@@ -845,8 +825,8 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		// end, then drain again, including one final drain after observing the producer end.
 		select {
 		case <-producerDone:
-			if err := <-producerErrors; err != nil {
-				t.Fatal(err)
+			if producerErr != nil {
+				t.Fatal(producerErr)
 			}
 			producerFinished = true
 		case <-committed:
@@ -877,20 +857,14 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		if len(want.ids) != len(want.events) {
 			t.Fatalf("transaction %d queued %d rows, want %d events", txIndex, len(want.ids), len(want.events))
 		}
-		parts := 1
-		if want.oversized {
-			parts = 2
-		}
+		parts := want.messages
+		count := len(want.events) / parts
 		firstMessage := messageIndex
 		var offset int
 		var events []json.RawMessage
 		for part := range parts {
 			state := published[messageIndex]
 			message := state.message
-			count := len(want.events)
-			if want.oversized {
-				count = 2
-			}
 			if len(state.events) != count || message.FirstSeq != previousSeq+1 || message.Seq != previousSeq+int64(count) {
 				t.Fatalf("transaction %d part %d: message %d carries %d events at %d-%d, want %d at %d-%d",
 					txIndex, part, messageIndex, len(state.events), message.FirstSeq, message.Seq, count, previousSeq+1, previousSeq+int64(count))
@@ -901,23 +875,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 					txIndex, part, message.Project, message.Run, message.StateID, state.key, message.At,
 					stateTestRun, stateID, record.OutboxKey(want.ids[offset]), published[firstMessage].message.At)
 			}
-			encoded, err := json.Marshal(wire[messageIndex].payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var keys map[string]json.RawMessage
-			if err := json.Unmarshal(encoded, &keys); err != nil {
-				t.Fatal(err)
-			}
-			more, carried := keys["more"]
-			if last := part == parts-1; last && carried {
-				t.Fatalf("transaction %d final part carries more=%s, want the key absent", txIndex, more)
-			} else if !last && (!carried || string(more) != "true") {
-				t.Fatalf("transaction %d part %d carries more=%s (on the wire=%v), want true", txIndex, part, more, carried)
-			}
-			if size := stateCarried(encoded); size > stateMessageBound {
-				t.Fatalf("transaction %d part %d carries %d bytes, past stateMessageBound=%d", txIndex, part, size, stateMessageBound)
-			}
+			requireMoreAndBound(t, wire[messageIndex].payload, part == parts-1, fmt.Sprintf("transaction %d part %d", txIndex, part))
 			for i, event := range state.events {
 				expected := want.events[offset+i]
 				expected.Seq = message.FirstSeq + int64(i)
@@ -948,6 +906,33 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		t.Fatalf("published %d events through sequence %d in %d messages, want all %d rows in %d messages",
 			publishedEvents, previousSeq, messageIndex, totalRows, len(published))
 	}
+}
+
+// requireMoreAndBound checks that payload's wire JSON carries `more: true` only when last is false
+// (absent when last is true) and fits within stateMessageBound as the listener's envelope carries
+// it, returning that carried byte count.
+func requireMoreAndBound(t *testing.T, payload any, last bool, label string) int {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &keys); err != nil {
+		t.Fatal(err)
+	}
+	more, carried := keys["more"]
+	if last && carried {
+		t.Fatalf("%s carries more = %s, want the key absent", label, more)
+	}
+	if !last && (!carried || string(more) != "true") {
+		t.Fatalf("%s carries more = %s (on the wire = %v), want true: the transaction goes on in the next message", label, more, carried)
+	}
+	size := stateCarried(encoded)
+	if size > stateMessageBound {
+		t.Fatalf("%s takes %d bytes as the envelope carries it, past the bound of %d", label, size, stateMessageBound)
+	}
+	return size
 }
 
 // admissionStateRig is a stateRig with the daemon's handlers over its records, in the order

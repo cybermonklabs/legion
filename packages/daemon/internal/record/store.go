@@ -6177,7 +6177,7 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 	return due, nil
 }
 
-// dueRowsHead is shared by both DueRows statements. Its project scope,
+// dueRowsHead is shared by dueRowsSQL and dueRowsOfIssueSQL. Its project scope,
 // `split_part(outbox.issue, '-', 1) = $8`, keeps each daemon's reads in its own project
 // (claim.KeyOfProject); $9 selects kinds.
 var dueRowsHead builtSQL = `select ` + outboxColumns + ` from outbox
