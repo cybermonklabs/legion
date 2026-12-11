@@ -82,6 +82,8 @@ trying it over plain HTTP on your own machine.
 
 Set `DISPATCH_ADMINS` to a comma-separated list of lowercase emails to enable the member API for those people.
 The credential must hold both `person` and `approve`.
+An invalid administrator email refuses startup.
+When the list is unset, an otherwise eligible member-API caller receives `403 ADMIN_REQUIRED`.
 A database operator can run `envoy-dispatch member-kind <email> <full|limited>` even when `DISPATCH_ADMINS` is unset.
 Either interface can register an email before its first sign-in.
 The member list shows that email as not yet signed in, and the assignee picker omits it until it signs in.
@@ -89,6 +91,103 @@ The member list shows that email as not yet signed in, and the assignee picker o
 Set `DISPATCH_ACCESS_ACCOUNTS` to a comma-separated list of verified service-account subjects to let them ask whether a person can see a project or what kind of member they are.
 When the setting is unset, the two [access-answer routes](/legion/dispatch/reference/api/) admit no caller.
 Existing routes are unchanged by leaving it unset.
+This setting grants no access to other routes.
+
+### Giving a project to another owner
+
+Every project has one owner, who can change its access list, transfer ownership, or set visibility to `public` (`projects.owner`).
+The HTTP API refuses a change to `private` until the private-project switch ships.
+An operator gives any project to another full member with the database credential alone, with no server running if need be:
+
+```sh
+envoy-dispatch project-owner <KEY> <email>
+```
+
+It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
+Who owned the project before, and whether that person is still a member, makes no difference.
+It exits 0 once the change commits, or when there is nothing to change;
+2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
+and 1 when the database or the bucket of closing and private projects cannot be opened or written.
+A change of a closing or private project, or one whose former or new owner is a limited member, also writes that bucket before it commits ("The bucket of closing and private projects", below).
+For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the NATS credential, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket; a client connecting by an nkey seed asks the hub for no bucket and refuses the write.
+With no NATS server configured such a write is refused, naming the bus, and with `DISPATCH_NATS_DISABLED=1` the command writes no bucket, as the server does.
+No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
+Giving a project to the person who owns it already writes nothing, and the command says so.
+
+Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
+An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
+A project whose default assignee had never signed in when the migration ran keeps no owner, and the boot then refuses to serve (below).
+Repair them before the deploy, on the release still serving: give each a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`, then deploy again.
+This query lists them:
+
+```sql
+select key, default_assignee from projects p
+where not exists (select 1 from people where email = p.default_assignee);
+```
+
+Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
+set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
+or give each one an owner with the command above.
+The boot may run before its bus connects: when the bucket does not take a closing or private project's grant, the boot leaves the project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
+Give such a project an owner with the command, which connects to the bus itself.
+
+### Registering a member or changing their kind
+
+An operator can set a member's kind with the database credential alone, even when no server is running:
+
+```sh
+envoy-dispatch member-kind <email> <full|limited>
+```
+
+The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
+A change of a member's kind, and an email registered limited, also writes the limited members to the bucket of closing and private projects before it commits, so the command reads and needs the server's bus settings as `project-owner` does, and with `DISPATCH_NATS_DISABLED=1` writes no bucket.
+To make an owner limited, first give each project and group the command names to another full member.
+An email that has never signed in can be pre-registered as either kind.
+Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
+Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
+The admin member list includes pre-registered rows and answers `signed_in: false` for them.
+Rolled back to an image before this change, a person registered but never signed in shows in that image's assignee picker and spec form until the release runs again.
+
+A full member can see public projects.
+A limited member can see only projects they own or whose access list names them directly or through a group.
+For either kind, a personal or broker token also needs each private project on its own list.
+
+### The bucket of closing and private projects
+
+Every Envoy listener reads which projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, and holds a closing or private project's messages to the people who see it (`packages/envoy/deploy/README.md`, "Closing and private projects").
+Dispatch is its only writer (`internal/dispatch/access`).
+A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
+The bucket holds one key for each such project, which names its Slack channels and the people who see it, the key `limited-members`, which names each limited member with every project the person sees, and the key list `key-list`, which names every other key Dispatch holds in the bucket: each closing or private project's key, and `limited-members` while the bucket holds it or a member is limited.
+A listener answers unknown for a key the list names that it does not hold, and for every project while the bucket's stream has stored a message and the listener holds no valid list, so a purge of the bucket's stream, which leaves no delete marker, never makes a project read as public or a member as unlimited (`packages/envoy/deploy/README.md`, "Closing and private projects").
+A project's key also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form: Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key, a put into a recreated bucket among them.
+
+An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
+It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` and the key list only when their values change.
+Before the commit the key list only adds: it names each key of the committed tables and each key the write adds, and still the key of a project the write takes out of the closing or private state.
+Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
+Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A switch to public whose key delete finds no bucket creates it only when this server process has seen the bucket since it started.
+The recreated bucket holds the committed tables' key list alone, which can name other committed keys the lost bucket held.
+With no other committed key, that list is empty.
+A process that has never seen the bucket creates nothing.
+A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
+Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
+A `SLACK_CHANNEL_SHARED` refusal names another project's channel only when its caller sees that project.
+These refused access writes store nothing.
+A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
+A switch to public deletes the project's key only after its commit, and then writes the key list without it, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, the key list among them, retrying in the background until it succeeds or the process stops.
+Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
+
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
+A run on a bucket that already equals the tables writes nothing.
+A run writes the key list first, then each key, and deletes each other key but the list.
+A run that finds no bucket creates it with the key list, each closing or private project's key and `limited-members`; with none of them, it creates the bucket, holding the empty key list alone, only when this process has seen the bucket since it started, and otherwise creates nothing.
+So a bucket the hub lost, and every key and the key list of a bucket whose stream was purged, come back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
+A Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`) makes no request for the bucket, logging `dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket envoy_private_projects` once at start: its reconcile reads the bucket as refused, writes nothing and makes no NATS request, and every write that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`.
+A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
+With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ## Signing people in
 
@@ -470,6 +569,22 @@ Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quo
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
 
+Definitions remain the requesting person's records, within their visible source ask or document.
+The separately authorized writer reply and its keyed replay use reviewed owner sections, then check the source under the caller's own viewer.
+The reply's update repeats source admission.
+A replay also reauthorizes the intended writer through the original actor rule, because one person's key can be used by several sessions.
+A failed side-question send clears its question and public writer, so definition reads name no session for an unsent question.
+Exact repeats of earlier error reports still authorize the original writer from the source ask's actor (`replayDefinitionAnswer`).
+
+A Rewrite's conversation-only side question stores internal `messages.source_project` metadata.
+Replies inherit it, and every send, Retry or queued attempt checks current recipient admission and the project's current private transport.
+A person's reply reads the inherited source before its transaction, so an expired listener list can refresh before transaction admission is rechecked.
+Define's side-question frame follows the same admission and transport rules without storing a message or event.
+Ordinary direct messages retain null source metadata and unchanged wire bytes.
+Source membership does not grant conversation access: the graph node keeps its conversation parties and no project owner.
+The message source condition also governs message-owned blocks, history, references, embeddings, graph tuples and events, including reads at a past time.
+Ownerless message events form no outbox chain and publish no issue or project card.
+
 ## Health check
 
 `GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is
@@ -821,12 +936,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -839,26 +955,42 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 36 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 127
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests and system work,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
+
+The request pool runs every request's statements as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`), sending that viewer's settings before each statement or batch in a transaction of its own and before each transaction the request opens.
+It keeps connections open while idle (`requestPoolMinConns`), within its limit, so a hedged search can start its keyword read beside its meaning read.
+The system pool runs migrations, background loops, settlements, the document service and its room-lock writers as the login that owns the tables.
+It also serves credential resolution and `access.Resolve`, before the request has a viewer, and the API's own work marked by `store.WithSystemWork`.
+
+Both pools have fixed sizes, declared by `store.requestPoolSize` and `store.systemPoolSize`.
+The two statements of a hedged search use separate request connections under the searcher's viewer (`runHedgedMeaningSearch`).
+A meaning statement that exceeds `DISPATCH_SEARCH_HEDGE_AFTER` holds two request connections until the search answers.
+Only a test process with `DISPATCH_TEST_HOOKS=1` can set `DISPATCH_TEST_POOL_BUDGET`.
+That budget counts request and system connections separately (`store.PoolSizes.Request` and `System`).
+Opening the request pool after migration uses the same scaled plan (`store.ScaledPoolSizes`).
+At the smallest budget, each of those pools has two connections, and the lease pool has five for four concurrent durable take-overs.
+
+There are twenty-six leased names: sixteen periodic loops, including CI reconcile, and `ci-verify`, taken only by a pass with a request to answer.
+The remaining names are four durable take-overs, two fills, `parent-status-fix`, `merge-window-reconcile` and `merge-window`.
+The four durables are the two delivery durables, `legion-state-events` and `legion-state-private-events`.
+The lease pool reserves a connection for each name, eight more for the four durables' holds, and two for the keyword fill's hold.
+`store.LeasePoolSize` lists these callers, and `store.LeaseCallers.Complete` refuses startup unless the reservations equal the pool's size.
 
 What a reader sees while two servers are serving:
 
@@ -939,11 +1071,26 @@ not as each one starts: a rollout announces once its last old server has stopped
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
 
+### The Legion state intake
+
+The Legion state intake reads public state events from `legion-state-events` on `notifications.legion.*.state`.
+It runs whenever the process has NATS, with or without the GitHub App.
+
+It also takes them from a second durable, `legion-state-private-events` (`bus.DispatchLegionStatePrivateDurable`), whose one filter is `private.*.notifications.legion.*.state`, the private form a closing or private project's state message is stored in.
+A message of either form is keyed, counted and recorded for the project its payload names, on the project's runner of the durable it arrived on (`durableOf`).
+A project's starting point runs on the durable of its form as the database holds it (`configuredForms`, `durableOfForm`): the private durable for a project that is private or closing, the public durable for every other, the same in every process.
+The private durable is a durable of its own because a second filter on `legion-state-events` would change that durable's create subject, which the NATS grant of an earlier Dispatch does not hold.
+Each durable keeps its own counts in the intake (`formDurable`) and has its own bus client (`dispatch-legion-intake`, `dispatch-legion-private-intake`), NATS connection, hold and three lease callers (`ReserveLeases`), so the intake reserves six connections of the lease pool and the pool holds 36 (`store.LeasePoolSize`).
+A grant that refuses a take-over call of the private durable (`bus.ErrPublishDenied`) is logged `dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute` at WARN, at once and then at most once a minute (`delivery.RefusedDurableLine`), and the durable tries again a minute later (`delivery.WithRefusalWait`), while `legion-state-events` keeps delivering and the start goes on.
+Around a switch of the project's form, or on two processes holding one durable each, a project can have a runner on each durable for a moment, so a whole read whose snapshot is older than what the cursor already holds records nothing (`cursor.holdsPast`): no observation, no `legion_reads` row and no move of the cursor but its `last_read_started_at`, every reason the cursor owes stays owed, and the intake logs `legion intake: a whole read's snapshot is older than what the project's cursor already holds, so it is not recorded` at INFO.
+The read rule takes such a read as one not made.
+
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -1055,6 +1202,176 @@ The first `legion-envoy` release that carries pull request #4274 serves `/api/v2
 step of its own: the server serves both versions, so a page or a `dispatch` command of either
 release works against either while the release rolls.
 
+### Request-role row security
+
+The migrating login needs `CREATEROLE`.
+The GCP component creates `dispatch` as a Cloud SQL built-in user with `sql.NewUser` and no user type (`packages/envoy/infra/gcp/dispatch_cloud.go`).
+That login belongs to `cloudsqlsuperuser`.
+On PostgreSQL 16 and later, a role's creator holds `ADMIN` on it and can grant it to itself.
+Migration `20261210181340_dispatch_app_role` remains last, so its grants and revokes cover the complete schema.
+`TestTheRequestRoleMigrationRunsLast` refuses a forward migration that sorts after it.
+The role and policy migration headers describe their grants, locks and rollback behavior.
+
+**Requests run as `dispatch_app`, under Postgres row security.**
+A server opens two pools on its one login (`DATABASE_URL`).
+The system pool (`store.Open`) runs as the login, which owns every table, so no policy applies to it.
+The migrations, every separate pool, every background loop, the `/auth` routes, and each request's credential and viewer (`access.Resolve`) run on it.
+The request pool (`store.OpenRequestPool`) opens after the migrations, since on a fresh database they make its role, and each of its connections runs `set role dispatch_app` when it connects.
+Its open is the boot check: on one of its connections it reads the role, whether the role is a superuser or `BYPASSRLS`, and whether it owns any relation of schema `public` (`checkRequestRole`).
+Unless the role is `dispatch_app`, is neither, and owns nothing, the boot stops and names the fact; otherwise it logs `dispatch: requests run under row security as the verified role`.
+Every statement a request makes for its caller runs on the request pool (`api.Deps.Store`), and the system pool is `api.Deps.System`.
+The request pool hands out no connection, copy or separate pool (`store.ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The [pool limits](/legion/dispatch/reference/limits/) give each pool's size.
+
+**Each transaction of the request pool begins with the viewer's settings.**
+A request's viewer is what `access.Resolve` answers for its caller (`model.Viewer`), and `store.WithViewer` puts it on the request's context ([Request visibility](#request-visibility)).
+The first statement of each transaction sets the role and six settings, each local to the transaction:
+`dispatch.viewer_sees`, the projects the viewer sees, joined with commas;
+`dispatch.viewer_person`;
+`dispatch.viewer_open`, false for a limited member;
+`dispatch.viewer_session`;
+`dispatch.viewer_private`, whether the deployment holds a private project;
+and `dispatch.viewer_credential`, the request's caller, which only the going rule reads.
+A statement of `Query`, `QueryRow` or `Exec`, or a batch of `SendBatch`, runs in a transaction of its own: its begin, the settings, the statement and the commit go as one pipelined round trip.
+A transaction that `Begin` or `BeginTx` opens sends the settings in the round trip of its begin, and so does the read-only transaction of a read at a past time.
+A context that carries no viewer is refused before any SQL (`store.ErrNoViewer`), unless it carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool as the owner.
+The server marks its lifetime and the contexts of the API's background loops, and clears the mark on every request's context, so a request that lost its viewer fails rather than reading as the owner.
+A read that must run under a viewer on a context taken from the lifetime, such as a live subscription's start, calls `store.RequireViewer` first.
+So does a hedged search, whose meaning read and keyword read run on connections of their own beside the request that made it, so neither runs as the server's own work (`runHedgedMeaningSearch`).
+One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()` and `dispatch_viewer_credential()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app` (migration `20261128165628_row_security_functions`).
+The policies and the functions below read the viewer through these alone.
+Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project, and no caller.
+So a statement sent past the settings, on a bare connection of the request pool, reads no row of a table with a policy.
+The viewer's six setting names and their reader functions are shared by the two builds of a rolling release.
+Both builds' requests meet the database's same policies.
+An unset setting uses its fail-closed default, which hides every project's rows.
+To rename a setting or reader, add the new name first and keep the old name working.
+Remove the old name only in a later release, after no running build sends or reads it.
+During the rollout that introduces row security, the previous build still runs as the table owner and meets no policy.
+
+**Each table is in one class.**
+`store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
+A table of a class with a policy has row security enabled, not forced, and one policy named `viewer`, for all commands and to `public`, whose `using` and `with check` are the same three arms:
+the statement does not run as `dispatch_app` (`dispatch_request_role()`);
+or the viewer is open while no project is private, the fast path, which Postgres decides once per statement;
+or the class's rule.
+A table's owner meets no policy that is not forced, so the migrations, the system pool and the release before this one read and write every row as before.
+Every other role, the read login among them, passes the first arm.
+A policy names no role, so the policies are made before the role is.
+`projects` reads its own key and visibility, and a rule that reaches a project asks `dispatch_sees_project(key)`: the viewer's list names the project, or the viewer is open and the project is public.
+A row that belongs to another row (an issue's, a document's, a comment's, an ask's, a message's, an event's) reaches its project through that row, not through a copied project column, so no table needed a backfill, and a row the release before this one writes while both builds run passes the same rule as any other.
+A session's rows, a message on no issue and a graph node of no project pass by the access package's rules for people, sessions, roles and parties instead.
+A table of class N holds machinery or identity and no content of a project (`people`, `agent_tokens`, `request_keys`, `text_trees` and the loops' cursors among them): it has no policy, and row security stays off.
+
+**Each rule runs as its owner.**
+A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`, `dispatch_pull_request_visible` of `20261201042846_row_security_commit_pull_reads`, and `dispatch_search_record_id_visible` of `20261202081226_row_security_project_controllers`).
+Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery wrapped in `coalesce(..., false)` where the key is unique, and an `offset 0` barrier where the key is not unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan does not evaluate the rule on every unmatched parent row.
+Postgres never inlines such a function, so a policy that reads a parent does not pull the parent's policy, and its parents', into the statement.
+Written inline, a statement on a document's child table carried every policy of the issue, the document, the session rules and the item above it: about 550 KiB of cached plan a statement, 30 times the owner's, and 10 to 130 ms of planning for a read the owner plans in 0.4 ms.
+The graph node rule, `dispatch_node_visible`, is plpgsql and runs only the branch of its node's kind: written as one SQL statement, each call started the subplans of every kind, about 80 µs a call where its branch costs under 10 µs.
+A trigger function that writes rows of another scope runs as its owner too, the search coverage counters' among them.
+`TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds each function of schema `public` to a reviewed map: run as its owner, with its reason, or as its invoker.
+
+**A policy reads only what every reader of its table may read.**
+Postgres checks the privilege of each table a policy reads, even where the first arm decides.
+So a role that reads a table with a policy needs `SELECT` on every table that policy reads, directly or through the policies of those tables.
+Dispatch's login and the read login hold it.
+But the read login holds no table `SELECT` on `people` or `agent_tokens`, only `SELECT` on each of their columns but `people.refresh_token` and `agent_tokens.token_hash`, and a CronJob that runs after the deploy gives its grants, so a table a release makes is not yet readable to it.
+So a policy's condition, outside a `security definer` function, names no withheld column, no whole row of `people` or `agent_tokens`, and no table its release makes, and reaches such a table only through a function that runs as its owner.
+`TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds both rules: a role with the read login's grants and no viewer reads a row of every table with a policy that the release does not make, and is refused on none.
+
+**A rule that must see what the caller cannot reads as the owner.**
+`store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
+It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
+It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
+Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, the delete of a removed document's references, and the existence read of bare issue keys (`refs.Reader.Issues`).
+Each answers from such a read only what the viewer sees: a hidden target answers as a missing one, and a refusal lists only the keys the viewer sees.
+
+**A write's citations are written as the owner, inside its own write phase.**
+`refs`' policy passes a reference only where the viewer sees both ends, and `graph_tuples`' a tuple only where it sees both nodes, so under the request role a write whose text cites a key nobody holds or an object its writer does not see would be refused, and an edit that drops such a citation would leave its row behind for that object's viewers.
+`store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
+`Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
+A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
+Its callers write the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue` and `QueueWithExcerpts`, through `Replacement.queue`; `queueStamp`, `QueueRecordExcerpts`, `OweExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
+The facts of the write's actor are the answerer of an ask the write settles, the node of the person who answered and the `answered_by` and `decided_by` tuples to them, and the session the route's actor check accepted, its node and the `authored_by`, `alias_of` and `followed_by` its write states of it (`graphstore.PlanAuthored`, `graphstore.QueueAuthored`, the follow of an ask by its own writer).
+An answer may name a person its writer does not see: the approval carry answers an open approval request in its approver's name, inside the request of whoever uploads the approved text again.
+A session that a shared-token request names only in its body is seen by no viewer but its own while a project is private (`access.SessionClause`), so without the owner's section `graph_nodes`' policy refused its own node and its comment on a public issue answered 404.
+On a write phase built for an open viewer while no project is private (`store.WriteBatch.ReadsEveryRow`), where `Send` sends no switch, `graphstore.QueueNodes` and `graphstore.QueueCaused` part none of those graph facts and nodes from the rest: the write's one node write and its append carry them, since a statement of their own would run as the rest run and only add a statement.
+A session group's membership of that same session, which puts itself in a group or takes itself out, is written as the owner too (`delivery`'s `insertMembers` and `deleteMembers`, through `store.QueueAsOwner`); every other member a request names stays under the request role, and a member its caller does not see is refused.
+Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
+The title rule reads that session's own title as the owner too, by its id alone (`delivery`'s `actorTitle`), so a write that would leave the session outside a group named its title is refused `409 SESSION_GROUP_NAME_IS_SESSION_TITLE` while a project is private, as with every project public.
+The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
+Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`), which holds in the three cases below.
+A session that the request's broker token proved is the viewer's own and is never hidden, and no session is hidden from an open viewer while no project is private.
+Past those guards, the test holds in three cases: a project is private and `session_projects_filled` has no row; a `session_projects` pair of that session names a project the viewer does not see (`dispatch_sees_project`); or the session has no pair and its listener record (`route_roster_session_projects.projects`, under its id) lists such a project.
+A session tied only to projects the viewer sees, or that nothing ties to a project (no pair, and no listener record or an empty list), passes.
+For a viewer that is not open, the second case also hides a session whose pairs name a project she sees and a public project she does not see, which the session rule shows her: the test fails safe there.
+Where the test holds, a group write that adds, removes or tests that session as a member, or whose title rule reads its title, answers `404 NOT_FOUND`, as for a hidden object, and changes nothing (`delivery.ErrSessionHidden`).
+A write that only records that session as its actor answers as for a session that no row holds: it writes the session's node with `do nothing` and the facts of what it makes, such as `authored_by`, and leaves the session's title as it is (`events_session_title`).
+A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
+None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
+A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
+The merge window's reads that a request owes, rows of `pull_request_link_reads` that hold only a pull request's repository and number, are written as the owner too: an issue write's read of each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read, its read owed for an overtaken attribution and its read owed for a refused read of GitHub (`delivery`'s `writeHeadAttributionAndLinkRead`, `oweWindowReads` and `stampRefusedWindowHead`), so the table's policy, which passes a row by its repository or by its pull request, refuses and hides none of them; none returns a row the request reads.
+One caller of `store.QueueAsOwner` reads rather than writes: an issue write's read of its own issue as the owner (`api`'s `ownerIssueRead`), which goes into the write's `issue.created`, `issue.updated` or `issue.closed` record and never into its answer.
+It is queued after the write's own read of that issue under its viewer, so while a project is private the two reads take one round trip of the write's transaction, where the switch to the owner, the switch back and the two reads were six statements.
+`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
+
+**An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
+Under row security Postgres uses no index for a condition that calls a function that is not leakproof on a table with a policy, and only a superuser may mark a function leakproof.
+In the recorded PostgreSQL 18.7 measurement, `->>`, `lower`, the cast of a uuid to text, `||`, `split_part`, `coalesce`, `@@`, `@>` and `?|` were not leakproof.
+The leakproof operations were `=` of uuids and texts, `<` of integers and times, `starts_with` and `md5`.
+There a GIN `@@` read of 200,000 rows took 109 ms as `dispatch_app` against 0.9 ms as the owner, and a btree index on `(payload->>'id')` or on `(lower(author->>'id'))` gave way to a parallel sequential scan, with the fast path true.
+A probe of `graph_tuples` keyed by `refKey || '#' || block.id` tested the key after the policy, so an issue's create read every block tuple of the deployment: 830.9 ms against 0.31 ms as the owner, and 0.30 ms once a subquery of its own built the address.
+So each request read through such an index takes one of three forms:
+
+- A leakproof rewrite: the table's own typed column compared with the key (`c.reply_to = $1::uuid`, not `c.reply_to::text = $1`; `project_key` and `id` one by one, not joined by `||`), or the value built in a subquery behind `offset 0`.
+
+- An owner lookup: a function that runs as its owner reads the index, keyed by values of rows the statement read under row security, and answers keys or rows that the statement reads again by key under row security ([Search under row security](#search-under-row-security)).
+
+- Owner candidates: a function that runs as its owner reads the index, applies its table's policy itself in the policy's order, and answers keys, which the statement reads under row security ([Search under row security](#search-under-row-security)).
+
+A lookup keeps one rule: it answers keys, or rows that the statement reads again under the caller's row security, and never hands the caller a row the caller's policy refuses; its arguments come from rows the caller read under row security; it is on the reviewed list of functions; and each of its readers is a row of `TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole`.
+That test reads every index of a table with a policy whose expression, predicate or operator calls a function that is not leakproof, and holds each to the reads that use it, each with its form and an `EXPLAIN` as `dispatch_app` that must use the index, or to no request read, with the reason.
+A later index of that kind fails it until it is listed.
+
+**Two tables with content have no policy.**
+`request_keys` holds a keyed write's answer: a replay needs the same `(login, idempotency_key)` primary key and the same `request_digest`, so only the login that sent that exact request gets that answer back, within 24 hours.
+`text_trees` holds the display tree of a stored text: a row is found only by the sha256 of a text its reader has already read under row security.
+Row security also leaves these as they were:
+a unique key that clashes with a hidden row's, a project's or an issue's key;
+ids and issue numbers that rise across projects;
+a key written in text a viewer reads;
+and an `on conflict do nothing` that meets a hidden row, which writes nothing.
+It guards against a query that forgets a rule, not against SQL injection.
+
+### Read-only database grants
+
+A column holding a credential or its hash must be on the deployment's read-login exclusion list before production receives that column.
+The CronJob that maintains the read login's grants grants a new table on its next run after deploy, not when the table is created.
+A column not excluded becomes readable through that login from that run onward.
+
+### Priority fills and restricted readers
+
+Each membership-fill batch is one short transaction on the system pool.
+It takes `priority_members_lock`, locks the progress row `for update`, and recomputes the next 500 issues in key order (`store.PriorityMembersBatch`).
+It advances the cursor and commits.
+The last batch sets `done`, so concurrent processes share batches and stop once the record reads done.
+Before completion, at a cut (`as_of`), and for every viewer off the fast path (`readsPriorityMembers`), priority reads use the visible walk.
+For a reader that sees every row of `priority_members`, the stored and walking paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`).
+The fields-fill record, `priority_members_fields_fill`, is class X, read only on the system pool by the boot fill and `priorityMembersFieldsFilled`.
+The role migration revokes all its privileges from `dispatch_app`.
+Stored membership and fields require `model.Viewer.ReadsEveryRow` through `readsPriorityMembers`, even after both fills finish.
+Both the priorities read (`readPriorities`) and issue listings (`listingSource`) use stored membership only when `readsPriorityMembers` admits the viewer.
+Otherwise both walk visible issues and tuples.
+The visible walk counts no membership inherited only through a hidden ancestor.
+It lists a visible issue under no priority only if the issue is in flight and the walk reaches no live priority.
+If the walk reaches another visible live priority, the issue counts under that priority instead.
+
+### Document indexing across versions
+
+`refs.BlockIndexMarkingRule` is 2 and increases whenever the work a block-index pass owes changes.
+`TestTheMarkingRuleNamesTheStatementsItMarksWith` pins the deciding statements' digest for each rule, so changing a statement without changing its rule fails.
+
 ## The HTTP API
 
 Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
@@ -1087,3 +1404,326 @@ Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED`, pointing 
 `GET /api/v2`. Dispatch reads the clock on each request, so the end needs no restart, and it
 refuses to start on a value that is not an RFC 3339 time. Unset, `/api/v1` has no end: leave it so
 until no client you run still calls `/api/v1`, since such a client fails every call once it ends.
+
+### Approve-only credentials
+
+An approve-only token is the broker's token for a person's approve grant, spent through its proxy and never released to the box.
+Dispatch serves it only on the routes named by the approve list.
+`approveList` in `internal/dispatch/api/approve_policy.go` reads that list from each route's `routeDecl.ApproveOnly`.
+It admits approval-request answers, document reviews and Keep, credential-request approve, deny and machine lookup, and revocations of credential grants, sign-ins, machine logins and personal tokens.
+Other routes needing `approve` do not accept this token.
+Those include personal-token mint and update, the member list, and writes to project access, access groups, member kind and project tokens.
+
+### Request visibility
+
+The [HTTP API](/legion/dispatch/reference/api/) and [HTTP API v1](/legion/dispatch/reference/api-v1/) references are generated from the route table.
+They give each route's method, authentication, scopes, inputs, answers and refusals, including the access, member and personal-token routes.
+
+**Every route runs under its caller's viewer.**
+`routeHandler` mounts one layer on every row of the table, `withViewer`, inside `decideBrokerToken` and outside the prefix layer, the scope checks, the keyed layer and the handler.
+It resolves the request's own caller once, reads what that caller sees on the system store (`access.Resolve`), and serves the request with that viewer on its context (`store.WithViewer`), so every statement the request makes runs as `dispatch_app` under it ([Request-role row security](#request-role-row-security)).
+A caller that resolves to nobody, an anonymous request or a refused credential, is served under a viewer that sees no project, and the layer that needs a caller refuses as before.
+No route opts out: `TestEveryRouteResolvesItsViewer` serves one request to every route and counts one resolution each.
+A row that row security hides gets the answer a missing row gets from the same caller.
+A read that finds no row takes the route's answer for a missing object, and a write whose row a policy refuses, PostgreSQL's `42501` naming a row-level security policy, answers as a missing object too.
+Any other `42501` is a privilege `dispatch_app` lacks, a broken deployment rather than a missing object, so it answers `500 INTERNAL` and the log names its table (`dispatch: API handler met a privilege the request role lacks`).
+A write's project check answers a target the caller does not see as a target that resolves to nothing, and `409 FOREIGN_CHILD_OPEN` and `409 PARENT_STATUS_CONFLICT` list only the keys the caller sees.
+`/auth/*` and the dashboard's files read no project's row.
+
+### Live views
+
+`GET /ws/live` resolves its caller's viewer at the upgrade, and its events and agent subscriptions read under it.
+Its delivery and Legion views (`timeline`, `measures`, `pipeline`, `legion`, `legion_issue`) are each shared only by subscribers whose viewers have the same `deliverySightKey`.
+A view's snapshot and deltas are read under that viewer.
+A viewer that sees every project, as every viewer does while no project is private and no member is limited, adds nothing to the key, so all such subscribers share one view read as the server's own work.
+When what the socket's caller sees moves, or only its `deliverySightKey` changes (`refreshSight`), the hub ends every delivery and Legion view the socket holds (`behind`).
+The page subscribes each again, and the hub keys the new view by the sight the socket holds then.
+`GET /ws/doc/{room}` reads its room under the viewer of the person its browser signed in as, so a room that person does not see answers `404` as a room nobody holds.
+
+Each subscription is sent only what the socket's caller sees.
+The socket resolves its viewer at upgrade, on every heartbeat and subscription start, and on access notifications.
+It uses the process's one shared listener connection for `dispatch_access_changed` and `dispatch_session_access_changed`, not a connection per socket.
+It also refreshes on relayed `project.access_changed`, `access_group.changed` and `project.created` events.
+An access change keeps the socket open and ends affected subscriptions with an `ended` frame, reason `behind`.
+The page subscribes again on that same connection.
+An events subscription is sent each relayed event the caller may read: a caller who sees every project (a full member while no project is private) is sent every event with no further read, and any other caller's batches are each read once more under its viewer (`select id from events where id = any($1)`), as is every replay.
+An agent view of a session whose conversation the caller may not read answers as a session nobody holds (`{"v":1,"responding":false}`, and nothing after it), and the session is never told the caller watches it.
+The session content rule (`access.SessionContentClause`), since the view relays the session's transcript, which holds whatever the session read, hides a session that acted in or reached a project the caller does not see, and one whose listener names no list unless every person tied to it sees every project.
+The rule is asked again before the session's replay, before each batch of its frames and before each re-arm, and a session that turned hidden ends the view (`behind`).
+A delivery view is shared only by subscribers who see the same projects, and is read under their viewer, so a pull request or an issue of a project the caller does not see is in none of its frames, and a view naming such a project or issue is refused as one naming a missing one (`PROJECT_NOT_FOUND`, `NOT_FOUND`).
+Once what the caller sees moves (open, person, the projects it sees, or whether any project is private; a full member's sight of a public project as it is made does not move it), every subscription of the socket ends (`behind`), events, agent and delivery views alike, and the page subscribes each again under the new sight.
+While any project is private, a delivery view ends so too when its caller comes to see a public project as it is made, since its key then names every project its caller sees.
+The socket closes with 1012 on restart, 1008 when its caller stops resolving, 1013 when the hub queue fills, and 1011 when a read of what its caller sees fails.
+
+A read that fails before an events feed starts, or while the feed reads what a caller who does not see every project may read of a live batch, warns `dispatch: an events subscription could not …; it ends, and its page subscribes again` before the retry's wait that comes ahead of its `ended` frame.
+That warning carries only the read's `error`, and the `ended` line logged after it carries the rest.
+An `ended` line's reason includes `what the caller sees moved`.
+For a caller who does not see every project, catch-up reads run under its viewer and count only the events it may read.
+`unknown`, with no number, is a count nothing took: at the drop, at a reset or a shutdown, where what the caller sees moved, where the socket or the subscription ended before the catch-up's read, or where a read failed before it counted.
+No read runs or goes on only to fill a line.
+
+### Document sockets
+
+The document socket's heartbeat checks only the browser credential admitted at upgrade: its sign-in cookie or IAP assertion (`api.signInStillResolves`).
+A read-only token presented beside it cannot keep the socket open after that browser credential ends.
+The same heartbeat checks room access with `docs.Service.StillReads`, as each access change the process hears does.
+An upgrade to an unreadable room receives `404` `document not found`, just like an unknown room.
+An unreadable viewer receives `503`.
+On each heartbeat or `dispatch_access_changed` or `dispatch_session_access_changed` notification, the open socket checks the person's room access again.
+These notifications use the process's shared listener connection.
+A person who loses access receives close code `4412`.
+The page reconnects, and the upgrade is refused as above.
+A failed access recheck sends no close frame, so the page reads `1006` and reconnects.
+A person who sees every project, a full member while none is private, reads every room, so no room re-read is needed.
+
+### Validators and stored records
+
+The comment lists of an issue and of a document and an issue's events take their validator of metadata, and the answer the server kept under it, only for a reader that sees every project: an open viewer while no project is private (`model.Viewer.SeesEveryProject`).
+Any other reader's list masks each delivery to a session it does not see and counts an ask's backlinks only from what it sees, and that sight moves with no write the validator reads, so its list is read whole on every request and tagged as every other answer is (`sightBound`, `writeSightBoundListAnswer` in `internal/dispatch/api/list_answers.go`).
+For such a reader, the `ETag` of `/api/v1`'s comment lists and of an issue's events is the quoted hex SHA-256 of the answer's own bytes and the trees, parser and build lines every list `ETag` carries (`listETag`), and the server keeps no answer for that reader.
+`GET /api/v2/access/person` carries no `ETag` (`routeShape.NoETag`).
+
+The request's transaction reads the issue and its reference changes as the table owner, regardless of the writer (`api/issue_event_fields.go`, `ownerIssueRead`).
+These reads form its `issue.created`, `issue.updated` or `issue.closed` record, not its answer.
+`changed` compares the owner's reads before and after the write.
+The record keeps parents, blockers and priority sources that the writer cannot see.
+Event feeds and the live socket mask each reader's copy, while the write's answer keeps the writer's read.
+
+A viewer who does not read every row receives project-naming CI run-read refusal reasons rebuilt from the code and the projects visible to that viewer, never from stored prose.
+For `REPOSITORY_NOT_THE_PROJECTS`, the reason says the run was not accepted for the project's unique default repository and explicitly lists only the visible projects that currently default to the recorded repository.
+That rule covers refusals recorded before the viewer's read; it does not claim that the visible list names every project sharing the repository.
+An open viewer with no private project receives the exact stored reason, and reasons that name no project stay unchanged for every viewer.
+
+An issue write that changes pull-request links leaves each linked head unread after commit (`Attributor.LeaveLinkedHeadsUnread`).
+That mark runs as the owner in a separate transaction, so it reaches a head the writer cannot see too.
+
+### Stops and sessions
+
+A stop's answer names only the messages the caller sees: it leaves out a message the caller does not see as one that does not exist, and nothing in it counts such a message.
+The session is the authority on its own queue, so its withdrawal of such a message is recorded too, a late answer's included.
+The stop's own transaction takes the locks of the named messages that have an attempt to the session and of their issues, reads and marks the latest attempt of each such message to the session and appends its `message.withdrawn`, in its own project with the caller as actor, as the table owner, keyed only by the IDs the session named and the session the caller may stop.
+That receipt's actor names no session of the caller's, even when the caller's credential proved one, so it records no session of the caller's as one that acted in a project the caller does not see: such a session stays in the caller's agents list, and the receipt shows it to none of that project's limited members.
+The events policy judges every read of that receipt.
+A session the caller does not see answers as no responder does, and Dispatch sends it no stop request ([Session access and withheld sends](#session-access-and-withheld-sends)).
+Session message reads answer only the sessions the caller sees (`access.SessionClause`): a session the caller cannot see gets no row, as one with no record gets none.
+The `dispatch: agent stop` log's `withdrawn_recorded` counts every recorded withdrawal, including messages the caller cannot see.
+`withdrawn_skipped` counts IDs for which no withdrawal was recorded.
+
+### Session model switches
+
+A person's own Send or Aside on no issue and no broadcast copy, with no agent acting for them, is a switch if its entire body is one `/model <value>` or `/effort <value>` line.
+`model.IsSessionSwitch` in `internal/dispatch/model/session_switch.go` decides this shape.
+Every send of that shape requests `connected_only`, whatever the request or stored attempt says (`deliverMessageWith`).
+This includes Retry, Use Aside instead, resume and a switch an earlier release stored without the flag.
+A stopped session refuses the switch, recording `the session is stopped`, rather than applying it at an unknown later time.
+Issue messages, mentions, broadcast copies, BTW, session-authored messages and messages an agent wrote for a person are cards and change no model.
+Those messages are queued for a stopped session like other messages.
+Tabs opened before the rollout need no reload: the server enforces this rule even when the tab omits `connected_only`.
+
+### Personal tokens and members
+
+Personal-token metadata lists the caller's tokens, including revoked and read-only tokens, with their scopes and visible project keys.
+The owner's browser also receives `projects_hidden: true` if the response omits any project keys.
+A mint returns its plaintext only once.
+The `projects` list defaults to `[]`.
+Dispatch sorts and deduplicates the list and refuses more than 16 distinct keys or any key the minting credential cannot see (`400 TOKEN_PROJECTS_INPUT`).
+The same rule applies to read-only tokens.
+The list limits private-project access, not access to public projects the token's person can see.
+An update may replace the scopes, the project list, or both; an omitted field stays the same, and `projects: []` clears the project list.
+If both fields are absent, the response is `400 TOKEN_SCOPES_INPUT`.
+A read-only token can change its projects but not its scopes, and a token that writes cannot add `read` (`400 TOKEN_SCOPES_INPUT`).
+A personal token cannot edit a token whose current list includes a project the caller cannot see, even to replace or clear that list.
+Dispatch refuses with `400 TOKEN_PROJECTS_INPUT` without naming any project in the current list.
+A supplied key that the caller cannot see gets the same refusal as a nonexistent key.
+Only a key supplied in the request can appear in a project refusal.
+A browser can edit its own token's scopes without naming hidden projects, and the response omits those keys and sets `projects_hidden: true`.
+Revocation revokes the whole token, a token that writes or a read-only one, and a repeat on the caller's already revoked token still returns `204`.
+The `BROWSER_SIGN_IN_REQUIRED` refusal applies to mint and update, not revocation.
+
+Dispatch stores only personal tokens in these token tables.
+The broker checks a person's requested projects against the project access answer before minting.
+Its tokens live 15 minutes by default.
+Removing the person's access stops the broker from minting new tokens for that project once it sees the change.
+Dispatch checks the person's current access when the token is used.
+For a broker token acting for no person, its project selection comes from the broker's exchange settings, not a person's access answer.
+A personless entry in `BROKER_EXCHANGE_ACCOUNTS` names no project, while a job entry in `BROKER_EXCHANGE_JOB_ACCOUNTS` can supply one.
+The source type is `AccountEntry` in `packages/envoy/internal/cipher/exchange/exchange.go`.
+
+The default assignee of a new project becomes its owner, so a limited default assignee is `400 OWNER_NOT_ALLOWED`.
+A request to make a project or group owner limited is `409 MEMBER_OWNS`.
+The refusal names visible projects and counts projects the caller cannot see.
+It names groups for callers who can list them and counts the groups for other callers.
+Give each project and group to another full member before changing the member to limited.
+An administrator can pre-register an email without signing that person in; the assignee picker's signed-in users list excludes these people.
+The access answer reports a login with no member row as `none` and evaluates it as full.
+The person access answer returns `{person, member_kind, as_of, held}`, always with `held: false`, and no project list.
+The browser's caller-introspection answer includes `admin` and `member_kind`; the agent's includes its credential's `project_scope`.
+The route declarations document these shapes and their refusals in the generated API references.
+A personal token's project list is not part of the single-project write check.
+Its current access is its viewer's (`access.Resolve`), enforced by row security on every request.
+
+### GitHub repository visibility
+
+Without GitHub App credentials, the server starts, every repository proxy read answers `503 GITHUB_TOKEN_UNAVAILABLE`, and saving an architecture source answers `409 SOURCE_ACCESS` naming the missing key.
+
+The proxy reads a repository only for a person who may see it (`dispatch_repo_visible` of the name in lower case, asked under the person's viewer): an issue of a project the person sees resolves to it (the issue's own repository, an ancestor's in the same project, or the project's default repository), or no issue of any project resolves to it and the person is a full member.
+Any other repository answers exactly as one the App is not installed on, `503 GITHUB_TOKEN_UNAVAILABLE`, or `503 GITHUB_RATE_LIMITED` while a limit is in force on the App, and GitHub is sent nothing for it: no installation lookup, no token mint, no read.
+While a project is private, or for a limited member, a read is held to the repository its path names: a GitHub redirect anywhere else (GitHub answers an old name of a renamed or transferred repository with one) is not followed, and answers as a repository the App is not installed on.
+With no private project and no limited member, every repository is read, and every redirect followed, as before a project could be private.
+A read held to its repository shares kept answers, shared requests and the remembered repositories with no installation only with other held reads, so a held read is never answered with what a read that followed a redirect got.
+The method, path, repository gate and repository token checks run before any kept answer is served.
+
+### Session access and withheld sends
+
+Each item below names an answer a write or a read about a session can get, then its meaning.
+
+- `403 SESSION_OUTSIDE_PROJECT`
+
+  A write would give a session work of a project, or send it one of the project's items, and that session does not see the project (`internal/dispatch/api/session_sight.go`):
+  a `route` of `session:<id>` on an issue (`PATCH /api/v1/issues/{key}`, `PATCH /api/v2/issues/{key}`);
+  a session put on an ask's followers (`PUT /api/v1/asks/{id}/followers/{session_id}`, `PUT /api/v2/asks/{id}/followers/{session_id}`);
+  a claim in a session's name (`POST /api/v1/issues/{key}/claim`, `PUT /api/v2/issues/{key}/claim`);
+  a comment's mention of a session, or of a role whose holder the listener names, on an issue or a document (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments` and their `/api/v2` successors);
+  and an issue message whose `target` is a session or a role whose holder is a session, or a person's reply that inherits its thread root's session (`POST /api/v1/issues/{key}/messages`, `POST /api/v2/issues/{key}/messages`).
+  A session sees a project when every person it is tied to sees the project and, while the project is private, its token's project list names it (`access.SessionSeesProjectClause`): the list the listener records for the session, else the list of the latest-expiring broker-issued token that proved the session, expired since or not, which Dispatch records for every such token whose introspection answer names an expiry (`session_token_projects`), one that names a service and no person included.
+  A session with neither list, such as one that never presented a broker-issued token and that the listener does not list, sees only the public projects.
+  The message names the session, the project and what proves a session's sight of it; nothing of the write is stored and nothing is sent.
+  Each such write is on an issue, an ask or a document the writer reads, read as the writer reads it, so the project it names is one the writer sees; one the writer does not see gets the route's answer for one that does not exist.
+  Only a session the writer sees (`access.SessionClause`, the rule `GET /api/v1/agents` keeps) is refused: a session the writer cannot see is refused nothing, since a refusal would show the writer that it exists, and the write is made and its sends are judged when they are made, as below.
+  Where the verdict rests on the session's token list and the stored listener record has expired, Dispatch asks the listener again first; when the listener does not answer, the write is `503 ENVOY_UNAVAILABLE`, naming the session and the project, and nothing is written.
+  With no private project and no limited member every session sees every project, so no write is refused and the listener is not asked.
+  A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, the send to a role's holder the send's resolution names (a reply that takes its thread's role target, a message to a role nobody held when it was written), and the copy Dispatch queues for a session no listener knows, go only to a session that sees the project:
+  any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
+  a send whose session's sight Dispatch could not read sends nothing and is tried again, and settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, only once its tries have run out.
+
+  The outbox applies this same rule to every event copy bound for a session, including role-holder forwards and held fallback copies.
+  It records nothing for a copy it withholds.
+
+- `no live session` for a session the reader does not see
+
+  A delivery to a session the reader does not see (`access.SessionClause`, the rule `GET /api/v1/agents` keeps) reads as one to a session id that does not exist (`internal/dispatch/api/delivery_sight.go`):
+  on every route that reads a mention's or a message's delivery, in every event read and live-event frame, and on `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`.
+  Such a mention or message fails `no live session <id>`, or reads queued, as a send to such an id does, and names no title, mode or pin of the session, while the send and the stored attempt keep their true state.
+  Nothing accepts or withdraws such a message: neither its `message.accepted` nor its `message.withdrawn` is read, nor the `withdrawn_at` of its attempt.
+  A stop of such a session's turn (`POST /api/v1/agents/{session_id}/interrupts`, `POST /api/v2/agents/{session_id}/interrupts`) answers `409 AGENT_NO_ANSWER`, as a stop of such an id does, and Dispatch sends the session no stop request.
+  A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
+  A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
+
+- `no live session` for a session the reader does not see, as an actor, an act, a role holder or a claim's holder
+
+  An actor of a session the reader does not see reads as one of a session id that does not exist (`internal/dispatch/api/session_actor_sight.go`), in every answer of both API versions, in every event feed and live-event frame, and in the frames Dispatch sends a session itself:
+  it is exactly `{"kind":"session","id":"<id>"}`, with no `origin` (`session_title`, `host`, `machine`, `cwd`, `tmux`, `pane`), `owner`, `service`, `project`, `act` or `proven`, and an `act` that names such a session is exactly `{"session":"<id>"}`.
+  The object, event or claim that carries it stays readable, and so does every field of an actor or act of a session the reader sees.
+  This covers an event's `actor` and each actor, act and role holder its payload holds where the event contracts place one (`packages/contracts/fixtures/dispatch-event-actors.json`), a reply's quote of a deleted post among them.
+  `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and each `issue.role_holders_changed` event leave such a session out of their holder lists, while the stored set and every role-holder write answer stay whole.
+  A `409 ISSUE_CLAIMED`, a `409 CLAIM_CONTENDED` and an unconfigured-listener `503 ENVOY_UNAVAILABLE` whose holder is such a session name it by kind and id alone, with no title.
+  Fresh refusals use typed `holderWords`; a keyed replay rebuilds its wording from the kept claim with `unseenKeptRefusal`, without cutting text out of the kept words.
+  A fresh or replayed hidden `ISSUE_CLAIMED` keeps the claim time and the caller's available action, but no listener liveness, last-seen time or takeable-at time.
+  Visible and all-public wording, the stored claim and the key's stored bytes stay unchanged.
+
+- `no live session` for a session the reader does not see, in subscriber pages, keyed writes, tags and delivery frames
+
+  `GET /api/v1/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and their `/api/v2` pages keep every matching persisted interest.
+  A hidden session reads as an id that neither the listener's registry nor its heartbeat cache knows.
+  Its `last_seen` is the interest's `updated_at`, used before sorting.
+  Its `title` is empty, `live` is false and `state` is absent.
+  Its `topics`, `removable`, `via` and stored interest remain unchanged.
+  A keyed write keeps the unreduced answer and sends a reduced copy only when the reader's sight changes it.
+  The 1 MiB keep limit applies to the unreduced answer; above it, the reduced bytes pass through and the key keeps only the status.
+  The unreduced encoding enters only a bounded retention writer, never the client.
+  The reduced encoding writes through once the limit is crossed, without another whole-response buffer.
+  A replay reduces the answer for its own reader without changing the key's row, including the stored advice kept beside a fresh resource.
+  A restricted reader's `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` go out under a tag of the reduced bytes, and an issue's references hash the reduced answer, so a held tag answers `304` only while the reader's answer is unchanged.
+  With no private project and no limited member every reader sees every session: every answer, tag and `304` is as before.
+  API delivery frames add no statement: each try's existing claim statement reads both global facts through the read-only owner-run `dispatch_delivery_frame_limits` function, with `search_path` pinned, and passes that pair only to its own frame (`deliverymask.NewReadersWithLimits`).
+  This includes a session-authored issue mention and a direct message to another session.
+  A retry, and each try of the unknown-session queue, reads a fresh pair in its own claim; no sender, broadcast worker or process shares one with another try.
+  A failed fact read sends nothing and follows the existing `sight unread: ` retry, rather than recording a lost claim or allowing an unjudged frame.
+  Stored events, attempts and unmasked frame bytes stay unchanged.
+
+### Search under row security
+
+**A keyword match is an owner-run candidate function's.**
+A request runs as `dispatch_app` under row security ([Request-role row security](#request-role-row-security)).
+PostgreSQL uses no index for a condition that is not leakproof on a table with a policy: `@@`, `?|` and `@>` are none, so testing the match as the request role would read the whole table.
+So each read that matches through a GIN index takes its matches from a function of migration `20261129015910_search_candidates`, which runs as its owner, reads the index, applies its table's policy itself (the fast path of an open viewer while no project is private first, then the rule function the policy calls: `dispatch_sees_project` for issues and the keyword table, `dispatch_issue_or_document_visible` for comments and asks, `dispatch_message_row_visible` for messages, `dispatch_artifact_row_visible` for documents and `dispatch_event_row_visible` for events), and answers keys alone:
+`dispatch_issue_matches`, `dispatch_comment_matches`, `dispatch_ask_matches`, `dispatch_issue_message_matches` and `dispatch_document_matches` for the keyword arms of search and of the related-item check, its probe of unknown words and the near-copy gate's scoring, each narrowed by the project the read narrows by (`''` for every project; a search of several projects passes `''` and narrows the keys it gets back);
+`dispatch_text_version_matches` for the keyword table at a past time, the versions begun by the cut;
+`dispatch_open_approval_asks` for the open approval requests a document's read shows;
+and `dispatch_person_words_to` for the events a session's answers read takes from its topic, with `dispatch_person_words_to_at_cut` for that read at a past time, which bounds the index read by the cut as the events shadow bounds the statement's own read, since the function reads `public.events`, which no shadow replaces.
+The statement then reads each row by its key under row security and ranks, filters and shows it as before, so a row it answers passes both rules.
+Because the function's rule is the policy's own, a limit or a page over the keys counts no row the viewer cannot read and loses none it can, and the read under row security is what hides.
+A caller that is not `dispatch_app` - the system pool, the release before this one and the read login - reads every match, as every policy passes it; a function runs as its owner, so it reads its caller's role from the `role` setting, which `set role`, the request pool's settings statement and `store.AsOwner` write.
+`TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole` holds each read to its index, the statement's plan to the function and the function's body to the index, and search's plan tests read their statements as the request role runs them.
+The meaning leg's order by distance keeps `embeddings_cosine` under row security as it stands.
+The joins around the matches keep their keys under row security as well, where PostgreSQL proves none of `split_part`, the cast to uuid, `||` or `coalesce` leakproof: a meaning arm joins its window's item on the uuid read out of the window's id as a column of its own, the page reads each item's text and its covered block's node through a subquery that takes the cast once, and the ask arms join an ask's document by a `case` over its two document columns; at a past time, where the asks shadow reads the block's document out of the ask's events, the ask arms and the page join it on that `case` taken in a subquery of its own, and the related-item check's document frequencies join it by the `case` too.
+Each candidate function is declared at 10 rows, so the statement over it is costed for the few matches a word has, as it was over the index, rather than the thousand a set-returning function is taken to answer.
+Search's keyword arms, and its keyword table at a past time (`text_matched`), take each function's matches in a `materialized` CTE of their own, run once for the statement, and join the arm's table to those keys, and the near-copy gate's scoring takes each term's the same way (`matchedOnce`, `matchedOnceWith`, `duplicateScoreQuery`).
+Called in the arm's `from` list beside its tables, the function's place among the joins is the planner's, and on a misjudged count of the table's rows the planner puts the table outside a nested loop and calls the function once for each row; a `materialized` CTE runs once, whatever order the joins take, so a full member's search answers within its bound while a project is private (`TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate`).
+While a project is private, `TestTheNearCopyGatesDocumentMatchesStayNearTheFastPathWhileAProjectIsPrivate` bounds near-copy scoring to four times fast-path buffers.
+It checks that bound at 100 and 400 identical specs.
+The session answers read takes one more function of that migration, a lookup by keys it read rather than a candidate step: `dispatch_ask_answered_events` answers the `ask.answered` events of the asks the read's own events name, by the ask's id in their payload (`events_ask_payload_id`, whose `->>` is not leakproof).
+It applies no rule, since it is given only ids of events the read took under row security, and the statement reads each event it answers by key under row security.
+That read joins each item on its primary key through the uuid its source's id names, taken in a subquery of its own, not on the item's id cast to text.
+
+**A lookup by a key the caller read runs as its owner too.**
+Some reads key an index by a value they took from a row they read: the events of an ask by the id in their payload, the asks and comments anchored to a document, a document's block links to a target, a session's asks, the meaning search windows of an item, a pull request head by its repository without case.
+Such an index's condition is not leakproof either (`->>`, `lower`, the cast of a uuid to text), so each such read takes an owner lookup: a function that runs as its owner reads the index, given only values of rows the statement read under row security, and answers keys or rows that the statement reads again by key under row security.
+A lookup applies no rule of its own where its key gives the rows, since an event of an ask the viewer reads is that ask's own, and a row it answers that the viewer may not read is no row of the statement.
+Where no row gives the key, as for a person's own words by their login, a session's newest event or the failed message deliveries a session reported, the lookup applies its table's policy itself, as a candidate function does.
+Migrations `20261129182417_owner_lookups`, `20261203222830_owner_lookups_item_index`, `20261129170856_ask_edit_events`, `20261129165558_block_refs_by_source`, `20261129152640_graph_edges_leakproof_arms` and `20261207104620_owner_candidates_session_failed_deliveries` make them.
+Their headers state each lookup's rule, and [Request-role row security](#request-role-row-security) preserves the recorded PostgreSQL measurements.
+The search-record read uses owner reads of `search_records` and `search_opened_hits` under its own `searchRecordSeenSQL` rule.
+The sweep deletes those records on the system pool.
+
+### Search coverage
+
+The coverage report reads kept counts, not the rows counted, so a call's work does not grow with the corpus (`embedqueue`'s `coverageRead`).
+Migrations `20261124011834_search_coverage_counts` and `20261128230939_search_coverage_project_counts` define them.
+Each count's class is its kind, model, matched status and dead status, narrowed by project.
+An item with no project uses `project_key = ''`.
+`search_coverage_project_counts` holds the base.
+Each write statement on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` writes one delta per changed class and project through its triggers, in its own transaction.
+These go to `search_coverage_project_deltas`, not a counter row contended by every writer.
+The report uses the request store and sums only projects its viewer sees.
+Counts for items with no project pass only an open viewer.
+Its session count comes from `route_roster` rows visible to the caller, counting only session entries the caller may read (`access.SessionClause`).
+When `search_coverage_project_filled` has no row, the counts loop's first run fills the new tables.
+Until completion, the route answers `503 SEARCH_COVERAGE_NOT_FILLED`.
+The migration header records the original tables' two-build and rollback behavior.
+
+### Reads at a past time
+
+**A read at a cut takes the caller's viewer.**
+On the request pool each read-only transaction of a read at a cut begins with the viewer's settings ([Request-role row security](#request-role-row-security)), so it sees only what the viewer sees now.
+Each shadow reads its table's present rows under row security, and finds each row's events at the cut through a function that runs as its owner, given that row's key alone (migrations `20261129182417_owner_lookups` and `20261203222830_owner_lookups_item_index`): the events of a row the viewer reads are that row's own, and a read of `events` by an id in its payload keeps its index only as the owner.
+`TestEveryShadowKeepsTheViewer` fails on a shadow that reads rows of another scope with no key the viewer read.
+A meaning search at a cut reads an item that did not change after the cut from its present row, and an item that did from its shadow, each under the viewer's row security on the request pool, and tests the change through an owner lookup given the present row's id (`asof.AskUnchangedAfter`, `asof.CommentUnchangedAfter`, `asof.MessageUnchangedAfter`); its walk reads the windows under row security too, so a search at a cut naming a private project the viewer does not see walks none of its windows, and answers as a search naming a project nobody holds.
+
+Each bound statement must be a read: `asof.Bind` refuses others, and the pool refuses handed-out connections and copies at a cut (`RefusedAtCutError`).
+The pool uses read-only transactions, so PostgreSQL also refuses a read that calls a writer such as `nextval`.
+Present visibility still governs graph nodes, which keep no history (`refs.VisibleKind`, `refs.VisibleKindKeyed`, `refs.VisibleEnd`).
+The cut's comment search uses `VisibleKindKeyed`.
+It preserves the author and missing-node rules, with `(kind, id)` as `Index Cond` on `graph_nodes_pkey`.
+The author rule runs after the node's row-security policy, so keyed lookup changes no viewer's answer.
+The search reads the keyword fill's reach on the system store, without a cut.
+That reach is machinery, not project content: a viewer unable to see the newest event must not be refused a cut already filled.
+Rows still pass the caller's viewer, and keyword matches use the policy-applying `dispatch_text_version_matches` candidate function.
+
+### Answer streams
+
+While any project is private, every non-empty project key meets the request-role project rule, including keys with no project.
+A person's missing-project and hidden-project questions both answer `404 NOT_FOUND`.
+Only an empty-project question uses the author-only rule.
+The all-public fast path keeps its previous answers.
+Before every emitted frame, including an ending, the detached answerer resolves its original caller's viewer on the system pool.
+That adds one resolution read per frame, while the frame remains a request-role transaction.
+A run recorded for a missing key while all projects were public becomes unreadable after a private turn.
+Its stream and writes under its run header answer `404 GOING_REQUEST_NOT_FOUND`, like a run never recorded, and the answerer stores no later frame.
+
+### Route test stores
+
+Every test server of `internal/dispatch/api` runs on the stores production runs on: `testDeps(t, database)` answers the request store of the test's database as `Store` (`storetest.Request`, whose statements run as `dispatch_app` under the viewer each context carries) and the database itself as `System`.
+So each existing test of a route runs every statement under its caller's viewer, writes included, and the other packages whose tests build the API's dependencies take their request store from `storetest.Request` the same way.
+A test that serves a handler with no route table wraps it in `viewed`, the `withViewer` that production mounts, and one that calls a method with a bare context gives it the viewer its caller has (`store.WithViewer`, with `personViewer` or `asPerson` for a signed-in person) or, for a background loop, the mark of the server's own work (`store.WithSystemWork`).
+`storetest.RequestAsOwner` is the same request store run as the owner, for the baseline server of `TestAllPublicDeploymentUnchanged` alone.

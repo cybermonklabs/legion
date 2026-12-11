@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "As the project owner, add an existing group to the access list and return the list. A missing group is 404 GROUP_NOT_FOUND.",
+    "description": "As the project owner, add an existing group to the access list and return the list. A missing group is 404 GROUP_NOT_FOUND. The access list holds at most 500 people and groups. Adding an entry beyond that bound is 409 ACCESS_LIST_FULL.",
     "operationId": "putApiV1ProjectsByKeyAccessGroupsByName",
     "parameters": [
       {

@@ -20,7 +20,8 @@ var _ = declareRoute(routeDecl{
 		"though a read-only token can change its project list. " +
 		"A personal token cannot edit a token whose current list includes a project the caller cannot see (400 TOKEN_PROJECTS_INPUT), and that refusal names no project. " +
 		"A supplied key the caller cannot see gets the same refusal as a nonexistent key, and only a key supplied in the request can appear in a project refusal. " +
-		"A token of another person's, or none, is 404 NOT_FOUND.",
+		"A token of another person's, or none, is 404 NOT_FOUND. " +
+		"A confirmed box sign-in token gets 403 BROWSER_SIGN_IN_REQUIRED on this route.",
 	Handler:           (*server).updateAgentToken,
 	CreatesCredential: true,
 	Successor:         successorIs(http.MethodPatch, "/me/agent-tokens/{id}"),

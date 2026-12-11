@@ -52,6 +52,11 @@ func (s *observingSource) ObservedState(_ context.Context, tx pgx.Tx) (State, []
 	return s.observed, nil, s.err
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (*observingSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // observedFixture is the part of a state an observed read answers, with one issue of each shape the
 // view carries: a root at work holding a slot, with its architect and one worker, and an issue the
 // workflow does not record, which an operator's claim lists with nothing but its phase and that

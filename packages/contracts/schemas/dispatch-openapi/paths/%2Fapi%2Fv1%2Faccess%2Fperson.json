@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the member kind of the person named by ?person=. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. A missing person parameter is 400 INVALID_QUERY.",
+    "description": "Read the member kind of the person named by ?person=. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. A missing or blank person parameter is 400 INVALID_QUERY.",
     "operationId": "getApiV1AccessPerson",
     "parameters": [
       {

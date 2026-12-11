@@ -354,11 +354,11 @@ func (s *rlsServer) awaitWork(t *testing.T) {
 		if mark := s.served.bootMark; mark != nil {
 			<-mark
 		}
-		s.served.readWorkers.wait()
+		s.served.readWorkers.Wait()
 		for _, project := range projects {
 			<-s.served.termStats.DoChan(project, func() (any, error) { return nil, nil })
 		}
-		s.served.detached.wait()
+		s.served.detached.Wait()
 	}()
 	testwait.Receive(t, "the server's background work to end", idle)
 }

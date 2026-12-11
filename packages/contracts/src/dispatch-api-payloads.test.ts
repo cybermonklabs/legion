@@ -105,10 +105,11 @@ const NON_EVENT_PAYLOAD_TYPES = [
 ];
 
 /**
- * The payload field types that stay a closed list's own alias rather than `z.output` of a
- * schema: a schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is
- * what the field produces. Nine are expected, and a tenth means a list grew a schema-derived
- * type beside the alias, or a payload took a field whose values nobody closed.
+ * The field types that stay a closed list's own alias rather than `z.output` of a schema: a
+ * schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is what the field
+ * produces. Nine are of payloads and five of the issue tree's answer at a stored version, and a
+ * fifteenth means a list grew a schema-derived type beside the alias, or a field took values
+ * nobody closed.
  */
 const CONSTANT_LIST_TYPES = [
   "AskTurn",
@@ -117,6 +118,11 @@ const CONSTANT_LIST_TYPES = [
   "DeliveryCapability",
   "DispatchScope",
   "GatedStep",
+  "HistoricalTreeBoundary",
+  "HistoricalTreeContent",
+  "HistoricalTreeMembership",
+  "HistoricalTreePart",
+  "HistoricalTreeReason",
   "IssueComponentsMode",
   "MessageDeliveryMode",
   "SettledDeliveryState",
@@ -181,6 +187,12 @@ const SCHEMA_DERIVATIONS = [
   "DocumentRole",
   "ExternalLink",
   "HandoffRecordedPayload",
+  "HistoricalIssueTreeAnswer",
+  "HistoricalIssueTreeRead",
+  "HistoricalTreeAnchor",
+  "HistoricalTreeHistory",
+  "HistoricalTreeNeed",
+  "HistoricalTreeNode",
   "InboundDispatchEvent",
   "InboxDocument",
   "IssueClaimEventPayload",

@@ -5,4 +5,6 @@
 -- said. An issue recorded before this column counts as not handed over until the next observation
 -- of it, from the stream or from the boot read, which records every issue in the workflow's
 -- statuses; a tree already running keeps its slot either way.
+--
+-- It carries no way back.
 alter table issues add column handed_over boolean not null default false;

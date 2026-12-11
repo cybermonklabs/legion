@@ -67,13 +67,11 @@ type approveRoute struct {
 // and no other but the caller-introspection routes, whole or for the state its entry names, so
 // the two versions cannot drift.
 //
-// The list is the routes whose OAuthScopes name approve, the routes that settle what a person
-// settles, less two: the mint and the change of a personal token, since a token they made or
-// widened would be an approve credential written to the box the session runs on, which is what
-// the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer
-// of an ask, which checks approve in its handler for an approval request and refuses an
-// approve-only token the answer of every other ask. The answer's entry names the state answered:
-// the other states of the ask's /api/v2 route are no answer, so the token is not served them.
+// The list follows the explicit ApproveOnly declarations above, not OAuthScopes.
+// Personal-token mint and update routes are excluded because they could create or widen an
+// approve credential on the box the session runs on. The proxy exists to keep such credentials
+// off that box. The ask-answer entry follows the approval-request and answered-state restrictions
+// described above.
 //
 // routes refuses a table this list does not map onto (applyApprovePolicy).
 func approveList(declared []routeDecl) []approveRoute {

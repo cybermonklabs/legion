@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Create an access group or replace its members as its owner. Set owner to transfer an existing group to another full member who has signed in. Limited members get 403 FULL_MEMBER_REQUIRED.",
+    "description": "Create an access group or replace its members as its owner. Set owner to transfer an existing group to another full member who has signed in. Limited members get 403 FULL_MEMBER_REQUIRED. A create or ownership transfer beyond 100 groups per owner is 400 CAP_EXCEEDED. More than 1,000 distinct members is 409 GROUP_FULL. A removal blocked by a person's machine-login approval lock is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and writes nothing.",
     "operationId": "putApiV1AccessGroupsByName",
     "parameters": [
       {

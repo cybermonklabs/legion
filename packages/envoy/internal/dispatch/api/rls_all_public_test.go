@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,7 +77,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		}
 		mux := newRecordingMux()
 		served := register(mux, t.Context(), deps)
-		served.readWorkers = &backgroundWork{}
+		served.readWorkers = &duty.Work{}
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: world.raw}
 	}
@@ -276,7 +277,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		deps.Store = storetest.RequestAsOwner(t, rig.database)
 		baseline := newRecordingMux()
 		served := register(baseline, t.Context(), deps)
-		served.readWorkers = &backgroundWork{}
+		served.readWorkers = &duty.Work{}
 		served.resultsClock = fixture.stamps.Now
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		caller := newBrokerCaller(t)

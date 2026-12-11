@@ -1381,7 +1381,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		aliceOpen, openHits := searchPage(t, w.handler, "/api/v1/search?q="+open.word+"&project="+rlsOpen, 1)
 		bobTarget := "/api/v1/search?q=" + open.word + "&project=" + rlsOpen
 		bobOpen := searchIDOf(t, "bob's search of OPEN", serveSearch(w.handler, searchAs(bobTarget, rlsMember, "")))
-		w.served.detached.wait()
+		w.served.detached.Wait()
 		for search, hit := range map[string]displaymodel.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
 			if opened := openHit(t, w.handler, "/api/v1", search, rlsOwner, uuid.NewString(), openedHitOf(hit, 1)); opened.Code != http.StatusCreated {
 				t.Fatalf("alice's own first hit of search %s answered %d %s, want 201", search, opened.Code, opened.Body.String())
@@ -1466,7 +1466,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if len(hits) == 0 {
 			t.Fatalf("lena's search of %q with no project filter answered no hit, so the row proves nothing", hush.word)
 		}
-		w.served.detached.wait()
+		w.served.detached.Wait()
 		if opened := openHit(t, w.handler, "/api/v1", search, rlsGrouped, uuid.NewString(), openedHitOf(hits[0], 1)); opened.Code != http.StatusCreated {
 			t.Errorf("lena's own first hit of her search with no project filter answered %d %s, want 201", opened.Code, opened.Body.String())
 		}
