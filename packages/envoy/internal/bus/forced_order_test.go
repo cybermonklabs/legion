@@ -86,6 +86,8 @@ type forcedRig struct {
 	consumers *SessionConsumers
 	conn      *natsgo.Conn
 	markers   map[uint64]bool
+	// applied runs makeSelection's barrier directly unless a row wraps it to prove its wait.
+	applied func(testing.TB, func(testing.TB))
 }
 
 func newForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOption) *forcedRig {
@@ -99,7 +101,10 @@ func newForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOpti
 // test's own connection.
 func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOption) *forcedRig {
 	t.Helper()
-	r := &forcedRig{Servers: forcedorder.Start(t, topo)}
+	r := &forcedRig{
+		Servers: forcedorder.Start(t, topo),
+		applied: func(t testing.TB, barrier func(testing.TB)) { barrier(t) },
+	}
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
@@ -123,7 +128,9 @@ func (r *forcedRig) makeSelection(t *testing.T) {
 	t.Helper()
 	r.consumers = forcedSessionConsumers(t, r.urls, r.conn, r.Topology.Replicas)
 	if r.Cluster != nil {
-		r.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, forcedSelectionStream)
+		r.applied(t, func(t testing.TB) {
+			r.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, forcedSelectionStream)
+		})
 	}
 }
 
