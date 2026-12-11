@@ -1,27 +1,25 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The admission reconcile has a bound of its own (admissionReconcileBound) and runs on none of the
-// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The boot's budget
-// here is 500 ms in place of production's thirty seconds (overrides.bootTimeout), and the
-// reconcile's insert takes 1.5 s, three budgets, as the name's thirty seconds and more stand to
-// production's budget.
-//
-// Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
-// an individual Dispatch request has its own, shorter deadline.
-func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
-	t.Parallel()
+// admissionReconcileSleeping lists one issue and delays its insert by sleep inside PostgreSQL,
+// rather than the HTTP read, so the test exercises the reconcile's transaction bound.
+func admissionReconcileSleeping(t *testing.T, sleep time.Duration) (config.Config, *pgxpool.Pool) {
+	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 			if servedBootCall(t, w, r, project) {
@@ -46,18 +44,33 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
 		create function slow_dispatch_issue_insert() returns trigger language plpgsql as $$
 		begin
-			perform pg_sleep(1.5);
+			perform pg_sleep(%g);
 			return new;
 		end;
 		$$;
 		create trigger slow_dispatch_issue_insert before insert on dispatch_issues
 		for each row execute function slow_dispatch_issue_insert();
-	`); err != nil {
+	`, sleep.Seconds())); err != nil {
 		t.Fatalf("install the delay in the test database: %v", err)
 	}
+	return cfg, pool
+}
+
+// The admission reconcile has a bound of its own (admissionReconcileBound) and runs on none of the
+// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The boot's budget
+// here is 500 ms in place of production's thirty seconds (overrides.bootTimeout), and the
+// reconcile's insert takes 1.5 s, three budgets, as the name's thirty seconds and more stand to
+// production's budget.
+//
+// Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
+// an individual Dispatch request has its own, shorter deadline.
+func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
+	t.Parallel()
+	cfg, pool := admissionReconcileSleeping(t, 1500*time.Millisecond)
+	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.bootTimeout = 500 * time.Millisecond
@@ -69,5 +82,45 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 	}
 	if status != "backlog" {
 		t.Fatalf("the committed issue's status = %q, want backlog", status)
+	}
+}
+
+// The reconcile's own PostgreSQL deadline is still a refusal. Only the catch-up opts into
+// retrying its attempt's own bound; a Dispatch client's HTTP timeout cannot exercise this.
+func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
+	t.Parallel()
+	cfg, _ := admissionReconcileSleeping(t, 20*time.Second)
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = repositoriesGitHub(t)
+	o.admissionReconcileBound = 3 * time.Second
+	var logs syncBuffer
+	ctx, cancel, done := runTo(t, cfg, o, &logs)
+	returned := false
+	t.Cleanup(func() {
+		if !returned {
+			stopRun(t, cancel, done, &logs, stopHangGuard(stopBudget))
+		}
+	})
+	var runErr error
+	reconcileRetried := false
+	testwait.Eventually(t, "the admission reconcile's deadline refusal, not a readiness retry", func() bool {
+		if len(bootProbeWaits(t, logs.String(), "list Dispatch issues for admission")) != 0 {
+			reconcileRetried = true
+			return true
+		}
+		select {
+		case runErr = <-done:
+			returned = true
+			return true
+		default:
+			return false
+		}
+	})
+	if reconcileRetried {
+		t.Fatalf("the admission reconcile retried its own PostgreSQL deadline; only catch-up may retry its own bound:\n%s", logs.String())
+	}
+	if ctx.Err() != nil || !errors.Is(runErr, context.DeadlineExceeded) {
+		t.Fatalf("run = %v with daemon context error %v, want a deadline refusal while the daemon context stays live\n%s", runErr, ctx.Err(), logs.String())
 	}
 }

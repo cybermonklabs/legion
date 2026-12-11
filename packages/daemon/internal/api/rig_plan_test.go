@@ -10,8 +10,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // TestRigPlanCheck is the label's own code for the skill-scenario rig's plan check
@@ -52,18 +55,21 @@ func TestRigPlanCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks []rigPlanBlock
+		roles  []rigPlanRole
 		want   int
 		holds  string
 	}{
-		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, http.StatusOK, `"id":"rig-a"`},
+		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		// A step of a role neither the deployment nor the plan defines is refused at every label
 		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
 		// of one plan takes one.
-		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, http.StatusConflict, "rig-prober"},
+		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
+		// The same plan with the role given as the deployment's is taken.
+		{"a deployment role given in the request is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, []rigPlanRole{{Name: "rig-prober", Type: plan.TypeReview, PromptFile: "/roles/prober.md"}}, http.StatusOK, `"id":"rig-a"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// register_plan takes a document by its Dispatch id, a UUID.
-			got := rigPlanCheck(t, rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks})
+			got := rigPlanCheck(t, rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks, Roles: tc.roles})
 			if got.Status != tc.want || !strings.Contains(got.Body, tc.holds) {
 				t.Fatalf("register_plan answered %d %s, want %d with a body holding %s", got.Status, got.Body, tc.want, tc.holds)
 			}
@@ -78,6 +84,7 @@ type rigPlanRequest struct {
 	Version       int            `json:"version"`
 	LatestVersion int            `json:"latestVersion"`
 	Blocks        []rigPlanBlock `json:"blocks"`
+	Roles         []rigPlanRole  `json:"roles,omitempty"`
 }
 
 type rigPlanBlock struct {
@@ -85,6 +92,14 @@ type rigPlanBlock struct {
 	Type       string            `json:"type"`
 	Attributes map[string]string `json:"attributes"`
 	Text       string            `json:"text"`
+}
+
+// rigPlanRole is the launch request's deployment-role context. Plan admission needs
+// its name and type, not the prompt's contents.
+type rigPlanRole struct {
+	Name       string    `json:"name"`
+	Type       plan.Type `json:"type"`
+	PromptFile string    `json:"promptFile"`
 }
 
 // rigPlanAnswer is the answer of label-texts.sh plan-check (PlanAnswer): the route's status and
@@ -117,7 +132,19 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 // what register_plan answers its architect for that version.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
-	h, _, statuses := planHarness(t)
+	h, facts, statuses := planHarness(t)
+	if req.Roles != nil {
+		roles := plan.BuiltinRoles()
+		for _, role := range req.Roles {
+			roles[role.Name] = plan.RoleDef{Name: role.Name, Type: role.Type}
+		}
+		h.handler = NewServer("127.0.0.1", 8437, Options{
+			Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+			Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts},
+			Dispatch: statuses, Deployment: plan.Deployment{Roles: roles},
+		}).Handler
+	}
 	const root = "LEGION-208"
 	statuses.documents[req.ArtifactID] = root
 	statuses.approvals[req.ArtifactID] = dispatch.Approval{State: "none", LatestVersion: req.LatestVersion}
