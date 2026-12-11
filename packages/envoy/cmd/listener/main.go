@@ -2731,8 +2731,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// the rewrites take no more, and the stop waits for those pending, within what is left of the
 	// HTTP stop's budget, before the main client's drain closes the bucket's connection they write
 	// through. A rewrite still pending at that bound ends with its line, which names its session.
-	parts.rewrites.close()
-	parts.rewrites.await(shutdownCtx)
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
 	// retries nothing, so a delivery still blocked at the deadline is lost, as one sent while no
@@ -2745,6 +2743,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
+	parts.rewrites.close()
+	parts.rewrites.await(shutdownCtx)
 
 	logger.Info("envoy-listener shutdown complete")
 }
