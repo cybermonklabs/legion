@@ -7,4 +7,4 @@ body: |-
   Read narrowing removes `issue-create`, legacy entry syntax is unchanged, and enforcement remains off by default.
 time: 2026-12-11T13:02:31Z
 custom:
-  Issue: controller-issue-create
+  Issue: pr8973
