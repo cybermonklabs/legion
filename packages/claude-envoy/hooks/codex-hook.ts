@@ -22,7 +22,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { configuredValue } from "../src/claude-session"
+import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory } from "../src/codex/codex-owner"
 import {
   codexEndedFile,
@@ -85,9 +85,7 @@ const SessionEndInput = z.object({ session_id: z.string().min(1) })
  */
 async function sessionEnd(raw: unknown): Promise<void> {
   const input = SessionEndInput.parse(raw)
-  const pluginData = configuredValue(
-    process.env["PLUGIN_DATA"] ?? process.env["CLAUDE_PLUGIN_DATA"],
-  )
+  const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) return
   const pid = codexProcessId()
   const shared = sharedAppServer(pid)
@@ -104,9 +102,7 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
-  const pluginData = configuredValue(
-    process.env["PLUGIN_DATA"] ?? process.env["CLAUDE_PLUGIN_DATA"],
-  )
+  const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {
     process.stderr.write("envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n")
   } else {
