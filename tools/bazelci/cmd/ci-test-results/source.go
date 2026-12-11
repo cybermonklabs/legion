@@ -261,3 +261,122 @@ func (r *sourceRepo) changed(ctx context.Context, from, to string) ([]string, er
 	}
 	return changes, nil
 }
+
+// localCandidate reads, in a diagnostic, the pull request's head and its merge base from the local
+// repository: refs/pull/<number>/head and refs/remotes/origin/<baseRef>, as a fetch left them.
+func (r *sourceRepo) localCandidate(ctx context.Context, number int64, baseRef string) (head, mergeBase string, err error) {
+	if r.live || r.dir == "" {
+		return "", "", fmt.Errorf("diagnose needs --source-repository to read the pull request's head and merge base")
+	}
+	out, err := r.git(ctx, "--git-dir="+r.dir, "rev-parse", fmt.Sprintf("refs/pull/%d/head^{commit}", number), "refs/remotes/origin/"+baseRef+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	refs := strings.Fields(string(out))
+	if len(refs) != 2 {
+		return "", "", fmt.Errorf("source-repository lacks the pull request head or its base branch")
+	}
+	base, err := r.git(ctx, "--git-dir="+r.dir, "merge-base", refs[1], refs[0])
+	if err != nil {
+		return "", "", err
+	}
+	return refs[0], strings.TrimSpace(string(base)), nil
+}
+
+// hunkRecord is one hunk of a measurement commit's diff against its base and the class the
+// provider gives it: an `external` test-selection tag in a BUILD file, the go-test-events-upload
+// step added to a workflow, or other.
+type hunkRecord struct {
+	Path  string `json:"path"`
+	Class string `json:"class"`
+}
+
+// measurementHunks reads the complete diff from base to commit and classifies every hunk. A file
+// change that has no text hunk, such as a mode change or a binary file, is other.
+func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) ([]hunkRecord, error) {
+	for _, sha := range []string{base, commit} {
+		if err := r.have(ctx, sha); err != nil {
+			return nil, err
+		}
+	}
+	out, err := r.git(ctx, "--git-dir="+r.dir, "diff", "--no-color", "--no-renames", "--no-ext-diff", "--unified=0", base, commit)
+	if err != nil {
+		return nil, err
+	}
+	var hunks []hunkRecord
+	var file string
+	var removed, added []string
+	inHunk, fileHunks := false, 0
+	flush := func() {
+		if inHunk {
+			hunks = append(hunks, hunkRecord{file, classifyHunk(file, removed, added)})
+			fileHunks++
+		}
+		inHunk, removed, added = false, nil, nil
+	}
+	endFile := func() {
+		flush()
+		if file != "" && fileHunks == 0 {
+			hunks = append(hunks, hunkRecord{file, "other"})
+		}
+		fileHunks = 0
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			endFile()
+			_, b, _ := strings.Cut(line, " b/")
+			file = b
+		case strings.HasPrefix(line, "@@"):
+			flush()
+			inHunk = true
+		case inHunk && strings.HasPrefix(line, "-"):
+			removed = append(removed, line[1:])
+		case inHunk && strings.HasPrefix(line, "+"):
+			added = append(added, line[1:])
+		}
+	}
+	endFile()
+	return hunks, nil
+}
+
+// uploadLines are the lines of the go-test-events-upload step a measurement may add to a job.
+var uploadLines = regexp.MustCompile(`^(|#.*|- name: .*|if: .*|uses: \./\.github/actions/go-test-events-upload|with:|check-run-id: \$\{\{ job\.check_run_id \}\})$`)
+
+func classifyHunk(file string, removed, added []string) string {
+	if name := path.Base(file); name == "BUILD.bazel" || name == "BUILD" {
+		strip := func(lines []string) (string, bool) {
+			s := strings.Join(lines, "")
+			had := strings.Contains(s, `"external"`)
+			s = strings.ReplaceAll(s, `"external"`, "")
+			s = strings.Map(func(r rune) rune {
+				if r == ' ' || r == '\t' || r == ',' {
+					return -1
+				}
+				return r
+			}, s)
+			return strings.ReplaceAll(s, "tags=[]", ""), had
+		}
+		r, rh := strip(removed)
+		a, ah := strip(added)
+		if r == a && (rh || ah) {
+			return "external-tag"
+		}
+	}
+	if strings.HasPrefix(file, ".github/workflows/") && len(removed) == 0 && len(added) > 0 {
+		uses := 0
+		for _, l := range added {
+			t := strings.TrimSpace(l)
+			if !uploadLines.MatchString(t) {
+				return "other"
+			}
+			if strings.HasPrefix(t, "uses: ") {
+				uses++
+			}
+		}
+		if uses == 1 {
+			return "upload-overlay"
+		}
+	}
+	return "other"
+}

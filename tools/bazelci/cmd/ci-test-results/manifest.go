@@ -115,17 +115,40 @@ type consumerBinding struct {
 }
 
 type proofManifest struct {
-	Schema     int             `json:"schema"`
-	Repository string          `json:"repository"`
-	Profile    string          `json:"profile"`
-	BaseSHA    string          `json:"base_sha,omitempty"`
-	HeadSHA    string          `json:"head_sha,omitempty"`
-	Options    readerOptions   `json:"options"`
-	Sources    []sourceInput   `json:"sources"`
-	Reports    []reportInput   `json:"reports"`
-	Race       *raceInput      `json:"race,omitempty"`
-	Moves      []moveInput     `json:"moves,omitempty"`
-	Binding    consumerBinding `json:"binding"`
+	Schema     int           `json:"schema"`
+	Repository string        `json:"repository"`
+	Profile    string        `json:"profile"`
+	BaseSHA    string        `json:"base_sha,omitempty"`
+	HeadSHA    string        `json:"head_sha,omitempty"`
+	Options    readerOptions `json:"options"`
+	Sources    []sourceInput `json:"sources"`
+	Reports    []reportInput `json:"reports"`
+	Race       *raceInput    `json:"race,omitempty"`
+	Moves      []moveInput   `json:"moves,omitempty"`
+	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
+	// consumer's declared suite set and the reports whose base and head inputs may differ.
+	PullRequest     *pullRequestInput `json:"pull_request,omitempty"`
+	Suites          []suiteInput      `json:"suites,omitempty"`
+	InputExceptions []inputException  `json:"input_exceptions,omitempty"`
+	Binding         consumerBinding   `json:"binding"`
+}
+
+type pullRequestInput struct {
+	Number  int64  `json:"number"`
+	BaseRef string `json:"base_ref"`
+}
+
+// suiteInput is a suite the consumer's check needs, with the class the consumer declares for it:
+// a slow suite is held back from pull requests. The class is declared, not read from ci.yaml.
+type suiteInput struct {
+	Suite string `json:"suite"`
+	Slow  bool   `json:"slow"`
+}
+
+// inputException names reports whose base and head runs may differ in the named dispatch inputs.
+type inputException struct {
+	Reports []string `json:"reports"`
+	Keys    []string `json:"keys"`
 }
 
 func decodeStrict(content []byte, v any) error {
@@ -234,11 +257,14 @@ func (m *proofManifest) validate() error {
 			return err
 		}
 	}
-	if !commitPattern.MatchString(m.HeadSHA) || (len(m.Reports) == 0 && m.Profile != "runs-recorded-v1") {
+	if !commitPattern.MatchString(m.HeadSHA) || len(m.Reports) == 0 {
 		return fmt.Errorf("comparison needs exact head_sha and nonempty reports")
 	}
 	if len(m.Moves) != 0 && m.Profile != "same-suite-v1" {
 		return fmt.Errorf("only the same-suite profile takes moves")
+	}
+	if (m.PullRequest != nil || len(m.Suites) != 0 || len(m.InputExceptions) != 0) && m.Profile != "runs-recorded-v1" {
+		return fmt.Errorf("only the runs profile takes pull_request, suites and input_exceptions")
 	}
 	switch m.Profile {
 	case "kept-go-v9":
@@ -282,6 +308,34 @@ func (m *proofManifest) validate() error {
 		}
 		if c := m.Binding.MeasurementCommit; c != "" && (c == m.HeadSHA || c == m.BaseSHA) {
 			return fmt.Errorf("a measurement commit must differ from base_sha and head_sha")
+		}
+		if pr := m.PullRequest; pr == nil || pr.Number < 1 || !validMember(pr.BaseRef) || strings.ContainsAny(pr.BaseRef, " ~^?*[") {
+			return fmt.Errorf("runs profile needs pull_request with a positive number and its base_ref branch")
+		}
+		suites := make(map[string]bool)
+		for _, s := range m.Suites {
+			if s.Suite == "" || strings.Contains(s.Suite, " / ") || suites[s.Suite] {
+				return fmt.Errorf("suite %q must be named once, as a ci.yaml caller job", s.Suite)
+			}
+			suites[s.Suite] = true
+		}
+		if len(suites) == 0 {
+			return fmt.Errorf("runs profile needs the declared suites")
+		}
+		for _, e := range m.InputExceptions {
+			if len(e.Reports) == 0 || len(e.Keys) == 0 {
+				return fmt.Errorf("an input exception names its reports and input keys")
+			}
+			for _, k := range e.Keys {
+				if k != "as-pull-request-labels" && k != "migration-base" {
+					return fmt.Errorf("input %q may not differ between base and head", k)
+				}
+			}
+			for _, name := range e.Reports {
+				if !slices.ContainsFunc(m.Reports, func(r reportInput) bool { return r.Name == name }) {
+					return fmt.Errorf("input exception names unknown report %q", name)
+				}
+			}
 		}
 	}
 	names := make(map[string]bool)

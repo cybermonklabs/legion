@@ -283,7 +283,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 	case "same-suite-v1":
 		status, err = runSameSuite(ctx, &m, reports, src, r.output, r)
 	case "runs-recorded-v1":
-		status, err = runRunsRecorded(ctx, &m, files, reports, src, r.output, r)
+		status, err = runRunsRecorded(ctx, &m, files, reports, src, mode == "proof", r.output, r)
 	}
 	if status >= 0 {
 		r.ExitCode = &status
