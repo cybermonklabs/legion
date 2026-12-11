@@ -226,6 +226,43 @@ test(
   rowLimit("short")
 );
 
+// The design package imports no product code (packages/design/AGENTS.md, "Code"): Biome's
+// override for packages/design/** refuses Dispatch, Envoy and Cipher, and their clients
+// @legion/cipher-client and @legion/envoy-client, by name or by a relative path into them.
+test(
+  "Biome refuses each product import under packages/design/src, by package name or by relative path",
+  async () => {
+    const productImports = [
+      'import { a } from "../../../dispatch/web/src/lib/issue-key";',
+      'import { b } from "@legion/cipher-client/error-text";',
+      'import { c } from "@legion/envoy-client/actor-text";',
+      'import { d } from "../../../cipher-client/src/error-text";',
+      'import { e } from "../../../envoy-client/src/actor-text";',
+    ];
+    const tree = lintTree(
+      { "features/refs/x.ts": "export const x = 1;\n" },
+      { "components/product-imports.ts": `${productImports.join("\n")}\n` }
+    );
+    const design = join(tree, "../design/src");
+    const { output } = await run(tree, [
+      join(tree, "node_modules/.bin/biome"),
+      "check",
+      "--reporter=github",
+      "--max-diagnostics=none",
+      design,
+    ]);
+    const lines = [
+      ...output.matchAll(
+        /^::error title=lint\/style\/noRestrictedImports,file=[^,]*product-imports\.ts,line=(\d+)/gm
+      ),
+    ]
+      .map((match) => Number(match[1]))
+      .sort((left, right) => left - right);
+    expect(lines).toEqual(linesThrough(productImports.length));
+  },
+  rowLimit("short")
+);
+
 // `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
 // otherwise, and in the real tree its warnings fill that budget before an error is printed: the
 // run counts the error ("Found 3 errors") and names no file for it. One forbidden import in each
