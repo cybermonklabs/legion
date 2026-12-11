@@ -56,7 +56,7 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 // formula on a later line of the summary keeps its body's; a `$$` that starts the summary opens no
 // formula, so its carriage returns are line feeds; and a name's CR LF stays in the prefix, which
 // the release before reads only as built. ApprovalAskSummary reads each summary back, and also
-// reads a question whose prefix a later release stores with its line endings read.
+// reads a question whose prefix's line endings were read, as a renewal reads the stored question.
 func TestAnApprovalQuestionReadsItsSummaryWhereTheQuestionHoldsIt(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	defer pmdoc.CreateStagedForTest()()

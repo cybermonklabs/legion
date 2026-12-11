@@ -76,8 +76,8 @@ func trimmedDisplayLineFeeds(text string) (string, error) {
 
 // displayOptionLineFeeds writes each option's label and description in place as an ask stores
 // them, since each is read for display as the ask's question is (texttrees.VisitAskTexts): the
-// label, which validateAskOptions stores trimmed, trimmed and then read
-// (trimmedDisplayLineFeeds), and the description, which no write trims, read as it is
+// label, which every write of it stores trimmed, trimmed and then read (trimmedDisplayLineFeeds),
+// and the description, which no write trims, read as it is
 // (displayLineFeedsIn). A read that panicked is the error, as displayLineFeedsIn's is.
 func displayOptionLineFeeds(options []model.AskOption) error {
 	for index := range options {

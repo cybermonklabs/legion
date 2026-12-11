@@ -2536,7 +2536,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns to line feeds before decoding character references.
   A display formula's body is the exception wherever the grammar reads that formula:
   a write, a stored version's read and the display read keep each byte of it, carriage returns included, since they are bytes of the formula.
-  Every text a write stores that a reader is shown as a display tree is stored the same way: a comment's, a message's and an answer's body, an ask's question and options, a review's and a resolution's reason, an approval request's question, and the other display texts of the API and the architecture import; a write that trims such a text trims it first, so its formulas are read in the text as stored.
+  Every text a write stores that a reader is shown as a display tree is stored the same way: a comment's, a message's and an answer's body, an ask's question and options, a review's and a resolution's reason, an approval request's summary, and the other display texts of the API and the architecture import; a write that trims such a text trims it first, so its formulas are read in the text as stored, and an approval request's question keeps the prefix that names its documents exactly as built.
   A replace inside a display formula writes its `with` as the formula's source, carriage returns included.
   A carriage return decoded from a reference stays in the text.
   An exchange's code and front matter bodies keep their bytes, carriage returns included.

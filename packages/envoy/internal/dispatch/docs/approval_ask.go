@@ -397,10 +397,10 @@ func joinWithAnd(parts []string) string {
 // ApprovalAskSummary parses the summary after the server-owned approval question prefix. A
 // question naming the request's first document alone is read too: that is what the release before
 // the one that grew a request to two documents writes when a version move rewords such a request
-// during a rolling deploy. Each prefix is tried as built, as this release writes it, and then with
-// its line endings read, as a question a later release stores with them read holds it, which a
-// name holding a carriage return changes. A read of a prefix's line endings that panicked is the
-// error, pmdoc.ErrPanic.
+// during a rolling deploy. Each prefix is tried as built, as a request stores it, and then with its
+// line endings read, as renewApprovalAsk reads a stored question before it takes its summary and
+// as a later release may store it, which a name holding a carriage return changes. A read of a
+// prefix's line endings that panicked is the error, pmdoc.ErrPanic.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
 	if len(ask.Approval.Documents) > 1 {

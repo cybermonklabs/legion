@@ -333,7 +333,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 	issueOn := func(t *testing.T, handler http.Handler) (key, artifactID string) {
 		t.Helper()
 		projects++
-		created := createInteractionIssue(t, handler, fmt.Sprintf("FBA%c", 'A'+projects), "line endings of a formula", "Intro.\n")
+		created := createInteractionIssue(t, handler, fmt.Sprintf("FBA%d", projects), "line endings of a formula", "Intro.\n")
 		return created.Key, created.PrimaryArtifactID
 	}
 	issueKey := func(t *testing.T) string {
