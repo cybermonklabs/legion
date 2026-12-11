@@ -75,7 +75,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.PutWithin(ctx, ordinary, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ordinary", Title: ordinary}); err != nil {
+	if _, err := sessions.PutWithin(ctx, ordinary, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ordinary", Title: ordinary}); err != nil {
 		t.Fatalf("register %s: %v", ordinary, err)
 	}
 	if _, err := registry.UpsertWithin(ctx, store.Interest{SessionID: ordinary, MachineID: "test-machine", Dir: "/test/ordinary"},

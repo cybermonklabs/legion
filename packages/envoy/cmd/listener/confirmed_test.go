@@ -161,7 +161,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {

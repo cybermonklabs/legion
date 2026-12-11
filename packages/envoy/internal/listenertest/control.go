@@ -19,21 +19,22 @@ import (
 // The barriers of the listener's observation build, as a hold names them (cmd/listener's
 // observation_barriers.go says where each is and which context each waits on).
 const (
-	BarrierRelayBeforeRestart                  = "relay-before-restart"
-	BarrierRelayAfterRestartBeforePull         = "relay-after-restart-before-pull"
-	BarrierRelayBeforePull                     = "relay-before-pull"
-	BarrierRelayBeforeMoveHeard                = "relay-before-move-heard"
-	BarrierListenerBeforeBind                  = "listener-before-bind"
-	BarrierListenerBeforeHealthCheck           = "listener-before-health-check"
-	BarrierListenerBeforeOwnershipDrain        = "listener-before-ownership-drain"
-	BarrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
-	BarrierCensusBeforeFetch                   = "census-before-fetch"
-	BarrierCensusBeforeCommit                  = "census-before-commit"
-	BarrierCensusAfterCommit                   = "census-after-commit"
-	BarrierCensusAfterStart                    = "census-after-start"
-	BarrierFloorBeforeCommit                   = "floor-before-commit"
-	BarrierFloorAfterCommitBeforePublish       = "floor-after-commit-before-publish"
-	BarrierFloorAfterPublish                   = "floor-after-publish"
+	BarrierRelayBeforeRestart                    = "relay-before-restart"
+	BarrierRelayAfterRestartBeforePull           = "relay-after-restart-before-pull"
+	BarrierRelayBeforePull                       = "relay-before-pull"
+	BarrierRelayBeforeMoveHeard                  = "relay-before-move-heard"
+	BarrierListenerBeforeBind                    = "listener-before-bind"
+	BarrierListenerBeforeHealthCheck             = "listener-before-health-check"
+	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
+	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
+	BarrierCensusBeforeFetch                     = "census-before-fetch"
+	BarrierCensusBeforeCommit                    = "census-before-commit"
+	BarrierCensusAfterCommit                     = "census-after-commit"
+	BarrierCensusAfterStart                      = "census-after-start"
+	BarrierFloorBeforeCommit                     = "floor-before-commit"
+	BarrierFloorAfterCommitBeforePublish         = "floor-after-commit-before-publish"
+	BarrierFloorAfterPublish                     = "floor-after-publish"
+	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -53,6 +54,7 @@ var Barriers = []string{
 	BarrierFloorBeforeCommit,
 	BarrierFloorAfterCommitBeforePublish,
 	BarrierFloorAfterPublish,
+	BarrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -81,6 +83,8 @@ const (
 	EventCensusBatchSettled = "census-batch-settled"
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
+	// EventBindHolderRead: an acquisition read found another process holding the binding.
+	EventBindHolderRead = "bind-holder-read"
 )
 
 // The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names

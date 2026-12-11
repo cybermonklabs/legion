@@ -228,6 +228,19 @@ func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) 
 	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
 }
 
+// observeRegistrationBeforeEntryWrite holds a pass of sessionID's registration at
+// registration-after-mark-before-entry-write, on ctx, the registration's own context.
+func observeRegistrationBeforeEntryWrite(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRegistrationAfterMarkBeforeEntryWrite, observationPoint{SessionID: sessionID}, nil)
+}
+
+// observeBindHolderRead records a holder read while its epoch's lock is held, before a mark can
+// snapshot the new epoch. A test that reads the stream after a registration's answer can therefore
+// wait for a holder read after that answer rather than reuse an earlier read of the acquisition.
+func observeBindHolderRead(acquisition uint64) {
+	listenerObservation.record(observationEvent{Kind: observationBindHolderRead, observationPoint: observationPoint{Acquisition: acquisition}})
+}
+
 func observeBeforeBind(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }

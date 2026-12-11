@@ -78,6 +78,11 @@ const (
 	// barrierFloorAfterPublish: the listener serves the totals of the commit that landed. It waits
 	// on the census's own context. Reached with no hold, it records a passed event.
 	barrierFloorAfterPublish = "floor-after-publish"
+	// barrierRegistrationAfterMarkBeforeEntryWrite: in each pass of a registration (registerPass),
+	// after the pass set the session's machine mark where its previous entry named another machine
+	// id, and before its entry write, holding the session's registration and consumer locks. A
+	// hold selects it by session. It waits on the registration's own context.
+	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
@@ -99,6 +104,7 @@ var observationBarrierNames = []string{
 	barrierFloorBeforeCommit,
 	barrierFloorAfterCommitBeforePublish,
 	barrierFloorAfterPublish,
+	barrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which
@@ -147,6 +153,9 @@ const (
 	observationCensusBatchSettled = "census-batch-settled"
 	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
 	observationRunExit = "run-exit"
+	// observationBindHolderRead: an acquisition read found another process holding the binding,
+	// after advancing the marks' epoch and before releasing the lock a mark snapshots it under.
+	observationBindHolderRead = "bind-holder-read"
 )
 
 // The ends of a batch the census fetched, as a census-batch-settled event names them.

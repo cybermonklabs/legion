@@ -618,9 +618,16 @@ No message the record has not settled leaves it for any floor, no cap drops a me
 A new run of the same relay counts none, so a reconnect to the same listener counts no move.
 
 - `machine`: the session's previous relay ran on another machine.
-  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a mark, kept by session in `sessionRelays` before the entry's write, since the cache's watch can start the run before the handler answers.
-  The relay's first successful start reads the mark and counts the move, and a registration answered anything but 200 clears a mark no relay read.
-  A cache that trails the bucket reads an older entry, and can miss a `machine` move.
+  A mark kept by session in `sessionRelays` (`relayMoveMarks`) says so, and two things set it.
+  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
+  This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
+  A later mark of a session replaces an earlier one, so one hand-over counts once.
+  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
+  The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
+  So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
+  No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
+  A registration answered anything but 200 clears its own mark where no relay took it and no later mark replaced it, and a session whose record leaves the cache drops a stamped mark and keeps a pending one, whose write is still in flight.
+  The mark uses this process's view of the previous entry and of other holders, not a record of which listener relayed the session; the estimate's windows are listed below.
 
 - `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.
   Only the process that holds the machine's durable binding starts relays, and a process judges a `binding` move by what it read when it bound.
@@ -634,6 +641,17 @@ A `machine` mark takes precedence over a `binding` judgment, so one start counts
 The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on.
 An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
 The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
+
+The `machine` count is an estimate in two classes of windows:
+
+- This process does not act on each value of the session in turn.
+  The bucket keeps one value for each session, so the watch can skip a value or a delete, first load a session with no previous entry, or apply a move only after this process took the binding from the process that relayed the session.
+  The relay loop acts only on a session's newest value when several changes reach it together, so a session that left and came back while its relay here ran on ends no relay and counts no move.
+- A mark rests on the session's previous entry and on reads of holders, not on which process or machine relayed the session.
+  The previous entry can name a machine whose listener never started the session's relay: it was unbound, or the session moved back before a relay started there.
+  A holder this process read after the mark was made may never have relayed the session; a holder it never read, or read only before the mark was made, may have relayed it.
+
+The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
 It is wrong in five windows:
@@ -729,12 +747,24 @@ The listener counts the pair once, through a mark it keeps by session, set befor
 | pending | the run sends a frame with `Envoy-Gap` | 0 | frame told |
 | pending | the 200 answer is written | +1 | answered |
 | frame told | the 200 answer is written | +1 | none |
-| answered | the run sends its next frame, with or without `Envoy-Gap` | 0 | none |
+| answered | the run sends its next frame under the answer's bind epoch, with or without `Envoy-Gap` | 0 | none |
+| answered | the next frame carries `Envoy-Gap`, after a later read found another holder | +1 | none |
+| answered | a `session_not_ours` or `session_gone` pass rejects the answer's entry or a later one | 0 | none |
 | pending | the registration answers anything but 200 | 0 | none |
 | frame told | the registration answers anything but 200 | +1, the frame's notice | none |
 | none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
 
-So each notice counts once, whatever the order of the answer and the frame, and the listener writes no log line for a gap.
+The listener pairs the answer and the next frame once, whatever their order, and writes no log line for a gap.
+An answered mark records the revision returned by the registration's own entry write.
+A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
+For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.
+A pass that read an older entry before the registration's write and settles after its gap answer leaves that newer mark alone.
+A `relayCancelBindingLost` pass retires nothing, and pending and frame told marks stay for their registration's answer.
+
+Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
+It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
+Where the binding passes between processes of the machine between the answer and the next frame, this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
+The session shows one notice when the answer comes first, and two when a gapped frame arrives before the answer.
 
 A gap does not see two removals.
 One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.
@@ -1594,7 +1624,7 @@ So the records of sessions whose events interleave split by listener, process, r
 | `event` | Written when | Payload |
 | --- | --- | --- |
 | `bind` | each successful bind or rebind of the machine's binding, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
-| `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
+| `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; `move_kind`, on every start: `machine` or `binding`, the kind of the move its judgment counted in `envoy_session_relay_moves_total`, or `none` for a start that counted none; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
 | `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
 | `consumer_recreated` | a successful start recreates the consumer | `last_seq` and the resulting `boundary` |
 | `forget` | a run forgets its frames | `cause`: `pause`, `pull_end`, `hand_over` or `other`; `stream_seqs`, the stored sequences of the frames it forgot |
@@ -1730,7 +1760,7 @@ These cases stay unproven: a refusal before the route's handler (the startup gat
 It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
 Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
 Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
-The in-cluster listener's profile port is `6060`: the cluster deployment, which lives outside this repository, sets `ENVOY_PROFILE_PORT=6060`, and no deployment in this repository sets it.
+The in-cluster listener's profile port is `6060`: a deployment that serves the listener's profiles sets `ENVOY_PROFILE_PORT=6060`; the listener's Deployment in `infra/gcp` (`dispatch_kube.go`) sets no profile port.
 The profile server checks no credential: before enabling it, a deployment must fence its port to trusted callers, with a NetworkPolicy or an equivalent network rule.
 
 ## Write route answers

@@ -50,6 +50,12 @@ func observeRelayAfterRestart(context.Context, string, observedBoundary) bool { 
 // observeRelayStartBeforeRecord passes relay-start-after-judgment-before-record at once.
 func observeRelayStartBeforeRecord(context.Context, observationPoint) {}
 
+// observeRegistrationBeforeEntryWrite passes registration-after-mark-before-entry-write at once.
+func observeRegistrationBeforeEntryWrite(context.Context, string) {}
+
+// observeBindHolderRead records nothing.
+func observeBindHolderRead(uint64) {}
+
 // observeBeforeBind passes listener-before-bind at once.
 func observeBeforeBind(context.Context) {}
 

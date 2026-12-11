@@ -1,8 +1,11 @@
 package main
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,11 +38,17 @@ func registeredElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	})
 }
 
-// moveMarked reports whether rig's relays hold a machine mark of sessionID (relayMoveMarks).
-func moveMarked(rig *outcomeRig, sessionID string) bool {
+// moveMarkOf is rig's relays' machine mark of sessionID (relayMoveMarks), and whether they hold one.
+func moveMarkOf(rig *outcomeRig, sessionID string) (relayMoveMark, bool) {
 	rig.relays.moves.mu.Lock()
 	defer rig.relays.moves.mu.Unlock()
-	_, marked := rig.relays.moves.marks[sessionID]
+	mark, marked := rig.relays.moves.marks[sessionID]
+	return mark, marked
+}
+
+// moveMarked reports whether rig's relays hold a machine mark of sessionID (relayMoveMarks).
+func moveMarked(rig *outcomeRig, sessionID string) bool {
+	_, marked := moveMarkOf(rig, sessionID)
 	return marked
 }
 
@@ -124,32 +133,66 @@ func TestAMoveMarkSetBeforeTheEntryWriteReachesARunTheWatchStarted(t *testing.T)
 	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveMachine): 1, moveSeries(moveBinding): 0})
 }
 
-// A registration whose previous entry names consumer delivery on another machine id sets the
-// session's machine mark before its entry write, and an answer other than 200 clears it: here the
-// 503 of a registration whose own known-session record another write beat, after its entry was
-// written. The relay that the binding's gain starts for the session afterwards finds no mark, and
-// no move counts.
-func TestARefusedRegistrationLeavesNoMoveMark(t *testing.T) {
+// A registration whose previous entry names consumer delivery on another machine id sets a pending
+// machine mark before its entry write, and an answer other than 200 clears that mark of its own.
+//
+// Where the write did not land - the bucket refused it, and the registration answered the 503 of a
+// session registry it could not write - no mark stands after the answer.
+//
+// Where the write landed and the answer was refused after it - the 503 of a registration whose own
+// known-session record another write beat - this listener's session cache applied that write, a
+// change from the other machine's entry to this one's, which set a mark of its own, stamped at once
+// with the relay set's bind epoch, still its first, 0; it replaced the registration's pending mark,
+// so the refusal leaves it standing (relayMoveMarks). The entry the write left moved the session
+// here, and the relay that the binding's gain starts for it afterwards, under a bind that read no
+// other holder, takes that mark and counts one machine move.
+func TestARefusedRegistrationClearsItsOwnMoveMark(t *testing.T) {
 	t.Parallel()
-	rig := newKnownGapRig(t)
-	const sessionID = "ses_move_refused"
-	startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
-	registeredElsewhere(t, rig, sessionID)
-	knownRecordWrittenUnder(t, rig, sessionID)
-	markedBeforeAnswer := false
-	rig.deps.consumers.beforeAnswer = func() { markedBeforeAnswer = moveMarked(rig, sessionID) }
-	requireKnownRecordRefusal(t, rig.refusedSubscribe(t, consumerRegistration(sessionID, "epoch-1")))
-	rig.deps.consumers.beforeAnswer = nil
-	if !markedBeforeAnswer {
-		t.Fatalf("the registration of %s whose previous entry named %s set no mark before its answer", sessionID, elsewhereMachine)
-	}
-	if moveMarked(rig, sessionID) {
-		t.Fatalf("the refused registration left the mark of %s", sessionID)
-	}
-	rig.relays.setOwned(true)
-	rig.awaitStarted(t, sessionID)
-	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveMachine): 0, moveSeries(moveBinding): 0})
-	if move := moveOf(t, rig, sessionID); move.kind != "" {
-		t.Fatalf("the relay of %s judged %+v, want no move", sessionID, move)
-	}
+	t.Run("a write that did not land", func(t *testing.T) {
+		t.Parallel()
+		rig := newOutcomeRig(t)
+		const sessionID = "ses_move_refused_unlanded"
+		registeredElsewhere(t, rig, sessionID)
+		// A stopped watcher's handle is the one swapSessionBucket swaps (its own comment).
+		rig.harness.sessions.StopWatch()
+		var beforeWrite relayMoveMark
+		markedBeforeWrite := false
+		swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+			return refusingEntryKV{KeyValue: kv, before: func() { beforeWrite, markedBeforeWrite = moveMarkOf(rig, sessionID) }}
+		})
+		refusal := rig.refusedSubscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		if refusal.status != http.StatusServiceUnavailable || !strings.Contains(refusal.Error, "session registry unavailable") {
+			t.Fatalf("the registration answered %d %s, want the 503 of a session entry that could not be written", refusal.status, refusal.raw)
+		}
+		if !markedBeforeWrite || beforeWrite.stamped {
+			t.Fatalf("before its entry write the registration of %s whose previous entry named %s held mark %+v (%t), want a pending mark", sessionID, elsewhereMachine, beforeWrite, markedBeforeWrite)
+		}
+		if mark, marked := moveMarkOf(rig, sessionID); marked {
+			t.Fatalf("the refused registration whose write did not land left the mark %+v of %s", mark, sessionID)
+		}
+	})
+	t.Run("a write that landed", func(t *testing.T) {
+		t.Parallel()
+		rig := newKnownGapRig(t)
+		const sessionID = "ses_move_refused"
+		startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+		registeredElsewhere(t, rig, sessionID)
+		knownRecordWrittenUnder(t, rig, sessionID)
+		markedBeforeAnswer := false
+		rig.deps.consumers.beforeAnswer = func() { markedBeforeAnswer = moveMarked(rig, sessionID) }
+		requireKnownRecordRefusal(t, rig.refusedSubscribe(t, consumerRegistration(sessionID, "epoch-1")))
+		rig.deps.consumers.beforeAnswer = nil
+		if !markedBeforeAnswer {
+			t.Fatalf("the registration of %s whose previous entry named %s set no mark before its answer", sessionID, elsewhereMachine)
+		}
+		if mark, marked := moveMarkOf(rig, sessionID); !marked || !mark.stamped || mark.epoch != 0 {
+			t.Fatalf("after the refusal the mark of %s is %+v (%t), want the landed write's cache mark, stamped with the first bind epoch, 0", sessionID, mark, marked)
+		}
+		rig.relays.setOwned(true)
+		rig.awaitStarted(t, sessionID)
+		requireCounts(t, rig.met, outcomeCounts{moveSeries(moveMachine): 1, moveSeries(moveBinding): 0})
+		if move := moveOf(t, rig, sessionID); move.kind != moveMachine {
+			t.Fatalf("the relay of %s judged %+v, want a machine move", sessionID, move)
+		}
+	})
 }

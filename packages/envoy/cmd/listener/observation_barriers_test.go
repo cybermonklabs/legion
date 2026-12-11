@@ -54,7 +54,10 @@ const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 // other, its reached event names the bind id of the reach, it waits on the context it is given
 // (the listener's stopping one), and a hold armed by bind id selects the same reach directly. Its
 // call site, a gain's relay start (sessionRelays.startRecordHold), is held in a listener process
-// by TestTheRelayLogRecordsSplitByListenerRelayAndRun.
+// by TestTheRelayLogRecordsSplitByListenerRelayAndRun. registration-after-mark-before-entry-write,
+// armed by session, holds a registration's entry write in a listener process in
+// TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove and
+// TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove.
 func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	t.Parallel()
 	if !slices.Equal(observationBarrierNames, listenertest.Barriers) {

@@ -462,12 +462,12 @@ type SessionRegistry struct {
 
 	// changeMu guards onChange, the functions OnChange registered, by registration number.
 	changeMu   sync.Mutex
-	onChange   map[uint64]func(sessionID string)
+	onChange   map[uint64]func(Change)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, which unlockAndNotify reports once
-	// that lock is released. Guarded by r.mu.
-	changed []string
+	// changed is every change the work under r.mu made, which unlockAndNotify reports once that
+	// lock is released. Guarded by r.mu.
+	changed []Change
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
 	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
@@ -476,23 +476,40 @@ type SessionRegistry struct {
 	leaderSeam storedByWriterSeam
 }
 
-// OnChange registers changed to be called with a session's id after each change to the session's
-// cached entry: a write (Put, Refresh, or the watcher delivering another listener's write), a delete
-// or purge, an eviction of a malformed value, the cache's reset for a recreated bucket (each id it
-// held), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
-// cachedSession), so the registry finds it from the entry's own deadline: the expiry timer removes
-// it then (expireDue), and PruneLapsed runs that sweep at once for a caller that must not wait for
-// the timer.
+// Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
+// the cache held for it before the change, nil where it held none (an entry it first loads), and
+// the entry the change left, nil where the change removed it. Both point into rows the cache no
+// longer changes, and are for reading only.
+type Change struct {
+	SessionID string
+	Previous  *SessionEntry
+	Entry     *SessionEntry
+}
+
+// OnChange registers changed to be called with each change to a session's cached entry: a write
+// (Put, Refresh, or the watcher delivering another listener's write), a delete or purge, an
+// eviction of a malformed value, a row of a recreated bucket's first read (each id it held: the new
+// bucket's record replaces the row the copy kept, which is the change's previous entry, and the
+// read's sweep removes the rest), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is
+// not delivered, see cachedSession), so the registry finds it from the entry's own deadline: the
+// expiry timer removes it then (expireDue), and PruneLapsed runs that sweep at once for a caller that
+// must not wait for the timer.
+//
+// The change's previous entry is the one this cache held, which trails the bucket: a value the
+// watcher never delivered, because a newer one replaced it in the bucket first (the bucket keeps one
+// value of each key), or because a new watcher's read of the bucket delivers only each key's newest
+// value, is no change's previous entry.
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
-// concurrently and out of revision order, so changed reads the session's current state (Get) rather
-// than trusting the order of its calls, and it must not block. stop unregisters it.
-func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func()) {
+// concurrently and out of revision order, so a caller that acts on the session's current state reads
+// it (Get) rather than trusting the order of its calls, and changed must not block. stop
+// unregisters it.
+func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
 	if r.onChange == nil {
-		r.onChange = map[uint64]func(string){}
+		r.onChange = map[uint64]func(Change){}
 	}
 	r.nextChange++
 	id := r.nextChange
@@ -526,13 +543,13 @@ func (r *SessionRegistry) PruneLapsed() {
 		}
 		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
 		r.cache.Remove(sessionID)
-		r.changedLocked(sessionID)
+		r.changedLocked(Change{SessionID: sessionID, Previous: &cs.entry})
 	}
 }
 
-// notifyChanged calls OnChange's functions for each of sessionIDs. Callers must not hold r.mu.
-func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
-	if len(sessionIDs) == 0 {
+// notifyChanged calls OnChange's functions for each of changes. Callers must not hold r.mu.
+func (r *SessionRegistry) notifyChanged(changes ...Change) {
+	if len(changes) == 0 {
 		return
 	}
 	r.changeMu.Lock()
@@ -540,22 +557,22 @@ func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
 		r.changeMu.Unlock()
 		return
 	}
-	callbacks := make([]func(string), 0, len(r.onChange))
+	callbacks := make([]func(Change), 0, len(r.onChange))
 	for _, changed := range r.onChange {
 		callbacks = append(callbacks, changed)
 	}
 	r.changeMu.Unlock()
-	for _, sessionID := range sessionIDs {
+	for _, change := range changes {
 		for _, changed := range callbacks {
-			changed(sessionID)
+			changed(change)
 		}
 	}
 }
 
-// changedLocked records sessionID as changed by the work under way, for unlockAndNotify to report
-// once the lock is released. Callers hold r.mu for writing.
-func (r *SessionRegistry) changedLocked(sessionID string) {
-	r.changed = append(r.changed, sessionID)
+// changedLocked records change as made by the work under way, for unlockAndNotify to report once
+// the lock is released. Callers hold r.mu for writing.
+func (r *SessionRegistry) changedLocked(change Change) {
+	r.changed = append(r.changed, change)
 }
 
 // unlockAndNotify releases r.mu and calls OnChange's functions for every session the work under
@@ -972,15 +989,18 @@ func (r *SessionRegistry) WatchErr() error {
 	return r.watcher.Err()
 }
 
-// Put is PutWithin with no deadline of its own, for a caller that answers no request.
+// Put is PutWithin with no deadline of its own and without its revision, for a caller that answers
+// no request.
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	return r.PutWithin(context.Background(), sessionID, entry)
+	_, err := r.PutWithin(context.Background(), sessionID, entry)
+	return err
 }
 
-// PutWithin writes entry as sessionID's registration, each bucket call waiting no longer than ctx
-// (bus.BoundedOn): an HTTP route passes its request's own context. While nats.go reconnects the
-// bucket's connection a call waits for it within ctx, and a ctx that ends first fails it as
-// bus.ErrReconnecting with nothing sent, so it never lands after this answer. Several live
+// PutWithin writes entry as sessionID's registration and returns the revision the bucket stored it
+// at, or 0 on error. Each bucket call waits no longer than ctx (bus.BoundedOn): an HTTP route passes
+// its request's own context. While nats.go reconnects the bucket's connection a call waits for it
+// within ctx, and a ctx that ends first fails it as bus.ErrReconnecting with nothing sent, so it
+// never lands after this answer. Several live
 // processes can hold the same session (shared on-disk state) - a harness can keep a session's
 // state on shared disk - and each heartbeats a claim of its own. The route follows whichever wrote
 // last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
@@ -1000,7 +1020,7 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // reads, writes through PutClearingGap, which keeps that rule. An entry naming no machine is
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) error {
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) (uint64, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
 	})
@@ -1052,7 +1072,7 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // read no registration and landed after a deregistration's delete would bring the entry back. The
 // write reaches the cache through the handle's epoch (kvwatch.Copy.Put), so a write made through a
 // handle on a bucket since recreated is dropped rather than fencing out the new bucket's rows.
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry) error {
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry) (uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -1060,13 +1080,13 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
@@ -1075,16 +1095,16 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if entry.ToldResumeGap == nil && found {
 			entry.ToldResumeGap = cur.ToldResumeGap
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
 		if err != nil {
-			return fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return nil
+			return written, nil
 		}
 		read, fromLeader = true, true
 	}
-	return fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
@@ -1450,6 +1470,29 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	return cs.entry, nil
 }
 
+// GetRevision is Get with the revision of the newest record of sessionID this cache took: its
+// entry's; or, where it holds no entry, the delete or purge marker's that removed the entry, or the
+// removed row's own where the cache removed it at its deadline; and 0 where the cache retains no
+// revision, or its read of a recreated bucket has not begun yet (kvwatch.Copy.FenceFor). The entry and the
+// revision come from one read of the cache, so a caller that judged the entry compares the revision
+// of the very entry it judged: cmd/listener's relay loop holds a session's answered gap mark to the
+// entry a pass rejected by it.
+func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
+	var epoch uint64
+	if r.watcher != nil {
+		epoch = r.watcher.Epoch()
+	}
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	revision := r.cache.FenceFor(epoch, sessionID)
+	r.mu.RUnlock()
+	if !ok || cs.expired(now) {
+		return SessionEntry{}, revision, nats.ErrKeyNotFound
+	}
+	return cs.entry, revision, nil
+}
+
 // Lookup answers sessionID's record and the state that record puts its session in (StateOf):
 // live within the registry's live window of the last registration, unresponsive past it and
 // within the gone horizon, and gone past that or with no record here at all. An unresponsive
@@ -1754,17 +1797,22 @@ func sortListEntries(entries []ListEntry) {
 // (departedLocked), which is what its expiry would have recorded, so LastSeen answers the same
 // before and after the removal. Neither walks the whole lastSeen map: a read applies every record
 // of the bucket through them, and each record's own deadline is in the expiry heap, which removes
-// the record for good (expireDue). Each records its session as changed, for OnChange's functions
-// once the caller has released r.mu (unlockAndNotify). Callers hold r.mu for writing.
-func (r *SessionRegistry) storedLocked(sessionID string, stored *cachedSession) {
+// the record for good (expireDue). Each records the change, with the row it replaced or removed as
+// the change's previous entry, for OnChange's functions once the caller has released r.mu
+// (unlockAndNotify). Callers hold r.mu for writing.
+func (r *SessionRegistry) storedLocked(sessionID string, stored, previous *cachedSession, replaced bool) {
 	delete(r.lastSeen, sessionID)
 	r.scheduleLocked(sessionID, expireLive, stored.expiresAt)
-	r.changedLocked(sessionID)
+	change := Change{SessionID: sessionID, Entry: &stored.entry}
+	if replaced {
+		change.Previous = &previous.entry
+	}
+	r.changedLocked(change)
 }
 
 func (r *SessionRegistry) removedLocked(sessionID string, removed *cachedSession) {
 	r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, removed, r.now()))
-	r.changedLocked(sessionID)
+	r.changedLocked(Change{SessionID: sessionID, Previous: &removed.entry})
 }
 
 // retireLocked keeps row's final heartbeat for the retention after the moment that row left the

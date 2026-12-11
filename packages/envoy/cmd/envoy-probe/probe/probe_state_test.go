@@ -44,7 +44,11 @@ const (
 // each path, and each role release, and answers a send or a publish with the status the row set
 // (200 until it sets one), or a redirect to the URL the row set, after calling during with the
 // message, when set, while the probe waits for the answer. It records each registration and each
-// claim, and answers the registrations the row has it refuse (refuseRegistrations) 503.
+// claim, and answers the registrations the row has it refuse (refuseRegistrations) and the claims
+// it has it refuse (refuseClaims) 503. It answers the role's lookup (GET /v1/roles/<role>), which
+// it counts, from its own state: 200 naming the session and client instance of the newest claim it
+// granted while that claim stands, and 404 before any, after a release it answered 200, and after
+// the row drops the claim (dropClaim).
 type stubListener struct {
 	server *httptest.Server
 
@@ -57,6 +61,9 @@ type stubListener struct {
 	registrations []listenerwire.SubscribeRequest
 	refusals      int
 	claims        []listenerwire.RoleSetRequest
+	claimRefusals int
+	standing      *listenerwire.RoleSetRequest
+	lookups       int
 	during        func(path int, text string)
 }
 
@@ -95,8 +102,39 @@ func newStubListener(t *testing.T) *stubListener {
 			}
 			stub.mu.Lock()
 			stub.claims = append(stub.claims, body)
+			refuse := stub.claimRefusals > 0
+			if refuse {
+				stub.claimRefusals--
+			} else {
+				stub.standing = &body
+			}
 			stub.mu.Unlock()
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"service starting"}`))
+				return
+			}
 			_, _ = w.Write([]byte("{}"))
+			return
+		case roleRoute + stateRole:
+			if r.Method != http.MethodGet {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			stub.mu.Lock()
+			stub.lookups++
+			standing := stub.standing
+			stub.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if standing == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "role " + stateRole + " has no holder", Reason: "unclaimed"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(listenerwire.RoleHolder{
+				Capabilities: []string{}, ClientInstanceID: standing.ClientInstanceID, Holder: standing.SessionID, HolderState: "live", Role: stateRole,
+			})
 			return
 		case sendRoute:
 			var body listenerwire.SendRequest
@@ -121,6 +159,9 @@ func newStubListener(t *testing.T) *stubListener {
 			stub.mu.Lock()
 			stub.released = append(stub.released, body)
 			status := stub.releaseStatus
+			if status == 0 {
+				stub.standing = nil
+			}
 			stub.mu.Unlock()
 			if status != 0 {
 				w.WriteHeader(status)
@@ -162,6 +203,21 @@ func (s *stubListener) refuseRegistrations(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refusals = n
+}
+
+// refuseClaims makes the stub answer the next n role claims 503 service starting.
+func (s *stubListener) refuseClaims(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimRefusals = n
+}
+
+// dropClaim makes the stub lose its standing claim, as a listener that reaped the holder's record
+// or whose claim another release freed: the role's lookup answers 404 until the next claim.
+func (s *stubListener) dropClaim() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.standing = nil
 }
 
 // sent is the text of each message the probe sent on path, in order.
@@ -669,6 +725,61 @@ func TestARefusedRegistrationRegistersAgainAtARetryOfItsSession(t *testing.T) {
 	expect("the next heartbeat", 5, 4, 1, 4, 1)
 	armed[3].fire()
 	expect("the holder's retry after the heartbeat that registered it", 5, 4, 1, 4, 1)
+}
+
+// A role claim the listener refuses after the holder's registration landed is made again at the
+// holder's retry, 20 to 40 s later, the retry a registration that did not land arms, and again
+// after each retry whose claim is refused, until one lands, which leaves no retry pending. A claim
+// the listener then loses is read back at the next heartbeat, found missing (404) and claimed
+// again in that pass, and a heartbeat while the claim stands reads it back and claims nothing.
+// Each retry is captured as the probe arms it, and fired here.
+func TestARefusedOrLostRoleClaimIsClaimedAgain(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	type retry struct {
+		delay time.Duration
+		fire  func()
+	}
+	var armed []retry
+	r.probe.afterRetry = func(delay time.Duration, fire func()) { armed = append(armed, retry{delay, fire}) }
+	ctx := testwait.Context(t)
+	expect := func(step string, claims, lookups, retries, ready int, holderPending bool) {
+		t.Helper()
+		r.listener.mu.Lock()
+		claimed, looked := len(r.listener.claims), r.listener.lookups
+		r.listener.mu.Unlock()
+		r.probe.mu.Lock()
+		holderRetry, senderRetry := r.probe.holderRegistration.retry, r.probe.senderRegistration.retry
+		r.probe.mu.Unlock()
+		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
+		if claimed != claims || looked != lookups || len(armed) != retries || readied != ready || (holderRetry != 0) != holderPending || senderRetry != 0 {
+			t.Fatalf("%s: the probe claimed %d times, read the claim back %d times, armed %d retries, wrote %d ready lines and holds the holder's retry %d and the sender's %d; want %d, %d, %d, %d, a holder's retry pending %t and no sender's",
+				step, claimed, looked, len(armed), readied, holderRetry, senderRetry, claims, lookups, retries, ready, holderPending)
+		}
+		for i, each := range armed {
+			if each.delay < retryMin || each.delay > retryMax {
+				t.Fatalf("%s: retry %d was armed for %s, want between %s and %s", step, i, each.delay, retryMin, retryMax)
+			}
+		}
+	}
+
+	r.listener.refuseClaims(1)
+	r.probe.registerAll(ctx)
+	expect("the start pass whose claim was refused", 1, 0, 1, 0, true)
+
+	r.listener.refuseClaims(1)
+	armed[0].fire()
+	expect("the holder's retry whose claim was refused", 2, 0, 2, 0, true)
+
+	armed[1].fire()
+	expect("the holder's retry whose claim landed", 3, 0, 2, 1, false)
+
+	r.listener.dropClaim()
+	r.probe.registerAll(ctx)
+	expect("a heartbeat after the listener lost the claim", 4, 1, 2, 1, false)
+
+	r.probe.registerAll(ctx)
+	expect("a heartbeat while the claim stands", 4, 2, 2, 1, false)
 }
 
 type receiptMetricWriter func([]byte) (int, error)

@@ -37,11 +37,12 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// The listener routes the probe calls (listenerwire's bodies).
+// The listener routes the probe calls (listenerwire's bodies); roleRoute is followed by the role.
 const (
 	subscribeRoute   = "/v1/interests/subscribe"
 	unsubscribeRoute = "/v1/interests/unsubscribe"
 	roleSetRoute     = "/v1/roles/set"
+	roleRoute        = "/v1/roles/"
 	sendRoute        = "/v1/messages/send"
 	publishRoute     = "/v1/messages/publish"
 )
@@ -66,10 +67,11 @@ const tradeTimeout = 30 * time.Second
 var heartbeatBuild = ""
 
 // retryMin and retryMax bound the delay after which a session whose registration did not land
-// registers again, on top of the heartbeat: a session plugin's own window
+// registers again, and the holder whose role claim did not land claims again, on top of the
+// heartbeat: a session plugin's own window
 // (HEARTBEAT_RETRY_MIN_MS and HEARTBEAT_RETRY_MAX_MS in packages/envoy-client/src/envoy-settings.ts),
-// so a probe whose first registrations a starting listener refuses holds its role as soon as a
-// session would, not a whole heartbeat later.
+// so a probe whose first registrations or claim a starting listener refuses holds its role as soon
+// as a session would, not a whole heartbeat later.
 const (
 	retryMin = 20 * time.Second
 	retryMax = 40 * time.Second
@@ -139,7 +141,8 @@ type Probe struct {
 	holdPath [len(paths)]bool
 	holdNext [len(paths)]time.Duration
 	// wantRole is whether the session is to hold its role, which ReleaseRole clears and ClaimRole
-	// sets; claimed whether its claim landed since.
+	// sets; claimed whether its claim landed since, and no read-back of it (readBackClaim) has
+	// found that the listener lost it.
 	wantRole, claimed bool
 	// holderRegistration and senderRegistration are what each session's registrations have
 	// reached; retries counts the retries armed, which names each; ready is written once, with the
@@ -163,8 +166,10 @@ type Probe struct {
 type registration struct {
 	// landed says whether the session's last registration landed.
 	landed bool
-	// retry names the session's pending retry, 0 when none is pending: a retry registers the
-	// session only while it is still the pending one, so a registration that lands first drops it.
+	// retry names the session's pending retry, 0 when none is pending, which a registration of the
+	// session that did not land arms, or a role claim of the holder that did not land (armRetry): a
+	// retry registers the session only while it is still the pending one, so a registration that
+	// lands first drops it.
 	retry uint64
 }
 
@@ -284,12 +289,14 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Run serves /metrics, dials the hub and subscribes the session's relay subject, registers both
 // sessions and claims the role, then sends each path every interval until ctx ends. The
-// registrations go on every heartbeat on the real clock. A session whose registration the
-// listener refuses or does not answer registers again 20 to 40 s later, on the real clock and on
-// top of the heartbeat, and again after each retry that does not land, until one lands; a claim
-// the listener refuses is logged and made again at the next pass in which the session's
-// registration lands. Once ctx ends no retry registers. A hub it cannot dial or an address it
-// cannot serve on ends it with the error.
+// registrations go on every heartbeat on the real clock, and a heartbeat that registers the
+// session reads its landed claim back and claims the role again at once where the listener lost
+// the claim (readBackClaim). A session whose registration the listener refuses or does not answer
+// registers again 20 to 40 s later, on the real clock and on top of the heartbeat, and again after
+// each retry that does not land, until one lands; a claim the listener refuses or does not answer
+// is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
+// registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
+// error.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
@@ -336,7 +343,7 @@ func (p *Probe) Run(ctx context.Context) error {
 
 // keepRegistered registers both sessions again every heartbeat, on the real clock, so a probe
 // clock a test holds still never lets them lapse, until ctx ends. The heartbeat keeps its plain
-// interval throughout: a session's retries (registerSession) come on top of it.
+// interval throughout: a session's retries (armRetry) come on top of it.
 func (p *Probe) keepRegistered(ctx context.Context) {
 	ticker := time.NewTicker(p.heartbeat)
 	defer ticker.Stop()
@@ -351,16 +358,19 @@ func (p *Probe) keepRegistered(ctx context.Context) {
 }
 
 // registerAll is the start's pass and each heartbeat's: once no other pass runs, it registers both
-// sessions, claims the role where the session's registration landed and the session is to hold
-// the role and holds no claim yet, and says the probe is ready the first time all three have
-// landed. A session whose registration does not land registers again at its retry
-// (registerSession).
+// sessions; where the session's registration landed, it reads the role's claim back where one
+// landed (readBackClaim) and claims the role where the session is to hold it and holds no claim,
+// the one a read-back found lost among them (claimOwed); and it says the probe is ready the first
+// time both registrations and the claim have landed. A session whose registration does not land
+// registers again at its retry (registerSession), and the holder whose claim does not land
+// registers and claims again at its retry (claimOwed).
 func (p *Probe) registerAll(ctx context.Context) {
 	p.passes.Lock()
 	defer p.passes.Unlock()
 	holder := p.registerSession(ctx, true)
 	p.registerSession(ctx, false)
 	if holder {
+		p.readBackClaim(ctx)
 		p.claimOwed(ctx)
 	}
 	p.sayReady()
@@ -368,8 +378,9 @@ func (p *Probe) registerAll(ctx context.Context) {
 
 // retryPass is the pass of the retry armed as n for the holder, or for the sender: once no other
 // pass runs, while n is still the session's pending retry and ctx has not ended, it registers that
-// session alone, claims the role, for the holder, as registerAll does, and says the probe is ready
-// the first time both sessions and the claim have landed.
+// session alone, claims the role, for the holder, where the claim is still owed (claimOwed), and
+// says the probe is ready the first time both sessions and the claim have landed. It reads no
+// claim back: the heartbeat does.
 func (p *Probe) retryPass(ctx context.Context, holder bool, n uint64) {
 	p.passes.Lock()
 	defer p.passes.Unlock()
@@ -389,8 +400,12 @@ func (p *Probe) retryPass(ctx context.Context, holder bool, n uint64) {
 	p.sayReady()
 }
 
-// claimOwed claims the role where the session is to hold it and holds no claim yet; a pass calls
-// it once the session's registration landed.
+// claimOwed claims the role where the session is to hold it and holds no claim, none having
+// landed yet or a read-back having found the listener lost it (readBackClaim); a pass calls it
+// once the session's registration landed. A claim the listener refuses or does not answer arms the
+// session's retry unless one is pending (armRetry), as a registration that does not land does, so
+// the claim is made again 20 to 40 s later, and again after each retry whose claim does not land,
+// until one lands; its warning says when.
 func (p *Probe) claimOwed(ctx context.Context) {
 	p.mu.Lock()
 	owed := p.wantRole && !p.claimed
@@ -399,8 +414,68 @@ func (p *Probe) claimOwed(ctx context.Context) {
 		return
 	}
 	if err := p.claimRole(ctx); err != nil {
-		p.log.Warn("envoy-probe: the role claim was refused; claiming again at the next heartbeat", "role", p.settings.Role, "error", err)
+		p.log.Warn("envoy-probe: the role claim did not land; "+p.armRetry(ctx, true, "claiming"), "role", p.settings.Role,
+			"session", p.settings.SessionID, "error", err)
 	}
+}
+
+// readBackClaim reads the role's claim back from the listener (GET /v1/roles/<role>), as a
+// session plugin reads its own at each heartbeat, where the session is to hold the role and its
+// claim landed: a registration renews a claim the listener holds but makes none, and the listener
+// loses one when it reaps the session's record past the gone horizon, or when the claim is
+// released or taken. A claim naming the session and this process's client instance, or no
+// process, with no hand-back mark, is the probe's own, as envoy-client's roleHeldBy reads it, and
+// is left alone. A 404, or a claim that is not the probe's own, clears claimed, with a warning
+// naming the role and its previous holder, so claimOwed, which the pass calls next, claims at
+// once. A read that fails otherwise keeps claimed, with a warning, and the next heartbeat reads
+// again. It reads nothing while the session is not to hold the role.
+func (p *Probe) readBackClaim(ctx context.Context) {
+	p.mu.Lock()
+	held := p.wantRole && p.claimed
+	p.mu.Unlock()
+	if !held {
+		return
+	}
+	const again = "reading it again at the next heartbeat"
+	callCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(callCtx, http.MethodGet, p.settings.ListenerURL+roleRoute+p.settings.Role, nil)
+	var response *http.Response
+	if err == nil {
+		response, err = p.holderHTTP.Do(request)
+	}
+	if err != nil {
+		p.log.Warn("envoy-probe: the role claim's read-back was not answered; "+again, "role", p.settings.Role, "error", err)
+		return
+	}
+	defer drain(response)
+	var previous string
+	switch response.StatusCode {
+	case http.StatusOK:
+		var holding listenerwire.RoleHolder
+		if err := json.NewDecoder(response.Body).Decode(&holding); err != nil {
+			p.log.Warn("envoy-probe: the role claim's read-back could not be read; "+again, "role", p.settings.Role, "error", err)
+			return
+		}
+		if holding.Holder == p.settings.SessionID && !holding.HandedBack && (holding.ClientInstanceID == "" || holding.ClientInstanceID == p.instance) {
+			return
+		}
+		previous = holding.Holder
+	case http.StatusNotFound:
+		// The 404 names a lapsed holder whose claim still stands (listenerwire.RoleRefusal).
+		var refusal listenerwire.RoleRefusal
+		_ = json.NewDecoder(response.Body).Decode(&refusal)
+		previous = refusal.Holder
+	default:
+		p.log.Warn("envoy-probe: the role claim's read-back was refused; "+again, "role", p.settings.Role,
+			"status", response.StatusCode, "answer", answerText(response))
+		return
+	}
+	p.mu.Lock()
+	p.claimed = false
+	p.mu.Unlock()
+	p.log.Warn("envoy-probe: the listener lost the role claim; claiming it again", "role", p.settings.Role,
+		"session", p.settings.SessionID, "previous_holder", previous)
 }
 
 // sayReady writes the ready line the first time both sessions' registrations and the role claim
@@ -460,12 +535,24 @@ func (p *Probe) registerSession(ctx context.Context, holder bool) bool {
 }
 
 // notLanded keeps that the registration of the holder, when holder is set, or of the sender did
-// not land, and arms the session's retry, a fresh retryDelay on the real clock (afterRetry),
-// unless one is pending or ctx has ended. It answers what follows, for the failure's warning.
+// not land, and arms the session's retry (armRetry). It answers what follows, for the failure's
+// warning.
 func (p *Probe) notLanded(ctx context.Context, holder bool) string {
 	p.mu.Lock()
+	p.registrationOf(holder).landed = false
+	p.mu.Unlock()
+	return p.armRetry(ctx, holder, "registering")
+}
+
+// armRetry arms the retry of the holder, when holder is set, or of the sender, a fresh retryDelay
+// on the real clock (afterRetry), unless one is pending or ctx has ended: a registration of the
+// session that did not land arms it (notLanded), and so does a role claim of the holder that did
+// not land (claimOwed), so the two share the session's one pending retry, whose pass registers the
+// session and claims where the claim is still owed (retryPass). It answers what follows, for the
+// failure's warning, after doing, "registering" or "claiming".
+func (p *Probe) armRetry(ctx context.Context, holder bool, doing string) string {
+	p.mu.Lock()
 	session := p.registrationOf(holder)
-	session.landed = false
 	stopping, pending := ctx.Err() != nil, session.retry != 0
 	var n uint64
 	if !stopping && !pending {
@@ -475,13 +562,13 @@ func (p *Probe) notLanded(ctx context.Context, holder bool) string {
 	p.mu.Unlock()
 	switch {
 	case stopping:
-		return "registering it no more, as the probe stops"
+		return doing + " it no more, as the probe stops"
 	case pending:
-		return "registering again at its pending retry"
+		return doing + " again at its pending retry"
 	}
 	delay := retryDelay()
 	p.afterRetry(delay, func() { p.retryPass(ctx, holder, n) })
-	return "registering again in " + delay.String()
+	return doing + " again in " + delay.String()
 }
 
 // registrationOf is the registration state of the holder, when holder is set, or of the sender;

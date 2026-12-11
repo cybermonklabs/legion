@@ -3783,8 +3783,10 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // names consumer delivery on another machine id sets the session's machine mark through move
 // before that write (registrationMove.marked), for the same reason: the write can start the
 // session's relay through the cache's watch before the handler tells the relay, and that relay's
-// first start takes the mark and counts the move (judgeMove). A copy that trails the bucket can
-// read an older entry and miss the move.
+// first start takes the mark and counts the move (judgeMove). The mark is pending until the write
+// has taken effect, and the pass then stamps it with the relay set's bind epoch
+// (registrationMove.recorded, relayMoveMarks). A copy that trails the bucket can read an older
+// entry and miss the move.
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
@@ -3842,19 +3844,24 @@ func (d *listenerDeps) registerPass(
 			move.marked()
 		}
 	}
+	// The observation build's registration-after-mark-before-entry-write holds the pass here, by
+	// its session, on the registration's context; every other build passes at once.
+	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
 	// carry over from the entry it replaces, read at the revision it writes over
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
-	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
+	revision, err := d.sessions.PutWithin(ctx, body.SessionID, entry)
+	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
 		// answers nothing: the error is the registration's, and the caller's switch over it
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	notice.recorded(outcome.toldResume)
+	notice.recorded(outcome.toldResume, revision)
+	move.recorded()
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the

@@ -755,6 +755,9 @@ type DeliveryAnswer struct {
 	StreamID string `json:"stream_id,omitempty"`
 	// Gap is true when this registration created the consumer at a start below the stream's first
 	// sequence: messages it would have delivered are gone.
+	// It is also true when the next sequence after a resume point on the current stream is below
+	// the stream's first sequence.
+	// This resume-point gap is told once for each stream and resume point.
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point
