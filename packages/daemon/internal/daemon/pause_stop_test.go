@@ -548,6 +548,34 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
+// underWay runs op, a pause operation a case overlaps with a transaction of its own, under a
+// context of its own, and answers op's result on a channel the case reads once. The case's end
+// cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
+// under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
+// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
+// named failure, not a proof that no operation is left: the pool's close can still wait on one.
+func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan T, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- op(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		bound, stop := testwait.TeardownContext(t)
+		defer stop()
+		select {
+		case <-ended:
+		case <-bound.Done():
+			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
+		}
+	})
+	return done
+}
+
 // Two stops of one pod's roles that overlap after the resume run one after the other on the
 // issue's lock: the implementer's stop, still uncommitted, reads the tester live and holds no
 // pod; the tester's stop waits for it, then reads the implementer stopped and holds the pod the
@@ -569,10 +597,9 @@ func TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt(t *testing.T) 
 	if _, err := r.pauses.stopTx(r.ctx, first, r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID}, time.Now()); err != nil {
 		t.Fatalf("the implementer's stop: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- r.pauses.stopped(r.ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
-	}()
+	done := underWay(t, r.ctx, "the tester's stop", func(ctx context.Context) error {
+		return r.pauses.stopped(ctx, r.claim(claim.RoleTester, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
+	})
 	testwait.Eventually(t, "the tester's stop to wait on LEGION-208's pause lock", func() bool {
 		return waitingOnThePauseLock(t, r.pool, pauseIssue)
 	})
@@ -634,11 +661,10 @@ func TestAResumeWaitsForAStopTransactionUnderWay(t *testing.T) {
 		held  []record.PauseHeldRow
 		err   error
 	}
-	done := make(chan resumed, 1)
-	go func() {
-		ended, rows, err := r.pauses.service.Resume(r.ctx, pauseOperator)
-		done <- resumed{ended, rows, err}
-	}()
+	done := underWay(t, r.ctx, "the resume", func(ctx context.Context) resumed {
+		ended, rows, err := r.pauses.service.Resume(ctx, pauseOperator)
+		return resumed{ended, rows, err}
+	})
 	testwait.Eventually(t, "the resume to wait on the pause's row", func() bool { return waitingOnARowLock(t, r.pool) })
 	select {
 	case got := <-done:
@@ -1058,6 +1084,57 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 	}
 	if got := released.Claim(); got.State == supervise.StateSuspended {
 		t.Fatalf("the released tester is %s by %s after its wake start, want it resumed", got.State, got.SuspendedBy)
+	}
+}
+
+// A pause that stops the merger during the launch its start after the owner's sign-off raised owes
+// the role that launch, and the start row the stop writes for it is that launch carried on, so it
+// carries the sign-off's mark (record.SuperviseRequest.AfterSignOff) only while the claim's mark
+// stands (supervise.Claim.SignOffMarked). A merger whose mark ended — its launch failed, or the
+// issue left its start — one a later start row ran against, one ready since its mark, and a tester
+// with a mark of its own each get the pause's start with no mark, so no later or obsolete start
+// takes the first queue by a pause.
+func TestAPauseStopCarriesOnlyAStandingSignOffMarkOnTheLaunchItOwes(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name   string
+		role   claim.Role
+		mark   func(c *supervise.Claim)
+		marked bool
+	}{
+		{"a merger whose mark stands", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, true},
+		{"a merger whose mark ended", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow = 41, 41
+		}, false},
+		{"a merger a later start row ran against", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 42, 41, at
+		}, false},
+		{"a merger ready since its mark", claim.RoleMerger, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt, c.LastReady = 41, 41, at, at.Add(time.Second)
+		}, false},
+		{"a tester", claim.RoleTester, func(c *supervise.Claim) {
+			c.LastStartRow, c.SignOffMarkRow, c.SignOffMarkAt = 41, 41, at
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t, tc.role)
+			held := r.pauseLegion()
+			c := r.claim(tc.role, supervise.StateSuspended)
+			tc.mark(&c)
+			r.mustStop(c, supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
+			starts := r.starts(tc.role)
+			if len(starts) != 1 || starts[0].wake != pods.WakePause || starts[0].pause != held.ID {
+				t.Fatalf("the %s's starts = %+v, want the one wake start of pause %d for the launch it is owed", tc.role, starts, held.ID)
+			}
+			marked := r.count(`select count(*) from outbox where id = $1 and coalesce((payload->>'afterSignOff')::boolean, false)`, starts[0].id) == 1
+			if marked != tc.marked {
+				t.Fatalf("the pause's start of the %s carries the sign-off's mark %t, want %t", tc.role, marked, tc.marked)
+			}
+		})
 	}
 }
 

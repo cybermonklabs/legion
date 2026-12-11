@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -105,7 +106,7 @@ type intakeMessage struct {
 }
 
 // subscribe subscribes the intake's handling to its durable's push deliveries at deliverSubject
-// (subscribeDurable), for a caller that creates the durable with it right after (takeOver). The
+// (subscribeDurable), for a caller that makes the durable deliver to it right after (takeOver). The
 // subscription's callback only routes each message (receive); its handler runs on the goroutine of
 // the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
 // this made last, so a caller subscribing again stops the one before first. The owner's callback
@@ -169,8 +170,8 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 // deliverSubject, acknowledging by hand. Bind with DeliverSubject and SkipConsumerLookup
 // subscribes without looking the durable up, so the durable need not exist yet: nats.go sends
 // the SUB and creates nothing (js.go, the SkipConsumerLookup branch of subscribe with Bind). It
-// is for a caller that creates the durable with that deliver subject right after, under its
-// consumer lease (takeOver).
+// is for a caller that makes the durable deliver at that subject right after, creating it or
+// moving it there, under its consumer lease (takeOver).
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
 	options := []natsgo.SubOpt{
 		natsgo.Bind(bus.Stream, wanted.Durable),
@@ -492,7 +493,7 @@ func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
 //
 //   - Withheld once the hold's loss deadline has passed (holdCovers). Every hand-back is a publish
 //     at the message's reply subject, which names the durable rather than the consumer the message
-//     was fetched on. A take-over deletes the durable and creates it again under the same name
+//     was fetched on. A take-over creates the durable again under the same name, or keeps it
 //     (heldDurable.takeOver), so a hand-back published after the lapse lands on the new holder's
 //     consumer, where it moves that message's pending entry and has the new holder delivered it a
 //     second time -- two processes fetching one pull request or run at once, which is what the hold
@@ -515,10 +516,10 @@ func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
 // waits for the handlers that make it and for its own hand-backs: a write to a slow socket can take
 // nats.go's connection lock between the read and the publish. One NATS has not taken by then is
 // published later, and the hold is released only once every hand-back has reached the server,
-// renewing until then, so none reaches a durable a standby recreated (heldDurable.stop).
+// renewing until then, so none reaches a durable a standby took over (heldDurable.stop).
 //
 // A message withheld is not lost: it was never acknowledged, so it stays outstanding, and the
-// take-over's recreate at the durable's ack floor hands it to the new holder once, or the durable
+// next take-over hands it to the new holder once (heldDurable.takeOver), or the durable
 // redelivers it after its ack wait. The rule reads the hold, and not the stop's flag as mayAnswer
 // does: the stop is itself one of the callers, and a hand-back of a message this delivery was
 // handed is sound while the hold covers it whether or not this subscription still delivers.
@@ -536,8 +537,8 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 }
 
 // handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored case, and legion.Intake's owed read through
-// HeldMessage.HandBackAfter): only while this delivery may answer the durable
+// (Intake.deliver's ErrHeadNotStored and errMergeGroupNotRecorded cases, and legion.Intake's owed
+// read through HeldMessage.HandBackAfter): only while this delivery may answer the durable
 // (mayAnswer), which needs !stopping. So the connected read in mayHandBack can withhold only
 // when a stop begins between the two checks. A handler makes it before or after any stop
 // begins, and the stop waits for that handler.
@@ -566,7 +567,7 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 // (publishing). The hold's release waits for every such publish of the delivery it stopped, and
 // then for the server to have them: under the stop's deadline, and past it on a goroutine that
 // keeps the hold renewing (heldDurable.finalizeHandBacks), so none reaches a durable a standby
-// recreated. A hold lost meanwhile seals the delivery and severs the connection that carries a
+// took over. A hold lost meanwhile seals the delivery and severs the connection that carries a
 // hand-back the server may not have yet (heldDurable.severHandBacks), so that none reaches the
 // server after the hold has lapsed.
 //
@@ -757,8 +758,8 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored case). Two things have to hold,
-// and both are the hold's:
+// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored and errMergeGroupNotRecorded
+// cases). Two things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;
@@ -766,12 +767,12 @@ func (d *intakeDelivery) holdCovers() bool {
 //     durable this answer names is the one the message was fetched on, at the deliver subject
 //     the hold's token records (subject).
 //
-// Either gone, the answer is withheld rather than published. A take-over deletes the durable and
-// creates it again under the same name (heldDurable.takeOver), and the server reads a message's
+// Either gone, the answer is withheld rather than published. A take-over creates the durable
+// again under the same name, or keeps it (heldDurable.takeOver), and the server reads a message's
 // reply subject for that name: a hand-back published after it would move the new holder's
 // pending entry for that message and have the new holder delivered it a second time. Nothing is
-// lost by withholding it -- the message is still outstanding, and the take-over's recreate at
-// the durable's ack floor hands it to the new holder once.
+// lost by withholding it -- the message is still outstanding, and the next take-over hands it to
+// the new holder once.
 //
 // The second reading is the stop's flag rather than the hold's token read from the database:
 // this path is one a database that refused a write put us on, so a read of the row here would
@@ -783,9 +784,9 @@ func (d *intakeDelivery) holdCovers() bool {
 // subject the hold records cannot change under a delivery that is still running. What the flag
 // does not do, and no reading of the row would do either, is cover the moment between this
 // subscription binding and the take-over recording its subject: there the hold's token still
-// names the holder before this one, while the durable this answers was created by this process,
-// under this hold and the durable's consumer lease, and delivers here alone. A message handed
-// over in that moment is this delivery's to answer.
+// names the holder before this one, while the durable this answers was created, or moved to this
+// subscription's subject, by this process, under this hold and the durable's consumer lease, and
+// delivers here alone. A message handed over in that moment is this delivery's to answer.
 func (d *intakeDelivery) mayAnswer() bool {
 	return !d.stopping.Load() && d.holdCovers()
 }
@@ -794,15 +795,17 @@ func (d *intakeDelivery) mayAnswer() bool {
 // from its envelope, whether the intake wants it and the key its handler runs under. Only these
 // shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
 // workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
-// segment however many dots or slashes it holds (contracts.GithubPushSubject); and, for a
-// repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's: a pull
-// request's review and checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull
-// request, so one pull request's events are handled in order, and a merge group's, merge_group,
+// segment however many dots or slashes it holds (contracts.GithubPushSubject); for a repository
+// of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's pull request review and
+// checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull request, so one pull
+// request's events are handled in order; and, for a repository of windowRepos or of cancels
+// (DISPATCH_MERGE_GROUP_CANCELS), either list alone being enough, a merge group's, merge_group,
 // keyed by its repository. Every other subject -- comments and mentions (pr.<n>.comment and
 // pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
-// (push.tag.<tag>), job events, and the window's subjects of any other repository or with the
-// window off -- is not wanted, and is decided with no decode at all, so it holds none of the
-// intake's in-flight slots (intakeMaxAckPending).
+// (push.tag.<tag>), job events, the window's review and checks subjects of any other repository
+// or with the window off, and a merge group of a repository neither list names -- is not wanted,
+// and is decided with no decode at all, so it holds none of the intake's in-flight slots
+// (intakeMaxAckPending).
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -835,14 +838,15 @@ func (d *intakeDelivery) mayAnswer() bool {
 // push are keyed by their subjects whatever the payload holds. A workflow message whose envelope
 // or payload does not decode is keyed by its subject, and its handler logs it; an envelope that
 // does not decode is handed on undecoded, so deliver reports the decode failure.
-func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
 	}
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
 	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
-	mergeGroup := window && tokens[4] == "merge_group" && len(tokens) == 5
+	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 &&
+		(window || slices.ContainsFunc(cancels, func(entry cancel.Entry) bool { return subjectNamesRepo(tokens, entry.Repo) }))
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	if !pullRequest && !mergeGroup && !workflow && !branchPush {

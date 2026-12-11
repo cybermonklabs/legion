@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -344,7 +344,7 @@ func holdsCheckMark(tree *pmdoc.Node) bool {
 // it (CheckBlockOf), holds either mark: a subject or a program it names. A mark its node holds as
 // null names none, as the renderer writes no null mark (pmdoc's nullReadsAbsent), so a stored
 // version holds none.
-func checkBlockMarked(check model.CheckBlock) bool {
+func checkBlockMarked(check displaymodel.CheckBlock) bool {
 	return check.Subject != "" || check.Program != ""
 }
 
@@ -392,7 +392,7 @@ func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, b
 // reads as no words to write under the restored ask, where a paragraph left there would be
 // written as an empty reading. The write of the decisions document calls it too
 // (writeDecisionsDocument), for whether the document still holds an ask block once the dropped
-// blocks are out, and for the live document it writes without them.
+// blocks are out.
 func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
 	return cutBlocks(tree, drop, false)
 }

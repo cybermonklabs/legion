@@ -61,14 +61,18 @@
 # DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
 # without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
 # DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; and (o) lib/pg-url.sh
+# created; (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
-# prints.
+# prints; and (p) on a dispatch-pg that dev-postgres.sh has just created, the run's create
+# database comes only once the server answers over TCP, never on the answer of the first start's
+# setup server, which listens on the Unix socket alone.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-broker.sh"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
@@ -93,19 +97,27 @@ trap cleanup EXIT
 # dev-postgres.sh reuses it) or, with DEV_BROKER_TEST_PG_IMAGE_ID set, on that other image (so
 # dev-postgres.sh refuses it), answers every "exec ... pg_isready"/"exec ... psql -c ..." with
 # success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
-# pg_stat_statements (the preload it requires to reuse a container), and records the exact
+# pg_stat_statements,pg_textsearch (the libraries it requires to reuse a container), and records the exact
 # command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
-# instance below gets its own, so two concurrent instances' calls never interleave in one file). ---
+# instance below gets its own, so two concurrent instances' calls never interleave in one file).
+# With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
+# new container's first start serves its setup server for the first <n> probes over TCP: the probe
+# over the socket answers at once, and the one over TCP exits 2 (no response, as pg_isready does
+# while the port is closed) until its call <n>+1, counted in that call file. ---
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+pinned_id="sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.
   # Without it that version reads the container as absent, hands off to dev-postgres.sh, and passes.
   "ps "* | "ps -a") printf 'dispatch-pg\n' ;;
   "container inspect")
+    if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ]; then
+      echo "Error: No such container: dispatch-pg" >&2
+      exit 1
+    fi
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "${DEV_BROKER_TEST_PG_IMAGE_ID:-$pinned_id}" ;;
       *"{{.State.Running}}"*) printf 'true\n' ;;
@@ -115,7 +127,13 @@ case "$1 $2" in
   "image inspect") printf '%s\n' "$pinned_id" ;;
   "exec dispatch-pg")
     case "$*" in
-      *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements\n' ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *" pg_isready -h 127.0.0.1 -U postgres")
+        if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ] &&
+          [ "$(grep -cxF -- "$*" "$DEV_BROKER_TEST_DOCKER_CALL_FILE")" -le "$DEV_BROKER_TEST_PG_FRESH" ]; then
+          exit 2
+        fi
+        ;;
     esac
     ;;
 esac
@@ -503,7 +521,7 @@ run_instance() {
 wait_for_ready() {
   local log_file="$1"
   for _ in $(seq 1 300); do
-    grep -q 'dev-broker: ready\.' "$log_file" 2>/dev/null && return 0
+    rig_banner_complete "$log_file" "${DEV_BROKER_BANNER[@]}" && return 0
     sleep 0.1
   done
   return 1
@@ -556,10 +574,17 @@ curled_port() {
 }
 
 exported_port() {
-  # dev-broker.sh's own printed "export AGENT_SECRETS_URL=http://127.0.0.1:<port>" line: the
-  # value a human or agent-secrets would actually be told to use.
-  local log_file="$1"
-  grep -o 'AGENT_SECRETS_URL=http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | sed -E 's/.*:([0-9]+)$/\1/' || true
+  # dev-broker.sh's own printed "export AGENT_SECRETS_URL=http://127.0.0.1:<port>" line, from its
+  # banner's own block (lib/rig-banner.sh): the value a human or agent-secrets would actually be told
+  # to use.
+  exported "$1" AGENT_SECRETS_URL | sed -nE 's|^http://127\.0\.0\.1:([0-9]+)$|\1|p'
+}
+
+exported() {
+  # The value of one "export NAME=..." line of dev-broker.sh's banner, from the banner's own block
+  # of the log alone (lib/rig-banner.sh): the banner prints each path with printf %q, so the reader
+  # decodes each value without eval rather than cutting at its "=".
+  rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
@@ -639,7 +664,8 @@ assert_instance_isolated() {
   # With no DEV_BROKER_GCP_* the store is the memory one over the file this run wrote, and no
   # AWS key is set: the memory store refuses a variable of another store.
   local workdir signin_file
-  workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log_file" | head -n1 | cut -d' ' -f3 || true)"
+  # Every field after the second, so a TMPDIR with a space in its name is read whole.
+  workdir="$(grep -o 'dev-broker: workdir .*' "$log_file" | head -n1 | cut -d' ' -f3- || true)"
   if ! grep -qF "fake broker: store=memory prefix=example/agent-secrets/ key-arn= key-name= memory-secrets=${workdir}/memory-secrets.json" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker is not started on the memory store over its own file" >&2
@@ -657,7 +683,7 @@ assert_instance_isolated() {
     echo "FAIL: $label's broker does not trust its own issuer (${issuer:-none logged}) with both dev callers, the exchange account and the read entry listed" >&2
     exit 1
   fi
-  token_file="$(grep -o 'AGENT_SECRETS_ACCOUNT_TOKEN_FILE=[^ ]*' "$log_file" | head -n1 | cut -d= -f2- || true)"
+  token_file="$(exported "$log_file" AGENT_SECRETS_ACCOUNT_TOKEN_FILE)"
   if [[ -z "$token_file" ]] || [[ "$(cat "$token_file" 2>/dev/null)" != "fake-token-for-system:serviceaccount:example-ns:example-dispatch" ]]; then
     echo "FAIL: $label's AGENT_SECRETS_ACCOUNT_TOKEN_FILE (${token_file:-none printed}) does not hold the token its issuer wrote for the listed caller" >&2
     exit 1
@@ -689,12 +715,12 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s signs people in to its broker at that same issuer, with a 0600 secret it never prints, and names its broker'"'"'s approval page\n' "$label"
 
-  # The exports name this run's own sign-in store and no machine identity, whatever the shell
-  # they are pasted into carried before (dev-broker.sh's header says what each of a person's own
-  # would do to a session here). Pasted into a shell that carries a person's own of both, they
-  # leave the run's.
+  # The banner's exports, from its own block of the log alone (rig_banner_exports), name this run's
+  # own sign-in store and no machine identity, whatever the shell they are pasted into carried
+  # before (dev-broker.sh's header says what each of a person's own would do to a session here).
+  # Pasted into a shell that carries a person's own of both, they leave the run's.
   local exports pasted
-  exports="$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$log_file")"
+  exports="$(rig_banner_exports "$log_file" "${DEV_BROKER_BANNER[@]}")"
   # shellcheck disable=SC2016 # the pasted shell expands both variables, after the exports ran
   pasted="$(env AGENT_SECRETS_SIGNIN_DIR=/the-persons-own/signins AGENT_SECRETS_MACHINE_IDENTITY=metadata \
     bash -c "${exports}"$'\n''printf "%s|%s" "$AGENT_SECRETS_SIGNIN_DIR" "${AGENT_SECRETS_MACHINE_IDENTITY:-none}"' || true)"
@@ -714,7 +740,7 @@ assert_instance_isolated() {
   local read_token="${workdir}/read-token"
   if [[ "$(cat "$read_token" 2>/dev/null)" != "fake-token-for-${reader}" ]] \
     || ! grep -qF "dev-oidc-issuer: ${read_token} holds ${reader}'s token for audience legion-broker-exchange (pod pod-uid-of-${reader##*:})" "$log_file" \
-    || ! grep -qF "  read token:          ${read_token}  (${reader}'s pod, audience legion-broker-exchange: exchanges under example-reader-session for a token of the scope read alone, which Dispatch serves on every GET route it classes as a read and answers 403 READ_ONLY_TOKEN on every other route)" "$log_file"; then
+    || ! grep -qF "  read token:          ${read_token}  (${reader}'s pod, audience legion-broker-exchange: exchanges under example-reader-session for a token of the scope read alone, which Dispatch serves on its read and caller-introspection routes)" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's issuer does not write the read entry's pod token at the exchange's audience into ${read_token}, or its banner does not name that file and what its token may do" >&2
     exit 1
@@ -802,7 +828,7 @@ assert_instance_isolated() {
   # that named another file would leave the store holding something else.
   local stands_url stands_owners
   stands_url="$(grep -o 'github stand: *http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | grep -o 'http://.*' || true)"
-  stands_owners="$(grep -o 'fake stands: dir=[^ ]* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
+  stands_owners="$(grep -o 'fake stands: dir=.* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
   if [[ "$stands_owners" != "acme-org=7 ada=8 Ada=9" ]] || [[ -z "$stands_url" ]] \
     || ! grep -qF "github=${stands_url}" "$log_file" \
     || ! grep -qxF "fake broker: App token host=api.github.test" "$log_file"; then
@@ -888,7 +914,7 @@ assert_instance_isolated() {
        | select(. as $n | $named | index($n) | not)] | join(" ")' 2>/dev/null || echo unread)"
   if [[ "$kinds" != github || "$namespaces" != demo || "$profiles" != "$want_profiles" || -n "$unnamed" ]] \
     || ! grep -qF "fake stands: dir=${workdir}/stands owners=[acme-org=7 ada=8 Ada=9] hosts=[github-tls=api.github.test] addresses=[] held=[]" "$log_file" \
-    || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${workdir}/profiles.json" "$log_file" \
+    || [[ "$(exported "$log_file" DEV_BROKER_PROFILES_FILE)" != "${workdir}/profiles.json" ]] \
     || ! grep -qF "export DEV_BROKER_GITHUB_READ_PROFILE=DEMO_GITHUB_READ" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_ADMIN_READ_PROFILE=DEMO_GITHUB_ADMIN_READ" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_PROXIED_URL=https://api.github.test" "$log_file" \
@@ -905,7 +931,7 @@ assert_instance_isolated() {
   # is pointed at the proxy port the broker logged, by its backends file.
   local front_pid front_backends broker_pid
   front_pid="$(grep -o 'fake front: pid=[0-9]\+' "$log_file" | head -n1 | cut -d= -f2 || true)"
-  front_backends="$(grep -o 'fake front: pid=[0-9]* backends-file=[^ ]*' "$log_file" | head -n1 | sed -E 's/.*backends-file=//' || true)"
+  front_backends="$(grep -o 'fake front: pid=[0-9]* backends-file=.*' "$log_file" | head -n1 | sed -E 's/.*backends-file=//' || true)"
   broker_pid="$bound"
   if [[ -z "$front_pid" ]] \
     || ! grep -qF "fake broker airlock: profiles=${workdir}/profiles.json listen=127.0.0.1:0 proxy_url=http://127.0.0.1:${front_pid} ca_cert=${workdir}/stands/ca.crt ca_key=${workdir}/stands/ca.key upstream_ca=${workdir}/stands/ca.crt resolve=[] dial_allow=[] kubernetes_service_host=[]" "$log_file" \
@@ -1118,6 +1144,34 @@ if [[ "$stale_status" -eq 0 ]] || ! grep -qF "dev-postgres: dispatch-pg runs pos
 fi
 printf 'PASS: a dispatch-pg on another image than the pinned one is refused through dev-postgres.sh, before any database or broker\n'
 
+# --- A fresh dispatch-pg: dev-postgres.sh runs it and returns at once, and its first start's setup
+# server answers on the socket while its TCP port is still closed (the fake's
+# DEV_BROKER_TEST_PG_FRESH). The run's create database comes after the first probe over TCP that
+# answered, the one after the refused ones, read by line in the call file as dev-postgres.test.sh
+# reads its call order. ---
+readonly fresh_case="a fresh dispatch-pg: the create waits for TCP, not the setup server's socket"
+readonly fresh_refusals=3
+DEV_BROKER_TEST_PG_FRESH="$fresh_refusals" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: ${fresh_case} (the run never reached ready)" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+fresh_run="$(grep -n '^run -d --name dispatch-pg ' "$docker_calls1" | head -n1 | cut -d: -f1 || true)"
+tcp_answered="$(grep -nxF 'exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres' "$docker_calls1" |
+  sed -n "$((fresh_refusals + 1))p" | cut -d: -f1 || true)"
+fresh_create="$(grep -n '^exec dispatch-pg psql -U postgres -v ON_ERROR_STOP=1 -q -c create database dev_broker_' "$docker_calls1" |
+  head -n1 | cut -d: -f1 || true)"
+if [[ -z "$fresh_run" || -z "$tcp_answered" || -z "$fresh_create" ]] || ((fresh_run >= tcp_answered || tcp_answered >= fresh_create)); then
+  cat "$docker_calls1" >&2
+  echo "FAIL: ${fresh_case}" >&2
+  exit 1
+fi
+printf 'PASS: %s\n' "$fresh_case"
+
 # --- DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME give the broker Google Cloud Secret
 # Manager as its store under that prefix and key, with no memory secrets file and no AWS key,
 # and the banner says so; either one alone is refused before anything is created. ---
@@ -1130,7 +1184,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_GCP_* run, whose profiles file declares no kind and holds no dpop block, never reached ready" >&2
   exit 1
 fi
-gcp_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+gcp_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 if ! grep -qF "fake broker: store=gcp-secret-manager prefix=${gcp_prefix} key-arn= key-name=${gcp_key} memory-secrets=" "$log1" \
   || [[ -e "${gcp_workdir}/memory-secrets.json" ]] \
   || [[ "$(jq -c . "${gcp_workdir}/profiles.json" 2>/dev/null || true)" != '{"profiles":[]}' ]] \
@@ -1188,7 +1242,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_PROXIED_GITHUB_IP run never reached ready" >&2
   exit 1
 fi
-if ! grep -qE "^fake stands: dir=[^ ]* owners=\[acme-org=7 ada=8 Ada=9\] hosts=\[github-tls=api\.github\.test\] addresses=\[github-tls=127\.0\.0\.9:443\] held=\[acme-org=contents:read,administration:read ada=\]$" "$log1" \
+if ! grep -qE "^fake stands: dir=.* owners=\[acme-org=7 ada=8 Ada=9\] hosts=\[github-tls=api\.github\.test\] addresses=\[github-tls=127\.0\.0\.9:443\] held=\[acme-org=contents:read,administration:read ada=\]$" "$log1" \
   || ! grep -qF " resolve=[api.github.test=127.0.0.9] dial_allow=[api.github.test:443] " "$log1" \
   || ! grep -qF "(the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: at 127.0.0.9:443;" "$log1" \
   || ! grep -qF "  github holds:        acme-org=contents:read,administration:read ada=  (" "$log1"; then
@@ -1219,7 +1273,7 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_BROKER_BIN run never reached ready" >&2
   exit 1
 fi
-override_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+override_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 built="$(sort "${docker_calls1}.go" | tr '\n' ' ')"
 if ! grep -qF "override broker: started with profiles=${override_workdir}/profiles.json" "$log1" \
   || grep -q '^fake broker:' "$log1" \
@@ -1244,12 +1298,13 @@ if ! wait_for_ready "$log1"; then
   echo "FAIL: a DEV_BROKER_PROFILES_WITHOUT_NAMESPACES run never reached ready" >&2
   exit 1
 fi
-without_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+# Every field after the second, so a TMPDIR with a space in its name is read whole.
+without_workdir="$(grep -o 'dev-broker: workdir .*' "$log1" | head -n1 | cut -d' ' -f3- || true)"
 without_file="${without_workdir}/profiles.json"
 without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
 if ! jq -e 'has("namespaces") | not' "$without_file" >/dev/null 2>&1 \
   || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
-  || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${without_file}" "$log1"; then
+  || [[ "$(exported "$log1" DEV_BROKER_PROFILES_FILE)" != "$without_file" ]]; then
   cat "$log1" >&2
   echo "FAIL: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES did not write a profiles file without the namespaces list and without github.demo.app (profiles: ${without_names:-unread})" >&2
   exit 1

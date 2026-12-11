@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "repocache",
+    srcs = [
+        "bucket.go",
+        "listed_packs.go",
+        "narrow.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/workspace",
+        "@com_google_cloud_go_compute_metadata//:metadata",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//iamcredentials/v1:iamcredentials",
+        "@org_golang_google_api//iterator",
+        "@org_golang_google_api//option",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "repocache_test",
+    srcs = [
+        "bucket_test.go",
+        "listed_packs_test.go",
+        "main_test.go",
+        "reap_linux_test.go",
+        "server_test.go",
+    ],
+    embed = [":repocache"],
+    # Its tests start NATS containers through the runner's Docker (testnats).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/repocache/fakegcs",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/workspace",
+    ],
+)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // maxRoleKeeps is how many times the outbox keeps one event's copy for one role on that role's
@@ -24,7 +25,7 @@ import (
 // - and a role nobody will hold again, such as one whose work was abandoned, costs three copies of
 // each event and no more: the expiry of the last one is recorded undelivered and nothing keeps the
 // event again (recordExpiry).
-const maxRoleKeeps = 3
+const maxRoleKeeps = roleholder.MaxRoleKeeps
 
 // keptExpiryReadEvery is how often the publisher hold's holder reads the expiry notices when
 // nothing else wakes it (Outbox.serve): the notices come from the listeners over NATS, which wakes
@@ -48,6 +49,9 @@ const (
 	expiryCarried     = "carried"
 	expiryUndelivered = "undelivered"
 )
+
+// RoleCopyExpiryOutcomes are the outcomes recorded after a role copy expires.
+var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
 
 // passKeptExpiries is the outbox's work on the copies it kept for roles whose hour ended with no
 // session taking them: it reads the listeners' expiry notices into outbox_role_copy_expiries

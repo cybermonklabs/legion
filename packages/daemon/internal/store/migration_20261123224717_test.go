@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,25 +10,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // membersOwedVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
-
-// putIssueVersions are the migrations above this one that add a column PutIssue writes, or one it
-// reads to write it, each applied before the seed: the waiting line's issue priority
-// (issues.priority), the P0 start's resolved priority (issues.resolved_known, resolved_priority
-// and priority_from), the observed step role (issues.observed_step_role,
-// migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
-// migration_20261201223437_test.go), the step wait (plan_tasks.step_wait, which the observed
-// step role reads to leave out a step that waits for its agent, pods.StepRoleSQL) and the
-// re-admission (issues.readmitted_generation, issues.readmitted_seq and
-// issues.children_wait_readmission, migration_20261205212853_test.go).
-var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion,
-	claimLaunchFailureTimesVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -52,22 +38,8 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The seed goes through this release's PutIssue, which writes a column each of
-	// putIssueVersions adds above this migration, or reads one to write it. Those are applied with
-	// the seed's schema, and Migrate, which decides each migration on its own row, then applies
-	// this one; none reads or writes another's column.
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if !slices.Contains(putIssueVersions, migration.Version) {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	// The issues are written as the release before writes them, naming each column it writes: this
+	// release's PutIssue names columns, and reads tables, that migrations above this one add.
 	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
@@ -93,7 +65,11 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,
+				rank, handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)`,
+				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}

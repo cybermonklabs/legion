@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentStamp names one stored state of a document: Version is the head Load folds the stored
@@ -50,7 +51,7 @@ const documentStampSQL = `
 		left join doc_updates u on u.artifact_id = $1 and u.version = h.version`
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
-func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentStamp, error) {
+func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
 	var stamp DocumentStamp
 	if err := q.QueryRow(ctx, documentStampSQL, room).Scan(&stamp.Version, &stamp.Row); err != nil {
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)
@@ -58,20 +59,24 @@ func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentSta
 	return stamp, nil
 }
 
-// documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
-// process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
-// An entry heavier than an eighth of the budget is never stored.
-const documentReadBudget = 256 << 20
+const (
+	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
+	ColdReadBudgetDefault = 256 << 20
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
+	ColdReadBudgetDivisor = 16
+	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
+	ColdReadBudgetMin = 64 << 20
+	// ColdReadBudgetMax is the ceiling in bytes.
+	ColdReadBudgetMax = 1 << 30
+)
 
-// readBudgetFor is the cold reads' cache budget for a process whose Go memory limit is memoryLimit
-// (debug.SetMemoryLimit(-1), math.MaxInt64 when none is set): a sixteenth of the limit, so the
-// cache follows the memory the process is given, at least 64 MiB, so the cache still stores a
-// document of 8 MiB, and at most 1 GiB; documentReadBudget with no limit.
+// readBudgetFor returns the cold-read cache budget in bytes for a process with this
+// Go memory limit. math.MaxInt64 means no limit is configured.
 func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
-		return documentReadBudget
+		return ColdReadBudgetDefault
 	}
-	return min(max(memoryLimit/16, 64<<20), 1<<30)
+	return min(max(memoryLimit/ColdReadBudgetDivisor, ColdReadBudgetMin), ColdReadBudgetMax)
 }
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
@@ -79,21 +84,17 @@ func readBudgetFor(memoryLimit int64) int64 {
 // on the service's clock (Deps.Clock), so a test drives it with a fake.
 var coldReadTimeout = 60 * time.Second
 
-// documentRead is everything the four reads of a document no room holds answer (Text,
-// TextWithToken, TextWithBlocks and BlockPath), rendered from one tree of one stored state, the
-// state stamp names. Nothing writes it once it is built: a read hands out its strings, a copy of
-// its blocks (a caller writes References into its slice) and a copy of a path's entries. A table
-// block's DescendantIDs and Table, and a path's table position (its Row, Column, Header and Cells),
-// are handed out as they are, shared with every later read of the same stored head, so no caller
-// may write through them; none does, and copying them would cost every hit an allocation for a
-// table's size.
+// documentRead is the rendering, tokens, blocks and paths of one document tree. A cold entry
+// belongs to the stored state its stamp names; a resident entry belongs to a room's fragment
+// generation. Nothing writes the entry once built. Reads hand out its strings, a copy of its
+// blocks (a caller writes References into its slice) and a copy of a path's entries. Table
+// metadata is shared with later reads of the same entry and must not be written through.
 //
-// tree is the tree it was rendered from, kept only for a document holding an ask block: the text
-// an agent reads takes the server-owned attributes off each ask block of it and reads each ask
-// block's answer from the store (TextWithAsks), which a read taking the cached rendering would
-// otherwise have to decode the stored history again for. It is shared with every read of the
-// stored head as the rest is, so no reader writes into it; the attributes are taken off a copy of
-// the path to each block that holds one (withoutAskServerAttributes).
+// tree is the tree the entry was rendered from, kept only by the cold reads' cache for a document
+// holding an ask block (TextWithAsks). Resident entries never keep a tree (holdsAsk records that
+// the document holds an ask block so askedText reads the tree under live.View). It is shared too:
+// the attributes are taken off a copy of the path to each block that holds one
+// (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -102,6 +103,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	holdsAsk   bool
 	weight     int64
 }
 
@@ -178,11 +180,6 @@ func (r *documentReads) removeLocked(element *list.Element) {
 // own struct with its list element and its slot in the cache's map; and a path's slot in the paths
 // map, its key and value and the slot's control byte, at the load a map's table holds just after it
 // grows (7/16 of its slots), so no map is counted as holding fewer slots than it allocated.
-// TestADocumentReadWeighsAboutTheHeapItHolds (read_cache_weight_test.go) holds the weight they make
-// within 0.97-1.25x of the heap a read holds. The LEGION-530 replay measured the cache's heap at
-// 1.04-1.14x its weight under production's documents, at d91051ba, before a table's headers, its
-// ordinals and a block's DescendantIDs were counted
-// (dispatch://LEGION-530/artifact/replay-before-after-md).
 const (
 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
@@ -199,6 +196,11 @@ func (read *documentRead) measure() int64 {
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
+		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
+		for index := range block.Attributes {
+			attribute := &block.Attributes[index]
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))
 		}
@@ -296,32 +298,40 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-// buildDocumentRead renders tree, the document as of stamp, into everything the four reads answer,
-// with one render, one placement walk, which lays each table out once for its paths and its rows,
-// and one token encoding for the document and its blocks, none of which validates the tree again:
-// its caller validated it once (pmdoc.ValidDocument). Its error is the one any of them gives when
-// it refuses the tree, a document outside the schema, as the read computing it from the tree
-// would: the placement walk's as it is, the descendants', a block token's or the rendering's
-// through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
-// after the rendering's.
+// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
+// and measures its weight. A refusal leaves the caller to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
-	paths, rows, err := tree.BlockPathsAndTableRows()
+	read, err := assembleDocumentRead(tree, nil)
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocks(tree, rows)
-	if err != nil {
-		return nil, err
-	}
-	if rendered.tokenErr != nil {
-		return nil, rendered.tokenErr
-	}
-	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
-	if pmdoc.HoldsAskBlock(tree.Node()) {
+	read.artifactID, read.stamp = artifactID, stamp
+	if read.holdsAsk {
 		read.tree = tree.Node()
 	}
 	read.weight = read.measure()
 	return read, nil
+}
+
+// assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
+// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
+// tree; otherwise this renders it. The entry leaves tree nil; cold-cache callers retain tree
+// themselves when holdsAsk is true (buildDocumentRead). A refusal preserves each read's own error
+// from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+	paths, rows, err := tree.BlockPathsAndTableRows()
+	if err != nil {
+		return nil, err
+	}
+	content, err := assembleRenderedBlocks(tree, rows, rendered)
+	if err != nil {
+		return nil, err
+	}
+	if content.tokenErr != nil {
+		return nil, content.tokenErr
+	}
+	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,

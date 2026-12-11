@@ -12,6 +12,8 @@ import {
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
+import { pressMenuItem, startAskBack } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -36,10 +38,12 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -119,8 +123,8 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
 /** The margin's own thread, expanded beside the document. */
 async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
-  await card.getByRole("button", { expanded: false }).first().click();
-  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
   return card;
 }
 
@@ -269,8 +273,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
+      // Ask back from the split button's menu keeps the text, and its action then sends it.
+      await startAskBack(card);
       await expectSend("ask-answer", "ask-back", body, () =>
-        card.getByRole("button", { exact: true, name: "Ask back" }).click()
+        card.locator("[data-ask-action]").click()
       );
       // The question back has landed once the box is empty again: the card clears the draft as
       // the comment is taken. The answer is written only then, so that landing cannot clear it.
@@ -292,7 +298,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     drive: async (page, world) => {
       await page.goto("/");
       const card = await askCard(page, world.ask);
-      await card.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+      await pressMenuItem(card, "decline");
       const dialog = page.getByRole("dialog", { name: "Decline to answer" });
       const field = dialog.getByRole("textbox", { name: "Note (optional)" });
       await expect(field).toBeVisible();
@@ -471,15 +477,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        if (door === "#") {
-          // Autosave can make this document's own issue match. Keep the target first.
-          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
-          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
-        } else {
-          await expect
-            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-            .toEqual(DOOR_ROWS[door]);
-        }
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);

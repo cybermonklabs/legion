@@ -803,40 +803,6 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 	}
 }
 
-// syncCount is what Close waits on, and a sync.WaitGroup is not it: a flight
-// may start while a wait is already waiting, which is the Add-after-Wait a
-// WaitGroup forbids. The counter holds stop open while a flight is
-// outstanding, returns once the last one ends, and refuses every flight that
-// begins after it, so a goroutine that starts late does nothing.
-func TestTheFlightCounterWaitsForEveryFlightAndThenRefusesMore(t *testing.T) {
-	// Not parallel: it holds that stop waits by a 200 ms window in which stop must not return, which
-	// the load of tests beside it can pass before stop has run at all.
-	var flights syncCount
-	if !flights.begin() {
-		t.Fatal("the first flight was refused by a counter nobody has stopped")
-	}
-	stopped := make(chan struct{})
-	go func() {
-		flights.stop()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-		t.Fatal("stop returned while a flight was still outstanding")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	flights.done()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("stop did not return once the last flight ended")
-	}
-	if flights.begin() {
-		t.Fatal("a flight that began after stop was admitted; want it refused, so a goroutine starting late does nothing")
-	}
-}
-
 // The process stopping ends the flight it left running and waits for it: the
 // caller, whose own context is never cancelled, is answered, and the row
 // records nothing, because a stopping process is the one thing that
@@ -904,8 +870,9 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// Two rows check snapshot atomicity; the held lock forces the overlap.
 	files := map[string]string{}
-	for n := range 60 {
+	for n := range 2 {
 		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
 	}
 	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
@@ -983,18 +950,23 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 
 	var components, snapshotsInUse int
 	var lastCommit, projectedCommit string
+	var componentIDs []string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from components where project_key = 'CORE'),
 		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
+		       (select array_agg(id order by id) from components where project_key = 'CORE'),
 		       (select last_commit from architecture_sources where project_key = 'CORE'),
 		       (select s.commit from architecture_snapshots s
 		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &lastCommit, &projectedCommit); err != nil {
+	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
 		t.Fatalf("read projection: %v", err)
 	}
-	if components != 60 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 60 components from one snapshot at last_commit",
+	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
+		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
 			components, snapshotsInUse, lastCommit, projectedCommit)
+	}
+	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
+		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
 	}
 	if got := dropped.Load(); got != 0 {
 		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)

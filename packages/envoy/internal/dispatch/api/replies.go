@@ -14,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,11 +53,11 @@ import (
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which askedOfPersonExpression decides: the person the ask was handed to, the assignee of its
-// issue until somebody hands it on, and its project's default assignee while the issue holds
-// nobody. The issue is reached by a left join, deliberately, and so are the ask's own document
-// and their project, so an ask on a project document is tested too: it waits on the person it
-// was handed to, else on that project's default, and either way it is that person's Inbox row
+// which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.
@@ -477,7 +479,7 @@ type myRepliesCursor struct {
 }
 
 // myRepliesCursorOf is the cursor a page answers for the row it ended on.
-func myRepliesCursorOf(row model.MyReplyRow) string {
+func myRepliesCursorOf(row displaymodel.MyReplyRow) string {
 	return row.DismissedAt.UTC().Format(time.RFC3339Nano) + "," + row.ThreadID
 }
 
@@ -584,7 +586,41 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// noteInboxRead names on a replies read's request line the state it read, whether its page is
+// past the top of that state (a cursor, or an offset above 0; an empty cursor= is the top), and
+// how many of the rows it answered carry an approval gate or are comments anchored to document
+// text, the rows the Inbox opens in their document, orphaned or not. GET /api/v2/me/threads,
+// which reads through readMyReplies too, names none of them.
+func noteInboxRead(ctx context.Context, state string, past bool, rows []displaymodel.MyReplyRow) {
+	switch state {
+	case myRepliesStateUnread:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateUnread)
+	case myRepliesStateInbox:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateInbox)
+	case myRepliesStateDismissed:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateDismissed)
+	}
+	page := accesslog.InboxPageFirst
+	if past {
+		page = accesslog.InboxPageNext
+	}
+	accesslog.NoteInboxPage(ctx, page)
+	gated, quoted := 0, 0
+	for index := range rows {
+		row := &rows[index]
+		if len(row.ApprovalGate) > 0 {
+			gated++
+		}
+		if row.Kind == "comment" && row.Anchor != nil {
+			quoted++
+		}
+	}
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, quoted)
 }
 
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
@@ -623,7 +659,8 @@ type myRepliesRead struct {
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
 // it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (nameAgentSessions), so a row the page throws away costs no title.
+// after the cut (delivery.QueueSessionTitles, on the page's batch below), so a row the page throws
+// away costs no title.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login
@@ -631,7 +668,7 @@ type myRepliesRead struct {
 // error of its own to report. One block over a per-kind callback would hide four differences
 // behind one parameter list to save six lines. The unpaged total is the one line the two would
 // have shared, and it is taken once, after both.
-func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myRepliesRead) (model.MyRepliesResponse, error) {
+func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
 	limit, offset, from, after, state := read.limit, read.offset, read.from, read.after, read.state
 	// A Dismissed read with an after reads forward, oldest dismissal first; every other read
 	// answers the state's own order, newest first.
@@ -643,20 +680,20 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 
 	login := model.CanonicalLogin(caller.ID)
-	response := model.MyRepliesResponse{Rows: []model.MyReplyRow{}, Offset: offset}
+	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
 	if limit != nil {
 		response.Limit = *limit
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
-		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 
-	rows := []model.MyReplyRow{}
+	rows := []displaymodel.MyReplyRow{}
 	// How many rows a paged read asks each kind for: a row past offset+limit of its own order
 	// cannot be inside the merged page, so neither half reads one. An unpaged read asks for every
 	// row (null). The offset is the caller's, up to math.MaxInt (parseMyRepliesPage), so the sum
@@ -686,13 +723,13 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		if counted {
 			var total int
 			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
-				return model.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
+				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
 			}
 			response.Total += total
 		}
 		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
 		if err != nil {
-			return model.MyRepliesResponse{}, err
+			return displaymodel.MyRepliesResponse{}, err
 		}
 		rows = append(rows, replyRows...)
 	}
@@ -707,7 +744,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		agentRows, total, err := s.readMyAgentRows(ctx, tx,
 			pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
 		if err != nil {
-			return model.MyRepliesResponse{}, err
+			return displaymodel.MyRepliesResponse{}, err
 		}
 		response.Total += total
 		rows = append(rows, agentRows...)
@@ -719,7 +756,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		response.Total = len(rows)
 	}
 
-	slices.SortFunc(rows, func(left, right model.MyReplyRow) int {
+	slices.SortFunc(rows, func(left, right displaymodel.MyReplyRow) int {
 		if forward {
 			left, right = right, left
 		}
@@ -763,7 +800,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		gates := queueApprovalGates(ctx, &batch, issueKeys)
 		titles := delivery.QueueSessionTitles(&batch, sessions)
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return model.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 		}
 		for index := range rows {
 			row := &rows[index]
@@ -776,7 +813,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
 	// Each row's subject carries the reading of its own line, for the caller that asked for the
@@ -841,7 +878,7 @@ func myRepliesPageArgs(countArgs []any, reach *int, from *myRepliesCursor) []any
 // myRepliesOrderOf is the time a row is ordered by in one state: the newest write somebody else
 // made in the thread, or, in the Dismissed view, the moment it was dismissed. A row of either kind
 // in that state carries a mark, since each half reads only its dismissed rows.
-func myRepliesOrderOf(state string, row model.MyReplyRow) time.Time {
+func myRepliesOrderOf(state string, row displaymodel.MyReplyRow) time.Time {
 	if state == myRepliesStateDismissed && row.DismissedAt != nil {
 		return *row.DismissedAt
 	}
@@ -853,16 +890,16 @@ func myRepliesOrderOf(state string, row model.MyReplyRow) time.Time {
 // (answerReplyRows).
 func (s *server) readMyReplyRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any,
-) ([]model.MyReplyRow, error) {
+) ([]displaymodel.MyReplyRow, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list my replies: %w", err)
 	}
 	defer rows.Close()
-	read := []model.MyReplyRow{}
+	read := []displaymodel.MyReplyRow{}
 	var answered []int
 	for rows.Next() {
-		var row model.MyReplyRow
+		var row displaymodel.MyReplyRow
 		var issueKey, issueTitle, project, slug, name, replyID *string
 		var subject, body string
 		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
@@ -871,7 +908,7 @@ func (s *server) readMyReplyRows(
 		var readThrough time.Time
 		var projectKey string
 		// The version is a Reply row's alone, so this scan is the one place that sets it: an
-		// Agent row carries none and sends none (model.MyReplyRow.Version).
+		// Agent row carries none and sends none (displaymodel.MyReplyRow.Version).
 		var version int64
 		if err := rows.Scan(
 			&row.ThreadID, &row.Kind, &row.Ref,
@@ -952,7 +989,7 @@ func (s *server) readMyReplyRows(
 // (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
 // held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
 // transaction, so it reads the snapshot the page read.
-func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, answered []int, origins text.Origins) error {
+func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReplyRow, answered []int, origins text.Origins) error {
 	if len(answered) == 0 {
 		return nil
 	}

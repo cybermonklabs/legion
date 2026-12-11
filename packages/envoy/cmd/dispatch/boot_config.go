@@ -4,8 +4,10 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -52,11 +54,25 @@ type bootConfig struct {
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
-	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's queue cap, the
-	// most entries its merge queue holds before the window's evaluator frees no more pull requests
-	// (mergeWindowQueueCaps); a repository it does not name has no cap.
+	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's configured queue
+	// cap: the most entries its merge queue holds before the window's evaluator frees no more pull
+	// requests (mergeWindowQueueCaps). A cap applies only while the recorded base-branch required
+	// checks include the exact name merge-window; otherwise the effective cap is 0.
+	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	IdentityHeader       string
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
+	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
+	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
+	MergeGroupCancels []mergecancel.Entry
+	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
+	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
+	CancelApp      *auth.AppConfig
+	IdentityHeader string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -116,6 +132,11 @@ type bootConfig struct {
 	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
 	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
 	CIReconcileAtStart bool
+	// CIReconcilePassDeadline replaces each pass's interval bound with a test's give-up moment
+	// (cireconcile.Reconciler.PassDeadline). Its zero value keeps the interval bound.
+	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
+	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
+	CIReconcilePassDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -131,7 +152,7 @@ type bootConfig struct {
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
-	// processes, zero for processes.HeartbeatInterval's five seconds; only
+	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
@@ -215,6 +236,11 @@ type bootConfig struct {
 	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
 	// it.
 	ReconcileAtStart bool
+	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
+	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
+	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// (startDispatchProcessWith).
+	PoolBudget int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
@@ -337,6 +363,10 @@ type bootConfig struct {
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
 	Answerer answererConfig
+	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
+	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	Writing writingSettings
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),
