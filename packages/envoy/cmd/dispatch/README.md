@@ -5126,7 +5126,6 @@ Migration `20261210232943_check_results_id_text` builds `check_results_id_text` 
 The text of a uuid uses none of the table's other indexes, so without it each such read scans the table; `0032_refs_provenance` builds the same expression index on `artifacts`, `asks`, `comments` and `messages` for the same reads of their kinds.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because a result may be recorded while it runs: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it, and a start applies it before it serves.
 A failed build leaves an INVALID index of that name on `check_results`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-Its census answers `0`: an ordinary index refuses and rewrites no row.
 The release before it reads and writes `check_results` as it did, and rolling back past it is an image rollback alone.
 
 Migration `20261125125702_after_merge_states` stores merge metadata, commit ancestry answers and deploys for result comparison.
