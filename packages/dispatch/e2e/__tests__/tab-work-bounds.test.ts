@@ -537,9 +537,7 @@ describe("requests", () => {
       reads: keys.map((key) => ({ answer: "unchanged", key, requests: 1 })),
       source: "hook",
     });
-    expect(hook.reads.map((read) => readJudgment(hook, read))).toEqual(
-      keys.map(() => "unchanged")
-    );
+    expect(hook.reads.map((read) => readJudgment(hook, read))).toEqual(keys.map(() => "unchanged"));
     expect(
       judgeRequests([hook]).breaches.map((item) => [
         item.classType,
@@ -558,9 +556,8 @@ describe("requests", () => {
       ])
     );
     expect(
-      judgeRequests([
-        { ...hook, reads: hook.reads.map((read) => ({ ...read, requests: 0 })) },
-      ]).breaches
+      judgeRequests([{ ...hook, reads: hook.reads.map((read) => ({ ...read, requests: 0 })) }])
+        .breaches
     ).toEqual([]);
   });
 
