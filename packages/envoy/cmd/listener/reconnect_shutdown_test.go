@@ -206,6 +206,17 @@ func (r *listenerRelay) holdNextBind(t *testing.T) {
 	t.Fatal("relay did not see the startup lookup and the first durable bind's two lookups")
 }
 
+// countSeen counts occurrences across the links under the relay's lock.
+func (r *listenerRelay) countSeen(trigger string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, link := range r.links {
+		count += bytes.Count(link.seen, []byte(trigger))
+	}
+	return count
+}
+
 // pause holds the protocol line completing the occurrence'th match of trigger, runs hook, and
 // then forwards that line. It is how a test lands a write of its own in the middle of a request
 // the listener is making: the write a hook makes is already in the bucket when the held call
@@ -230,6 +241,19 @@ func (r *listenerRelay) drop() {
 	defer r.mu.Unlock()
 	r.trigger = nil
 	r.holdAfter = 0
+	r.dropLinksLocked()
+}
+
+// dropKeepingHold closes the links while keeping the current hold armed for the next connection.
+func (r *listenerRelay) dropKeepingHold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dropLinksLocked()
+	r.heldBy = nil
+}
+
+// dropLinksLocked closes and forgets all links; the caller holds r.mu.
+func (r *listenerRelay) dropLinksLocked() {
 	for _, link := range r.links {
 		_ = link.client.Close()
 		if link.server != nil {
