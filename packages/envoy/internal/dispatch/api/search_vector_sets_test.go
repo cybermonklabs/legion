@@ -27,9 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1369,4 +1371,170 @@ func TestWithNoNextEmbedderTheFloorAndEveryAnswerAreMains(t *testing.T) {
 			t.Errorf("no search or check sent main's %s, so nothing here holds it: the server sent %v", form, ran)
 		}
 	}
+}
+
+// TestANewStoreSetGivesKeywordDocumentsAndCommentsTheMeaningOfTheirOwnWindowsInIt is
+// TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows over a set of
+// the new store, the set search reads: the own-window legs (searchOwnWindowLegs) give that set's
+// candidates the reach they give the embeddings store's, read from the set's rows. Of two comments
+// the word matches alike, the one whose window in the set means the query leads, though the other
+// leads by keywords alone; of two documents the word matches alike, the older one, whose window in
+// the set means the query, leads, though the newer leads by keywords alone, and it alone names a
+// block. The search's record names the meaning-every shape and the set. The same windows' rows in
+// embeddings hold no vector, so an own-window read of embeddings would give neither item the
+// meaning of its window, and the page would stand in keyword order.
+//
+// The plan of the statement that search runs, over the set's rows grown with thousands of windows
+// of other owners (growSetWindows), reads the comment and the document windows from
+// embedding_set_rows through embedding_set_rows_window_owner alone, keyed on the window's kind,
+// its owner and the set, and reads no embeddings, as
+// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner and
+// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore hold the embeddings store's reads to
+// embeddings_window_owner (setWindowsRead, ownWindowRowsRead).
+func TestANewStoreSetGivesKeywordDocumentsAndCommentsTheMeaningOfTheirOwnWindowsInIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	own := setEmbedder{identity: nextSetIdentity, dimension: nextSetSize}
+	database := storetest.Open(t)
+	sets, err := vectorsets.Register(ctx, database, vectorsets.Setup{Current: searchKey(nextSetKey, own, nextSetFloor)})
+	if err != nil {
+		t.Fatalf("register the vector sets: %v", err)
+	}
+	set := *sets.State().Current
+	if set.Store != vectorsets.SetRowsStore {
+		t.Fatalf("registered %s, want a set of the new store for search to read", set)
+	}
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, vectorSets: sets})
+	issue := createInteractionIssue(t, handler, "SETW", "Survey kit", "The kit list.")
+	first := searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
+	second := searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
+	lower, higher := min(first, second), max(first, second)
+	older := createProjectDocument(t, handler, "SETW", "notes-one.md", "# Notes\n\nAstrolabe sighting one.\n")
+	newer := createProjectDocument(t, handler, "SETW", "notes-two.md", "# Notes\n\nAstrolabe sighting two.\n")
+	windowOwedOwners(t, deps)
+	embedSet(t, database, set, own, 0)
+	// Each owner's windows in the set at the similarity to the query the test gives them: near it,
+	// above the set's floor, for the higher comment and the older document, and far from it, under
+	// the floor, for the other two.
+	for _, owner := range []struct {
+		kind, key  string
+		similarity float64
+	}{
+		{refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(higher), 0.9},
+		{refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(lower), 0.1},
+		{refs.DocumentWindowKind, older.ID, 0.9},
+		{refs.DocumentWindowKind, newer.ID, 0.1},
+	} {
+		written, err := database.Pool.Exec(ctx, `update embedding_set_rows set embedding = $4::vector
+			where set_id = $1 and kind = $2 and split_part(id, '#', 1) = $3 and embedded_hash is not null`,
+			set.ID, owner.kind, owner.key, embed.Literal(nextSetVector(owner.similarity)))
+		if err != nil || written.RowsAffected() == 0 {
+			t.Fatalf("set the embedded windows of %s %s in %s at %.1f to the query: %d rows, %v",
+				owner.kind, owner.key, set, owner.similarity, written.RowsAffected(), err)
+		}
+	}
+	var embedded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind in ($1, $2) and embedding is not null`,
+		refs.ItemComment.WindowKind(), refs.DocumentWindowKind).Scan(&embedded); err != nil {
+		t.Fatalf("count the embedded comment and document windows of embeddings: %v", err)
+	}
+	if embedded != 0 {
+		t.Fatalf("embeddings holds %d comment or document windows with a vector, want none: a read of them would then give meaning too", embedded)
+	}
+
+	const target = "/api/v1/search/results?q=astrolabe&kind=comment&kind=document"
+	answer := searchUnindexedKinds(t, handler, target)
+	want := map[string][]string{"comment": {higher, lower}, "document": {older.ID, newer.ID}}
+	if answer.degraded != "" || fmt.Sprint(answer.hits) != fmt.Sprint(want) {
+		t.Errorf("%s answered %v (degraded %q), want %v: the comment and the document whose own windows in %s mean the query lead their kinds",
+			target, answer.hits, answer.degraded, want, set)
+	}
+	served.detached.Wait()
+	record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
+	if record.Shape != searchShapeMeaningEvery {
+		t.Errorf("%s ran the shape %q, want %q", target, record.Shape, searchShapeMeaningEvery)
+	}
+	requireRecordNamesTheSet(t, "the record of "+target, record, nextSetIdentity, itemblocks.TextTwo)
+	for _, result := range searchResponseOn(t, handler, "/api/v1/search", "q=astrolabe&kind=document").Results {
+		if named := result.BlockID != nil; named != (result.ID == older.ID) {
+			t.Errorf("the document %s names a block: %t, want a block for %s alone, whose window in %s means the query", result.ID, named, older.ID, set)
+		}
+	}
+
+	growSetWindows(t, database, set)
+	kinds := searchNoKind &^ (1<<searchCommentKind | 1<<searchDocumentKind)
+	parameters := searchParameters{text: "astrolabe", kinds: kinds, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, kinds.statementsOf(set).meaningEvery,
+		searchScanSettings(searchMeaningScan, searchStatementBound),
+		presentSetMeaningArguments(t, ctx, database, parameters, nextSetVector(1), nextSetFloor, nextSetIdentity)...)
+	nodes := explaintest.Nodes(t, plan)
+	for _, node := range nodes {
+		if node.Relation == vectorsets.EmbeddingsStore.String() {
+			t.Errorf("the statement over %s reads %s:\n%s", set, node, explaintest.Outline(t, plan))
+		}
+	}
+	for _, windowKind := range []string{refs.ItemComment.WindowKind(), refs.DocumentWindowKind} {
+		vectors, through := setWindowsRead(nodes, windowKind)
+		if vectors == 0 || len(through) == 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embedding_set_rows_window_owner" }) {
+			t.Errorf("the statement over %s read %.0f %s vectors, through %v, want some, through embedding_set_rows_window_owner alone:\n%s",
+				set, vectors, windowKind, through, explaintest.Outline(t, plan))
+		}
+	}
+}
+
+// growSetWindows is growOwnWindows over set's rows in embedding_set_rows: it adds ownWindowsGrown
+// document windows and as many comment windows to set, each of an owner of its own that no
+// document or comment is, with no vector, and analyzes the table, so its planner prices a read of
+// every window of either kind in the set at thousands of rows and a read of one owner's at about
+// one, as production's planner does.
+func growSetWindows(t *testing.T, database *store.Store, set vectorsets.Set) {
+	t.Helper()
+	ctx := context.Background()
+	written, err := database.Pool.Exec(ctx, `
+		insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedded_hash, covers)
+		select $1, k.kind, k.prefix || gen_random_uuid() || '#b1', 'A window of no item', md5(k.kind || n), md5(k.kind || n), array['b1']
+		from generate_series(1, $2::int) n
+		cross join (values ('`+refs.DocumentWindowKind+`', ''), ('`+refs.ItemComment.WindowKind()+`', '`+refs.ItemComment.WindowOwnerKey("")+`')) k(kind, prefix)
+	`, set.ID, ownWindowsGrown)
+	if err != nil {
+		t.Fatalf("grow the document and comment windows of %s: %v", set, err)
+	}
+	if written.RowsAffected() != 2*ownWindowsGrown {
+		t.Fatalf("grew %d windows of %s, want %d", written.RowsAffected(), set, 2*ownWindowsGrown)
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze embedding_set_rows"); err != nil {
+		t.Fatalf("analyze embedding_set_rows: %v", err)
+	}
+}
+
+// setWindowsRead is ownWindowRowsRead over the rows of a set of the new store: the live rows that
+// the plan's reads of windowKind's windows in embedding_set_rows hand up, summed over their loops,
+// of the reads that test the set's predicate (searchOwnWindowLeg's vector read, meaningSetMatch,
+// whose embedded_hash test the count's read lacks), and the index each read of those windows goes
+// through, "" for a read through none.
+func setWindowsRead(nodes []explaintest.Node, windowKind string) (vectors float64, through []string) {
+	for _, node := range nodes {
+		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
+			continue
+		}
+		relation := node.Relation
+		for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
+			relation = nodes[at].Relation
+		}
+		if relation != vectorsets.SetRowsStore.String() {
+			continue
+		}
+		switch node.Type {
+		case "Bitmap Index Scan":
+			through = append(through, node.Index)
+			continue
+		case "Bitmap Heap Scan":
+		default:
+			through = append(through, node.Index)
+		}
+		if strings.Contains(node.Filter, "embedded_hash") {
+			vectors += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		}
+	}
+	return vectors, through
 }

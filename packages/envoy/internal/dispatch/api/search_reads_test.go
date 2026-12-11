@@ -322,13 +322,18 @@ func TestSearchReadsNoMoreBuffersThanMain(t *testing.T) {
 		{"a five-word question holding the common word", "where is the " + subjects.common + " kept"},
 		{"a 30-word sentence", strings.Join(subjects.sentence, " ")},
 	}
+	ctx := context.Background()
 	for _, form := range forms {
 		var mainCommon, mainRare float64
 		for _, query := range queries {
-			base := searchQueryArguments(searchParameters{text: query.text, project: form.project,
-				limit: searchDefaultLimit, viewer: everyProjectViewer})
+			parameters := searchParameters{text: query.text, project: form.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			base := searchQueryArguments(parameters)
+			// Each statement of the present takes its keyword candidates from the bm25 read, whose
+			// answer it binds after its own arguments; the read reads search_items and no vector
+			// set, so both sides bind the one answer (bm25ReadAnswered, which writes nothing).
+			read := bm25ReadAnswered(t, ctx, database, parameters, nil)
 			withVector := func(vector, identity string) []any {
-				return slices.Concat(base[:8], []any{vector, vectorsets.DefaultFloor, identity}, base[8:])
+				return slices.Concat(base[:8], []any{vector, vectorsets.DefaultFloor, identity}, base[8:], read)
 			}
 			name := fmt.Sprintf("%s, %s", query.name, form.name)
 			mainPlan := readsPlan(t, conn, "main's "+name, form.main, withVector(subjects.mainVector, subjects.mainModel))

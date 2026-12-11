@@ -407,16 +407,18 @@ func TestAnInvalidIndexOfTheSetIsBuiltAgain(t *testing.T) {
 	}
 }
 
-// The builder builds each index of a set with the maintenance memory a marked migration's build
-// runs with (pgmigrate.SetIndexBuildMemory): pgmigrate.IndexBuildMaintenanceWorkMem, or more where
-// the session's own maintenance_work_mem is larger, and no parallel maintenance worker. An event
-// trigger on each CREATE INDEX refuses a build under less memory or with a worker, so the builder
-// fails unless every build of the set's five indexes ran under both. The builder's connection is
-// its own and is closed after the builds, so no other session can read its settings; the build's
-// own backend reads them in the trigger. Postgres lets only a superuser create an event trigger,
-// so this test needs the test database's login to be one, as CI's is (as pgmigrate's
+// The builder builds each index of a set under a marked migration's build settings
+// (pgmigrate.SetIndexBuildSettings): pgmigrate.IndexBuildMaintenanceWorkMem, or more where the
+// session's own maintenance_work_mem is larger, no parallel maintenance worker, statement_timeout
+// and transaction_timeout 0 (a role's or a database's bound would end a long build before it
+// commits, leaving the index INVALID) and client_min_messages error. An event trigger on each
+// CREATE INDEX refuses a build under any other value of those five, so the builder fails unless
+// every build of the set's five indexes ran under all of them. The builder's connection is its own
+// and is closed after the builds, so no other session can read its settings; the build's own
+// backend reads them in the trigger. Postgres lets only a superuser create an event trigger, so
+// this test needs the test database's login to be one, as CI's is (as pgmigrate's
 // TestALockingPinsItsTimeoutOnTheMigration does).
-func TestTheBuilderBuildsWithTheMigrationsMaintenanceMemory(t *testing.T) {
+func TestTheBuilderBuildsWithTheMigrationsBuildSettings(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	set := current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024))
@@ -427,6 +429,13 @@ func TestTheBuilderBuildsWithTheMigrationsMaintenanceMemory(t *testing.T) {
 			end if;
 			if current_setting('max_parallel_maintenance_workers') <> '0' then
 				raise exception 'build ran with % parallel maintenance workers', current_setting('max_parallel_maintenance_workers');
+			end if;
+			if current_setting('statement_timeout') <> '0' or current_setting('transaction_timeout') <> '0' then
+				raise exception 'build ran under statement_timeout % and transaction_timeout %',
+					current_setting('statement_timeout'), current_setting('transaction_timeout');
+			end if;
+			if current_setting('client_min_messages') <> 'error' then
+				raise exception 'build ran with client_min_messages %', current_setting('client_min_messages');
 			end if;
 		end $fn$`)
 	mustExec(t, database, `create event trigger test_check_build_memory on ddl_command_start when tag in ('CREATE INDEX')

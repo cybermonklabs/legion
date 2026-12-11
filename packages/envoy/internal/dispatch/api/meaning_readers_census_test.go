@@ -172,7 +172,7 @@ var vectorSetReaders = map[string]map[string]string{
 		"reportSubjects":      "the embeddings store's set alone: the statement the seed report prints for reading the subjects' query vector",
 	},
 	"internal/dispatch/api/search_vector_sets.go": {
-		"meaningSetFrom": "the one set each meaning statement of search and of the related-item check is rendered for (searchKinds.statementsOf, searchAsOfMeaningQuery, relatedMeaningStatementsOf): the embeddings store's, in main's words, at the query embedder's identity (`e.model = $11`, the cross-project leg's `$3`), or one set of the new store, of embedding_set_rows under its id; the issue, document, comment, ask and message arms, the as-of windows walk and the cross-project leg all name the store through it",
+		"meaningSetFrom": "the one set each meaning statement of search and of the related-item check is rendered for (searchKinds.statementsOf, searchAsOfMeaningQuery, relatedMeaningStatementsOf): the embeddings store's, in main's words, at the query embedder's identity (`e.model = $11`, the cross-project leg's `$3`), or one set of the new store, of embedding_set_rows under its id; the issue, document, comment, ask and message arms, the own-window legs' counts and nearest-window reads of the documents and comments the keyword arms keep, the as-of windows walk and the cross-project leg all name the store through it",
 	},
 	"internal/dispatch/benchtime/subjects.go": {
 		"bindSubjects": "the one set search reads on the database measured (movedSet): the embeddings store's, at whatever model embedded the subject issue, or the set of the new store the newest move went to, under its id: the query vector and its model, which the benchmarks bind as a search's $9 and $11",
@@ -256,12 +256,16 @@ var vectorSetReaders = map[string]map[string]string{
 // (meaningStatementsOf, every statement TestMainMeaningStatementsGolden holds): rendered for the
 // embeddings store's set, whatever the id of its catalog row, each is the text rendered for the
 // set that names no id, which that golden test holds to main's byte for byte; and rendered for a
-// set of the new store at 1,024 dimensions each reads embedding_set_rows alone and holds every
-// one of those reads to the set on its own - the set's id as a literal and the set's identity in
-// that read's predicate, and that read ordered by the set's own vector expression at its size -
-// and names no embeddings and no model column; a form that is no statement for the embeddings
-// store's set (a set of kinds whose meaning statement of the present would read no arm,
-// searchMeaningUnindexedKinds) is none for the new store's either. The coverage route's statement
+// set of the new store at 1,024 dimensions each reads embedding_set_rows alone, as many times as
+// the embeddings store's form reads embeddings, so no read of main's, the own-window legs' among
+// them (searchOwnWindowLegs), is left out or added, and holds every one of those reads to the set
+// on its own - the set's id as a literal and the set's identity in that read's predicate, and
+// that read ordered by the set's own vector expression at its size - and names no embeddings and
+// no model column. A read that takes no column of its rows, the own-window count of a candidate's
+// windows (searchOwnWindowLeg), reads no vector and counts the windows of every model as main's
+// count does, so it is held to the set by the set's id as a literal alone, keyed on the window's
+// kind and owner (embedding_set_rows_window_owner's key). A form that is no statement for the
+// embeddings store's set is none for the new store's either. The coverage route's statement
 // of the embeddings store's set is held to main's by embedqueue's TestMainCoverageStatementGolden;
 // a set of the new store has a statement of its own there (setCoverageStatement, on the census
 // above).
@@ -381,9 +385,8 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 			t.Errorf("%s (%s, %s) rendered for %s "+what+":\n%s",
 				append(append([]any{name, rendered.set, rendered.form, next}, args...), rendered.text)...)
 		}
-		// A set of kinds whose statement of the present reads no meaning arm has no meaning text
-		// over any set (searchMeaningUnindexedKinds, searchStatements.build): the embeddings
-		// store's form is empty, and so must the new store's be.
+		// A form that is no statement over the embeddings store's set must be none over the new
+		// store's either (searchStatements.build builds every set's forms alike).
 		if mains[name].text == "" {
 			if rendered.text != "" {
 				fault("is a statement, where the embeddings store's form of this set of kinds is none")
@@ -397,12 +400,18 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 		// between the read before it and this one. A count over the whole text would take one
 		// arm's predicate for another's.
 		reads := vectorSetRead.FindAllStringIndex(text, -1)
+		mainReads := vectorSetRead.FindAllStringIndex(sqlWhitespace.ReplaceAllString(strings.ToLower(mains[name].text), " "), -1)
 		switch {
 		case len(reads) == 0:
 			fault("reads no embedding_set_rows")
 			continue
 		case embeddingsRead.MatchString(text) || strings.Contains(text, ".model "):
 			fault("names embeddings or a model column")
+			continue
+		case len(reads) != len(mainReads):
+			// Each read of the embeddings store's set, an arm's, an own-window leg's count or its
+			// nearest-window read, is one read of the set's rows: none is left on main's reach alone.
+			fault("reads embedding_set_rows %d times, where the embeddings store's form reads embeddings %d times", len(reads), len(mainReads))
 			continue
 		}
 		for index, at := range reads {
@@ -419,6 +428,24 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 			// is the arm above, whose own order by names the same alias.
 			if opener := strings.LastIndex(before, "select "); opener >= 0 {
 				before = before[opener:]
+			}
+			if before == "select " {
+				// A read that takes no column of its rows, the own-window count of a candidate's
+				// windows (searchOwnWindowLeg), reads no vector and counts every window of the set
+				// whatever its vector, as main's count does every model's: it is held to the set
+				// by the set's id as a literal, keyed on the window's kind and its owner, the key
+				// of embedding_set_rows_window_owner.
+				switch {
+				case !strings.Contains(after, alias+".set_id = "+setID):
+					fault("counts embedding_set_rows under %s (read %d of %d) without the set's id %s as a literal in that read's predicate",
+						alias, index+1, len(reads), setID)
+				case !strings.Contains(after, alias+".kind = '") || !strings.Contains(after, "split_part("+alias+".id, '#', 1) = "):
+					fault("counts embedding_set_rows under %s (read %d of %d) keyed on no window kind and owner",
+						alias, index+1, len(reads))
+				case strings.Contains(after, alias+".embedding"):
+					fault("reads a vector in the count under %s (read %d of %d), which reads no column", alias, index+1, len(reads))
+				}
+				continue
 			}
 			switch {
 			case !strings.Contains(after, alias+".set_id = "+setID+" and "+alias+".embedded_hash is not null and "):

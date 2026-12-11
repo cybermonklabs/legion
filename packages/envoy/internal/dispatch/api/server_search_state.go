@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverSearchState holds search and related-item state shared by the server's handlers.
+// serverSearchState holds search, related-item and reference-read state shared by the server's
+// handlers.
 type serverSearchState struct {
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -97,6 +98,13 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
+	// referencesBound overrides the bound an issue's references read runs under
+	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
+	// means referencesClosureBound. Only a test sets it: a test server that sets
+	// none runs under testReferencesClosureBound (testServerOptions' referencesBound), so a read a
+	// loaded machine slows is not refused, and a test of the bound itself passes
+	// referencesClosureBound.
+	referencesBound time.Duration
 	// searchFallbackBudget overrides the keyword fallback's allowance for a search of the present.
 	// Zero, which every server the deployment builds leaves it, keeps searchTimeoutFallbackBudget
 	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
@@ -106,6 +114,13 @@ type serverSearchState struct {
 	// A search at a cut keeps its own share of the bound instead (searchBoundsAtACut), which
 	// searchCutKeywordBudget overrides.
 	searchFallbackBudget time.Duration
+	// slotWait overrides how long an interactive search waits in line for a meaning slot
+	// (meaningSlotWaitBound); zero, which every server the deployment builds leaves it, means
+	// meaningSlotWait. Only a test sets it: a row that must see a search take a slot that comes
+	// free, or leave the line when its client leaves, gives it pastTheRun, and a row of a busy
+	// search gives it a short wait it holds every slot through (search_busy_test.go), so none is a
+	// race against 2 s of wall clock.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
 	// Only a test sets it.

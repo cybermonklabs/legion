@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,8 +59,9 @@ import (
 // The end of the file is R3's two oracle tests. TestSearchAnswersMainsRowsOrderTotalAndReachable
 // holds search's four statements to main's, for every set of kinds a request can name, over a
 // corpus whose word matches more items of each kind than any arm's limit, with main's meaning
-// statements read over that corpus less its document and comment windows, which this build's
-// meaning statements of the present leave out (searchMeaningUnindexedKinds).
+// statements read over that corpus less the document and comment windows of the items its keyword
+// statement does not keep, whose meaning this build's statements of the present read from their own
+// windows alone (searchOwnWindowLegs).
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
 // to main's at 588af9ce over a corpus written through the routes, so a cut has events to read.
 
@@ -1191,6 +1193,27 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // parameters relatedSearch binds it.
 const mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningArmsScoped + mainAt4975RelatedMeaningTail
 
+// The other related-item reference shapes use the frozen search arms, with the acting
+// credential renumbered for the related-item check. The excluding form adds its owner filter.
+var (
+	mainAt4975RelatedMeaningQuery = mainAt4975RelatedMeaningOpener +
+		strings.ReplaceAll(mainAt4975SearchMeaningArms, "$18", "$14") + mainAt4975RelatedMeaningTail
+	mainAt4975RelatedMeaningJoinedQuery = mainAt4975RelatedMeaningOpener +
+		strings.ReplaceAll(mainAt4975SearchMeaningArmsJoined, "$18", "$14") + mainAt4975RelatedMeaningTail
+	mainAt4975RelatedMeaningExcludingQuery       = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArms)
+	mainAt4975RelatedMeaningScopedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsScoped)
+	mainAt4975RelatedMeaningJoinedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsJoined)
+)
+
+func mainAt4975RelatedMeaningExcluding(arms string) string {
+	tail := strings.ReplaceAll(mainAt4975RelatedMeaningTail, "$14", "$15")
+	tail = strings.Replace(tail, ") arms where ", `) arms where not (coalesce(case when owner_artifact_id is null then 'issue:' || issue_key
+                     else 'document:' || owner_artifact_id end, '') = any($14::text[])
+      or (kind = 'document' and 'document:' || id = any($14::text[]))
+      or (kind = 'ask' and 'ask:' || id = any($14::text[]))) and `, 1)
+	return mainAt4975RelatedMeaningOpener + strings.ReplaceAll(arms, "$18", "$15") + tail
+}
+
 // The pieces of main's statements at a cut, as main built them at commit 588af9ce: searchAsOfQuery
 // and searchAsOfMeaningQuery, each for a search that ranks each post kind first (ranksFirst true,
 // searchParameters.ranksFirstAtACut) and for one that reads each post kind's matches whole, over
@@ -2110,8 +2133,10 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
 // statement answers them, and the total, the reachable and the items of the page, each written
 // "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
+// uncapped is each row as text without its last column, total_capped, which every page of this
+// build carries (searchPageAndTailReading) and main's frozen texts do not.
 type statementAnswer struct {
-	rows             []string
+	rows, uncapped   []string
 	total, reachable int64
 	items            []string
 }
@@ -2133,6 +2158,7 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
 	// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
 	// The kind and the id are null on a page past the last row.
 	var kind, id *string
@@ -2154,7 +2180,8 @@ const (
 	// totalOpen leaves the total to the comparison with main's answer: the filter narrows the
 	// matches by an amount this test does not state.
 	totalOpen searchFilterTotal = iota
-	// totalEvery is every match of the kind's word, 1,500 in every project and 750 in one.
+	// totalEvery is every match of the kind's word, 1,500 in every project and 750 in one, which
+	// a search of the present counts up to searchTotalCap.
 	totalEvery
 	// totalNone is no match at all, and no item on the page.
 	totalNone
@@ -2209,53 +2236,106 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-// searchWithoutUnindexedWindows deletes every window of the kinds this build's meaning statements
-// of the present leave out (searchMeaningUnindexedKinds), a document's and a comment's, inside the
-// transaction R3 reads main's meaning statement in, so main's statement answers what it answers
-// over a corpus with no such window: what this build's statement must answer over the whole
-// corpus, since it reads none of them. runSearchStatement rolls the transaction back, so the next
-// read finds every window again.
-const searchWithoutUnindexedWindows = `delete from embeddings where kind in ('document_block', 'comment_block')`
+// searchWithoutUnkeptWindows is the statement that deletes, inside the transaction R3 reads main's
+// meaning statement in, every document and comment window but the windows of the items keep names
+// ("kind/id", as statementAnswer writes them): the documents and comments whose meaning this
+// build's statement reads for the same search (searchKeptByKeywords). This build's meaning
+// statements of the present run no document or comment arm (searchMeaningUnindexedKinds) and read
+// the windows of exactly those items (searchOwnWindowLegs), so main's statement over that corpus
+// answers what this build's must answer over the whole one. runSearchStatement rolls the
+// transaction back, so the next read finds every window again.
+func searchWithoutUnkeptWindows(keep []string) string {
+	owners := []string{}
+	for _, item := range keep {
+		switch kind, id, _ := strings.Cut(item, "/"); kind {
+		case "document":
+			owners = append(owners, "'"+id+"'")
+		case "comment":
+			owners = append(owners, "'comment/"+id+"'")
+		}
+	}
+	return "delete from embeddings where kind in ('document_block', 'comment_block') and split_part(id, '#', 1) <> all (array[" +
+		strings.Join(owners, ", ") + "]::text[])"
+}
+
+// searchKeptByKeywords is every document and comment among its kind's keyword candidates, the
+// first contracts.SearchKindDepth rows of main's keyword statement for parameters' set, that fit
+// in its window budget, as "kind/id": the candidates whose own windows this build's statement
+// reads (searchOwnWindowLegs), whatever the page. It reads main's page of every reachable row,
+// from offset 0 with a limit of every kind's depth, which the legs cannot outnumber, and takes
+// each kind's rows in their page order, which within a kind is the keyword rank order, since no
+// document or comment row is own. Every item of R3's fixture holds one window, so of a kind's
+// candidates the first as many as its window budget (searchOwnWindowDocumentWindows,
+// searchOwnWindowCommentWindows) fit and the rest keep their keyword score: every one of the 100
+// documents, and the first 50 comments, which leaves 50 comments held to main's answer with no
+// window of theirs, as this build reads none of them.
+func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) []string {
+	t.Helper()
+	fit := map[string]int{
+		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
+		"comment":  min(contracts.SearchKindDepth, searchOwnWindowCommentWindows),
+	}
+	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
+	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
+		withoutViewer(searchQueryArguments(parameters)), searchScanSettings(searchKeywordScan, searchStatementBound))
+	if int64(len(answer.items)) != answer.reachable {
+		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
+	}
+	var kept []string
+	taken := map[string]int{}
+	for _, item := range answer.items {
+		if kind, _, _ := strings.Cut(item, "/"); (kind == "document" || kind == "comment") && taken[kind] < fit[kind] {
+			taken[kind]++
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
 
 // TestSearchAnswersMainsRowsOrderTotalAndReachable holds R3: each keyword arm ranks and counts
-// every match whatever its age, and a search answers the rows, the order, the total and the
-// reachable main's statements at 497581c7 answer, which are main's statements at 588af9ce byte for
-// byte, for every set of kinds it names. The fixture (newSearchResultsFixture) gives each of the
-// five kinds 1,500 items holding the kind's word, the oldest of them the best match by ts_rank_cd
-// and by vector, and each kind's word is a query.
+// every match whatever its age, and a search answers what main's statements at 497581c7 answer,
+// which are main's statements at 588af9ce byte for byte, for every set of kinds it names. The
+// fixture (newSearchResultsFixture) gives each of the five kinds 1,500 items holding the kind's
+// word, the oldest of them the best match by ts_rank_cd and by vector, and each kind's word is a
+// query.
 //
-// For each query, each of the four statements - searchQuery, and searchQueryMeaning,
-// searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
-// for the word - runs for each project form its caller binds it with (every project and one),
-// with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments. The live statement uses the
-// route's settings (searchScanSettings over searchKeywordScan or searchMeaningScan), including
-// its 15-second bound (D3). The meaning reference disables index scans and its SQL timeout to
-// find candidates exactly; the test harness still bounds the whole test.
+// For each query, each of the four statements of the present - the keyword statement, and the
+// meaning statements over every project, one project's column and the joined owners, over the
+// vector the fake embedder answers for the word - runs for each project form its caller binds it
+// with (every project and one), with no filter and with each of status, author, updated_since and
+// kinds alone, at offsets 0 and 50, this build's text and main's over the same search, each bound
+// to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
+// with main's own (mainAt4975Arguments). The live statement uses the route's settings
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
+// (D3). The meaning reference disables index scans and its SQL timeout to find candidates exactly;
+// the test harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
-// the same rows in the same order. A search narrowed by nothing, or by kinds that include the
-// word's own, must count all 1,500 of the kind's matches, or the 750 of one project; a search
-// naming only other kinds must count none and page none, and is read at offset 0 alone, since
-// no later page holds anything. The first page of a search whose filters keep the oldest item
-// must hold it.
+// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. A search of the present
+// ranks by BM25 and reciprocal rank fusion, so its order and scores differ from main's. Its
+// answer is held to main's as far as requirePresentAnswer says it still answers it: kinds, words,
+// total and the same hits wherever both answers end on the page. A search narrowed by nothing, or
+// by kinds that include the word's own, must count all 1,500 matches up to searchTotalCap, or the
+// 750 of one project; a search naming only other kinds must count and page none. The first page
+// of a search whose filters keep the oldest item must hold it.
 //
 // This build's meaning statements of the present leave out the document and comment arms
-// (searchMeaningUnindexedKinds), and main's read them, so main's meaning statement is read with
-// every document and comment window deleted in its transaction (searchWithoutUnindexedWindows).
-// For wombat, quokka and tapir those windows are orthogonal to the query, below
-// searchMeaningFloor, and the deletion changes nothing; for ibex and okapi they are the nearest,
-// and main's statement over the whole corpus ranks them by meaning where this build ranks those
-// items by their keyword arm alone. So every arm this build runs, the fusion, the totals and the
-// page are still held to main's, and the two arms it no longer runs at the present are not:
-// those run at a cut, whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable
-// holds to main's. A set that ranks documents, comments or both and no other kind builds no
-// meaning text (searchKinds.statements, which TestEverySearchStatementRunsInsideItsBoundedTransaction
-// holds), and runSearch answers each of its searches by its keyword statement
-// (searchKinds.readsMeaning), so for that set no meaning statement is read, and its answer is
-// searchQuery's for the same set, filter and project, which is held to main's.
+// (searchMeaningUnindexedKinds) and give each document and comment its kind's keyword arm keeps,
+// within the kind's window budget, the meaning of its own windows (searchOwnWindowLegs), where
+// main's arms read every window of the kind. So main's meaning statement is read with every
+// document and comment window deleted in its transaction but those of exactly those candidates
+// (searchWithoutUnkeptWindows, searchKeptByKeywords): there main's document and comment arms find
+// them alone, each by its nearest window, well inside their window limit and their depth, which is
+// where this build is to score and rank each of them as main does. For wombat, quokka and tapir no
+// document or comment holds the word, and the deletion changes nothing, since those windows are
+// orthogonal to the query; for ibex and okapi the candidates are the best match and the newest
+// items of 1,500, and main over the whole corpus ranks the 100 nearest by meaning, most of which
+// are no candidate and this build does not find at the present. So every arm this build runs, the
+// meaning term and block of every candidate, the fusion, the totals and the page are held to
+// main's, and the items only main's two arms find by meaning are not: those are found at a cut,
+// whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds to main's. A set
+// that ranks documents, comments or both and no other kind is held so too.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -2279,13 +2359,13 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
-		{"searchQuery", false, []string{every, one}, false,
+		{"keyword", false, []string{every, one}, false,
 			func(s *searchStatements) string { return s.keyword }},
-		{"searchQueryMeaning", true, []string{every}, false,
+		{"meaningEvery", true, []string{every}, false,
 			func(s *searchStatements) string { return s.meaningEvery }},
-		{"searchQueryMeaningScoped", true, []string{one}, false,
+		{"meaningScoped", true, []string{one}, false,
 			func(s *searchStatements) string { return s.meaningScoped }},
-		{"searchQueryMeaningJoined", true, []string{every, one}, true,
+		{"meaningJoined", true, []string{every, one}, true,
 			func(s *searchStatements) string { return s.meaningJoined }},
 	}
 	for index, kind := range searchResultsKinds {
@@ -2323,11 +2403,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 									arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
+								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
+								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
 								if statement.generic && project != every {
 									settings = append(settings, searchGenericPlanSetting)
-								}
-								if statement.meaning && !parameters.kinds.readsMeaning() {
-									return
 								}
 								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
@@ -2335,28 +2414,26 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if statement.meaning {
 									// Exact reference work is not a production latency check.
 									// Keep the live settings bounded; the test harness bounds this read.
-									// Main reads the document and comment windows this build's
-									// statement leaves out, so it reads the corpus without them.
+									// Main reads the corpus without the document and comment
+									// windows of the items its keyword statement does not keep.
 									referenceSettings = append(slices.Clone(settings),
 										"set local statement_timeout = 0",
 										"set local enable_indexscan = off",
 										"set local enable_bitmapscan = off",
-										searchWithoutUnindexedWindows)
+										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, withoutViewer(arguments), referenceSettings)
+								want := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								if !slices.Equal(got.rows, want.rows) {
-									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
-										strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
-								}
+								requirePresentAnswer(t, ctx, fixture.database, parameters, got, want)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
 									if project != every {
 										matches /= 2
 									}
-									if got.total != matches {
-										t.Fatalf("total = %d, want every one of the %d matches of %q", got.total, matches, kind.word)
+									if counted := min(matches, searchTotalCap); got.total != counted {
+										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
+											got.total, counted, matches, kind.word, searchTotalCap)
 									}
 								case totalNone:
 									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
@@ -2508,7 +2585,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					main:       readStatementAnswer(t, ctx, w.database, main, withoutViewer(arguments), settings),
+					// main's statements at 588a open q with the broadened run's two values, as main's
+					// at 497581c7 do, before the four this build's opener binds (mainAt4975Arguments).
+					main: readStatementAnswer(t, ctx, w.database, main, mainAt4975Arguments(arguments, statement.meaning), settings),
 				})
 			}
 		}
@@ -2538,9 +2617,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
-			if !slices.Equal(got.rows, c.main.rows) {
+			// This build's page carries total_capped last (searchPageAndTailReading), which main's
+			// text predates, so the rows are compared without it.
+			if !slices.Equal(got.uncapped, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
+					strings.Join(got.uncapped, "\n"), strings.Join(c.main.rows, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+

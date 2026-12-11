@@ -170,7 +170,9 @@ A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
+it prints the commands to preserve its databases and move them to a container with the setting.
+The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
 `lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
@@ -1803,6 +1805,10 @@ The copy stays in the Job.
 `corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
+Each Postgres server it starts runs with `pg_textsearch.compress_segments=off`, as production's Cloud SQL flag sets it: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0), and an index holding one refuses every read until `REINDEX`.
+It starts a new server on `--pg-data`, which `initdb` refuses where it is not empty, and restarts that server with the same setting, so it reuses no server or data directory that runs without it.
+`corpus-copy.test.sh` tests the restore with stand-in storage, `psql` and PostgreSQL tools, and checks that both starts of the server carry the setting.
+CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 A night that holds the vector set catalog's three tables, `embedding_sets`, `embedding_set_rows` and `embedding_set_moves`, has them loaded too.
 A night without them restores as before, and every night of the export is without them until dispatch://INFRA-5542 adds them to it.

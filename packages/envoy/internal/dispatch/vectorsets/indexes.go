@@ -223,10 +223,10 @@ const liveSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' 
 // It builds on a connection of its own, out of the pool and closed when it returns, under
 // indexBuilderLock (lockIndexBuilder), with the session the migration runner pins for a concurrent
 // build (pgmigrate.PinIndexBuildSession: each lock wait bounded at pgmigrate.IndexBuildLockTimeout,
-// which says why) and the maintenance memory a marked migration's build runs with
-// (pgmigrate.SetIndexBuildMemory: pgmigrate.IndexBuildMaintenanceWorkMem or the session's larger
-// maintenance_work_mem, and no parallel maintenance worker, for the reasons
-// IndexBuildMaintenanceWorkMem gives). The connection is closed after the builds, so nothing gives
+// which says why) and a marked migration's build settings (pgmigrate.SetIndexBuildSettings:
+// pgmigrate.IndexBuildMaintenanceWorkMem or the session's larger maintenance_work_mem, no parallel
+// maintenance worker, statement_timeout and transaction_timeout 0, and client_min_messages error,
+// each for its reason there). The connection is closed after the builds, so nothing gives
 // the session its earlier values back. Before each build it drops an INVALID index of the index's
 // own name on embedding_set_rows, which a build that failed, was cancelled or was killed leaves, so
 // it is built again rather than skipped by IF NOT EXISTS (pgmigrate.DropLeftoverIndex, the
@@ -263,7 +263,7 @@ func BuildIndexes(ctx context.Context, database *store.Store) error {
 	if err := pgmigrate.PinIndexBuildSession(ctx, conn); err != nil {
 		return fmt.Errorf("build the vector sets' indexes: pin the session: %w", err)
 	}
-	if err := pgmigrate.SetIndexBuildMemory(ctx, conn); err != nil {
+	if err := pgmigrate.SetIndexBuildSettings(ctx, conn); err != nil {
 		return fmt.Errorf("build the vector sets' indexes: %w", err)
 	}
 	rows, err := conn.Query(ctx, liveSetsOfTheNewStore)

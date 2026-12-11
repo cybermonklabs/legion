@@ -155,7 +155,12 @@ start_postgres() {
     preload=' -c shared_preload_libraries=pg_textsearch'
   fi
   # Keep the server's own log on disk: even an error during COPY can quote item text.
-  pg_options="-h 127.0.0.1 -p $port -c unix_socket_directories= -c dynamic_shared_memory_type=mmap$preload"
+  # pg_textsearch.compress_segments is off, as production's Cloud SQL flag sets it: pg_textsearch
+  # 1.5.1 cannot read a compressed posting block near a segment's end (timescale/pg_textsearch#584,
+  # fixed in 1.6.0), and an index holding one refuses every read until REINDEX. pg_options holds
+  # it, so the restart runs with it too. Each server this starts is a new one on --pg-data, which
+  # initdb refuses where it is not empty, so no earlier server or data directory runs without it.
+  pg_options="-h 127.0.0.1 -p $port -c unix_socket_directories= -c dynamic_shared_memory_type=mmap$preload -c pg_textsearch.compress_segments=off"
   "$pg_bin/initdb" -D "$pg_data" -U postgres --auth=trust --encoding=UTF8 --no-locale >&2
   "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/postgres.log" -o \
     "$pg_options -c fsync=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0" -w start >&2

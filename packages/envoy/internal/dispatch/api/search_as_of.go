@@ -61,8 +61,6 @@ import (
 //     document arms read the projects at the cut once for the statement (searchAsOfProjects).
 //     The ask and message arms test each post once for all its windows (searchAsOfPostWindows).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
-//
-// A search at a cut does not broaden (D2): search_term_stats counts the present text only.
 
 // searchAsOfVersions is the members of a past-time statement's WITH list after q, for a search
 // that ranks each post kind's matches first (ranksFirst: one that narrows by no status, author or
@@ -637,7 +635,7 @@ page as (
     ) shown_comment on true
 )`
 
-// searchAsOfQuery is searchQuery at the cut of versions: the same parameters, the acting
+// searchAsOfQuery is searchQueryBody's keyword statement at the cut of versions: the same parameters, the acting
 // credential at searchSeenParam among them, over the keyword legs at the cut
 // (searchAsOfKeywordLegs), their texts (searchAsOfTexts) and the page that reads what a hit shows
 // (searchAsOfShown). Which nodes the acting person may see is read as it stands now
@@ -653,9 +651,10 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions, over the vector set set: the
-// same seventeen parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and
-// narrows by the project and the three filters inside its candidate limit, as the joined shape does
+// searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions, over
+// the vector set set: the same seventeen parameters, over searchAsOfMeaningBody. Each meaning arm
+// joins its owner and narrows by the project and the three filters inside its candidate limit, as
+// the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of
 // embeddings.project_key labelled it, and each walks the windows of every project. ranksFirst
 // chooses its keyword legs' reading of the posts, as it does searchAsOfQuery's, and kinds is the

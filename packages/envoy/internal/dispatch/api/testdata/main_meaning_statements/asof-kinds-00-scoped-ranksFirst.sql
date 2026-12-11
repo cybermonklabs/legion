@@ -1,12 +1,8 @@
 
-with q as not materialized (select
-         case when $12 = '' then websearch_to_tsquery('english', $1)
-              when $13 = '' then websearch_to_tsquery('english', $12)
-              else websearch_to_tsquery('english', $12) && websearch_to_tsquery('english', $13)
-         end as tsq,
-         $4::text as term, $14::text[] as own_keys,
-         $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since,
-         $19::jsonb as viewer),
+with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
+         $4::text as term, $12::text[] as own_keys,
+         $13::text as status_filter, $14::text as author_filter, $15::timestamptz as updated_since,
+         $17::jsonb as viewer),
 text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
@@ -74,7 +70,7 @@ text_bounds as materialized (
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
@@ -91,7 +87,7 @@ text_bounds as materialized (
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
   union all
@@ -108,7 +104,7 @@ text_bounds as materialized (
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
 ),
@@ -158,7 +154,7 @@ meaning_issue_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
                 from (
                   with issue_row as materialized (
                     select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
@@ -226,7 +222,7 @@ meaning_document_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
                    'created_at', v.created_at)
                 from (
                   with document_row as materialized (
@@ -247,7 +243,7 @@ meaning_document_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or p.key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (p.key)), false), false) is not null)
      and (q.status_filter = '' or (select (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
                    else (select x.status from issues x where x.key = present_issue.key) end) from public.issues present_issue where present_issue.key = a.issue_key) = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
@@ -320,7 +316,7 @@ meaning_comment_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) then (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
                    'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)
                 from (
                   with comment_row as materialized (
@@ -449,7 +445,7 @@ meaning_ask_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or k.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or k.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)
                    or case when k.issue_key is null then (
            select p.key from artifacts a join projects p on p.key = a.project_key
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))) = $2 end) and /* access test */ (nullif((case when (v.project_key is not null) then /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null) else /* project access: OwnedRowClause */ coalesce((case when (null::text) is not null then /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (null::text)), false)
@@ -524,7 +520,7 @@ meaning_ask_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true))
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -592,7 +588,7 @@ meaning_message_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)) and /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true)) and ($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2)) and /* access test */ (nullif((case when (select /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (every_project.key)), false)), false)) then true else /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null) end), false) is not null)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
       )
       select w.window_id, w.covers, w.item, w.distance, w.kept
@@ -627,7 +623,7 @@ meaning_message_candidates as (
 			then jsonb_build_object('kind', coalesce(item_node.made_by->>'kind', ''), 'id', case when coalesce(item_node.made_by->>'kind', '') = 'person' then user_threads_login(item_node.made_by->>'id') else item_node.made_by->>'id' end)
 		when coalesce(item_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(item_node.made_by->>'service') else item_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false)) and true))
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false)) and true))
                order by x.embedding <=> $9::vector
               offset 0
             ) e
@@ -753,7 +749,7 @@ kinds as (select * from (select * from (
   union all select * from meaning_comment
   union all select * from meaning_ask
   union all select * from meaning_message
-) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($18::jsonb - 'author'::text), false) else coalesce(case
+) arms where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($16::jsonb - 'author'::text), false) else coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
@@ -763,7 +759,7 @@ kinds as (select * from (select * from (
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false) end)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false) end)
 		from graph_nodes visible_node where visible_node.kind = (case case arms.kind when 'document' then 'artifact' else arms.kind end when 'lens_block' then 'block' else case arms.kind when 'document' then 'artifact' else arms.kind end end) and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true))
 ),
 ranked as (
@@ -787,7 +783,8 @@ legs_unique as (
 ),
 totals as (
   select (select count(*) from (select distinct kind, id from kinds) u) as total,
-         (select count(*) from fused) as reachable
+         (select count(*) from fused) as reachable,
+         false as capped
 ),
 ranked_page as (
   select l.*, f.score, f.own_lead
@@ -830,7 +827,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
@@ -905,7 +902,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($18::jsonb - 'author'::text), false) else coalesce(case
+     where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($16::jsonb - 'author'::text), false) else coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
 		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
@@ -915,7 +912,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
-	end = jsonb_build_object('kind', ($18::jsonb -> 'author')->>'kind', 'id', case when ($18::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($18::jsonb -> 'author')->>'id') else ($18::jsonb -> 'author')->>'id' end), false) end)
+	end = jsonb_build_object('kind', ($16::jsonb -> 'author')->>'kind', 'id', case when ($16::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($16::jsonb -> 'author')->>'id') else ($16::jsonb -> 'author')->>'id' end), false) end)
 		from graph_nodes visible_node where visible_node.kind = (case case r.kind when 'document' then 'block' else r.kind || '_block' end when 'lens_block' then 'block' else case r.kind when 'document' then 'block' else r.kind || '_block' end end) and visible_node.id = case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id), true))
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1

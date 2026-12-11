@@ -461,8 +461,196 @@ ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
-legs as (
+ranked_legs as (
   select * from ranked where pos <= $7
+),
+own_window_document_fit as (
+  with recursive walk(pos, reach) as (
+    select l.pos, n.windows
+      from ranked_legs l
+    join artifacts ar on ar.id = l.artifact_id
+      cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = 'document_block' and split_part(c.id, '#', 1) = l.id
+                   and not exists (
+           select from unnest(c.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'block' when 'lens_block' then 'block' else 'block' end) and visible_node.id = ar.ref_key || '#' || covered.block_id), true))) is not true
+         )
+                 limit 251) c
+      ) n
+     where l.kind = 'document' and l.list = 'keyword' and l.pos = 1
+    union all
+    select l.pos, w.reach + n.windows
+      from walk w
+      join ranked_legs l on l.kind = 'document' and l.list = 'keyword' and l.pos = w.pos + 1
+    join artifacts ar on ar.id = l.artifact_id
+      cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = 'document_block' and split_part(c.id, '#', 1) = l.id
+                   and not exists (
+           select from unnest(c.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'block' when 'lens_block' then 'block' else 'block' end) and visible_node.id = ar.ref_key || '#' || covered.block_id), true))) is not true
+         )
+                 limit 251 - w.reach) c
+      ) n
+     where w.reach <= 250
+  )
+  select l.*
+    from walk w
+    join ranked_legs l on l.kind = 'document' and l.list = 'keyword' and l.pos = w.pos
+   where w.reach <= 250
+),
+own_window_document as (
+  select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
+         w.window_id, w.covers,
+         l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
+         false as own, w.r,
+         row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
+    from own_window_document_fit l
+    join artifacts ar on ar.id = l.artifact_id
+    cross join lateral (
+      select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
+        from embeddings e
+       where e.kind = 'document_block' and split_part(e.id, '#', 1) = l.id
+         and e.model = $11
+         and not exists (
+           select from unnest(e.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'block' when 'lens_block' then 'block' else 'block' end) and visible_node.id = ar.ref_key || '#' || covered.block_id), true))) is not true
+         )
+       order by r desc nulls last, window_id
+       limit 1
+    ) w
+   where w.r >= $10
+),
+own_window_comment_fit as (
+  with recursive walk(pos, reach) as (
+    select l.pos, n.windows
+      from ranked_legs l
+      cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = 'comment_block' and split_part(c.id, '#', 1) = 'comment/' || l.id
+                   and not exists (
+           select from unnest(c.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'comment_block' when 'lens_block' then 'block' else 'comment_block' end) and visible_node.id = 'comment/' || l.id || '#' || covered.block_id), true))) is not true
+         )
+                 limit 51) c
+      ) n
+     where l.kind = 'comment' and l.list = 'keyword' and l.pos = 1
+    union all
+    select l.pos, w.reach + n.windows
+      from walk w
+      join ranked_legs l on l.kind = 'comment' and l.list = 'keyword' and l.pos = w.pos + 1
+      cross join lateral (
+        select count(*) as windows
+          from (select from embeddings c
+                 where c.kind = 'comment_block' and split_part(c.id, '#', 1) = 'comment/' || l.id
+                   and not exists (
+           select from unnest(c.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'comment_block' when 'lens_block' then 'block' else 'comment_block' end) and visible_node.id = 'comment/' || l.id || '#' || covered.block_id), true))) is not true
+         )
+                 limit 51 - w.reach) c
+      ) n
+     where w.reach <= 50
+  )
+  select l.*
+    from walk w
+    join ranked_legs l on l.kind = 'comment' and l.list = 'keyword' and l.pos = w.pos
+   where w.reach <= 50
+),
+own_window_comment as (
+  select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
+         w.window_id, w.covers,
+         l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
+         false as own, w.r,
+         row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
+    from own_window_comment_fit l
+    cross join lateral (
+      select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
+        from embeddings e
+       where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || l.id
+         and e.model = $11
+         and not exists (
+           select from unnest(e.covers) covered(block_id)
+            where (/* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ($15::jsonb - 'author'::text), false) else coalesce(case
+		when coalesce(visible_node.made_by->>'owner', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
+		when visible_node.made_by->>'kind' = 'user' and coalesce(visible_node.made_by->>'id', '') <> ''
+			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'id', '') <> ''
+		     and (coalesce(visible_node.made_by->>'kind', '') <> 'session' or visible_node.made_by->>'proven' = 'true')
+			then jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', case when coalesce(visible_node.made_by->>'kind', '') = 'person' then user_threads_login(visible_node.made_by->>'id') else visible_node.made_by->>'id' end)
+		when coalesce(visible_node.made_by->>'service', '') <> ''
+			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
+	end = jsonb_build_object('kind', ($15::jsonb -> 'author')->>'kind', 'id', case when ($15::jsonb -> 'author')->>'kind' = 'person' then user_threads_login(($15::jsonb -> 'author')->>'id') else ($15::jsonb -> 'author')->>'id' end), false) end)
+		from graph_nodes visible_node where visible_node.kind = (case 'comment_block' when 'lens_block' then 'block' else 'comment_block' end) and visible_node.id = 'comment/' || l.id || '#' || covered.block_id), true))) is not true
+         )
+       order by r desc nulls last, window_id
+       limit 1
+    ) w
+   where w.r >= $10
+),
+legs as (
+  select * from ranked_legs
+  union all select * from own_window_document
+  union all select * from own_window_comment
 ),
 fused as (
   select kind, id, bool_or(own) as own_lead, sum(1.0 / ($8 + pos)) as score
@@ -476,7 +664,8 @@ legs_unique as (
 ),
 totals as (
   select (select count(*) from (select distinct kind, id from kinds) u) as total,
-         (select count(*) from fused) as reachable
+         (select count(*) from fused) as reachable,
+         false as capped
 ),
 page as (
   select l.*, f.score, f.own_lead
@@ -490,7 +679,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text

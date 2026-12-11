@@ -740,7 +740,10 @@ class CopyJob:
         options = (f"-h 127.0.0.1 -p {PG_PORT} -c unix_socket_directories= -c dynamic_shared_memory_type=mmap"
                    " -c fsync=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0")
         if not self.test.get("no_textsearch"):
-            options += " -c shared_preload_libraries=pg_textsearch"
+            # pg_textsearch.compress_segments is off, as production's Cloud SQL flag sets it and as
+            # corpus-copy.sh starts the export's server: pg_textsearch 1.5.1 cannot read a compressed
+            # posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0).
+            options += " -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off"
         with self.stage("seed-postgres"):
             self.command([PG_BIN / "initdb", "-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--no-locale"])
             self.command([PG_BIN / "pg_ctl", "-D", data, "-l", data / "postgres.log", "-o", options, "-w", "start"])

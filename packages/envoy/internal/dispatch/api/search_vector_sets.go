@@ -84,6 +84,20 @@ func meaningSetMatch(set vectorsets.Set, alias, identity string) string {
 	return alias + ".model = " + identity
 }
 
+// meaningSetRows is the predicate, with the `and` that opens it, that holds a read under alias of
+// set's window rows that reads no vector (the own-window count of searchOwnWindowLeg) to set's
+// rows: none for the embeddings store's set, whose count main writes over the windows of every
+// model, and for a set of the new store the set's id as a literal, which beside the window's kind
+// and owner key completes embedding_set_rows_window_owner's key. A count of windows counts each
+// one whatever its vector, as main's counts every model's, so it holds no other part of
+// meaningSetMatch's predicate.
+func meaningSetRows(set vectorsets.Set, alias string) string {
+	if set.Store == vectorsets.SetRowsStore {
+		return " and " + alias + ".set_id = " + strconv.FormatInt(set.ID, 10)
+	}
+	return ""
+}
+
 // meaningSetDistance is the cosine distance from the stored vector under alias to the query vector
 // query (`$9::vector`), by which every meaning arm orders its candidates: main's
 // `e.embedding <=> $9::vector` for the embeddings store's set, and for a set of the new store the

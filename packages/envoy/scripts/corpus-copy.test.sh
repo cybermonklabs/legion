@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Exercise source selection, migration input, COPY filtering, the vector set catalog's tables and
-# the rewrite's statements without starting PostgreSQL or contacting the network. The seeded round
-# trip exercises the catalog SQL on PostgreSQL, and copy_run_job_test.py runs the current set's
-# statements (corpus-copy-current-set.sql) on a server where one is set.
+# Exercise source selection, migration input, COPY filtering, the vector set catalog's tables, the
+# rewrite's statements and the settings each server start carries, without starting PostgreSQL or
+# contacting the network. The seeded round trip exercises the catalog SQL on PostgreSQL, and
+# copy_run_job_test.py runs the current set's statements (corpus-copy-current-set.sql) on a server
+# where one is set.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -155,7 +156,7 @@ run_copy() {
   rm -f -- "$work/requested" "$work/rewrite" "$work/rewrite-args"
   status=0
   COPY_TEST_EMAIL=${COPY_TEST_EMAIL:-eval@example.invalid} PATH="$work/bin:$PATH" \
-    bash "$here/corpus-copy.sh" --pg-bin "$work/bin" --pg-data "$work" --port 55483 \
+    bash "${COPY_TEST_SCRIPT:-$here/corpus-copy.sh}" --pg-bin "$work/bin" --pg-data "$work" --port 55483 \
     --dispatch-migrate "$work/bin/dispatch-migrate" --migrations-dir "$work/migrations" \
     --report "$work/report" "$@" > "$work/out" 2> "$work/err" || status=$?
 }
@@ -325,6 +326,40 @@ pass
 case_name='the pg_textsearch library missing is refused by name'
 run_copy --source "$whole"
 [[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'missing PostgreSQL library pg_textsearch' "$work/err" || fail
+pass
+
+# compression_off succeeds when the last run started a server twice, once to restore and once
+# after the restore, and each start preloads pg_textsearch and sets its segment compression off.
+compression_off() {
+  local line starts=0
+  while IFS= read -r line; do
+    [[ $line == 'pg_ctl '*' -w start' ]] || continue
+    starts=$((starts + 1))
+    [[ $line == *' -c shared_preload_libraries=pg_textsearch '* &&
+      $line == *' -c pg_textsearch.compress_segments=off '* ]] || return 1
+  done < "$work/calls"
+  ((starts == 2))
+}
+mkdir -p "$work/lib"
+: > "$work/lib/pg_textsearch.so"
+
+case_name='each server start, the restart among them, runs with pg_textsearch.compress_segments off'
+run_copy --source "$whole"
+[[ $status == 0 ]] && compression_off || fail
+pass
+
+case_name='control: a copy of the script without that setting starts both servers without it, which the check refuses'
+mutant="$work/mutant"
+mkdir "$mutant"
+cp -- "$here/corpus-copy-tables.txt" "$here/corpus-copy-current-set.sql" "$mutant/"
+script=$(<"$here/corpus-copy.sh")
+setting=' -c pg_textsearch.compress_segments=off'
+[[ $script == *"$setting"* ]] || fail
+printf '%s\n' "${script//"$setting"/}" > "$mutant/corpus-copy.sh"
+COPY_TEST_SCRIPT="$mutant/corpus-copy.sh" run_copy --source "$whole"
+[[ $status == 0 && $(grep -c '^pg_ctl .* -w start$' "$work/calls") == 2 ]] &&
+  ! grep -Fq -- "$setting" "$work/calls" && ! compression_off || fail
+rm -- "$work/lib/pg_textsearch.so"
 pass
 
 case_name='a local directory restores without contacting metadata or Cloud Storage'

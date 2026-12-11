@@ -29,11 +29,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"moment of the newest move (moved_at), each set's identity and text version (from, to), and at that " +
 			"moment the next set's lacking and failed items (to_lacking, to_failed) and the current set's failed " +
 			"items (from_failed). Every number comes from counts the writes keep, read in one transaction " +
-			"snapshot, with each statement under a 10 s statement_timeout. A statement that runs past it counts " +
-			"nothing and answers 503 SEARCH_COVERAGE_TIMEOUT; until the server's first fill of the counts has " +
-			"ended, or while the current embedder's new vector set is not filled, the route answers " +
-			"503 SEARCH_COVERAGE_NOT_FILLED; and with more than 100,000 rows of writes not yet folded into the " +
-			"counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later. " +
+			"snapshot, with each statement under a 10 s statement_timeout. A statement that runs past it does " +
+			"not finish, so its counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of " +
+			"zero; until the server's first fill of the counts has ended, or while the current embedder's new " +
+			"vector set is not filled, the route answers 503 SEARCH_COVERAGE_NOT_FILLED; and with more than " +
+			"100,000 rows of writes not yet folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. " +
+			"Each is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,
