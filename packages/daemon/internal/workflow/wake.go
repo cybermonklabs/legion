@@ -757,22 +757,28 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // suite held back for the merge queue passed on a head where it never ran (dispatch://INFRA-4135
 // R1).
 //
-// Each skipped name is quoted as a Go string (strconv.Quote), as the CI message quotes every
-// check name: a check run's name is whoever wrote the workflow's text, and this task is read into
-// an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped rather
-// than closing the one around it. The failed and cancelled names, and the failed commit status
-// contexts, stay unquoted in a worker's task, as they were before the daemon read the skipped
-// group, so a settlement with no skipped run gives the task it gave before, word for word
-// (dispatch://INFRA-4135 R3), whatever other word GitHub gave each run: the word of a check that
-// passed (success or neutral, which R1 counts as passed) adds nothing to `passed every check`, and
-// the CI message is where each check is named by its word. An architect's task quotes them too
-// (acceptanceSettled).
+// A run the skipped group names whose own word is neutral ran, and proved nothing: the listener
+// groups a neutral run skipped, by the one table of conclusion classes, and the CI message names
+// it by its word. The text names it neutral, in name order, after the skipped checks, and says of
+// it neither that it ran nothing nor that the head passed every check. It decides as any skipped
+// run does.
+//
+// Each skipped or neutral name is quoted as a Go string (strconv.Quote), as the CI message quotes
+// every check name: a check run's name is whoever wrote the workflow's text, and this task is read
+// into an agent's prompt, so the quotes bound it, and a quote or a newline inside it is escaped
+// rather than closing the one around it. The failed and cancelled names, and the failed commit
+// status contexts, stay unquoted in a worker's task, as they were before the daemon read the
+// skipped group, so a settlement with no skipped or neutral run gives the task it gave before,
+// word for word (dispatch://INFRA-4135 R3), whatever other word GitHub gave each run: the word of a
+// check that passed adds nothing to `passed every check`, and the CI message is where each check
+// is named by its word. An architect's task quotes them too (acceptanceSettled).
 func settlementDetail(fact intake.PullRequestChecks) string {
 	return describeSettlement(fact, func(name string) string { return name })
 }
 
 // describeSettlement is settlementDetail's text, with each failed or cancelled check name and
-// each failed commit status context written as name writes it; a skipped name is always quoted.
+// each failed commit status context written as name writes it; a skipped or neutral name is
+// always quoted.
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
 	named := func(list []string) string {
 		written := make([]string, len(list))
@@ -792,16 +798,27 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		}
 	}
 	slices.Sort(failed)
-	var skipped []string
+	var skipped, neutral []string
 	for _, run := range fact.CheckRuns {
-		ranNothing := run.Conclusion == record.RunSkipped || run.GitHubConclusion == string(record.RunSkipped)
-		if ranNothing && !slices.Contains(fact.Failing, run.Name) && !slices.Contains(fact.Cancelled, run.Name) {
+		// A run is classed before the failed and cancelled names are searched: most runs are
+		// neither skipped nor neutral, and need no search.
+		switch {
+		case run.Conclusion != record.RunSkipped && run.GitHubConclusion != string(record.RunSkipped):
+			// Neither skipped nor neutral.
+		case slices.Contains(fact.Failing, run.Name) || slices.Contains(fact.Cancelled, run.Name):
+			// Failed or cancelled, as the settlement names it.
+		case run.GitHubConclusion == neutralWord:
+			neutral = append(neutral, run.Name)
+		default:
 			skipped = append(skipped, run.Name)
 		}
 	}
-	slices.Sort(skipped)
-	for i, name := range skipped {
-		skipped[i] = strconv.Quote(name)
+	quoted := func(names []string) string {
+		slices.Sort(names)
+		for i, name := range names {
+			names[i] = strconv.Quote(name)
+		}
+		return strings.Join(names, ", ")
 	}
 	var detail string
 	switch {
@@ -809,7 +826,7 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		detail = head + " failed " + named(fact.Failing)
 	case len(fact.Cancelled) > 0:
 		detail = head + " had " + named(fact.Cancelled) + " cancelled"
-	case len(skipped) > 0:
+	case len(skipped) > 0 || len(neutral) > 0:
 		detail = head + " had no failed or cancelled check"
 	case len(failed) > 0:
 		detail = head + " passed every check run"
@@ -817,7 +834,10 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		return head + " passed every check"
 	}
 	if len(skipped) > 0 {
-		detail += "; skipped " + strings.Join(skipped, ", ") + ": " + skippedRanNothing
+		detail += "; skipped " + quoted(skipped) + ": " + skippedRanNothing
+	}
+	if len(neutral) > 0 {
+		detail += "; neutral " + quoted(neutral)
 	}
 	switch len(failed) {
 	case 0:
