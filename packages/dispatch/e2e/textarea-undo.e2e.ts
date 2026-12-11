@@ -8,9 +8,9 @@
  *  own, whose undo puts back the text and selection the box held just before them, redo gives back
  *  what undo took, two boxes of one ask's draft keep one history, and Chromium's own Undo command
  *  acts as the key does. A row that holds a run whole across a page change reads when each input
- *  came by the page's clock, and plays again until each key of the run came within 500 ms of the
- *  one before, failing when no play of a bounded few does. Each row writes out the text and caret
- *  after each step and each undo. */
+ *  was typed, as the box's history times it, and plays again until each key of the run came within
+ *  500 ms of the one before, failing when no play of a bounded few does. Each row writes out the
+ *  text and caret after each step and each undo. */
 import { setTimeout as sleep } from "node:timers/promises";
 import { CONTROL } from "../web/src/components/control-names";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
@@ -97,14 +97,15 @@ async function chords(page: Page): Promise<{ readonly redo: string; readonly und
 }
 
 /** The longest pause between two keys of one typed run (R1): prosemirror-history's
- *  `newGroupDelay`, by which the box's history groups its inputs, read off the page's clock. */
+ *  `newGroupDelay`, by which the box's history groups its inputs, each timed when its key was
+ *  typed (`inputClock`). */
 const RUN_PAUSE = 500;
 
 /** A typed run a row claims whole: the indexes of its first and last steps, or keys, both
  *  included. */
 type ClaimedRun = readonly [first: number, last: number];
 
-/** By the page's clock, when the inputs of each step, or key, of a row's typing came. */
+/** When the inputs of each step, or key, of a row's typing were typed (`inputClock`). */
 type InputTimes = readonly (readonly number[])[];
 
 /** The longest pause, by `inputs`, between two inputs of one of the `claimed` runs: a typed run
@@ -236,43 +237,71 @@ async function readKeys(page: Page, field: Locator, keys: readonly string[]): Pr
   return readings;
 }
 
-/** What `readTimedKeys` read: when each key's inputs came by the page's clock, and the box after
- *  each key. */
+/** What `readTimedKeys` read: when each key's inputs were typed, and the box after each key. */
 interface TimedKeys {
   readonly inputs: InputTimes;
   readonly readings: readonly Reading[];
 }
 
-/** Presses each of `keys` as `readKeys` does, reading `field` and the time of each input the key
- *  made by the page's clock, which the box's history groups its inputs by, in one read. */
+/** Starts timing each input of `field` as the box's history does (`typedTime` in
+ *  `features/conversation/textarea-history.ts`): the first input after a keydown that no handler
+ *  cancelled, before its keyup, takes the keydown's `timeStamp`, and any other input its own, on
+ *  the page's clock. A page busy between two keys handles them late, so a run is timed by when its
+ *  keys were typed, not by when the page handled them (R1). `times` holds each time read since
+ *  the caller last emptied it, `stop` takes the listeners off, and `node` is the box itself, which
+ *  a row reads through the handle rather than by looking the box up again: in a large page the
+ *  look-up's accessibility query can take longer than a run's pause. */
+function inputClock(field: Locator) {
+  return field.evaluateHandle((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+    const times: number[] = [];
+    let pressed: KeyboardEvent | undefined;
+    const down = (event: Event) => {
+      pressed = event instanceof KeyboardEvent ? event : undefined;
+    };
+    const up = () => {
+      pressed = undefined;
+    };
+    const record = (event: Event) => {
+      const key = pressed !== undefined && !pressed.defaultPrevented ? pressed : undefined;
+      pressed = undefined;
+      times.push(performance.timeOrigin + (key ?? event).timeStamp);
+    };
+    const listeners = [
+      ["keydown", down],
+      ["keyup", up],
+      ["input", record],
+    ] as const;
+    for (const [type, listener] of listeners) node.addEventListener(type, listener, true);
+    const stop = () => {
+      for (const [type, listener] of listeners) node.removeEventListener(type, listener, true);
+    };
+    const read = () => ({
+      box: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
+      focused: node.ownerDocument.activeElement === node,
+      made: times.splice(0),
+    });
+    return { node, read, stop, times };
+  });
+}
+
+/** Presses each of `keys` as `readKeys` does, reading `field` and when each input the key made
+ *  was typed (`inputClock`), in one read. */
 async function readTimedKeys(
   page: Page,
   field: Locator,
   keys: readonly string[]
 ): Promise<TimedKeys> {
-  const clock = await field.evaluateHandle((node) => {
-    const times: number[] = [];
-    const record = () => {
-      times.push(Date.now());
-    };
-    node.addEventListener("input", record, true);
-    return { node, record, times };
-  });
+  const clock = await inputClock(field);
   const inputs: number[][] = [];
   const readings: Reading[] = [];
   for (const key of keys) {
     await pressKey(page, key);
-    const { box, made } = await field.evaluate((node, { times }) => {
-      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      return {
-        box: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
-        made: times.splice(0),
-      };
-    }, clock);
+    const { box, made } = await clock.evaluate(({ read }) => read());
     inputs.push(made);
     readings.push(box);
   }
-  await clock.evaluate(({ node, record }) => node.removeEventListener("input", record, true));
+  await clock.evaluate(({ stop }) => stop());
   await clock.dispose();
   return { inputs, readings };
 }
@@ -357,31 +386,25 @@ async function typeThroughList(
   undos = 1
 ): Promise<TypedRun> {
   await field.focus();
-  // The box's history groups its inputs by the page's clock, so each input's time is read there.
-  const clock = await field.evaluateHandle((node) => {
-    const times: number[] = [];
-    const record = () => {
-      times.push(Date.now());
-    };
-    node.addEventListener("input", record, true);
-    return { node, record, times };
-  });
+  const clock = await inputClock(field);
   const inputs: number[][] = [];
   const edited: Reading[] = [];
+  let focused = true;
   for (const step of steps) {
-    await makeStep(field, step);
-    const { box, made } = await field.evaluate((node, { times }) => {
-      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      return {
-        box: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
-        made: times.splice(0),
-      };
-    }, clock);
-    inputs.push(made);
-    edited.push(box);
-    await step.until?.();
+    // Keys typed a key at a time go to the box while it holds the focus, with no look-up of it.
+    if (step.by === undefined && focused) await field.page().keyboard.type(step.keys);
+    else await makeStep(field, step);
+    const after = await clock.evaluate(({ read }) => read());
+    inputs.push(after.made);
+    edited.push(after.box);
+    focused = after.focused;
+    if (step.until !== undefined) {
+      await step.until();
+      // Whatever the wait typed stays in `times`, for the next step's read.
+      focused = await clock.evaluate(({ node }) => node.ownerDocument.activeElement === node);
+    }
   }
-  await clock.evaluate(({ node, record }) => node.removeEventListener("input", record, true));
+  await clock.evaluate(({ stop }) => stop());
   await clock.dispose();
   const { undo } = await chords(field.page());
   return { inputs, readings: await undoAndRead(field, undos, undo), steps: edited };
@@ -598,8 +621,22 @@ async function queuedKeys(page: Page, field: Locator) {
       const windowsVirtualKeyCode = key.toUpperCase().charCodeAt(0);
       const timestamp = Date.now() / 1000;
       return [
-        cdp.send("Input.dispatchKeyEvent", { code, key, text: key, timestamp, type: "keyDown", unmodifiedText: key, windowsVirtualKeyCode }),
-        cdp.send("Input.dispatchKeyEvent", { code, key, timestamp, type: "keyUp", windowsVirtualKeyCode }),
+        cdp.send("Input.dispatchKeyEvent", {
+          code,
+          key,
+          text: key,
+          timestamp,
+          type: "keyDown",
+          unmodifiedText: key,
+          windowsVirtualKeyCode,
+        }),
+        cdp.send("Input.dispatchKeyEvent", {
+          code,
+          key,
+          timestamp,
+          type: "keyUp",
+          windowsVirtualKeyCode,
+        }),
       ];
     },
   };
@@ -625,7 +662,9 @@ function busyPage(page: Page, ms: number): Promise<void> {
 // not keep its timing. The pauses between keys are timed on the test side: a wait in the page
 // would wait for the busy page too.
 // SLOW(>=2s): opens the issue's Conversation and keeps the page busy for 800 ms between two keys.
-test("comment: a run typed while the page is busy is one undo step, timed by its keys", async ({ page }) => {
+test("comment: a run typed while the page is busy is one undo step, timed by its keys", async ({
+  page,
+}) => {
   const world = await seedWritingBoxes();
   await page.goto(`/issues/${world.host}/conversation`);
   const field = commentBox(page);
@@ -646,13 +685,18 @@ test("comment: a run typed while the page is busy is one undo step, timed by its
   const [c, dKey, eKey] = await keys.read(["c", "d", "e"]);
   // The row's scope: the keys came within a run's pause of each other, and the page took `d` more
   // than a run's pause after `c`.
-  expect([dKey.typed - c.typed, eKey.typed - dKey.typed].map((gap) => gap <= RUN_PAUSE)).toEqual([true, true]);
+  expect([dKey.typed - c.typed, eKey.typed - dKey.typed].map((gap) => gap <= RUN_PAUSE)).toEqual([
+    true,
+    true,
+  ]);
   expect(dKey.taken - c.taken).toBeGreaterThan(RUN_PAUSE);
   expect(await readKeys(page, field, [undo])).toEqual([at("")]);
 });
 
 // SLOW(>=2s): opens the issue's Conversation and keeps the page busy for 1 s across two runs.
-test("comment: a pause typed while the page is busy ends the run, timed by its keys", async ({ page }) => {
+test("comment: a pause typed while the page is busy ends the run, timed by its keys", async ({
+  page,
+}) => {
   const world = await seedWritingBoxes();
   await page.goto(`/issues/${world.host}/conversation`);
   const field = commentBox(page);
@@ -676,7 +720,10 @@ test("comment: a pause typed while the page is busy ends the run, timed by its k
   const [cKey, dKey, eKey] = await keys.read(["c", "d", "e"]);
   // The row's scope: a run's pause and more was typed between `c` and `d`, none between `d` and
   // `e`, and the page took `c` and `d` within a run's pause of each other.
-  expect([dKey.typed - cKey.typed > RUN_PAUSE, eKey.typed - dKey.typed <= RUN_PAUSE]).toEqual([true, true]);
+  expect([dKey.typed - cKey.typed > RUN_PAUSE, eKey.typed - dKey.typed <= RUN_PAUSE]).toEqual([
+    true,
+    true,
+  ]);
   expect(dKey.taken - cKey.taken).toBeLessThan(RUN_PAUSE);
   expect(await readKeys(page, field, [undo])).toEqual([at("abc")]);
 });
@@ -1075,15 +1122,7 @@ async function sharedDraftKeys(page: Page) {
     undo,
   ];
   await typed.focus();
-  // The box's history groups its inputs by the page's clock, so each input's time is read there.
-  const clock = await typed.evaluateHandle((node) => {
-    const times: number[] = [];
-    const record = () => {
-      times.push(Date.now());
-    };
-    node.addEventListener("input", record, true);
-    return { node, times };
-  });
+  const clock = await inputClock(typed);
   const inputs: number[][] = [];
   const steps: { focused: boolean; key: string; other: string; typed: Reading }[] = [];
   for (const key of keys) {
@@ -1104,6 +1143,7 @@ async function sharedDraftKeys(page: Page) {
     inputs.push(made);
     steps.push({ ...step, key });
   }
+  await clock.evaluate(({ stop }) => stop());
   await clock.dispose();
   expect(steps.filter((step) => !step.focused || step.other !== step.typed.value)).toEqual([]);
   return { inputs, typed: steps.map((step) => step.typed) };
