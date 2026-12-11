@@ -1466,9 +1466,11 @@ for (const variant of ["full", "compact"] as const) {
 
 // A press whose refusal comes after the reader moved the focus out of the card, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the
-// refusal leaves it there rather than move it to Answer. On both surfaces Answer is held while the
-// answer is out (`RefusableButton`'s `busy`: `aria-disabled`, never `disabled`), so it keeps the
-// focus, and the reader moves on from Answer.
+// refusal leaves it there rather than move it into the card. On both surfaces Approve is held
+// while the answer is out (`AskBody`'s `approvalActions`: `aria-disabled`, never `disabled`), so
+// it keeps the focus, and the reader moves on from Approve. The refusal makes the reason
+// required, so the card stands Send request for changes in Approve's place, and the focus stays
+// on the body.
 for (const surface of ["inside", "outside"] as const) {
   test(`a form refusal of a card ${surface} NoTooltips that comes after a live update took away the control the reader moved to leaves the focus on the body`, async () => {
     const user = userEvent.setup();
@@ -1493,8 +1495,7 @@ for (const surface of ["inside", "outside"] as const) {
 
     try {
       const shown = view.getByTestId("ask-ask-1");
-      await user.click(await within(shown).findByRole("radio", { name: /^Approve/ }));
-      const answer = within(shown).getByRole("button", { name: "Answer" });
+      const answer = await within(shown).findByRole("button", { name: "Approve" });
       await user.click(answer);
       await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeTruthy());
       expect(document.activeElement).toBe(answer);
@@ -1509,7 +1510,12 @@ for (const surface of ["inside", "outside"] as const) {
 
       await act(async () => refused.reject(specFormRefusal()));
       expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
-      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeNull());
+      await waitFor(() =>
+        expect(
+          within(shown).getByRole("button", { name: "Send request for changes" })
+        ).not.toHaveAttribute("aria-disabled")
+      );
+      expect(answer).not.toBeInTheDocument();
       await act(async () => {});
       expect(document.activeElement).toBe(document.body);
     } finally {
