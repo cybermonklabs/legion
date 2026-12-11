@@ -9,10 +9,11 @@
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
  *  In an inventory member held to a part whose drawing names `words` (the status mark), each
  *  source of that part's words must stand in an accepted position. A source is a reference,
- *  outside imports, type queries and the names declarations give, that resolves to one of the
- *  words' functions: each call of one, and each such function not called. An `export {name}`
- *  that hands on an imported words function is such a reference. A field read off a source is
- *  that source, not a second one. Every other source is one outside-the-set hit on its own
+ *  outside imports, type queries (`typeof name.field` and a query's type arguments included) and
+ *  the names declarations give, that resolves to one of the words' functions: each call of one,
+ *  and each such function not called. An `export {name}` that hands on an imported words
+ *  function is such a reference. A field read off a source is that source, not a second one.
+ *  Every other source is one outside-the-set hit on its own
  *  line. A call of a source is judged where its value stands, a source not called where the
  *  reference stands, each up to parentheses. The accepted positions, and why each hands no
  *  words on:

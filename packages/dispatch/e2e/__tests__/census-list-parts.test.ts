@@ -3357,6 +3357,22 @@ const cases: {
     hits: ["outside-the-set status"],
     outputHas: "outside-the-set status: status words drawn in <span>",
   },
+  // A type query names a words function but consumes no runtime value, also through a qualified
+  // name, so it is no source; a runtime use beside it still is.
+  {
+    name: "a words function in a qualified type query is no source",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; type Name = typeof statusLabel.name; export const wordsName: Name = "statusLabel";',
+  },
+  {
+    name: "a words function in a qualified type query beside a private span use fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; type Name = typeof statusLabel.name; export function Head({status}: {status: string}) { return <span title={"" as Name}>{statusLabel(status)}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
 ];
 for (const row of cases)
   test(

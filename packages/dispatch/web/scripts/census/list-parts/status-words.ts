@@ -120,6 +120,11 @@ function exportedByStatement(name: ts.Identifier): boolean {
     (ts.getCombinedModifierFlags(name.parent) & ts.ModifierFlags.Export) !== 0
   );
 }
+/** Whether a name stands inside a type query (`typeof name`, `typeof name.field`, or within one's
+ *  type arguments): a type position, which consumes no runtime value. */
+function inTypeQuery(name: ts.Identifier): boolean {
+  return ts.findAncestor(name, ts.isTypeQueryNode) !== undefined;
+}
 /** A short name for the place a value stands when `parent` holds it as `child`, where no other
  *  wording names it. */
 function placeName(parent: ts.Node, child: ts.Node): string {
@@ -223,12 +228,10 @@ export function statusWordRules({
     return found;
   };
   /** The other places of its file that stand for the local name `name` declares, excluding
-   *  references inside type queries (including qualified names): they consume no runtime value. */
+   *  references inside type queries (`inTypeQuery`): they consume no runtime value. */
   const references = (name: ts.Identifier): ts.Identifier[] => {
     const symbol = symbolOf(name);
-    return symbol
-      ? uses(symbol).filter((use) => use !== name && !ts.findAncestor(use, ts.isTypeQueryNode))
-      : [];
+    return symbol ? uses(symbol).filter((use) => use !== name && !inTypeQuery(use)) : [];
   };
   /** The first declaration of the symbol a name stands for. */
   const declarationOf = (name: ts.Identifier): ts.Declaration | undefined =>
@@ -314,10 +317,10 @@ export function statusWordRules({
   };
   /** The positions of one part's words (`positions`), and the words of a hit. */
   const positions = (words: Signal[], part: string) => {
-    /** Whether a node is a source of the words: a reference, outside imports, type queries and
-     *  the names declarations give, that resolves to one of the words' functions; an
-     *  `export {name}` of an import resolves as the import does (`exportedImport`). A field read
-     *  is the reference, not its name. */
+    /** Whether a node is a source of the words: a reference, outside imports, type queries
+     *  (`inTypeQuery`) and the names declarations give, that resolves to one of the words'
+     *  functions; an `export {name}` of an import resolves as the import does (`exportedImport`).
+     *  A field read is the reference, not its name. */
     const wordSource = (node: ts.Node): boolean => {
       let read = node;
       if (ts.isIdentifier(node)) {
@@ -327,14 +330,14 @@ export function statusWordRules({
           ts.isImportSpecifier(parent) ||
           ts.isImportClause(parent) ||
           ts.isNamespaceImport(parent) ||
-          ts.isTypeQueryNode(parent) ||
           ((ts.isVariableDeclaration(parent) ||
             ts.isBindingElement(parent) ||
             ts.isParameter(parent) ||
             ts.isFunctionDeclaration(parent) ||
             ts.isClassDeclaration(parent)) &&
             parent.name === node) ||
-          (ts.isBindingElement(parent) && parent.propertyName === node)
+          (ts.isBindingElement(parent) && parent.propertyName === node) ||
+          inTypeQuery(node)
         )
           return false;
         read = exportedImport(node) ?? node;
