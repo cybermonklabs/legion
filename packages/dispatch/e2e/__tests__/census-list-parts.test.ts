@@ -3255,6 +3255,19 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status words a const exposes through a local export specifier fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; const todoWord = statusLabel("todo"); export {todoWord};',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a status words function exposed through an unaliased export specifier fails",
+    file: "features/consumer/Consumer.tsx",
+    source: 'import {statusLabel} from "../project/board-model"; export {statusLabel};',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words in an element whose let-held tag is set to the status mark and then reassigned fail",
     file: "features/consumer/Consumer.tsx",
     source:
