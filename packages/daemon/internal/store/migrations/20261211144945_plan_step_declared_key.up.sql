@@ -1,0 +1,31 @@
+-- 20261211144945_plan_step_declared_key.up.sql — the key a plan declared before a fresh agent
+-- replaced the step's effective identity.
+--
+-- plan_steps.declared_key is record.PlanStep.DeclaredKey: the key the plan document named, kept
+-- only where SetStepAgent replaces the effective agent and clears agent_key. Plan comparison and
+-- plan-as-named text read that declaration; every effective-identity reader keeps reading agent
+-- and agent_key, so it sees the fresh agent, never the agent that authored the judged change.
+-- Existing rows take the empty default, which means their agent_key is still their declaration.
+-- A second replacement keeps the first declaration and never restores the declared agent.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon using this database stopped and before pinning an earlier image, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, using a password-free URL.
+-- An earlier release names every plan_steps column it writes (PutPlan, CarryPlan), so its writes
+-- take the default and lose a replaced step's declaration while keeping its fresh agent and empty
+-- effective key. The way back drops only the declaration, never copying it into agent_key: doing
+-- so would hand the step back to its author. Under the earlier release, an owner stops such a
+-- running task with stop_task before giving a later version of its text, whose declared key now
+-- reads as changed (docs/rollbacks/20261211144945_plan_step_declared_key.md).
+-- The drop and version-row delete let a roll forward add the column again, empty on every row.
+-- Each statement is guarded so it runs again with no error, and also after the way back of
+-- 20261117034837_issue_plans dropped plan_steps. Run this way back in its place in the reverse of
+-- the store's recorded application order ("The ways back a rollback runs" in docs/kubernetes.md),
+-- only where recorded and absent from the destination release.
+--
+-- begin;
+-- alter table if exists plan_steps drop column if exists declared_key;
+-- delete from schema_version where version = 20261211144945;
+-- commit;
+alter table plan_steps add column declared_key text not null default '';

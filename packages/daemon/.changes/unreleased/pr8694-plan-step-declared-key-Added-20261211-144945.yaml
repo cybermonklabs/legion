@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Plan steps can now keep the key their document declared when their effective agent is replaced
+  with a fresh, keyless agent (`plan_steps.declared_key`, migration
+  20261211144945_plan_step_declared_key). A text-only plan version keeps that fresh agent while
+  comparison and plan text use the declaration. The record can replace a step's agent without
+  restoring its author, and can choose an unused numbered name from every stored step, key name,
+  claim and run. No start path chooses or writes a replacement yet. The migration fills no
+  declarations. Its header's way back drops the column without restoring the declared agent;
+  under the earlier release the owner stops a replaced running task before giving a later
+  version of its text.
+time: 2026-12-11T14:49:45Z
+custom:
+    Issue: pr8694

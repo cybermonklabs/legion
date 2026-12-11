@@ -149,11 +149,11 @@ func (g givenVersion) standing(fact intake.PlanGiven, group record.Assignment) p
 }
 
 // addRuns adds to runs each of steps, rows of a plan's steps in their order, as the judgement of a
-// plan reads it (plan.Standing.Runs): under its task's id, with its key and its stored type. It
-// answers runs.
+// plan reads it (plan.Standing.Runs): under its task's id, with its declared key and stored type.
+// Refusals name the plan's declaration, never the fresh effective identity. It answers runs.
 func addRuns(runs map[string][]plan.RunStep, steps []record.PlanStep) map[string][]plan.RunStep {
 	for _, step := range steps {
-		runs[step.Task] = append(runs[step.Task], plan.RunStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type})
+		runs[step.Task] = append(runs[step.Task], plan.RunStep{Step: plan.Step{Role: step.Role, Key: step.DeclaredAgentKey()}, Type: step.Type})
 	}
 	return runs
 }
@@ -492,8 +492,8 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 // another agent. It compares the version as givenRows would write it, without writing it, and keeps
 // the branch of each task the generation already knows.
 //
-// A changed task count cannot change a stored run's worker. Compare the stored logical step
-// names directly, beside the pull request base, without deriving a worker from the task count.
+// A changed task count cannot change a stored run's worker. Compare the declared logical step
+// agents directly, beside the pull request base: a fresh effective agent is not a plan change.
 func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
@@ -532,10 +532,12 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		}
 		from, _ := record.StepOfPlace(given.stored.Steps[task.Task], task.Place)
 		to, _ := record.StepOfPlace(next.Steps[task.Task], task.Place)
-		if from.Agent != to.Agent {
+		fromAgent := plan.AgentOf(from.Task, from.Position, plan.Step{Key: from.DeclaredAgentKey()})
+		toAgent := plan.AgentOf(to.Task, to.Position, plan.Step{Key: to.DeclaredAgentKey()})
+		if fromAgent != toAgent {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s runs its %s as the agent %s, and this version would run it as the agent %s: stop it with stop_task before you change which agent runs it.",
-				task.Task, placeWords(task.Place), from.Agent, to.Agent)})
+				task.Task, placeWords(task.Place), fromAgent.ID(), toAgent.ID())})
 		}
 	}
 	return reasons, nil
@@ -881,10 +883,11 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 // compared with (plan.ChangedTasks): each task's block as its row stores it (record.PlanTask.Block),
 // with the part, the parent and the owner read, the task of read of its id (intake.HeldPlan, the
 // version the route read from its document before the fact, which compareVersion holds to be the
-// version of stored), and the steps it names. A task read holds none of has no part, no parent and
-// no owner, as a task of version 0 of the default steps has. Its steps are its stored steps, but
-// for a block that named none (record.PlanTask.StepsByDefault), whose stored steps are the default
-// steps it runs, which a block naming them would differ from.
+// version of stored), and the steps it declared, before any fresh effective agent replaced one.
+// A task read holds none of has no part, no parent and no owner, as a task of version 0 of the
+// default steps has. Its steps are its stored declarations, but for a block that named none
+// (record.PlanTask.StepsByDefault), whose stored steps are the default steps it runs, which a block
+// naming them would differ from.
 func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {
@@ -906,10 +909,10 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 // are the tasks it changes, adds or removes. The version records the tasks it adds over that plan
 // (addedTasks), which register_plan answers. Each task takes the version's block, and a task new
 // to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
-// task the version leaves as it was keeps its stored steps; any other task takes the steps its
-// block names (StepsOf), or, for a block that names none, defaults, the project's default steps
-// (Config.DefaultSteps), each with the type its role has in d, the engine's deployment
-// (planSteps).
+// task the version leaves as it was keeps its stored steps, effective identity and declaration;
+// any other task takes the steps its block names (StepsOf), or, for a block that names none,
+// defaults, the project's default steps (Config.DefaultSteps), each with the type its role has in
+// d, the engine's deployment (planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given.stored, fact.Plan)}

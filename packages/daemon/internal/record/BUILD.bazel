@@ -98,6 +98,7 @@ go_test(
     srcs = [
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
+        "agents_fresh_test.go",
         "agents_test.go",
         "all_phases_test.go",
         "architect_entry_test.go",
@@ -188,6 +189,7 @@ go_test(
         "plan_givers_test.go",
         "plan_held_test.go",
         "plan_rules_test.go",
+        "plan_step_declared_key_test.go",
         "plan_test.go",
         "priority_test.go",
         "production_check_test.go",

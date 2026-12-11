@@ -394,9 +394,9 @@ func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
-// role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
-// agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
-// applies).
+// role's work (plan.Type), its effective agent key ("" for none) and its agent's stored name.
+// DeclaredKey keeps the plan's key only where SetStepAgent replaced that effective identity.
+// AgentName reads the effective name through plan.StoredAgentName.
 type PlanStep struct {
 	Issue      string
 	Generation uint64
@@ -405,12 +405,24 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
+	// DeclaredKey is the key the document named before SetStepAgent cleared AgentKey.
+	// Empty means AgentKey is still the declaration; no declared name is stored.
+	DeclaredKey string
 	// Agent is the stored name NameAgents assigns. The run stores the claim that actually starts.
 	Agent claim.Agent
 	// OfAnotherRole selects the role's own claim instead of the stored name: this is another
 	// role's step (pods.AgentRoleSQL), or the retained name is another configured role's reserved
 	// claim identity (pods.ClaimNameReserved). Reads compute it; no plan column stores it.
 	OfAnotherRole bool
+}
+
+// DeclaredAgentKey is the key the plan document names for s, before any fresh-agent replacement.
+// Plan comparison and plan-as-named text use it; effective-identity readers use AgentKey.
+func (s PlanStep) DeclaredAgentKey() string {
+	if s.DeclaredKey != "" {
+		return s.DeclaredKey
+	}
+	return s.AgentKey
 }
 
 // PlanAgent is the agent of the step (plan.AgentOf): the agent of its key, which every step of that
@@ -625,7 +637,7 @@ var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 func NamedSteps(steps []PlanStep) []plan.Step {
 	named := make([]plan.Step, len(steps))
 	for i, step := range steps {
-		named[i] = plan.Step{Role: step.Role, Key: step.AgentKey}
+		named[i] = plan.Step{Role: step.Role, Key: step.DeclaredAgentKey()}
 	}
 	return named
 }
@@ -847,9 +859,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	for _, step := range steps {
-		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent)); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, declared_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.DeclaredKey); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
@@ -862,6 +874,29 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 				return fmt.Errorf("%s: the name %s of key %s: %w", describe, name, step.AgentKey, err)
 			}
 		}
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetStepAgent replaces the effective agent of one step with agent, with no effective key.
+// The first replacement keeps the old key as its declaration; later replacements keep that
+// declaration. Nothing restores the declared agent. An empty name and a missing step are refused.
+func (s *Postgres) SetStepAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int, agent claim.Agent) error {
+	describe := fmt.Sprintf("set the agent of step %d of task %s of %s at generation %d", position, task, issue, generation)
+	if agent == "" {
+		return fmt.Errorf("%s: the agent has no name", describe)
+	}
+	tag, err := tx.Exec(ctx, `update plan_steps set agent = $5, agent_key = '',
+		declared_key = case when declared_key = ''
+			then agent_key else declared_key end
+		where issue = $1 and generation = $2 and task = $3 and position = $4`,
+		issue, int64(generation), task, position, string(agent))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such step", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil
@@ -938,7 +973,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	// walk's depth (internal/textcheck/claimwalk's maxDepth, 64).
 	steps, err := tx.Query(ctx, (`with role_steps as materialized (
 		select s.* from plan_steps s where s.issue = $1 and s.generation = $2), `+
-		string(planAgentRoles)+` select s.task, `+string(planStepArrays)+` from role_steps s `)+
+		string(planAgentRoles)+` select s.task, `+string(planStepArrays)+`, `+planStepDeclarations+` from role_steps s `)+
 		(string(planStepRoleJoin)+` group by s.task order by s.task`), issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -990,12 +1025,13 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			order by issue, version desc),
 		role_steps as materialized (select s.* from plan_steps s
 			join v on v.issue = s.issue and v.generation = s.generation), `)+
-		(string(planAgentRoles)+`, task_steps as (select s.issue, s.generation, s.task, `+string(planStepArrays)+`
+		(string(planAgentRoles)+`, task_steps as (select s.issue, s.generation, s.task, `+string(planStepArrays)+`, `+planStepDeclarations+`
 			from role_steps s `+string(planStepRoleJoin)+`
 			group by s.issue, s.generation, s.task) `)+
 		(`select v.*, `+planTaskColumns+`,
 			coalesce(steps.positions, '{}'), coalesce(steps.roles, '{}'), coalesce(steps.types, '{}'),
 			coalesce(steps.keys, '{}'), coalesce(steps.agents, '{}'), coalesce(steps.of_another_role, '{}'),
+			coalesce(steps.declared_keys, '{}'),
 			plan_tasks.task is null as no_task
 		from v left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
 		left join task_steps steps on steps.issue = plan_tasks.issue and steps.generation = plan_tasks.generation and steps.task = plan_tasks.task
@@ -1063,7 +1099,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 // version or generation gave it.
 func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error) {
 	describe := fmt.Sprintf("read every step of the plans of %s", issue)
-	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent
+	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, declared_key
 		from plan_steps where issue = $1 order by generation, task, position`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1073,7 +1109,7 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 	for rows.Next() {
 		step := PlanStep{Issue: issue}
 		var generation int64
-		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
+		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.DeclaredKey); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		step.Generation = uint64(generation)
@@ -1235,14 +1271,18 @@ var planStepArrays = builtSQL(`coalesce(array_agg(s.position order by s.position
 	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents,
 	coalesce(array_agg(` + pods.OfAnotherRoleSQL("s") + ` order by s.position), '{}') of_another_role`)
 
+// planStepDeclarations is the declared view read beside the unchanged effective-identity arrays.
+const planStepDeclarations = `coalesce(array_agg(s.declared_key order by s.position), '{}') declared_keys`
+
 type planStepsScan struct {
 	positions                  []int
 	roles, types, keys, agents []string
 	ofAnotherRole              []bool
+	declaredKeys               []string
 }
 
 func (s *planStepsScan) targets() []any {
-	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole}
+	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole, &s.declaredKeys}
 }
 
 func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint64, task string) []PlanStep {
@@ -1250,7 +1290,7 @@ func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint
 	for i, position := range s.positions {
 		name := plan.StoredAgentName(s.keys[i], claim.Agent(s.agents[i]))
 		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
-			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]),
+			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]), DeclaredKey: s.declaredKeys[i],
 			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i]))}
 	}
 	return steps
@@ -1400,8 +1440,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
 		tasks,
-		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-			select issue, $3, task, position, role, type, agent_key, agent
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, declared_key)
+			select issue, $3, task, position, role, type, agent_key, agent, declared_key
 			from plan_steps where issue = $1 and generation = $2`,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {

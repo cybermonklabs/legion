@@ -4555,6 +4555,10 @@ type Store interface {
 	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
+	// SetStepAgent writes a fresh effective name with no key, keeping the original declaration
+	// on the first replacement and leaving it unchanged on later replacements.
+	// An empty name or a step the plan does not hold is refused, naming the step.
+	SetStepAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int, agent claim.Agent) error
 	// Plan is the plan of issue at generation: its highest version, every task and every step.
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.

@@ -320,6 +320,7 @@ go_test(
         "place_return_test.go",
         "plan_change_tasks_test.go",
         "plan_change_test.go",
+        "plan_declared_key_test.go",
         "plan_experiment_test.go",
         "plan_give_test.go",
         "plan_key_names_test.go",

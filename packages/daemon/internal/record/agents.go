@@ -245,6 +245,37 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 	return named
 }
 
+// FreshAgentName is the first numbered name of role that no recorded identity holds.
+// earlier is every plan_steps row of every generation: even a keyless agent of the same role,
+// including the step's former agent, must not be resumed as its fresh attester. held reserves
+// every lasting key name after its rows are gone, and claims reserves each stored claim name
+// because its session can outlive those rows. runs reserves each run's claim name, including
+// ended runs whose plan rows and claims no longer stand. Unlike NameAgents, this never recycles
+// a same-role name. The caller supplies all four sources for the issue; this function reads none.
+func FreshAgentName(role claim.Role, earlier []PlanStep, held []KeyName, claims NameClaims, runs []Run) claim.Agent {
+	reserved := make(map[claim.Agent]bool, len(earlier)+len(held)+len(claims)+len(runs))
+	for _, step := range earlier {
+		reserved[step.Agent] = true
+	}
+	for _, key := range held {
+		reserved[key.Name] = true
+	}
+	for name := range claims {
+		reserved[name] = true
+	}
+	for _, run := range runs {
+		if _, name, ok := run.Claim.Cut(); ok {
+			reserved[name] = true
+		}
+	}
+	for n := claim.FirstAgentNumber; ; n++ {
+		name := claim.NumberedAgentName(role, n)
+		if !reserved[name] {
+			return name
+		}
+	}
+}
+
 // stepOrder is the one order of new naming (NameAgents) and of an agent's own role before its claim
 // exists (pods.AgentRoleSQL, which orders by the task id collated "C"): task id byte for byte, then
 // place. A plan stores no document order, so both readers take this one.
