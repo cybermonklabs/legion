@@ -96,11 +96,8 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The four targets of the unit before its _steps target port four plain steps below: "Pack
-      # envoy binaries", "Check Go formatting" (its scope, packages/envoy, holds the scope of
-      # envoy-infra-build's format check), "Check the OpenAPI document is generated from the route
-      # table" and "Check that no CI file of this repository compares the spec files"
-      # (.github/ci-notes/ci-job-envoy-go-build.md#the-bazel-targets-of-four-plain-steps).
+      # openapi_check and guard_repository repeat the OpenAPI and spec-file guard steps below;
+      # packing and Go formatting run only in the harness pool.
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
@@ -117,8 +114,6 @@ jobs:
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
-        //packages/envoy:pack_envoy_binaries
-        //packages/envoy:gofmt
         //packages/envoy/cmd/dispatch:openapi_check
         //packages/envoy/cmd/spec-check:guard_repository
         //.github/ci/jobs:envoy-go-build_steps
@@ -234,7 +229,9 @@ jobs:
       - name: Pack envoy binaries
         run: |
           pooled_pack_envoy_binaries() {
-            for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
+            archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
+            [ -n "$archs" ] || { echo "::error::.github/go-release-targets.json lists no envoy target"; exit 1; }
+            for arch in $archs; do
               out="../../out/pr-artifacts/envoy-$arch"
               mkdir -p "$out"
               GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$out/envoy-listener" ./cmd/listener
