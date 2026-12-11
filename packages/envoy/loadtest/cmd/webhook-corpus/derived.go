@@ -41,10 +41,8 @@ func fieldPaths(fields []field) []string {
 	return paths
 }
 
-// derivations are the pairs of the 2026-12-07 reading with no octokit example (the first eight)
-// and pull_request_review dismissed, whose example the scrub cannot clean, as the architect
-// decided on 2026-12-07. issues status_changed is not among them: octokitCommit holds no schema
-// for it, so no derivation of it could be checked.
+// derivations cover the provisional mix's eight pairs without a usable recorded example.
+// issues status_changed has no upstream schema, so it is excluded instead of derived.
 var derivations = []derivation{
 	{Event: "workflow_run", Action: "in_progress", From: "workflow_run-requested.json"},
 	{
@@ -81,9 +79,9 @@ func findDerivationOf(event, action string) (derivation, bool) {
 }
 
 // recordedName is the file of a pair's recorded GitHub payload: <event>-<action>.json, or
-// <event>.json for an event with no action.
+// <event>.json for an event with the action none.
 func recordedName(event, action string) string {
-	if action == "" {
+	if action == "none" {
 		return event + ".json"
 	}
 	return event + "-" + action + ".json"
@@ -91,6 +89,9 @@ func recordedName(event, action string) string {
 
 // schemaPath is the file of a pair's schema under schemas/api.github.com, as octokit lays it out.
 func schemaPath(event, action string) string {
+	if action == "none" {
+		action = "event"
+	}
 	return event + "/" + action + ".schema.json"
 }
 
@@ -109,19 +110,8 @@ type schemaSet struct {
 // loadSchemas adds every schema under dir/api.github.com.
 func loadSchemas(dir string) (*schemaSet, error) {
 	c := jsonschema.NewCompiler()
-	// A draft-07 schema asserts its formats, and the module's uri-template check splits the
-	// template at each "/", so it refuses RFC 6570's {/var} expansion, which every GitHub
-	// *_url template uses (repos/x/y/commits{/sha}). The format is left unchecked; the others
-	// are checked. Reproduced 2026-12-07T14:08:30Z, from packages/envoy:
-	//
-	//	go test -count=1 -v -run '^TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates$' ./loadtest/cmd/webhook-corpus
-	//
-	// which checks push.json's sender.following_url against common/user.schema.json's property
-	// { "type": "string", "format": "uri-template" } with the module's own check, and answered:
-	//
-	//	- at '': 'https://example.invalid/users/scrubbed-login-1/following{/other_user}' is not valid uri-template: no matching closing brace
-	//
-	// That test fails once the module accepts such a template, and then the format goes back on.
+	// GitHub URL templates use RFC 6570's {/var} expansion, which this module's format
+	// validator rejects. Leave only uri-template unchecked; all other schema checks stay on.
 	c.RegisterFormat(&jsonschema.Format{Name: "uri-template", Validate: func(any) error { return nil }})
 	s := &schemaSet{dir: dir, compiler: c, ids: map[string]string{}}
 	root := filepath.Join(dir, "api.github.com")
@@ -159,9 +149,12 @@ func loadSchemas(dir string) (*schemaSet, error) {
 // validate checks body against octokit's schema of the event and action at octokitCommit.
 func (s *schemaSet) validate(event, action string, body []byte) error {
 	rel := schemaPath(event, action)
+	if !hasUpstreamSchema(event, action) {
+		return fmt.Errorf("octokit/webhooks holds no schema of %s %s at %s: %s is absent from the pinned inventory", event, action, octokitCommit, rel)
+	}
 	id, ok := s.ids[rel]
 	if !ok {
-		return fmt.Errorf("octokit/webhooks holds no schema of %s %s at %s: %s is not there", event, action, octokitCommit, path.Join(filepath.ToSlash(s.dir), "api.github.com", rel))
+		return fmt.Errorf("octokit/webhooks schema %s exists at %s but is not vendored at %s", rel, octokitCommit, path.Join(filepath.ToSlash(s.dir), "api.github.com", rel))
 	}
 	schema, err := s.compiler.Compile(id)
 	if err != nil {

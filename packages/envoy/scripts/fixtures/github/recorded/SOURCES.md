@@ -13,7 +13,6 @@ The four `workflow_job` source names are the pinned directory's `queued.payload.
 All 26 source URLs were fetched with `curl -fsSL` on 2026-12-11, between 07:44:24Z and 07:44:28Z, and put through `packages/envoy/scripts/scrub-github-fixture` under jq 1.7 (`/usr/bin/jq --version`: `jq-1.7`).
 The scrub command's SHA256 is `8de8a3d919a22f54d595b5ab86b0b4daf755e2e0f2f0cadf70506ce5aab92a84`.
 Every invocation exited 0 with empty standard error.
-The original 22 committed examples matched this reconstruction byte for byte and were left unchanged.
 
 For each entry, fetch its source URL to `raw.json`, then run from the repository root:
 
@@ -45,14 +44,15 @@ All entries use only these rules; none has a manual redaction or mapper-field ch
 ## Uses that retain these bytes
 
 A `github/<event>/<action>` pair below is present in `packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json`.
-`github/push/` has an empty action.
+`github/push/none` has the action `none`, the listener's label for an event with no action, and reads `push.json`.
 `recordedName` and `loadPayload` read the matching file; the generator records its SHA256 before compacting and padding the delivery body.
 A derived pair below is also present in that mix, with this file as its `From` in `derived.go`.
 
 The CI encoded-size use is R20 of the processor's issue, dispatch://INFRA-8421/spec#b-ip-ci-lane, which names its test `TestTheCILaneMeasuresEachKind` in `packages/envoy/internal/intake/processor/cilane_test.go` and these files.
 That test reads the four named `workflow_job` files and every `check_run-*.json` and `workflow_run-*.json` as separate rows, measuring the source bytes and SHA256 and the compact payload and Envelope sizes.
 Those sizes are observed sizes of examples, not a bound on GitHub deliveries.
-The processor and that test belong to that later issue, which lands after this one.
+The processor and its CI measurement test are not in this checkout.
+They belong to that later issue.
 
 ## Payloads
 
@@ -62,8 +62,8 @@ The processor and that test belong to that later issue, which lands after this o
 - Raw SHA256: `0c8bef19e50e4c66848fe3c109efdf1ccc70429ce9d866beb7c2898af0950aae`
 - Committed SHA256: `dd68aeea7f2e020f5abaf7d02c201700a28384e9a263f55e31cfdf4c57fccfc3`
 - Redactions: 2 logins, 7 numeric ids, 6 node ids; hosts in 105 fields; no emails.
-- Use: pair `github/check_run/completed`; the CI encoded-size measurement above; the sender's own shape through `intaketest.GitHubFixture(t, ciFixture)` in `packages/envoy/internal/intake/processor/state_table_test.go`, where `ciFixture` is `recorded/check_run-completed.json` and `TestTheDeliveryStateTable` reads it for its CI-delivery row.
-  The corpus's `padFields` takes `check_run.output.text` from this example as its padding source without changing the committed file.
+- Use: pair `github/check_run/completed`; the CI encoded-size measurement above.
+  The corpus uses this example for its two minute templates (2 MiB and 25 MiB) and the CI-lane phase's 604,604,194 volume bytes, padding only `check_run.output.text` without changing the committed file.
 
 ### check_run-created.json
 
@@ -216,7 +216,7 @@ The processor and that test belong to that later issue, which lands after this o
 - Raw SHA256: `909b4665b3d1ee7c6c0430f0d4d25167169954e57bfb0c80c9f70152b5fed288`
 - Committed SHA256: `ec077a8be81c2f7bb1fd2d5587400f4dd21c4a4d4ee293dc4d4b25a950fe866b`
 - Redactions: 1 login, 2 numeric ids, 2 node ids; hosts in 67 fields; emails in 2 fields.
-- Use: pair `github/push/`; the corpus's two large-body deliveries use this example too.
+- Use: pair `github/push/none`.
 
 ### workflow_job-completed.json
 

@@ -7,18 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 )
 
 // A mix file: the share of deliveries by route, event and action, each route's body-size
 // histogram, and the reading it was built from (README.md, "The mix file").
 type mixFile struct {
-	Provisional bool       `json:"provisional"`
-	Reading     string     `json:"reading"`
-	About       []string   `json:"about,omitempty"`
-	Routes      []mixRoute `json:"routes"`
-	Pairs       []mixPair  `json:"pairs"`
+	Provisional bool           `json:"provisional"`
+	Reading     string         `json:"reading"`
+	About       []string       `json:"about,omitempty"`
+	Excluded    []excludedPair `json:"excluded_pairs,omitempty"`
+	Routes      []mixRoute     `json:"routes"`
+	Pairs       []mixPair      `json:"pairs"`
 }
 
 type mixRoute struct {
@@ -41,13 +41,19 @@ type mixPair struct {
 	Basis  map[string]int `json:"basis,omitempty"`
 }
 
+// An excludedPair's share is of the original read, before retained pairs are normalized.
+type excludedPair struct {
+	Route  string  `json:"route"`
+	Event  string  `json:"event"`
+	Action string  `json:"action"`
+	Share  float64 `json:"share"`
+	Reason string  `json:"reason"`
+}
+
 type pairKey struct{ Route, Event, Action string }
 
 func (k pairKey) String() string {
-	if k.Action == "" {
-		return k.Route + " " + k.Event
-	}
-	return k.Route + " " + k.Event + " " + k.Action
+	return k.Route + "/" + k.Event + "/" + k.Action
 }
 
 func comparePairs(a, b pairKey) int {
@@ -56,14 +62,6 @@ func comparePairs(a, b pairKey) int {
 
 // routes is what the generator makes a delivery of.
 var routes = []string{"github", "slack"}
-
-func readMix(path string) (*mixFile, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return parseMix(b)
-}
 
 func parseMix(b []byte) (*mixFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -79,7 +77,8 @@ func parseMix(b []byte) (*mixFile, error) {
 }
 
 // check holds a mix to its form: a reading named, each route's histogram rising to 1, each
-// pair once on a route of the mix, and the shares adding up to 1.
+// pair once on a route of the mix with the listener's labels (checkLabels), each exclusion with
+// them too, and the shares adding up to 1.
 func (m *mixFile) check() error {
 	if m.Reading == "" {
 		return errors.New("it names no reading")
@@ -111,6 +110,9 @@ func (m *mixFile) check() error {
 	total := 0.0
 	for _, p := range m.Pairs {
 		key := pairKey{p.Route, p.Event, p.Action}
+		if err := checkLabels(key, true); err != nil {
+			return err
+		}
 		if !seen[p.Route] {
 			return fmt.Errorf("%s: the mix gives its route no histogram", key)
 		}
@@ -120,19 +122,48 @@ func (m *mixFile) check() error {
 		pairs[key] = true
 		total += p.Share
 	}
+	for _, p := range m.Excluded {
+		if err := checkLabels(pairKey{p.Route, p.Event, p.Action}, false); err != nil {
+			return fmt.Errorf("excluded %w", err)
+		}
+	}
 	if math.Abs(total-1) > 1e-6 {
 		return fmt.Errorf("the pairs' shares add up to %v, not 1", total)
 	}
 	return nil
 }
 
-func (m *mixFile) route(name string) mixRoute {
-	for _, r := range m.Routes {
-		if r.Route == name {
-			return r
+// checkLabels holds a pair to the event and action labels the listener counts it under: the
+// action none for an event with no action, and on Slack the kind message or mention with the
+// action none. A retained Slack pair names a kind the generator has a body of (slackBodies); an
+// excluded one may name a kind it has no body of.
+func checkLabels(key pairKey, retained bool) error {
+	switch {
+	case key.Action == "":
+		return fmt.Errorf("%s: an empty action is no listener label: an event with no action has the action none", key)
+	case key.Route == "slack" && key.Action != "none":
+		return fmt.Errorf("%s: the listener counts every Slack delivery with the action none", key)
+	case key.Route == "slack" && retained && slackBodies[key.Event] == "":
+		return fmt.Errorf("%s: a Slack event is the listener's kind, message or mention", key)
+	}
+	return nil
+}
+
+// targetQuantile is the histogram quantile of body index (zero-based) among count bodies.
+// Each body targets the midpoint of its equal slice of the quantiles, (index+0.5)/count. For
+// 2–99 bodies, the nearest-rank p50 and p99 positions target those quantiles instead; their
+// midpoints can otherwise miss a sparse route's tail. A single body keeps its midpoint: it
+// cannot represent two distinct quantiles.
+func targetQuantile(index, count int) float64 {
+	if count >= 2 && count < 100 {
+		switch index {
+		case (count - 1) / 2:
+			return 0.5
+		case count - 1:
+			return 0.99
 		}
 	}
-	return mixRoute{}
+	return (float64(index) + 0.5) / float64(count)
 }
 
 // quantile is the body size at q of the route's histogram, as histogram_quantile reads it.
