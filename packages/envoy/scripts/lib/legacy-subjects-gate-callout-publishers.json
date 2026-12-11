@@ -12,6 +12,7 @@
     "probe": false,
     "proof-frontier": false,
     "stepdown": false,
+    "topology": false,
     "webhook-listener": true
   },
   "session": false

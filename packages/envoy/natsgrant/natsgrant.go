@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Permissions are one NATS user's publish and subscribe allow lists, and the deny lists nats-server
@@ -912,14 +913,16 @@ func Host(machineID string) Permissions {
 // is accepted: nats-server checks only that the destination does not loop into the stream itself
 // (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on 2.15.1 and 2.10.29), so its
 // publishes would become chosen self-keyed records and the bucket's sentinel. Of this package's
-// grants, only the held operator's creates ENVOY_MEASURE, and none updates it: the operator makes
-// it (envoy-infra streams update). It subscribes only its own inbox prefixes, never _INBOX.>, where
-// the listener's and Dispatch's push consumer deliveries and request replies arrive, so no
-// subscription of its own receives another client's replies or deliveries; of the messages other
-// clients store, it reads only the lease keys and the records of KV_envoy_session_consumers. Its
-// inbox prefixes are two while the job moves under ReplyRoot: legacyMeasureInbox, which the
-// deployed job sets today, and MeasureInbox, which it sets once it moves; the cutover inbox is
-// under each. The legacy one goes when no measurement job sets it.
+// grants, only the held operator's and Topology() create ENVOY_MEASURE, and only Topology()
+// updates it: the operator makes it (envoy-infra streams update), and the topology service makes
+// and updates it as its row of topology's table declares it (internal/topology.Apply). It
+// subscribes only its own inbox prefixes, never _INBOX.>, where the listener's and Dispatch's push
+// consumer deliveries and request replies arrive, so no subscription of its own receives another
+// client's replies or deliveries; of the messages other clients store, it reads only the lease keys
+// and the records of KV_envoy_session_consumers. Its inbox prefixes are two while the job moves
+// under ReplyRoot: legacyMeasureInbox, which the deployed job sets today, and MeasureInbox, which
+// it sets once it moves; the cutover inbox is under each. The legacy one goes when no measurement
+// job sets it.
 func Measure() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -1125,6 +1128,60 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
+// TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
+// subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
+// sits under ReplyRoot.
+const TopologyInbox = ReplyRoot + "._topology"
+
+// Topology is the grant of the topology service, a BROKER_NATS_SERVICES entry of kind topology:
+// the provisioning Job that makes and updates the stores topology declares, and checks
+// them (internal/topology.Apply and Check, which envoy-infra topology apply and check run). Its
+// lists are built from that table (topology.Declared), so a store reaches the grant only through a
+// row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
+// create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
+// (topology.Store.Name); and, after each store, for each of its declared consumers, the durable's
+// info and create by its exact name, and the create with a filter token after the name
+// ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the create of a
+// consumer of one filter subject other than > on the subject that ends in that filter subject
+// (jsm.go:515-525). It names no wildcard over a stream or a consumer, and nothing of the
+// notification stream.
+//
+// What its names do not hold back. A stream create or update carries a configuration of the
+// caller's choosing, and a source or a republish in it can read any stream of the account (the
+// comment on Measure). A consumer create carries one too, so while a declared durable
+// (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
+// delivers each message of its stream that a filter the holder names admits to a subject of its
+// choosing, and since the create subject also updates a durable that exists, it can bring that
+// absence about as OSSVFindConsumers' comment says; Edge's comment, "What the lists do not hold
+// back", says what such a delivery reaches. A NATS grant checks no request's body, so the grant
+// keeps that reach, and only the provisioning Job's service account holds the kind: its token
+// reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
+// of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
+// (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that holds a
+// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
+// its choosing; operatorReleased's comment says what that reaches. Subscribe: its own inbox prefix
+// alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
+func Topology() Permissions {
+	publish := []string{jsAPI + "INFO"}
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		publish = append(publish,
+			jsAPI+"STREAM.INFO."+stream,
+			jsAPI+"STREAM.CREATE."+stream,
+			jsAPI+"STREAM.UPDATE."+stream,
+		)
+		for _, consumer := range store.Consumers {
+			durable := stream + "." + consumer.Config.Durable
+			publish = append(publish,
+				jsAPI+"CONSUMER.INFO."+durable,
+				jsAPI+"CONSUMER.CREATE."+durable,
+				jsAPI+"CONSUMER.CREATE."+durable+".>",
+			)
+		}
+	}
+	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+}
+
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
 // JetStream into an account of its own exports one reply root to the clients' account rather than
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
@@ -1180,7 +1237,7 @@ const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 // measureStream is the measurement job's stream, the one stream no client depends on, which the
 // operator creates only inside a hold (envoy-infra streams update): a create carries a
 // configuration of the caller's choosing, whose republish or source can write any subject.
-const measureStream = "ENVOY_MEASURE"
+const measureStream = topology.MeasureStream
 
 // copiedBuckets are the buckets envoy-infra buckets copies: their infos are read outside a hold,
 // and their streams are snapshotted, made, changed, removed and restored only inside one, since a

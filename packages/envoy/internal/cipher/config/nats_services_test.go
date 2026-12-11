@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
@@ -464,6 +464,40 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 		"ossv-find-consumers/host-a/*=" + consumers: "names a machine id, which a ossv-find-consumers's grant does not take",
 		"ossv-find-consumers/-/-=" + consumers:      "holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, " + heldBy,
 		"ossv-find-consumers/-/ACME=" + consumers:   form,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// The topology service's entry, the provisioning Job that applies topology's public table, is of
+// a kind of its own, topology, read as a jsread entry is: no machine id and the whole grant
+// (natsgrant.Topology). It is named topology/<account>, as a server's connection listing reports
+// it, and is asked for with the CONNECT user service (natscred.ServiceUser), as an entry of every
+// kind but stepdown is.
+func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {
+	const (
+		account = "system:serviceaccount:envoy:topology"
+		text    = "topology/-/*=" + account
+	)
+	services, err := ParseNATSServices(text, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSTopology, Account: inCluster(account), AllProjects: true, Text: text}}, services)
+	require.Equal(t, "topology/system:serviceaccount:envoy:topology", services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+// A topology entry is refused at the broker's start, naming the entry, when it names a machine id,
+// which its grant does not take, or holds the service to its exchange projects (-), which its
+// grant cannot be held to: it creates and updates streams, and no project scope can hold a stream
+// create. Load reads BROKER_NATS_SERVICES through ParseNATSServices, so either entry stops the
+// broker's start.
+func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
+	const account = "system:serviceaccount:envoy:topology"
+	for raw, why := range map[string]string{
+		"topology/m/*=" + account: "names a machine id, which a topology's grant does not take",
+		"topology/-/-=" + account: "holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
