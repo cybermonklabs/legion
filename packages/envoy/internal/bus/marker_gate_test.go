@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A fixed-mode process that started over a store the cutover had not converted, and was cut off
@@ -26,9 +27,7 @@ import (
 // reconnect over the unreadable sentinel creates s-<id>; the liveness row is a sentinel that still
 // says not converted, which opens the gate again on the new connection.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
-	// Not parallel: it requires the reconnect hook's read of the marker within the 4 s its Ensure
-	// loop retries after the restart: the liveness row's create must land, and the done marker's
-	// stop must have come, by then.
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// gate installs the marker gate; false runs today's reconnect check instead.
@@ -46,18 +45,18 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
-			ctx := context.Background()
+			ctx := testnats.Context(t)
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(owner.Close)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,19 +84,34 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 
 			const probe = "ses_after_the_cut"
 			subjects := []string{contracts.LegacyAgentSubject(probe)}
-			var refusedUnread bool
-			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-				callCtx, cancel := context.WithTimeout(ctx, time.Second)
-				start, err := consumers.Ensure(callCtx, probe, subjects, 0)
-				cancel()
-				refusedUnread = refusedUnread || errors.Is(err, ErrMarkerUnread)
-				if err == nil && start.Created {
-					break
+			switch {
+			case tc.created:
+				testwait.Until(t, "a registration of "+probe+" after the reconnect", func() (error, bool) {
+					_, err := consumers.Ensure(ctx, probe, subjects, 0)
+					// A create whose reply was lost can be kept on the next call.
+					return err, err == nil
+				})
+			case tc.converted:
+				err := testwait.Receive(t, "the stop of a reconnect over the done marker", converted)
+				if !errors.Is(err, ErrConvertedStore) {
+					t.Fatalf("the reconnect stopped the process: %v; want ErrConvertedStore", err)
+				}
+			default:
+				testwait.Until(t, "the reconnect's marker read to fail on the malformed sentinel", func() (error, bool) {
+					_, err := consumers.client.HookStall()
+					return err, errors.Is(err, consumernames.ErrMalformedSentinel)
+				})
+			}
+			if tc.gate && !tc.created {
+				// Neither the unchanged malformed sentinel nor the done marker can open the
+				// gate. ErrMarkerUnread refuses this call unsent, not just for a quiet span.
+				if _, err := consumers.Ensure(ctx, probe, subjects, 0); !errors.Is(err, ErrMarkerUnread) {
+					t.Fatalf("the call after the reconnect = %v; want ErrMarkerUnread", err)
 				}
 			}
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			js, err := jetstream.New(check)
+			js, err := jetstream.New(check, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,22 +119,13 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if held := infoErr == nil; held != tc.created {
 				t.Fatalf("after the reconnect the server holds %s%s: %t (%v); want %t", sessionConsumerPrefix, probe, held, infoErr, tc.created)
 			}
-			if tc.gate && !tc.created && !refusedUnread {
-				t.Fatal("no call after the reconnect was refused by the marker gate")
-			}
-			select {
-			case err := <-converted:
-				if !tc.converted || !errors.Is(err, ErrConvertedStore) {
-					t.Fatalf("the reconnect stopped the process: %v; want a stop %t", err, tc.converted)
-				}
-			default:
-				if tc.converted {
-					t.Fatal("a reconnect over the done marker did not stop the process")
-				}
-			}
-			if tc.gate && !tc.created && !tc.converted {
-				if _, hookErr := consumers.client.HookStall(); hookErr == nil || !errors.Is(hookErr, consumernames.ErrMalformedSentinel) {
-					t.Fatalf("the reconnect's marker read = %v; want it failed on the malformed sentinel, and retried", hookErr)
+			if !tc.converted {
+				// The admitted registration or failed hook read above is the later fact:
+				// neither path calls converted after returning its result.
+				select {
+				case err := <-converted:
+					t.Fatalf("the reconnect stopped the process without a done marker: %v", err)
+				default:
 				}
 			}
 		})
@@ -133,7 +138,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 // bucket, whose read opens the gate.
 func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	for _, tc := range []struct {
 		name      string
 		jetstream bool
@@ -145,15 +150,13 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 			} else {
 				_, uri = testnats.StartConfig(t, "", nil, true)
 			}
-			client, err := Connect([]string{uri})
+			client, err := Connect([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
 			client.GateOnMarker(nil)
-			readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = client.ReadMarker(readCtx)
-			cancel()
+			err = client.ReadMarker(ctx)
 			if tc.jetstream {
 				if err != nil || client.MarkerUnread() != nil {
 					t.Fatalf("control: the read with no bucket = %v, gate %v; want no marker and the gate open", err, client.MarkerUnread())
@@ -177,9 +180,7 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 // is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
 // it once the server is back, creating the consumer.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
-	// Not parallel: it requires the control's buffered create on the server within 3 s of the
-	// reconnect's flush, and holds a 3 s quiet window in which the other rows' create must not
-	// reach it.
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		buffered bool
@@ -193,18 +194,18 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
-			ctx := context.Background()
+			ctx := testnats.Context(t)
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(owner.Close)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,51 +220,73 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			}
 			conn := gated.Connection()
 			if tc.buffered {
-				conn, err = natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
+				conn, err = natsgo.Connect(uri, natsgo.Timeout(testwait.UntilGiveUp(t)), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(conn.Close)
 			}
-
-			srv.Stop(t)
-			for deadline := time.Now().Add(10 * time.Second); conn.Status() == natsgo.CONNECTED; time.Sleep(10 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("the connection never saw the server stop")
-				}
+			echo, err := conn.SubscribeSync("$JS.API.CONSUMER.CREATE." + Stream + ".>")
+			if err != nil {
+				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = echo.Unsubscribe() })
+			if err := conn.FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			reconnects := conn.Stats().Reconnects
+			srv.Stop(t)
+			testwait.Until(t, "the connection to see the server stop", func() (natsgo.Status, bool) {
+				status := conn.Status()
+				return status, status != natsgo.CONNECTED
+			})
 			const name = sessionConsumerPrefix + "ses_sent_while_cut_off"
 			body := []byte(`{"stream_name":"` + Stream + `","config":{"durable_name":"` + name + `","ack_policy":"explicit","deliver_policy":"all","filter_subject":"notifications.agent.ses_sent_while_cut_off"},"action":"create"}`)
 			publishErr := conn.Publish(consumerAPI("CREATE", name), body)
 			srv.Start(t)
-			for deadline := time.Now().Add(30 * time.Second); conn.Status() != natsgo.CONNECTED; time.Sleep(20 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Fatal("the connection did not connect again within 30 s of the restart")
-				}
-			}
-			if err := conn.Flush(); err != nil {
+			testwait.Until(t, "the connection to reconnect and answer a flush", func() (string, bool) {
+				return markerConnectionAgain(ctx, conn, reconnects+1)
+			})
+
+			// nats.go v1.55.0 doReconnect resends subscriptions before flushing its
+			// reconnect buffer. On this one connection the buffered create must therefore
+			// echo before this later marker, not after it. Bus connections keep echo on.
+			const marker = sessionConsumerPrefix + "ses_after_the_buffer"
+			if err := conn.Publish(consumerAPI("CREATE", marker), nil); err != nil {
 				t.Fatal(err)
+			}
+			var sent bool
+			for {
+				msg, err := echo.NextMsgWithContext(ctx)
+				if err != nil {
+					t.Fatalf("read the create marker after the reconnect: %v", err)
+				}
+				if msg.Subject == consumerAPI("CREATE", marker) {
+					break
+				}
+				sent = sent || msg.Subject == consumerAPI("CREATE", name)
 			}
 
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			js, err := jetstream.New(check)
+			js, err := jetstream.New(check, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var held bool
-			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && !held; time.Sleep(50 * time.Millisecond) {
-				_, infoErr := js.Consumer(ctx, Stream, name)
-				held = infoErr == nil
-			}
 			if tc.buffered {
-				if publishErr != nil || !held {
-					t.Fatalf("control: the buffered publish answered %v and the server holds %s: %t; want it sent after the reconnect", publishErr, name, held)
+				if publishErr != nil || !sent {
+					t.Fatalf("control: the buffered publish answered %v, echoed before the marker %t; want it sent after the reconnect", publishErr, sent)
 				}
+				testwait.Until(t, "the server to hold the buffered consumer "+name, func() (error, bool) {
+					_, err := js.Consumer(ctx, Stream, name)
+					return err, err == nil
+				})
 				return
 			}
-			if !errors.Is(publishErr, natsgo.ErrReconnectBufExceeded) || held {
-				t.Fatalf("the publish while cut off answered %v and the server holds %s: %t; want it refused at once and never sent", publishErr, name, held)
+			_, infoErr := js.Consumer(ctx, Stream, name)
+			if !errors.Is(publishErr, natsgo.ErrReconnectBufExceeded) || sent || !errors.Is(infoErr, jetstream.ErrConsumerNotFound) {
+				t.Fatalf("the publish while cut off answered %v, echoed before the marker %t, server read %v; want it refused at once and never sent", publishErr, sent, infoErr)
 			}
 		})
 	}
@@ -295,25 +318,19 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		_, err := store.State(context.Background())
-		if errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the stored answer never made the sentinel unreadable: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	ctx := testnats.Context(t)
+	testwait.Until(t, "the stored STREAM.INFO answer to make the sentinel malformed", func() (error, bool) {
+		_, err := store.State(ctx)
+		return err, errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
+	})
 }
 
 // markTheCutoverDone writes the selection bucket's sentinel with the cutover's done marker, as the
 // cutover's convert does.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	ctx := context.Background()
-	js, err := jetstream.New(conn)
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,14 +359,12 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 // reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
 // answered, so the call that sent it waits out its whole bound. So the wait ends once the client's
 // connection is either another one, which the client dialled to replace cut once it closed, or cut
-// with its count risen; that connection is CONNECTED and answers a flush (connectedAgain); and an
-// account info request on it is answered. It gives up 30 s after the restart.
+// with its count risen; that connection is CONNECTED and answers a context-aware flush
+// (markerConnectionAgain); and an account info request on it is answered.
 func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	for {
+	ctx := testnats.Context(t)
+	testwait.Until(t, "the client to connect again and answer JetStream", func() (string, bool) {
 		reading := "no connection"
 		if conn := client.Connection(); conn != nil {
 			least := reconnects + 1
@@ -358,17 +373,29 @@ func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconn
 				least = 0
 			}
 			var back bool
-			if reading, back = connectedAgain(conn, least); back {
+			if reading, back = markerConnectionAgain(ctx, conn, least); back {
 				_, err := client.JS().AccountInfo(natsgo.Context(ctx))
 				if err == nil {
-					return
+					return reading, true
 				}
 				reading = fmt.Sprintf("%s, account info: %v", reading, err)
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the client did not connect again within 30 s of the restart: %s", reading)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return reading, false
+	})
+}
+
+// markerConnectionAgain is connectedAgain's reconnect-count-before-status proof with a flush
+// bounded by this test's context, rather than nats.go's fixed flush wait.
+func markerConnectionAgain(ctx context.Context, conn *natsgo.Conn, least uint64) (string, bool) {
+	reconnects := conn.Stats().Reconnects
+	status := conn.Status()
+	reading := fmt.Sprintf("status %v, %d reconnect(s) where it waits for %d", status, reconnects, least)
+	if status != natsgo.CONNECTED || reconnects < least {
+		return reading, false
 	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Sprintf("%s, flush: %v", reading, err), false
+	}
+	return reading, true
 }

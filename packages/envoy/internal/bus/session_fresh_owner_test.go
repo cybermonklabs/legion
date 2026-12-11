@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A record that names another session's consumer never hands that consumer to its key: the
@@ -25,7 +26,7 @@ import (
 func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testnats.Context(t)
 	const victim, forger = "ses_a_owner", "ses_v_forger"
 	publishStored(t, owner, contracts.LegacyAgentSubject(victim), "for the victim")
 	victimSubjects := []string{contracts.LegacyAgentSubject(victim)}
@@ -119,7 +120,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner, consumers, store := freshSessionConsumersOnStream(t)
-			ctx := context.Background()
+			ctx := testnats.Context(t)
 			const session, other = "ses_precreated", "ses_someone_else"
 			publishStored(t, owner, contracts.LegacyAgentSubject(session), "one")
 			const candidate = SessionConsumerNamePrefix + "~PRECREATEDBYAPRINCIPAL"
@@ -187,8 +188,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 // The control is that five-setting reset applied to each such candidate in place, over which the
 // session receives nothing whole.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the pull, and holds a
-	// 3 s quiet window in which the control's reset candidate must deliver nothing whole.
+	t.Parallel()
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string
@@ -206,7 +206,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 			}
 			t.Run(name, func(t *testing.T) {
 				owner, consumers, store := freshSessionConsumersOnStream(t)
-				ctx := context.Background()
+				ctx := testnats.Context(t)
 				const session = "ses_precreated_updatable"
 				subjects := []string{contracts.LegacyAgentSubject(session)}
 				filters := SessionConsumerFilters(subjects)
@@ -220,7 +220,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				consumers.applySettings(&made, filters)
 				tc.made(&made)
-				js, err := jetstream.New(owner.Connection())
+				js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -256,19 +256,39 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 						t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
 					}
 				}
-				pull := pullSessionNamed(t, consumers, session, candidate)
-				nextCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				defer cancel()
-				msg, err := pull.Next(nextCtx)
-				whole := err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload"
-				if control {
-					if whole {
-						t.Fatalf("control: the five-setting reset of a candidate %s delivered %d %q whole; want nothing whole", tc.name, msg.StreamSeq, msg.Data)
+				if control && made.PauseUntil != nil {
+					// A paused consumer cannot deliver. Read that state after the reset,
+					// rather than infer it from a pull that stayed quiet for a span.
+					info, err := consumers.info(ctx, candidate)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if until := info.Config.PauseUntil; !info.Paused || until == nil || !until.Equal(dayAhead) {
+						t.Fatalf("control: the five-setting reset left paused %t until %v; want paused until %v, so nothing whole can be delivered", info.Paused, until, dayAhead)
 					}
 					return
 				}
+				pull := pullSessionNamed(t, consumers, session, candidate)
+				if control {
+					msg, err := pull.Next(testwait.Context(t))
+					switch {
+					case made.HeadersOnly:
+						if err != nil || msg.StreamSeq != stored || len(msg.Data) != 0 {
+							t.Fatalf("control: the headers-only candidate delivered %d %q, %v; want %d with no payload, not a whole message", msg.StreamSeq, msg.Data, err, stored)
+						}
+					case made.MaxRequestBatch == 1:
+						if err == nil || !strings.Contains(err.Error(), "409 Exceeded MaxRequestBatch of 1") {
+							t.Fatalf("control: the max-batch-1 candidate's pull = %v; want the server's 409 Exceeded MaxRequestBatch of 1, not a whole message", err)
+						}
+					default:
+						t.Fatalf("control: no delivery-blocking setting in %+v", made)
+					}
+					return
+				}
+				msg := next(t, pull)
+				whole := msg.StreamSeq == stored && string(msg.Data) == "the payload"
 				if !whole {
-					t.Fatalf("the session's pull of the adopted candidate = %d %q, %v; want %d %q", msg.StreamSeq, msg.Data, err, stored, "the payload")
+					t.Fatalf("the session's pull of the adopted candidate = %d %q; want %d %q", msg.StreamSeq, msg.Data, stored, "the payload")
 				}
 				info, err := consumers.info(ctx, candidate)
 				if err != nil {
