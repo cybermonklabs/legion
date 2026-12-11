@@ -32,6 +32,14 @@ name: CI job dispatch-two-builds
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -219,10 +227,14 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-two-builds
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
@@ -479,11 +491,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-two-builds
-          export-go-env: 'true'
+      - *setup_bazel
       # No cache: the head is a new commit in every run. The target's data are the script alone, as
       # for the earlier releases it builds above; what this build reads of this tree is in the
       # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
