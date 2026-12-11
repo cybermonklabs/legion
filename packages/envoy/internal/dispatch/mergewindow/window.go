@@ -482,6 +482,17 @@ type question struct {
 	noHead    bool
 }
 
+// canHold is whether a conflict answer to q confirms a holder of i: a confirmed queue entry
+// at any rank, or a ready holder above every rank of the run, never an older QueueHead.
+func (w *window) canHold(i int, q question) bool {
+	return !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, w.runRanks(i, q.x)))
+}
+
+// ownUnread is whether i's own rank or readiness is unread, before reading any peer or answer.
+func (w *window) ownUnread(i int) bool {
+	return !w.prs[i].Rank.Known || w.readiness[i].Unread != ""
+}
+
 // ask is whether subject i's layer x asks about pull request q, and whether q counts against the
 // run by delivery rank.
 func (w *window) ask(i, x, q int) (byRank, ok bool) {
@@ -603,15 +614,35 @@ func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
 
+// MovableQuestions lists the directional questions whose answers can change a verdict kind.
+// An unread or giving-way repository asks nothing. A subject with its own unread rank or
+// readiness, or a peer with no head, keeps only questions that can confirm a holder; other
+// subjects keep every question. Like Needed, it deduplicates in selected order at s.BaseSHA.
+// Omitted answers remain unread, so secondary unread reasons can differ on NotJudged verdicts.
+// This is the recorded-history planner, not the live evaluator's question selection.
+func MovableQuestions(s Snapshot) []conflicts.Question {
+	if s.GiveWay || s.Unread != "" {
+		return nil
+	}
+	return newWindow(s).planQuestions(true)
+}
+
 func (w *window) needed() []conflicts.Question {
+	return w.planQuestions(false)
+}
+
+// planQuestions shares the complete planner's ordering and deduplication with the movable filter.
+func (w *window) planQuestions(movable bool) []conflicts.Question {
 	seen := map[conflicts.Question]bool{}
 	var needed []conflicts.Question
 	for i := range w.prs {
 		if !w.subject(i) {
 			continue
 		}
-		for _, q := range w.questions(i) {
-			if q.noHead {
+		asked := w.questions(i)
+		holdersOnly := movable && (w.ownUnread(i) || slices.ContainsFunc(asked, func(q question) bool { return q.noHead }))
+		for _, q := range asked {
+			if q.noHead || holdersOnly && !w.canHold(i, q) {
 				continue
 			}
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
@@ -663,16 +694,18 @@ func (w *window) judge(i int, a Answers) judgement {
 	if !w.trunkKnown[i] || w.chain[i] == nil {
 		return judgement{kind: NotJudged, unread: []string{fmt.Sprintf("the stack of #%d", p.Number)}, subjectUnread: true}
 	}
+	subjectUnread := w.ownUnread(i)
 	var unread facts
-	if !p.Rank.Known {
-		reason := p.Rank.Unread
-		if reason == "" {
-			reason = fmt.Sprintf("the delivery rank of #%d", p.Number)
+	if subjectUnread {
+		if !p.Rank.Known {
+			reason := p.Rank.Unread
+			if reason == "" {
+				reason = fmt.Sprintf("the delivery rank of #%d", p.Number)
+			}
+			unread.add(reason)
 		}
-		unread.add(reason)
+		unread.add(w.readiness[i].Unread)
 	}
-	unread.add(w.readiness[i].Unread)
-	subjectUnread := len(unread) > 0
 	asked := w.questions(i)
 	var holders []Holder
 	baseConflict := false
@@ -695,16 +728,12 @@ func (w *window) judge(i int, a Answers) judgement {
 		case answer.Verdict == conflicts.VerdictChangeConflictsBase:
 			baseConflict = true
 		case answer.Verdict == conflicts.VerdictConflict:
-			// A confirmed merge-queue holder holds at any rank, and a ready holder whose effective
-			// rank is above every rank the run is judged at holds it, by its head commit (never by
-			// an older QueueHead, whose queue place was not read); else a rank not read, or the
-			// holder's state not read, is what is missing.
-			ranks := w.runRanks(i, q.x)
-			if !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, ranks)) {
+			if w.canHold(i, q) {
 				holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
 				continue
 			}
 			if q.byRank {
+				ranks := w.runRanks(i, q.x)
 				w.addUnreadRanks(&unread, ranks)
 				w.addUnreadRanks(&unread, w.sources[q.q])
 			}

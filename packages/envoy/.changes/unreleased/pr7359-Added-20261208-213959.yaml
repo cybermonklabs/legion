@@ -3,10 +3,17 @@ body: |-
   `mergewindowreplay` applies the merge window's own rules to recorded facts.
   `Prepare` builds one snapshot and exposes the live evaluator's exact carry
   question selection. `Prepared.ProveCarry` derives approval proofs with the
-  canonical prover before `Window.Questions` lists directional conflicts and
-  `Window.Judge` evaluates their answers. Extra carry answers cannot supply
-  information the live pass would lack. Missing evidence stays unread, and
-  caller-supplied proofs do not replace it. Recorded delivery ranks are refused.
+  canonical prover before `Window.Questions` lists complete directional conflicts
+  and `Window.Judge` evaluates their answers. `Window.MovableQuestions` supplies
+  the recorded-history observer's strict subset: no questions for an unread or
+  giving-way repository, and only possible confirmed-holder questions for a subject
+  whose own rank or readiness is unread or whose questions include a peer without
+  a head. Other subjects keep every question, in selected order with deduplication
+  and Base/Below direction intact. Omitted answers stay unread; the live planner,
+  carry selection and historical merge list's question family are unchanged.
+  Extra carry answers cannot supply information the live pass would lack.
+  Missing evidence stays unread, and caller-supplied proofs do not replace it.
+  Recorded delivery ranks are refused.
   `NewLocalExecutor` answers canonical conflict and forward-merge batches directly
   over a captured local clone, using fresh owned scratch and a temporary file
   origin, with no HTTP round trip or network fallback. It never changes the

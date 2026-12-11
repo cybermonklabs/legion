@@ -1,7 +1,7 @@
 // Package mergewindowreplay applies the merge window's own rules to recorded facts.
 // Prepare builds one snapshot and plans exactly the live evaluator's carry questions.
 // Prepared.ProveCarry derives approval proofs with the same prover, then Window
-// plans directional conflicts and judges their answers with Needed and Evaluate.
+// plans complete or movable directional questions and judges their answers with Evaluate.
 //
 // Planning and evaluation do no I/O. NewLocalExecutor is the explicit local Git
 // boundary: it asks the canonical worker directly using private scratch and a
@@ -168,7 +168,7 @@ func (p *Prepared) ProveCarry(carry CarryLookups) *Window {
 }
 
 // Window holds the snapshot after the canonical approval proof derivation.
-// Questions and Judge therefore read the same proofs, without rebuilding a snapshot.
+// Questions, MovableQuestions and Judge therefore read the same proofs, without rebuilding a snapshot.
 // A Window has no usable zero value.
 type Window struct {
 	snapshot mergewindow.Snapshot
@@ -180,6 +180,16 @@ type Window struct {
 // where the live pass need not ask Git because no answer changes the unread verdict.
 func (w *Window) Questions() []Question {
 	return mergewindow.Needed(w.snapshot)
+}
+
+// MovableQuestions lists the post-carry directional questions that can change a verdict kind,
+// using the canonical window's strict filter. Unread and giving-way repositories ask nothing.
+// A subject whose own rank or readiness is unread, or whose questions include a peer with no
+// head, keeps only questions that can confirm a holder. Every other subject keeps all questions.
+// Order, deduplication, Below and the recorded BaseSHA are unchanged. Omitted answers stay unread.
+// Questions remains the complete selection; Judge and the live evaluator do not use this filter.
+func (w *Window) MovableQuestions() []Question {
+	return mergewindow.MovableQuestions(w.snapshot)
 }
 
 // Judge evaluates this prepared window with the canonical Evaluate function.

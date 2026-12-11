@@ -1053,6 +1053,162 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	}
 }
 
+func TestRecordedWindowMovableQuestionsKeepHeldUnreadSubjects(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	at := moment(t, "11:15:00")
+	in := input(at)
+	in.BaseSHA, in.Queue[0].Head = base, protected
+	in.Issues["ACME-2"] = bridge.IssueFacts{Project: "ACME", Rank: "a2"}
+	in.Issues["ACME-3"] = bridge.IssueFacts{Project: "ACME", Rank: "a1"}
+	for i, head := range []string{protected, conflicting, clean} {
+		p := &in.PullRequests[i]
+		p.Head, p.FactsHead, p.QueueHead = head, head, ""
+		if i == 0 {
+			p.QueueHead = head
+		} else {
+			p.IssueKey = "ACME-" + strconv.Itoa(i+1)
+		}
+	}
+	prepared, err := bridge.Prepare(in, 0, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := prepared.ProveCarry(bridge.CarryLookups{}).Questions()
+	if want := []bridge.Question{
+		{Head: conflicting, Protected: protected}, {Head: conflicting, Protected: clean}, {Head: clean, Protected: protected},
+	}; !slices.Equal(complete, want) {
+		t.Fatalf("complete questions=%+v; want %+v", complete, want)
+	}
+	book := newQuestionBook()
+	book.file, book.bases = &bridge.QuestionFile{Repo: repository}, map[string]int{}
+	r := &Rule{books: map[string]*questionBook{repository: book}}
+	if err := r.ConfigureGitDirs(map[string]string{repository: source}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	evaluation, answers := r.judge(in, at, false)
+	if err := r.ObservationErr(); err != nil {
+		t.Fatal(err)
+	}
+	verdicts := map[int]bridge.PullRequestVerdict{}
+	for _, h := range evaluation.Heads {
+		for _, v := range h.PullRequests {
+			verdicts[v.Number] = v
+		}
+	}
+	held := verdicts[2]
+	if held.Kind != bridge.Held || len(held.Holders) != 1 || held.Holders[0].Number != 1 || held.Holders[0].Layer != 2 ||
+		!slices.Contains(held.Holders[0].Files, "shared.txt") || verdicts[1].Kind != bridge.Queued || verdicts[3].Kind != bridge.NotJudged {
+		t.Fatalf("strict planning lost the unread subject's real Git hold or changed its peers: %+v", verdicts)
+	}
+	retained := []bridge.Question{{Head: conflicting, Protected: protected}, {Head: clean, Protected: protected}}
+	if want := []bridge.BaseQuestions{{Base: base, Questions: retained}}; !reflect.DeepEqual(book.file.Bases, want) {
+		t.Fatalf("recorded questions=%+v; want %+v in selected order", book.file.Bases, want)
+	}
+	report := r.QuestionReports()[0]
+	if report.Asked != 2 || report.Distinct != 2 || report.Unanswered != 0 || report.CarryAsked != 0 || report.MaxPerStep != 2 {
+		t.Fatalf("strict question accounting=%+v; want two answered questions instead of %d", report, len(complete))
+	}
+	reader := r.readers[repository]
+	omitted := bridge.ConflictKey{Base: base, Head: conflicting, Protected: clean}
+	if _, asked := answers[omitted]; asked || len(reader.conflicts) != 2 {
+		t.Fatalf("the non-holder uncertainty reached Git: %+v", reader.conflicts)
+	}
+	// A clean confirmed-holder answer cannot free the subject. The omitted peer
+	// still has no answer, and the subject's own reviews are still unread.
+	if err := reader.executor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reader.conflicts[bridge.ConflictKeyOf(base, retained[0])] = bridge.Answer{
+		Question: retained[0], Verdict: bridge.VerdictClean, Method: bridge.MethodVersion,
+	}
+	evaluation, _ = r.judge(in, at, false)
+	if err := r.ObservationErr(); err != nil {
+		t.Fatalf("a memoised strict plan asked omitted questions of closed Git: %v", err)
+	}
+	clear(verdicts)
+	for _, h := range evaluation.Heads {
+		for _, v := range h.PullRequests {
+			verdicts[v.Number] = v
+		}
+	}
+	unread := verdicts[2]
+	if unread.Kind != bridge.NotJudged || !slices.Contains(unread.Unread, "the reviews of #2") ||
+		!slices.Contains(unread.Unread, "the state of #3") {
+		t.Fatalf("omitted uncertainty became clean or the unread subject became free: %+v", unread)
+	}
+}
+
+func TestRecordedWindowMovableQuestionsSkipUnreadAndGiveWayGitWork(t *testing.T) {
+	t.Parallel()
+	source, _, _, _, _ := capturedRepo(t)
+	at := moment(t, "11:15:00")
+	stale := at.Add(-16 * time.Minute)
+	for _, row := range []struct {
+		name      string
+		read      *time.Time
+		kind      bridge.VerdictKind
+		unplanned int
+	}{
+		{"never read", nil, bridge.NotJudged, 1},
+		{"giving way", &stale, bridge.GivesWay, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			in := input(at)
+			in.ReadAt = row.read
+			prepared, err := bridge.Prepare(in, 0, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if complete := prepared.ProveCarry(bridge.CarryLookups{}).Questions(); len(complete) != 2 {
+				t.Fatalf("fixture complete questions=%+v; want two uncached questions", complete)
+			}
+			book := newQuestionBook()
+			r := &Rule{books: map[string]*questionBook{repository: book}}
+			if err := r.ConfigureGitDirs(map[string]string{repository: source}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			reader := r.readers[repository]
+			if err := reader.executor.Close(); err != nil {
+				t.Fatal(err)
+			}
+			evaluation, _ := r.judge(in, at, false)
+			if err := r.ObservationErr(); err != nil {
+				t.Fatalf("an unread or giving-way snapshot asked closed Git: %v", err)
+			}
+			if book.steps != 1 || book.unplanned != row.unplanned || book.asked != 0 || book.carryAsked != 0 || len(reader.conflicts) != 0 {
+				t.Fatalf("snapshot counted or answered Git questions: book=%+v, answers=%+v", book, reader.conflicts)
+			}
+			verdicts := 0
+			for _, h := range evaluation.Heads {
+				for _, v := range h.PullRequests {
+					verdicts++
+					want := row.kind
+					if v.Number == 1 {
+						want = bridge.Queued
+					}
+					if v.Kind != want {
+						t.Fatalf("#%d kind=%s; want %s", v.Number, bridge.Name(v.Kind), bridge.Name(want))
+					}
+				}
+			}
+			if verdicts != 3 {
+				t.Fatalf("judged %d pull requests; want the queued and two unread subjects", verdicts)
+			}
+		})
+	}
+}
+
 func TestRecordedWindowUnreadRepositoryKeepsVerdictsWithClosedGitExecutor(t *testing.T) {
 	t.Parallel()
 	source, base, protected, conflicting, clean := capturedRepo(t)
@@ -1621,11 +1777,56 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for key, answer := range known {
 				reader.conflicts[key] = answer
 			}
-			got, _ := r.judge(in, at, false)
 			want := proved.Judge(known)
-			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("covered carry consulted Git or changed unanswered evaluation: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
+			// The complete planner supplies the semantic baseline. Strict planning may
+			// leave secondary facts unread, so rendered explanations need not match.
+			assertVerdicts := func(stage string, got bridge.Evaluation) {
+				t.Helper()
+				if err := r.ObservationErr(); err != nil {
+					t.Fatalf("%s: covered carry consulted Git: %v", stage, err)
+				}
+				if len(got.Heads) != len(want.Heads) {
+					t.Fatalf("%s: heads=%+v; want %+v", stage, got.Heads, want.Heads)
+				}
+				for i, head := range got.Heads {
+					wantHead := want.Heads[i]
+					if head.Head != wantHead.Head || head.Conclusion != wantHead.Conclusion || head.Kept != wantHead.Kept ||
+						!reflect.DeepEqual(head.Rank, wantHead.Rank) {
+						t.Fatalf("%s: head verdict=%+v; want semantics of %+v", stage, head, wantHead)
+					}
+					if len(head.PullRequests) != len(wantHead.PullRequests) {
+						t.Fatalf("%s: head %s pull requests=%+v; want %+v", stage, head.Head, head.PullRequests, wantHead.PullRequests)
+					}
+					coveredCarry := gapHead != "" && slices.ContainsFunc(planned, func(q bridge.CarryQuestion) bool {
+						return q.Pair.To == head.Head && (q.Pair.From == gapHead || q.Pair.To == gapHead)
+					})
+					for j, verdict := range head.PullRequests {
+						wantVerdict := wantHead.PullRequests[j]
+						if verdict.Number != wantVerdict.Number || verdict.Kind != wantVerdict.Kind ||
+							!reflect.DeepEqual(verdict.Holders, wantVerdict.Holders) ||
+							!reflect.DeepEqual(verdict.Wait, wantVerdict.Wait) || verdict.LowerLayer != wantVerdict.LowerLayer {
+							t.Fatalf("%s: head %s verdict=%+v; want semantics of %+v", stage, head.Head, verdict, wantVerdict)
+						}
+						if coveredCarry && (verdict.Kind != bridge.NotJudged ||
+							!slices.Contains(verdict.Unread, "the approval carry of #"+strconv.Itoa(verdict.Number))) {
+							t.Fatalf("%s: covered carry became proven or lost its unread reason: %+v", stage, verdict)
+						}
+					}
+				}
+				if len(got.Admissions) != len(want.Admissions) {
+					t.Fatalf("%s: admissions=%+v; want %+v", stage, got.Admissions, want.Admissions)
+				}
+				for i, admission := range got.Admissions {
+					wantAdmission := want.Admissions[i]
+					if admission.Number != wantAdmission.Number || admission.Head != wantAdmission.Head ||
+						admission.Kind != wantAdmission.Kind || admission.Rank != wantAdmission.Rank ||
+						admission.Readiness != wantAdmission.Readiness || !admission.Since.Equal(wantAdmission.Since) {
+						t.Fatalf("%s: admission=%+v; want semantics of %+v", stage, admission, wantAdmission)
+					}
+				}
 			}
+			got, _ := r.judge(in, at, false)
+			assertVerdicts("without covered carry memo", got)
 			for _, q := range planned {
 				if gapHead != "" && (q.Pair.From == gapHead || q.Pair.To == gapHead) {
 					if _, held := reader.carry[q]; held {
@@ -1637,9 +1838,8 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for _, q := range planned {
 				reader.carry[q] = bridge.ForwardMergeAnswer{Pair: q.Pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
 			}
-			if got, _ := r.judge(in, at, false); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("covered carry memo reached the prover: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
-			}
+			got, _ = r.judge(in, at, false)
+			assertVerdicts("with covered carry memo", got)
 		})
 	}
 }
