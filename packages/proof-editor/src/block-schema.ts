@@ -27,7 +27,7 @@ import {
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { taskContinuationLine } from "./task-continuation-line.js";
+import { paragraphLineReader } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
 
@@ -576,35 +576,27 @@ export function unsupportedDirectiveReason(line: string): string | undefined {
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const ancestors: MarkdownNode[] = [];
   const source = lineFeedText(markdown);
+  // A line is judged by the typed-block nesting bound first (./typed-directive-nesting), which
+  // refuses only at the bound, and then by the directive refusals.
+  const paragraphLineRefusal = paragraphLineReader(
+    source,
+    (line, directives) =>
+      typedDirectiveNestingReason(line, directives) ?? unsupportedDirectiveReason(line)
+  );
   const { text } = source;
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        const taskLine = opensWithCheckbox
-          ? taskContinuationLine(source, start.offset, ancestors)
-          : undefined;
-        let lineOffset = source.at(start.offset);
-        for (const [index, line] of text
-          .slice(lineOffset, source.at(end.offset))
-          .split("\n")
-          .entries()) {
-          const offset = lineOffset;
-          lineOffset += line.length + 1;
-          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-          const reason =
-            typedDirectiveNestingReason(line, directives) ??
-            unsupportedDirectiveReason(line.trimStart());
-          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
-        }
-        if (taskLine?.line !== undefined) {
-          const reason =
-            typedDirectiveNestingReason(taskLine.line, directives) ??
-            unsupportedDirectiveReason(taskLine.line);
-          if (reason !== undefined)
-            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
-        }
+        const refusal = paragraphLineRefusal({
+          start: start.offset,
+          end: end.offset,
+          ancestors,
+          opensWithCheckbox,
+          directives,
+        });
+        if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;

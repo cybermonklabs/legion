@@ -9,9 +9,10 @@
  * packages/envoy/internal/dispatch/pmdoc/directive.go). The strict parse's refusal of a line,
  * `unsupportedDirectiveReason` in ./block-schema.ts (a copy of the fork's), holds this package's
  * one reading of that grammar, and the writer asks it of each line it wrote, so both read one
- * grammar. The strict parse reads a paragraph's later line from its start, so a quote's marker
- * there keeps it text; Go's block parser reads every line past the markers of the quotes and list
- * items around it and up to three spaces, a setext heading's lines among them.
+ * grammar. Both readers read a paragraph's later line past the markers of the quotes and list
+ * items around it and up to three spaces, the strict parse through ./paragraph-lines, and
+ * Go's block parser reads a setext heading's lines that way too; the writer's `blockParserRead`
+ * serves both.
  *
  * The writer's own rules escape such a colon only in part: mdast-util-directive's escapes a colon
  * before a letter, and one before a colon at a line's start past spaces and tabs,
@@ -60,8 +61,9 @@ interface BlockParent {
 
 /** Which lines of `paragraph`, written as `lines`, a reader refuses. The first line, and every
  *  line outside a quote, both readers read past all of the whitespace it opens with
- *  (`trimStart`); a later line inside a quote only Go's block parser reads. Both read a task
- *  item's first line from its checkbox, where it opens no directive. */
+ *  (`trimStart`); a later line inside a quote, whose marker keeps it text read from its start,
+ *  both read past that marker and up to three spaces (`blockParserRead`). Both read a task item's
+ *  first line from its checkbox, where it opens no directive. */
 function refusedParagraphLines(
   lines: readonly string[],
   state: State,
