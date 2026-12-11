@@ -242,6 +242,14 @@ type overrides struct {
 	// (workflowRuntime.entrySweep); zero is the production minute, entrySweepInterval. A test of
 	// the sweep shortens it, so it waits out its own period rather than the daemon's.
 	entrySweep time.Duration
+	// owedRest is the floor of the rest the daemon's owed admission pass keeps after the last pass
+	// (workflowRuntime.owedRest); zero is the production owedPassRest. The tests' boots lower it
+	// (startDaemonLoggingFor), so a fact's owed pass runs within milliseconds of the last pass
+	// rather than two seconds of the wall clock after it.
+	owedRest time.Duration
+	// owedPasses is a test's read of the workflow runtime's owed-pass timer, called once after
+	// openWorkflow creates it and before the runtime runs. nil, in production, reads nothing.
+	owedPasses func(*owedPassTimer)
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
@@ -689,11 +697,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep = o.outboxSweep
+		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if o.owedPasses != nil {
+			o.owedPasses(workflow.owedPasses)
+		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
-		// The reads of the agents' totals before each fact run on their own clock, and a test's
-		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
+		// The reads of the agents' totals before a fact that can start or end a step run on their
+		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
+		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		// The git identity reads each role's App over plan.deploymentApps, set before the plan
@@ -4564,6 +4576,22 @@ func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row recor
 		s.wakeOnCommit(ctx, row)
 	}
 	return moved, nil
+}
+
+// DropOutboxRow wakes the deleted row's lane as ExpediteOutbox does for a row made due. A lane
+// waiting on a held row's future timer must observe the empty queue and stop its timer.
+func (s projectRecords) DropOutboxRow(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (bool, error) {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return false, nil
+	}
+	dropped, err := s.Store.DropOutboxRow(ctx, tx, row)
+	if err != nil {
+		return false, err
+	}
+	if dropped {
+		s.wakeOnCommit(ctx, row)
+	}
+	return dropped, nil
 }
 
 // EnqueueDesignGates wakes the issue's board lane as Enqueue does. The enqueue writes its row
