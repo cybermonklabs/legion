@@ -173,7 +173,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     revoked or expired).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
-//     a missing or wrong 'ath', or a proof already spent.
+//     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
+//     and target URI).
 //   - 401 BROKER_TOKEN_KEY_MISMATCH — a sound proof signed by a key that is not the token's
 //     'jkt', which is what makes a stolen token useless.
 //   - 401 BROKER_TOKEN_NOT_A_SESSION — the broker holds the token live, but it is not a
@@ -189,14 +190,18 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     every write under the session its credential proved, so it never lets a request body
 //     name a session for a credential that names none.
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
-//     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
-//     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
-//     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
-//     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
-//     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
-//     check Dispatch's own account token because the key set of that token's issuer could not be
-//     read, it carries that wait in Retry-After, rounded up to whole seconds; otherwise none.
+//     bucket; nothing was asked of the broker. The address is the one the router resolved under
+//     DISPATCH_TRUSTED_PROXY_RANGES (auth.ForwardedAddress, which cmd/dispatch's
+//     brokerTokenVerifier gives the verifier; the setting is in the configuration reference,
+//     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
+//     wait in Retry-After as well as in its prose, as the broker's own 429s do.
+//   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
+//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
+//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
+//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
+//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
+//     broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -271,9 +276,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// none either, whatever scope the broker answered: there is no person for it to act as, and a
 	// scope that said otherwise would let it act as the session's own id on the routes that read
 	// what belongs to a person. A job's token, named or public, is one of those.
-	// A Dispatch sign-in carries its consentable, possibly empty, scope set instead of
-	// brokerPersonScopes: person and p0 each where its person ticked it, so it is the one
-	// broker-issued token that may hold p0, and never approve.
 	//
 	// A read-only token is read by its base word (ciphertoken.Caller.ProjectScope) as the same
 	// token without read would be: one narrowed from a token that acts as its person still acts
@@ -302,7 +304,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		scopes = brokerSignInApproveScopes
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
 		// The consented token's scope set as callerOf copied it for this request: each word
-		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
+		// supported by the reader (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
 		// which holds no scope. It is the caller's own copy, so the actor holds it as it is.
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
