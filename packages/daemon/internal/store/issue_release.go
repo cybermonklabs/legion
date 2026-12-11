@@ -578,12 +578,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	// A standalone decision only reads; a commit or joined write keeps the default options.
-	opts := pgx.TxOptions{}
-	if !commit && scopeOf(ctx) == nil {
-		opts.AccessMode = pgx.ReadOnly
-	}
-	err := TransactWith(ctx, s.pool, opts, func(ctx context.Context, tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
