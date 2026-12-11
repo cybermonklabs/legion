@@ -4801,6 +4801,41 @@
       "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
       "readOnly": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723",
       "live": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723"
+    },
+    {
+      "case": "R2 before a later refusal: a footnote definition holding a bullet list, inside 1 typed block, then a leaf directive line ::leaf after the typed block",
+      "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n::leaf\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike"
+    },
+    {
+      "case": "R2 before a later refusal: a footnote definition with a list item around it, inside 1 typed block, then a leaf directive line ::leaf after the typed block",
+      "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n- [^n]: a\n:::\n\n::leaf\n",
+      "refusal": "a footnote definition inside a typed block with a list item around it, whose spacing the browser editor reads otherwise"
+    },
+    {
+      "case": "R2 before a later refusal: a footnote definition holding a bullet list, inside 1 typed block, then a malformed directive line ::: bad after the typed block",
+      "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n::: bad\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike"
+    },
+    {
+      "case": "R2 before a later refusal: a footnote definition holding a bullet list, inside 1 typed block, then a typed block of an unknown type after it",
+      "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n:::bogus{}\ny\n:::\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike"
+    },
+    {
+      "case": "R2 before a later refusal: a footnote definition holding a bullet list, inside 1 typed block, then a callout of an unknown kind after it",
+      "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n:::callout{#c kind=\"nope\" title=\"T\"}\ny\n:::\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike"
+    },
+    {
+      "case": "R2 before a later refusal control: a leaf directive line ::leaf, then a typed block holding a footnote definition holding a bullet list",
+      "markdown": "::leaf\n\n:::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "leaf directives (::name) are not supported"
+    },
+    {
+      "case": "R2 before a later refusal control: a typed block of an unknown type, then a typed block holding a footnote definition holding a bullet list",
+      "markdown": ":::bogus{}\ny\n:::\n\n:::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "unknown typed block \"bogus\""
     }
   ]
 }
