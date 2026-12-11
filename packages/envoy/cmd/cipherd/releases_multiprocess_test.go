@@ -24,7 +24,6 @@ type releaseBuild struct {
 
 type releasePair struct {
 	Head, Base releaseBuild
-	evidence   *auditEvidence
 }
 
 var releases struct {
@@ -88,6 +87,9 @@ func archiveRelease(t *testing.T, root, commit, out string) {
 		_ = extract.Wait()
 		t.Fatal(err)
 	}
+	// tar holds its own copy of the read end. Closing this process's copy lets git see a broken pipe,
+	// rather than block on a full one, when tar exits early.
+	_ = pipe.Close()
 	archiveErr, extractErr := archive.Wait(), extract.Wait()
 	if archiveErr != nil || extractErr != nil {
 		t.Fatalf("archive %s: git %v, tar %v: %s", commit, archiveErr, extractErr, problems.String())

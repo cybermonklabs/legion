@@ -13,14 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestMain(m *testing.M) {
@@ -95,12 +92,22 @@ func TestDatabaseRightsCommandMatchesTheMigrationPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	embedded, err := migrationFiles.ReadFile("migrations/" + DatabaseRightsMigration)
+	// Today's full emitter and historical snapshots must converge through their
+	// actual catalog effects. A later policy need not equal an earlier snapshot.
+	tx, err := fixture.admin.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(migration, embedded) {
-		t.Fatal("regenerate the rights migration from its internal policy")
+	if _, err := tx.Exec(t.Context(), "set local role cipher_migrate; "+string(migration)); err != nil {
+		tx.Rollback(context.Background())
+		t.Fatal(err)
+	}
+	if err := CheckDatabaseRights(t.Context(), tx, "public"); err != nil {
+		tx.Rollback(context.Background())
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err := CheckDatabaseRights(t.Context(), fixture.admin, "public"); err != nil {
 		t.Fatal(err)
@@ -148,21 +155,27 @@ func TestDatabaseRightsCommandMatchesTheMigrationPolicy(t *testing.T) {
 		t.Fatalf("refused reader changed prepared rights: %v", err)
 	}
 	t.Run("one validated schema binding", func(t *testing.T) {
-		tx, err := fixture.admin.Begin(t.Context())
+		f := preparedFixture(t)
+		f.exec(t, `create schema broker_test; revoke all on schema broker_test from public; grant usage,create on schema broker_test to cipher_migrate; grant usage on schema broker_test to cipher_serving`)
+		dsn, err := url.Parse(f.login(t, "migration_login"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(context.Background())
-		if _, err := tx.Exec(t.Context(), `alter schema public rename to broker_test; set local role cipher_migrate; set local search_path=broker_test`); err != nil {
+		query := dsn.Query()
+		query.Set("search_path", "broker_test")
+		dsn.RawQuery = query.Encode()
+		m, err := OpenPreparedMigrations(t.Context(), dsn.String())
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(t.Context(), string(migration)); err != nil {
+		defer m.Close()
+		if err := m.MigrateAll(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckDatabaseRights(t.Context(), tx, "broker_test"); err != nil {
+		if err := CheckDatabaseRights(t.Context(), f.admin, "broker_test"); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckDatabaseRights(t.Context(), tx, "unrecognized_fixture_schema"); err == nil {
+		if err := CheckDatabaseRights(t.Context(), f.admin, "unrecognized_fixture_schema"); err == nil {
 			t.Fatal("accepted an unvalidated schema binding")
 		}
 	})
@@ -299,74 +312,29 @@ func (f databaseRightsFixture) prepare(t *testing.T, inventory []byte) *exec.Cmd
 
 func rightsFixture(t *testing.T) databaseRightsFixture {
 	t.Helper()
-	raw := os.Getenv("BROKER_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Fatal("BROKER_TEST_DATABASE_URL must name isolated disposable PostgreSQL for the rights proof")
+	prepared := preparedFixture(t)
+	f := databaseRightsFixture{
+		admin: prepared.admin, dsn: prepared.dsn, old: "old_login", migrate: "migration_login", serving: "serving_login",
+		migrationDSN: prepared.login(t, "migration_login"), servingDSN: prepared.login(t, "serving_login"), oldDSN: prepared.login(t, "old_login"),
 	}
-	control, err := pgx.Connect(t.Context(), raw)
+	migration, err := OpenPreparedMigrations(t.Context(), f.migrationDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer control.Close(context.Background())
-	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
-	f := databaseRightsFixture{old: "rights_old_" + suffix, migrate: "rights_migrate_" + suffix, serving: "rights_serving_" + suffix}
-	roles := []string{f.old, f.migrate, f.serving}
-	for _, role := range roles {
-		if _, err := control.Exec(t.Context(), "create role "+pgx.Identifier{role}.Sanitize()+" login password '"+suffix+"'"); err != nil {
+	if err := migration.MigrateAll(t.Context()); err != nil {
+		migration.Close()
+		t.Fatal(err)
+	}
+	migration.Close()
+	// Exercise the real fixture writer's ownership handover, not just its ACLs.
+	policy, err := DatabaseRightsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, object := range policy.Objects {
+		if _, err := f.admin.Exec(t.Context(), "alter "+object.SQLKind()+" "+object.Qualified("public")+" owner to "+pgx.Identifier{f.old}.Sanitize()); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// Register before DatabaseOn so the database and its ACL dependencies go first.
-	t.Cleanup(func() {
-		conn, err := pgx.Connect(context.Background(), raw)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close(context.Background())
-		for _, role := range roles {
-			if _, err := conn.Exec(context.Background(), "drop role "+pgx.Identifier{role}.Sanitize()); err != nil {
-				t.Error(err)
-			}
-		}
-	})
-	f.dsn = testdb.DatabaseOn(t, raw, "", "cipher_roles_fixture")
-	for role, dest := range map[string]*string{f.migrate: &f.migrationDSN, f.serving: &f.servingDSN, f.old: &f.oldDSN} {
-		parsed, err := url.Parse(f.dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed.User = url.UserPassword(role, suffix)
-		*dest = parsed.String()
-	}
-	f.admin, err = pgx.Connect(t.Context(), f.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { f.admin.Close(context.Background()) })
-	historical := fstest.MapFS{}
-	files, err := migrationFiles.ReadDir("migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		if file.IsDir() || file.Name() == DatabaseRightsMigration {
-			continue
-		}
-		data, err := migrationFiles.ReadFile("migrations/" + file.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		historical["migrations/"+file.Name()] = &fstest.MapFile{Data: data}
-	}
-	previous, err := Open(t.Context(), f.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = previous.migrateAll(t.Context(), historical)
-	previous.Close()
-	if err != nil {
-		t.Fatalf("migrate the compatible source schema: %v", err)
 	}
 	inventory, err := DatabaseRightsJSON()
 	if err != nil {
@@ -376,16 +344,14 @@ func rightsFixture(t *testing.T) databaseRightsFixture {
 		t.Fatalf("prepare fixture: %v\n%s", err, out)
 	}
 	if err := CheckDatabaseRights(t.Context(), f.admin, "public"); err != nil {
-		t.Fatalf("preparation reader catalog: %v", err)
+		t.Fatal(err)
 	}
-	// Prove authentication/CONNECT as the NOINHERIT migration LOGIN, not an
-	// administrator session with a later role switch.
-	st, err := OpenPreparedMigrations(t.Context(), f.migrationDSN)
+	migration, err = OpenPreparedMigrations(t.Context(), f.migrationDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	if err := st.MigrateAll(t.Context()); err != nil {
+	defer migration.Close()
+	if err := migration.MigrateAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return f

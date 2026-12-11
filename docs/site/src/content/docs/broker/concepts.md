@@ -2759,11 +2759,7 @@ Beside the records, the broker keeps an append-only `audit` table with one row p
 `request.granted`, `request.denied`, `request.cancelled`, `request.expired`, `grant.used` (each time
 a session or the airlock's proxy reads a grant, naming the secrets released and the reason the
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
-and the command it said the release starts, with each secret the broker can name replaced by
-`[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
-of a stored JSON value, and every credential of a well-known shape; any other secret a session
-typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
-answers this row to the accounts that read the grant log),
+and the command it said the release starts),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the
@@ -2819,6 +2815,23 @@ the detail of a refusal. A period's end must be at least an hour ago, so that ev
 committed before the review reads it. Each decision and each grant end is also one INFO line in
 the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
 database.
+
+Each broker process currently builds at most one grant-log page at a time, the measurement candidate bound 1, not an adopted production value.
+The allowed maximum remains three, leaving the audit exporter at least one connection of the four-connection work pool they share.
+A page holds its place from before its read until its answer is written.
+A page that finds every place taken waits up to 2 seconds for one, and is then refused `429 RATE_LIMITED` with the same answer and `Retry-After` as a listed caller whose address has spent its request bucket.
+[Operating the broker](/legion/broker/operate/#what-to-run) says what the bound counts and how its values are set.
+
+Audit rows use one typed writer in the transaction that changes the recorded state.
+Before writing `grant.used` detail or its release line, the broker redacts the request reason, call reason and command.
+It replaces each known credential shape with `[redacted]`.
+It also replaces released values of at least eight bytes, including string leaves of stored JSON and airlock placeholders.
+Other secrets remain as typed.
+
+The shared redactor also removes known credential shapes from grant-log reasons, decision detail and raw event detail.
+This includes projections of legacy rows, but does not change those stored rows.
+Legacy projections cannot recover exact release values that were not stored.
+The signed request, authority reason, canonical record and record hashes remain unchanged.
 
 Three things the log does not say, which a reviewer has to be told:
 

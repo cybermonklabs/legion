@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -38,10 +40,181 @@ def source_policy():
     return read_json(ROOT / "roles_policy.json")
 
 
-def migration_sql():
+def migration_sql(names=None):
+    policy = source_policy()
+    if names:
+        selected = [obj for obj in policy["objects"] if obj["name"] in names]
+        if len(selected) != len(names) or len(set(names)) != len(names):
+            raise ValueError("scoped emission requires distinct known object names")
+        policy["objects"] = selected
+    policy.pop("transient_objects")
+    policy.pop("named_exclusions")
+    collector = (ROOT / "roles_objects.sql").read_text() + (ROOT / "roles_catalog.sql").read_text()
     return (ROOT / "roles_migration.sql").read_text().replace(
-        "__CIPHER_RIGHTS_POLICY__", canonical(source_policy()).rstrip("\n"), 1
-    )
+        "__CIPHER_RIGHTS_POLICY__", canonical(policy).rstrip("\n"), 1
+    ).replace("__CIPHER_RIGHTS_CATALOG__", collector.replace("$1", "schema_name"))
+
+
+def write_migration(name, names, append):
+    """Keep the first identity and each published text in pgmigrate's chain."""
+    if not re.fullmatch(r"\d{14}_[a-z0-9_]+\.up\.sql", name):
+        raise ValueError("migration name must have a UTC timestamp and a SQL slug")
+    path = ROOT / "migrations" / name
+    old = path.read_text() if path.exists() else ""
+    if old.startswith("-- pgmigrate:non-transactional"):
+        raise ValueError("a single-statement concurrent-index file cannot contain grants")
+    declarations = re.findall(r"^-- replaces: .+$", old, re.M)
+    body = migration_sql(names)
+    if append:
+        if not old or not names:
+            raise ValueError("appended grants require an existing creating file and explicit roots")
+        original = old.split("-- BEGIN GENERATED CIPHER RIGHTS\n", 1)[0]
+        original = re.sub(r"^-- replaces: .+\n", "", original, flags=re.M)
+        body = original.rstrip("\n") + "\n\n-- BEGIN GENERATED CIPHER RIGHTS\n" + body
+    candidate = "".join(line + "\n" for line in declarations) + body
+    if candidate == old:
+        return
+    if old:
+        declarations.append("-- replaces: " + name + " sha256:" + hashlib.sha256(old.encode()).hexdigest())
+    path.write_text("".join(line + "\n" for line in declarations) + body)
+
+
+def write_history_fixtures():
+    """Export only pinned, checksum-verified inputs for historical setup tests."""
+    pins = {
+        MIGRATION: ("d9ec2745424ca5b2ebe2a9067fbbdc9e0087cfd1", "a874aa41e0556f770d2e2abc71a29d5e9454bf8a79d2813005977d7685c7a62a"),
+        "20261206180444_audit_expansion.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "ec042acb7a9dbcf7eeebb99f28dc09ef27f0fc96533017e826bb5916dfa49531"),
+        "20261206180445_audit_at_id.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "0ee62637fda6818d2bc1b35de672da07133f642e080906ee9db9f04c227403f0"),
+        "20261206180446_audit_generation_xact.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "1bdf1b87efddd4b6a3e44146e9208ff8402d327a113e62e3aa30f5ab0d4e0f7a"),
+        "20261206180447_audit_generation_legacy.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "5bd26a5d81d1f77fc06f058eb5c545316e41ab7a626b5251302101d09d1c5555"),
+        "20261206230535_audit_projection_spans.up.sql": ("7d65556d54c561abb6aa53b3b7cfc057e2377127", "b0d4edef46cfe58bd17b644218b2fe77dd97ad937813790e570991f4035707ba"),
+    }
+    destination = ROOT / "testdata" / "rights_history"
+    destination.mkdir(exist_ok=True)
+    for name, (revision, checksum) in pins.items():
+        data = subprocess.run(["git", "show", revision + ":packages/envoy/internal/cipher/store/migrations/" + name],
+                              cwd=ROOT, check=True, capture_output=True).stdout
+        if hashlib.sha256(data).hexdigest() != checksum:
+            raise ValueError("pinned historical bytes do not match " + name)
+        (destination / name).write_bytes(data)
+
+
+def census_sql():
+    """Validate the fixture with the current policy and the production collector."""
+    policy = canonical(source_policy()).rstrip("\n")
+    collector = ((ROOT / "roles_objects.sql").read_text() + (ROOT / "roles_catalog.sql").read_text()).replace("$1", "schema_name")
+    return """
+do $fixture_census$
+declare
+  policy constant jsonb := $policy$__POLICY__$policy$;
+  schema_name text := 'public';
+  application jsonb;
+  catalog jsonb;
+  roots jsonb;
+  actual jsonb;
+  group_entry jsonb;
+  wanted jsonb;
+  present integer;
+  columns text[];
+  definition text;
+begin
+  select coalesce(jsonb_agg(o),'[]'::jsonb) into application from (__CATALOG__) objects(o);
+  roots := policy->'objects';
+  for group_entry in select value from jsonb_array_elements(policy->'deployment_metadata') where value->>'schema'='__SCHEMA__' loop
+    roots := roots || (group_entry->'objects');
+  end loop;
+  for actual in select value from jsonb_array_elements(application) loop
+    if actual->>'extension'<>'' then
+      if not (actual->>'extension_safe')::boolean or (actual->>'security_definer')::boolean
+        or not exists(select from jsonb_array_elements(policy->'named_exclusions') e
+          where e->>'extension'=actual->>'extension'
+            and e->>'kind'=case when actual->>'kind'='array_type' then 'type' else actual->>'kind' end
+            and e->'identities' ? (actual->>'identity')) then
+        raise exception 'cipher rights: unknown extension member %',actual->>'identity';
+      end if;
+    elsif actual->>'parent'='' then
+      if not exists(select from jsonb_array_elements(roots) o where o->>'name'=actual->>'name'
+        and o->>'kind'=actual->>'kind' and coalesce(o->>'arguments','')=actual->>'arguments') then
+        raise exception 'cipher rights: unknown application object %',actual->>'identity';
+      end if;
+    elsif actual->>'kind' not in ('index','toast','row_type','array_type') or not exists(
+      select from jsonb_array_elements(application) parent where parent->>'name'=actual->>'parent') then
+      raise exception 'cipher rights: orphan dependent %',actual->>'identity';
+    end if;
+    if actual->>'extension'='' and actual->>'owner'<>policy->>'migration_role' then
+      raise exception 'cipher rights: unsafe owner %',actual->>'identity';
+    end if;
+  end loop;
+  for group_entry in select value from jsonb_array_elements(policy->'deployment_metadata') loop
+    schema_name := replace(group_entry->>'schema','__SCHEMA__','public');
+    if not exists(select from pg_catalog.pg_namespace where nspname=schema_name) then continue; end if;
+    if schema_name='public' then
+      catalog := application;
+    else
+      select coalesce(jsonb_agg(o),'[]'::jsonb) into catalog from (__CATALOG__) objects(o);
+    end if;
+    select count(*) into present from jsonb_array_elements(group_entry->'objects') expected
+      where exists(select from jsonb_array_elements(catalog) o where o->>'parent'='' and o->>'name'=expected->>'name');
+    if present=0 and group_entry->>'presence'='optional_complete_group' then
+      if exists(select from pg_catalog.pg_namespace n,lateral pg_catalog.aclexplode(n.nspacl) a
+        join pg_catalog.pg_roles r on r.oid=a.grantee
+        where n.nspname=schema_name and group_entry->'schema_acl' ? r.rolname) then
+        raise exception 'cipher rights: metadata schema grant requires the complete projection group';
+      end if;
+      continue;
+    end if;
+    if present<>jsonb_array_length(group_entry->'objects') then
+      raise exception 'cipher rights: incomplete deployment metadata in schema %',schema_name;
+    end if;
+    if group_entry->>'schema_owner'<>'administrator' and not exists(
+      select from pg_catalog.pg_namespace where nspname=schema_name and pg_catalog.pg_get_userbyid(nspowner)=group_entry->>'schema_owner') then
+      raise exception 'cipher rights: unsafe metadata schema owner %',schema_name;
+    end if;
+    if schema_name<>'public' and exists(select from pg_catalog.pg_namespace n,
+      lateral pg_catalog.aclexplode(coalesce(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+      where n.nspname=schema_name and a.grantee<>n.nspowner and (a.grantee=0 or a.is_grantable or not exists(
+        select from jsonb_each(group_entry->'schema_acl') expected(role,rights) join pg_catalog.pg_roles r on r.rolname=expected.role
+        where r.oid=a.grantee and expected.rights ? a.privilege_type))) then
+      raise exception 'cipher rights: unsafe metadata schema ACL %',schema_name;
+    end if;
+    for wanted in select value from jsonb_array_elements(group_entry->'objects') loop
+      select value into strict actual from jsonb_array_elements(catalog)
+        where value->>'name'=wanted->>'name' and value->>'parent'='';
+      if actual->>'kind'<>wanted->>'kind' or actual->>'owner'<>wanted->>'owner' or actual->>'extension'<>'' then
+        raise exception 'cipher rights: unsafe deployment metadata %',actual->>'identity';
+      end if;
+      if exists(select from jsonb_array_elements(actual->'acl') a where a->>'role'<>wanted->>'owner'
+          and ((a->>'grant_option')::boolean or not coalesce(wanted->'acl'->(a->>'role') ? (a->>'privilege'),false)))
+        or exists(select from jsonb_each(wanted->'acl') expected(role,rights),lateral jsonb_array_elements_text(expected.rights) p(privilege)
+          where not exists(select from jsonb_array_elements(actual->'acl') a where a->>'role'=expected.role and a->>'privilege'=p.privilege)) then
+        raise exception 'cipher rights: unsafe metadata ACL %',actual->>'identity';
+      end if;
+      if wanted ? 'columns' then
+        select (select array_agg(a.attname||':'||pg_catalog.format_type(a.atttypid,a.atttypmod) order by a.attnum)
+          from pg_catalog.pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped),
+          pg_catalog.pg_get_viewdef(c.oid,false) into columns,definition
+          from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+          where n.nspname=schema_name and c.relname=wanted->>'name';
+        if to_jsonb(columns)<>wanted->'columns' or replace(trim(regexp_replace(definition,'\\s+',' ','g')),'FROM '||schema_name||'.','FROM ')<>wanted->>'definition' then
+          raise exception 'cipher rights: unsafe metadata projection %',actual->>'identity';
+        end if;
+      end if;
+    end loop;
+    if schema_name<>'public' then
+      for actual in select value from jsonb_array_elements(catalog) loop
+        if actual->>'owner'<>policy->>'migration_role' or actual->>'extension'<>'' or
+          (actual->>'parent'='' and not exists(select from jsonb_array_elements(group_entry->'objects') o
+            where o->>'name'=actual->>'name' and o->>'kind'=actual->>'kind')) or
+          (actual->>'parent'<>'' and (actual->>'kind' not in ('index','toast','row_type','array_type') or not exists(
+            select from jsonb_array_elements(catalog) p where p->>'name'=actual->>'parent'))) then
+          raise exception 'cipher rights: unknown deployment metadata %',actual->>'identity';
+        end if;
+      end loop;
+    end if;
+  end loop;
+end
+$fixture_census$;
+""".replace("__POLICY__", policy).replace("__CATALOG__", collector)
 
 
 def inventory():
@@ -53,16 +226,17 @@ def inventory():
             digest.update(f"{path.relative_to(ROOT).as_posix()}\0{len(data)}\0".encode())
             digest.update(data)
     policy["migration_set_digest"] = digest.hexdigest()
-    for obj in policy["objects"]:
-        obj["owner"] = "cipher_migrate"
-        obj["public"] = []
-        obj["compatibility"] = list(obj["serving"])
-        obj["migration"] = ["OWNER"]
-        obj["identity"] = "public." + obj["name"]
-        if obj["kind"] in ("function", "procedure", "aggregate"):
-            obj["identity"] += "(" + obj.get("arguments", "") + ")"
-        if not obj.get("arguments"):
-            obj.pop("arguments", None)
+    for group in ("objects", "transient_objects"):
+        for obj in policy[group]:
+            obj["owner"] = "cipher_migrate"
+            obj["public"] = []
+            obj["compatibility"] = list(obj["serving"])
+            obj["migration"] = ["OWNER"]
+            obj["identity"] = "public." + obj["name"]
+            if obj["kind"] in ("function", "procedure", "aggregate"):
+                obj["identity"] += "(" + obj.get("arguments", "") + ")"
+            if not obj.get("arguments"):
+                obj.pop("arguments", None)
     return policy
 
 
@@ -366,6 +540,7 @@ $fixture_acl$;""" % (
         f"grant cipher_migrate to {migrate} with inherit false,set true,admin false;",
         "set local role cipher_migrate;",
         migration_sql(),
+        census_sql(),
         "reset role;",
         "commit;",
     ])
@@ -375,16 +550,29 @@ $fixture_acl$;""" % (
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-migration", action="store_true")
+    parser.add_argument("--write-history-fixtures", action="store_true")
+    parser.add_argument("--fixed-roles-sql", action="store_true")
+    parser.add_argument("--migration-name", default=MIGRATION)
+    parser.add_argument("--objects", help="comma-separated current-policy roots for this snapshot")
+    parser.add_argument("--append-scoped", action="store_true")
     parser.add_argument("--inventory")
     parser.add_argument("--admin-dsn-env")
     parser.add_argument("--old-login")
     parser.add_argument("--migrate-login")
     parser.add_argument("--serving-login")
     args = parser.parse_args()
-    if args.write_migration:
+    if args.write_history_fixtures:
+        if args.write_migration or any((args.inventory, args.admin_dsn_env, args.old_login, args.migrate_login, args.serving_login, args.objects, args.append_scoped)):
+            parser.error("historical fixture generation accepts no other mode arguments")
+        write_history_fixtures()
+    elif args.fixed_roles_sql:
+        if args.write_migration or any((args.inventory, args.admin_dsn_env, args.old_login, args.migrate_login, args.serving_login, args.objects, args.append_scoped)):
+            parser.error("fixed-role generation accepts no other mode arguments")
+        sys.stdout.write("do $fixed_roles$ declare login_name text; begin\n" + fixed_roles_body(source_policy()) + "end $fixed_roles$;\n")
+    elif args.write_migration:
         if any((args.inventory,args.admin_dsn_env,args.old_login,args.migrate_login,args.serving_login)):
             parser.error("migration generation accepts no fixture arguments")
-        (ROOT / "migrations" / MIGRATION).write_text(migration_sql())
+        write_migration(args.migration_name, args.objects.split(",") if args.objects else None, args.append_scoped)
     else:
         if not all((args.inventory,args.admin_dsn_env,args.old_login,args.migrate_login,args.serving_login)):
             parser.error("all five fixture arguments are required")

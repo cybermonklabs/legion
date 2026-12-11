@@ -1,0 +1,12 @@
+# check: c-keep-rows
+# must fail: sequence-progress
+--- a/packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql
++++ b/packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql
+@@ -280,6 +280,7 @@
+   execute format('create table %1$I.audit (like %1$I.audit_history including all) partition by range (at)', schema_name);
+   perform copy_audit_privileges(original, format('%I.audit', schema_name)::regclass);
+   execute format('alter sequence %s owned by %I.audit.id', id_sequence, schema_name);
++  perform setval(id_sequence, 1, false);
+ 
+   -- History's bound, validated by a CHECK so the attach need not scan again, then dropped: the
+   -- partition bound holds it from the attach on.

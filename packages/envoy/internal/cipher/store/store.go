@@ -129,6 +129,12 @@ func IsUniqueViolation(err error) bool {
 // between dials: what this bounds is dials in flight, not connections held.
 const listenerPoolSize = 1
 
+// WorkPoolSize bounds WorkPool: four connections of its own, which never borrow request
+// capacity. The grant-log route builds fewer pages than this at once (api.GrantLogPageBound,
+// which Register holds to at most WorkPoolSize-1), so pages always leave the audit exporter a
+// work connection.
+const WorkPoolSize = 4
+
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from
 // the shared pool's own configuration and hijacked, so it holds no connection of the shared pool
 // and the caller owns, and closes, what it gets. The pool is opened on first use and kept, so
@@ -186,9 +192,10 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	return opened, nil
 }
 
-// WorkPool returns the Store's one pool for ReadGrantLog, the read behind GET /v1/grant-log.
-// Its four connections never borrow request capacity. Copying the request pool's
-// configuration keeps its connection hooks, sign-in and session defaults.
+// WorkPool returns the Store's one pool for work beside the requests: the audit exporter, an
+// audit projection's fills, the audit facts backfill and the grant-log read. Its WorkPoolSize
+// connections never borrow request capacity. Copying the request pool's configuration keeps its
+// connection hooks, sign-in and session defaults.
 func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,7 +209,7 @@ func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
 		return s.work, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = 4
+	config.MaxConns = WorkPoolSize
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	// The pool outlives the request that first asks for it, as listenerPool does.
@@ -240,7 +247,14 @@ func (s *Store) Close() {
 // MigrateAll applies every pending migration, including non-transactional index
 // builds. It is the only runner; serving only reads versions (CheckVersions).
 func (s *Store) MigrateAll(ctx context.Context) error {
-	return s.migrateAll(ctx, migrationFiles)
+	policy, err := DatabaseRightsPolicy()
+	if err != nil {
+		return err
+	}
+	if err := checkMigrationBootstrap(ctx, s, policy); err != nil {
+		return err
+	}
+	return s.migrate(ctx, migrationFiles, &rightsGuard{policy})
 }
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,10 +75,9 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 		e.record("", "scenario-complete", auditPass, "all requested observations finished", "complete")
 		return
 	}
-	builds := releaseBuilds(t)
+	builds := lockReleases{releasePair: releaseBuilds(t), evidence: e}
 	builds.Head.Broker = in.broker
 	builds.Head.Module = module
-	builds.evidence = e
 	builds.Base.Bootstrap = buildStoretestBootstrap(t, builds.Base)
 	builds.Head.Bootstrap = buildStoretestBootstrap(t, builds.Head)
 	complete := true
@@ -113,6 +114,13 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 		return
 	}
 	e.record("", "scenario-complete", auditPass, "all eight classes exercised in both real releases", "complete")
+}
+
+// lockReleases is the release pair this test compares, with the evidence each class's
+// exclusion is recorded in.
+type lockReleases struct {
+	releasePair
+	evidence *auditEvidence
 }
 
 func requireLockServer(t *testing.T) string {
@@ -183,14 +191,28 @@ func legacyLockSQL(t *testing.T, module string, site deployedLock) string {
 // withOtherReleaseLock holds the merge-base SQL against head, and the head's
 // named constructor against the base. Both directions must show a real advisory
 // waiter behind this exact holder, in this database, before the lock is freed.
-func withOtherReleaseLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock, dsn string, key advisory.Key, args []any, flow func()) {
+// login, when not "", is the only login whose backends count as that waiter: a
+// server-wide key can have waiters of other processes on the server.
+//
+// flow runs on the test goroutine, since the real flows fail t on their own errors.
+// The observer that watches for the waiter and then frees the lock runs on a
+// goroutine of its own with its own connection, and fails nothing: it answers what
+// it saw, and the test goroutine judges that.
+func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock, dsn, login string, key advisory.Key, args []any, flow func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	holder, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Close(context.Background())
+	// The observer may still be freeing the lock on holder when a Fatal in flow ends this
+	// function; the close waits for it.
+	var holderMu sync.Mutex
+	defer func() {
+		holderMu.Lock()
+		defer holderMu.Unlock()
+		_ = holder.Close(context.Background())
+	}()
 	var release func(context.Context) error
 	if build.Name == builds.Head.Name {
 		var number int64
@@ -219,40 +241,70 @@ func withOtherReleaseLock(t *testing.T, builds releasePair, build releaseBuild, 
 			t.Fatal(err)
 		}
 	}
-	done := make(chan struct{})
-	completed, wrongKey := false, false
-	go func() { defer close(done); flow(); completed = true }()
-	testwait.Until(t, site.name+" real flow to wait on the other release's advisory key", func() (string, bool) {
-		select {
-		case <-done:
-			if !completed {
-				t.Fatal("real flow failed before the exclusion observation")
+	holderPID := int32(holder.PgConn().PID())
+	type lockObservation struct {
+		waited, completedWhileHeld bool
+		waiters                    []int32
+		err                        error
+	}
+	flowDone := make(chan struct{})
+	observed := make(chan lockObservation, 1)
+	go func() {
+		var o lockObservation
+		defer func() { observed <- o }()
+		// Free the lock whatever was seen, so the flow on the test goroutine always ends: a failed
+		// unlock closes the holder's session, which frees it too.
+		defer func() {
+			holderMu.Lock()
+			defer holderMu.Unlock()
+			if err := release(ctx); err != nil {
+				o.err = errors.Join(o.err, err)
+				_ = holder.Close(context.Background())
 			}
-			runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", false, "the real flow waits on the other release's key", map[string]any{"class": site.name, "release": build.Name, "flow": site.flow, "completed_while_held": true})
-			wrongKey = true
-			return site.name + " completed while held", true
-		default:
-		}
-		var waiters []int32
-		err := holder.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
-			on h.locktype=w.locktype and h.database=w.database and h.classid=w.classid and h.objid=w.objid and h.objsubid=w.objsubid
-			where h.locktype='advisory' and h.pid=$1 and h.granted and not w.granted and $1=any(pg_blocking_pids(w.pid))`, int32(holder.PgConn().PID())).Scan(&waiters)
+		}()
+		observer, err := pgx.Connect(ctx, dsn)
 		if err != nil {
-			t.Fatal(err)
+			o.err = err
+			return
 		}
-		return fmt.Sprintf("%s advisory waiters %v", site.name, waiters), len(waiters) > 0
-	})
-	if wrongKey {
+		defer observer.Close(context.Background())
+		o.waited = testwait.Holds(testwait.UntilGiveUp(t), testwait.Poll, func() bool {
+			select {
+			case <-flowDone:
+				o.completedWhileHeld = true
+				return true
+			default:
+			}
+			if err := observer.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
+				on h.locktype=w.locktype and h.database=w.database and h.classid=w.classid and h.objid=w.objid and h.objsubid=w.objsubid
+				where h.locktype='advisory' and h.pid=$1 and h.granted and not w.granted and $1=any(pg_blocking_pids(w.pid))
+				and ($2='' or exists(select from pg_stat_activity a where a.pid=w.pid and a.usename=$2))`, holderPID, login).Scan(&o.waiters); err != nil {
+				o.err = err
+				return true
+			}
+			return len(o.waiters) > 0
+		}) && !o.completedWhileHeld && o.err == nil
+	}()
+	// A Fatal in flow still closes flowDone, so the observer stops and frees the lock.
+	func() {
+		defer close(flowDone)
+		flow()
+	}()
+	o := testwait.Receive(t, site.flow+" to finish after release", observed)
+	if o.err != nil {
+		t.Fatalf("%s advisory exclusion observation: %v", site.name, o.err)
+	}
+	if o.completedWhileHeld {
+		runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", false, "the real flow waits on the other release's key", map[string]any{"class": site.name, "release": build.Name, "flow": site.flow, "completed_while_held": true})
 		return
 	}
-	if err := release(ctx); err != nil {
-		t.Fatal(err)
+	if !o.waited {
+		t.Fatalf("%s real flow was never seen waiting on the other release's advisory key before the give-up", site.name)
 	}
-	testwait.Receive(t, site.flow+" to finish after release", done)
 	runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", true, "real flow waits behind the other release and completes after release", map[string]any{"class": site.name, "release": build.Name, "flow": site.flow})
 }
 
-func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
+func excludeProductionLock(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	dsn := storetest.URL(t)
@@ -293,7 +345,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 		if _, err := db.Exec(ctx, `delete from broker_serving; insert into broker_serving(process,last_serving_at,not_serving_after) values ('00000000-0000-4000-8000-000000000001', clock_timestamp()-interval '2 minutes', interval '15 seconds')`); err != nil {
 			t.Fatal(err)
 		}
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Serving(), []any{int64(8330019)}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.Serving(), []any{int64(8330019)}, func() {
 			process := start()
 			process.AwaitRecord(t, "broker: gave back the time no broker was serving to every lease still running when the last broker served", nil)
 		})
@@ -313,7 +365,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatal(err)
 		}
 		body := map[string]any{"token": f.issuer.Mint(t, f.podKey, f.issuer.Claims(approvalLauncherAccount, approvalPodAudience)), "request": request}
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.LauncherKey(thumbprint), []any{thumbprint}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.LauncherKey(thumbprint), []any{thumbprint}, func() {
 			status, reply := pods.post("/v1/launcher-credentials/token", nil, body)
 			if status != http.StatusOK {
 				t.Fatalf("launcher login = %d %s", status, reply)
@@ -330,14 +382,14 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatalf("old session carry %q, %v", carry, err)
 		}
 		data, _ := json.Marshal([]string{"session", name, carry})
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Session(name, carry), []any{string(data)}, func() { pods.enroll(launcher, "registry-new-pod", approvalPodAccount, name) })
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.Session(name, carry), []any{string(data)}, func() { pods.enroll(launcher, "registry-new-pod", approvalPodAccount, name) })
 		return
 	}
 	pod := pods.enroll(launcher, "registry-pod", approvalPodAccount, "")
 	switch site.name {
 	case "pending-names":
 		data, _ := json.Marshal([]string{pod.enrollmentID, approvalSecretName})
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.PendingNames(pod.enrollmentID, approvalSecretName), []any{string(data)}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.PendingNames(pod.enrollmentID, approvalSecretName), []any{string(data)}, func() {
 			if reply := pods.ask(pod, approvalSecretName); reply.State != "pending" {
 				t.Fatalf("request = %+v, want pending", reply)
 			}
@@ -353,14 +405,14 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 		if form == nil {
 			t.Fatal("approval setup offered no decision form")
 		}
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.PersonSubject(ada), []any{ada}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.PersonSubject(ada), []any{ada}, func() {
 			response := browser.FromPage(t, "/approve", ciphertest.Decision(form, "approve"))
 			if response.Status != http.StatusSeeOther || strings.Contains(response.Header.Get("Location"), "refused=") {
 				t.Fatalf("approval decision = %d %s", response.Status, response.Body)
 			}
 		})
 	case "project-standing":
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
 			if reply := pods.ask(pod, approvalSecretName); reply.State != "denied" {
 				t.Fatalf("request for a secret of a project Dispatch answers missing = %+v, want denied", reply)
 			}
@@ -374,7 +426,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 // use their explicit command; an immutable boot-migrating baseline runs its actual serving boot
 // as the migration LOGIN with startup cipher_migrate, including releases with no migrate command.
 // Head's prepared opener selects its owner, and head serving stays S beside the held key.
-func excludeMigrationLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock, dsn string, f approvalFixture) {
+func excludeMigrationLock(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock, dsn string, f approvalFixture) {
 	t.Helper()
 	migrationURL := storetest.MigrationURL(t, dsn)
 	if build.Name == builds.Base.Name {
@@ -396,7 +448,7 @@ func excludeMigrationLock(t *testing.T, builds releasePair, build releaseBuild, 
 	if build.Name == builds.Head.Name {
 		headServesWhileMigrationHeld(t, builds, site, dsn, f)
 	}
-	withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Migrate(), []any{int64(8330001)}, flow)
+	withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), "", advisory.Migrate(), []any{int64(8330001)}, flow)
 }
 
 // baselineMigrationURL supplies the startup owner only to a historical command which predates
@@ -414,7 +466,7 @@ func baselineMigrationURL(t *testing.T, dsn string) string {
 // headServesWhileMigrationHeld holds the merge base's migration key, as that release's boot or
 // explicit command holds it, and requires head's real serving startup on the migrated database dsn
 // to listen and answer health while the key stays held: head serving takes no migration lock.
-func headServesWhileMigrationHeld(t *testing.T, builds releasePair, site deployedLock, dsn string, f approvalFixture) {
+func headServesWhileMigrationHeld(t *testing.T, builds lockReleases, site deployedLock, dsn string, f approvalFixture) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	holder, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
@@ -494,7 +546,7 @@ func baselineBootMigrates(t *testing.T, module string) bool {
 	return false
 }
 
-func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
+func excludeStoretestBootstrap(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	server, err := url.Parse(requireLockServer(t))
@@ -555,7 +607,8 @@ func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBu
 	}
 	server.User = url.UserPassword(role, "registry-probe-password")
 	probeDSN := testdb.DatabaseURL(*server, "postgres", "user="+url.QueryEscape(role), "password=registry-probe-password")
-	withOtherReleaseLock(t, builds, build, site, adminDSN, advisory.StoretestTemplate(), []any{"envoy broker storetest template"}, func() {
+	// The template key is server-wide. Only this probe login is this flow's waiter.
+	withOtherReleaseLock(t, builds, build, site, adminDSN, role, advisory.StoretestTemplate(), []any{"envoy broker storetest template"}, func() {
 		cmd := exec.CommandContext(ctx, build.Bootstrap, "-test.v", "-test.run=^TestStoretestBootstrap$", "-test.timeout=3m")
 		cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+probeDSN)
 		out, err := cmd.CombinedOutput()

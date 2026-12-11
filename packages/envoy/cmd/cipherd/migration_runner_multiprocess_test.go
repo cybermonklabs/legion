@@ -37,10 +37,27 @@ var maintenanceBuilds sync.Map
 type maintenanceBuild struct {
 	sync.Once
 	source, binary string
-	target         struct {
-		sync.Once
-		path string
+	target         cipherdTarget
+}
+
+// cipherdTarget is one cipherd test executable, compiled at most once. path stays "" until a
+// compile succeeded.
+type cipherdTarget struct {
+	sync.Once
+	path string
+}
+
+// compileCipherdTarget compiles source's ./cmd/cipherd test executable into a new directory named
+// after prefix. what names the build in the failure of a compile.
+func compileCipherdTarget(t *testing.T, source, prefix, what string) string {
+	t.Helper()
+	path := filepath.Join(cmdtest.TempDir(t, prefix), "cipherd-target.test")
+	cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
+	cmd.Dir, cmd.Env = source, append(os.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", what, err, out)
 	}
+	return path
 }
 
 // maintenanceProbe names one probe build of a tested source. Each copies the source and adds the
@@ -91,7 +108,9 @@ begin
   end if;
   return new;
 end $probe$;
-create trigger maintenance_probe_record before insert on broker_schema_migrations for each row execute function maintenance_probe_record();`, runnerIndexVersion)
+create trigger maintenance_probe_record before insert on broker_schema_migrations for each row execute function maintenance_probe_record();
+revoke all on table maintenance_probe_source, maintenance_probe_lock_at_record from public, cipher_serving;
+revoke all on function maintenance_probe_slow(integer), maintenance_probe_record() from public, cipher_serving;`, runnerIndexVersion)
 		files := map[string]string{fmt.Sprintf("%d_probe_source.up.sql", runnerSourceVersion): sql}
 		if probe != maintenancePrefixProbe {
 			files[fmt.Sprintf("%d_probe_index.up.sql", runnerIndexVersion)] = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists maintenance_probe_index on maintenance_probe_source (" + expression + ")"
@@ -100,6 +119,30 @@ create trigger maintenance_probe_record before insert on broker_schema_migration
 			if err := os.WriteFile(filepath.Join(source, "internal/cipher/store/migrations", name), []byte(data), 0o600); err != nil {
 				t.Fatal(err)
 			}
+		}
+		policyPath := filepath.Join(source, "internal/cipher/store/roles_policy.json")
+		rawPolicy, err := os.ReadFile(policyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var policyDoc map[string]any
+		if err := json.Unmarshal(rawPolicy, &policyDoc); err != nil {
+			t.Fatal(err)
+		}
+		objects := policyDoc["objects"].([]any)
+		objects = append(objects,
+			map[string]any{"name": "maintenance_probe_source", "kind": "table", "serving": []any{}, "source": "maintenance probe fixture"},
+			map[string]any{"name": "maintenance_probe_lock_at_record", "kind": "table", "serving": []any{}, "source": "maintenance probe fixture"},
+			map[string]any{"name": "maintenance_probe_slow", "kind": "function", "arguments": "integer", "serving": []any{}, "source": "maintenance probe fixture"},
+			map[string]any{"name": "maintenance_probe_record", "kind": "function", "arguments": "", "serving": []any{}, "source": "maintenance probe fixture"},
+		)
+		policyDoc["objects"] = objects
+		updatedPolicy, err := json.Marshal(policyDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policyPath, updatedPolicy, 0o600); err != nil {
+			t.Fatal(err)
 		}
 		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker-maintenance-" + string(probe), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off"), Flags: []string{"-trimpath"}})
 		build.source = source
@@ -117,13 +160,7 @@ func maintenanceTargetFrom(t *testing.T, module string) string {
 	t.Helper()
 	build := maintenanceBuildFrom(t, module, maintenanceShortProbe)
 	build.target.Do(func() {
-		path := filepath.Join(cmdtest.TempDir(t, "broker-maintenance-target-"), "cipherd-target.test")
-		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
-		cmd.Dir, cmd.Env = build.source, append(os.Environ(), "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compile the probe source's migrate target from %s: %v\n%s", module, err, out)
-		}
-		build.target.path = path
+		build.target.path = compileCipherdTarget(t, build.source, "broker-maintenance-target-", "compile the probe source's migrate target from "+module)
 	})
 	if build.target.path == "" {
 		t.Fatal("maintenance migrate target build is incomplete")
@@ -273,13 +310,9 @@ func assertRunnerClass(t *testing.T, db *pgx.Conn, pid int32) {
 // This observes two completed try statements with a different query_start, not
 // an inferred sleep or a log alone. At each idle reading there is no transaction,
 // snapshot or advisory waiter; any build/drop by B is an immediate failure.
-func awaitIdleRunnerRetries(t *testing.T, db *pgx.Conn, app string, evidence ...*auditEvidence) int32 {
+func awaitIdleRunnerRetries(t *testing.T, db *pgx.Conn, app string, e *auditEvidence) int32 {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var e *auditEvidence
-	if len(evidence) > 0 {
-		e = evidence[0]
-	}
 	var first time.Time
 	return testwait.Until(t, "two idle session-class retries from "+app, func() (int32, bool) {
 		var pid int32

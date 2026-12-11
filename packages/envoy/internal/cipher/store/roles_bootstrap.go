@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -50,10 +52,27 @@ func (m *PreparedMigrations) MigrateAll(ctx context.Context) error {
 	return m.store.MigrateAll(ctx)
 }
 
+// BackfillAuditFacts runs the audit-facts backfill as the migration role, the
+// only role the rights policy gives INSERT on audit_facts_backfill.
+func (m *PreparedMigrations) BackfillAuditFacts(ctx context.Context) (AuditFactsBackfill, error) {
+	return BackfillAuditFacts(ctx, m.store)
+}
+
+// RotateAuditGeneration rotates the audit source generation as the migration
+// role: its fence takes the audit table in a mode only the table's owner may.
+func (m *PreparedMigrations) RotateAuditGeneration(ctx context.Context, fresh uuid.UUID) (AuditGenerationRotation, error) {
+	return RotateAuditGeneration(ctx, m.store, fresh)
+}
+
 func (m *PreparedMigrations) Close() { m.store.Close() }
 
+// ErrMigrationBootstrap is every refusal of the read-only migration preflight: a
+// role, right, owner or boundary only an administrator may prepare. Its text
+// names roles and catalog objects, never a connection string or credential.
+var ErrMigrationBootstrap = errors.New("cipher migration bootstrap required")
+
 func migrationBootstrapError(format string, args ...any) error {
-	return fmt.Errorf("cipher migration bootstrap required: "+format, args...)
+	return fmt.Errorf("%w: %s", ErrMigrationBootstrap, fmt.Sprintf(format, args...))
 }
 
 func checkMigrationBootstrap(ctx context.Context, s *Store, policy RightsPolicy) error {
@@ -107,28 +126,15 @@ func checkMigrationBootstrap(ctx context.Context, s *Store, policy RightsPolicy)
 	if err := tx.QueryRow(ctx, `select coalesce(current_schema(),'')`).Scan(&schema); err != nil || (schema != "public" && schema != "broker_test") {
 		return migrationBootstrapError("unbound Cipher schema; expected public or broker_test with %s USAGE", policy.MigrationRole)
 	}
-	var problem string
-	if err := tx.QueryRow(ctx, migrationBootstrapBoundary, schema, policy.MigrationRole, policy.ServingRole,
-		policy.Schema.Migration, policy.Schema.Serving, policy.Database.Migration, policy.Database.Serving).Scan(&problem); err != nil {
-		return migrationBootstrapError("cannot inspect database/schema %s ACL boundary", schema)
+	guard := rightsGuard{policy}
+	if err := checkRightsBoundary(ctx, tx, schema, policy, false); err != nil {
+		return err
 	}
-	if problem != "" {
-		return migrationBootstrapError("%s", problem)
-	}
-	if err := tx.QueryRow(ctx, databaseRightsObjects+`
-		select coalesce((select case when exists(select from pg_catalog.pg_depend d
-			where d.classid=o.classid and d.objid=o.oid and d.refclassid='pg_catalog.pg_extension'::regclass and d.deptype='e')
-			then 'unknown extension member ' else 'owner must be '||quote_ident($2)||' for ' end ||
-			o.kind||' '||identified.identity
-		from objects o cross join lateral pg_catalog.pg_identify_object(o.classid,o.oid,0) identified
-		where o.owner<>0 and (o.owner<>(select oid from pg_catalog.pg_roles where rolname=$2)
-			or exists(select from pg_catalog.pg_depend d where d.classid=o.classid and d.objid=o.oid
-				and d.refclassid='pg_catalog.pg_extension'::regclass and d.deptype='e'))
-		order by o.kind,o.name,o.arguments limit 1),'')`, schema, policy.MigrationRole).Scan(&problem); err != nil {
-		return migrationBootstrapError("cannot inspect application ownership in schema %s", schema)
-	}
-	if problem != "" {
-		return migrationBootstrapError("%s", problem)
+	if err := guard.check(ctx, tx, schema, false); err != nil {
+		if errors.Is(err, ErrMigrationBootstrap) {
+			return err
+		}
+		return migrationBootstrapError("%s", err)
 	}
 	return nil
 }
@@ -148,8 +154,11 @@ with ns as (select * from pg_catalog.pg_namespace where nspname=$1),
  lateral pg_catalog.aclexplode(coalesce(nspacl,pg_catalog.acldefault('n',nspowner))) a where a.grantee=0
  union all select 'schema '||quote_ident(nspname)||' unexpected '||a.privilege_type||' for '||pg_catalog.pg_get_userbyid(a.grantee) from ns,
  lateral pg_catalog.aclexplode(coalesce(nspacl,pg_catalog.acldefault('n',nspowner))) a
- where a.grantee<>nspowner and a.grantee<>0 and (a.is_grantable or not exists(
-  select from fixed r where r.oid=a.grantee and a.privilege_type=any(r.schema_rights)))
+ where a.grantee<>nspowner and a.grantee<>0 and (a.is_grantable or not (
+  exists(select from fixed r where r.oid=a.grantee and a.privilege_type=any(r.schema_rights))
+  or exists(select from jsonb_array_elements($8::jsonb) g, lateral jsonb_each(g->'schema_acl') expected(role,rights)
+    join pg_catalog.pg_roles r on r.rolname=expected.role
+    where g->>'schema'='__SCHEMA__' and r.oid=a.grantee and expected.rights ? a.privilege_type)))
  union all select 'schema '||quote_ident(nspname)||' missing '||r.rolname||' '||p.privilege from ns cross join fixed r
  cross join lateral unnest(r.schema_rights) p(privilege)
  where not pg_catalog.has_schema_privilege(r.oid,ns.oid,p.privilege)
@@ -160,7 +169,10 @@ with ns as (select * from pg_catalog.pg_namespace where nspname=$1),
  where not pg_catalog.has_database_privilege(r.oid,db.oid,p.privilege)
  union all select 'database '||quote_ident(datname)||' unexpected '||pg_catalog.pg_get_userbyid(a.grantee)||' '||a.privilege_type from db,
  lateral pg_catalog.aclexplode(coalesce(datacl,pg_catalog.acldefault('d',datdba))) a
- where a.grantee<>datdba and a.grantee<>0 and (a.is_grantable or not a.privilege_type=any(array_cat($6::text[],$7::text[])))
+ where a.grantee<>datdba and a.grantee<>0 and (a.is_grantable or not a.privilege_type=any(
+  case when exists(select from pg_catalog.pg_roles r where r.oid=a.grantee
+    and pg_catalog.pg_has_role(r.oid,(select oid from fixed where rolname=$2),'SET'))
+  then $6::text[] else $7::text[] end))
  union all select 'parameter '||p.parname||' delegated '||a.privilege_type||' for '||
  case when a.grantee=0 then 'PUBLIC' else pg_catalog.pg_get_userbyid(a.grantee) end
  from pg_catalog.pg_parameter_acl p cross join lateral pg_catalog.aclexplode(p.paracl) a

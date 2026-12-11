@@ -25,6 +25,10 @@ func servingGrantOperations(t *testing.T, object DatabaseObjectRights) []rightsO
 		args := "clock_timestamp()"
 		if object.Name == "enrollment_lease_live" {
 			args = "clock_timestamp()+interval '1 hour'"
+		} else if object.Arguments == "" {
+			args = ""
+		} else if object.Name == "audit_projection_spans_v1" {
+			args = "'1'::xid8,'grant.used',null::uuid,null::uuid,null::uuid,'session:roles-test','{}'::jsonb,'{}'::jsonb"
 		}
 		return []rightsOperation{{Privilege: "EXECUTE", SQL: "select public." + object.Name + "(" + args + ")"}}
 	}
@@ -39,6 +43,18 @@ func servingGrantOperations(t *testing.T, object DatabaseObjectRights) []rightsO
 	}
 	if object.Name == "broker_schema_migrations" {
 		return []rightsOperation{{Privilege: "SELECT", SQL: `select applied_at from public.broker_schema_migrations where version=13`}}
+	}
+	if object.Name == "audit_generations" {
+		return []rightsOperation{{Privilege: "SELECT", SQL: `select state from public.audit_generations limit 1`}}
+	}
+	if object.Name == "audit_export_cursor" {
+		return []rightsOperation{
+			{Privilege: "SELECT", SQL: `select phase,last_id from public.audit_export_cursor limit 1`},
+			{Privilege: "UPDATE", SQL: `update public.audit_export_cursor set confirmed_object='audit/roles-test',confirmed_object_generation=1 where phase='legacy' and xact_id is null and last_id=0`},
+		}
+	}
+	if object.Name == "audit_facts_backfill" {
+		return []rightsOperation{{Privilege: "SELECT", Setup: `insert into public.audit_facts_backfill(source_generation,audit_id,at,facts,frozen_at) select active,9223372036854775807,clock_timestamp(),'{}',clock_timestamp() from public.audit_generation_registry;`, SQL: `select facts from public.audit_facts_backfill where audit_id=9223372036854775807`}}
 	}
 	witnesses := map[string]struct{ insert, update, delete string }{
 		"airlock_placeholders":           {`insert into public.airlock_placeholders(placeholder_sha256,placeholder,grant_id,name,slot) values ('roles-hash','roles-placeholder','00000000-0000-0000-0000-000000000004','ROLES_SECRET','') on conflict(grant_id,name,slot) do nothing`, "", `delete from public.airlock_placeholders where grant_id='00000000-0000-0000-0000-000000000004'`},

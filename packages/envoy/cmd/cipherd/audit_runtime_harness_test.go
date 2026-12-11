@@ -21,22 +21,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
-	auditChildEnv        = "AUDIT_CHILD"
-	auditBrokerEnv       = "AUDIT_BROKER"
-	auditAgentSecretsEnv = "AUDIT_AGENT_SECRETS"
-	auditEvidenceFileEnv = "AUDIT_EVIDENCE_FILE"
-	auditLabelEnv        = "AUDIT_LABEL"
-	auditScriptsEnv      = "AUDIT_SCRIPTS"
-	auditSourceRootEnv   = "AUDIT_SOURCE_ROOT"
-	auditPreviousEnv     = "AUDIT_PREVIOUS_BROKER"
-	auditBinariesEnv     = "AUDIT_BINARIES"
-	auditDriverEnv       = "AUDIT_DRIVER"
-	auditControlsEnv     = "AUDIT_CONTROLS"
-	auditEvidenceEnv     = "AUDIT_EVIDENCE"
+	auditChildEnv          = "AUDIT_CHILD"
+	auditCapacityBrokerEnv = "AUDIT_CAPACITY_BROKER"
+	auditBrokerEnv         = "AUDIT_BROKER"
+	auditAgentSecretsEnv   = "AUDIT_AGENT_SECRETS"
+	auditEvidenceFileEnv   = "AUDIT_EVIDENCE_FILE"
+	auditLabelEnv          = "AUDIT_LABEL"
+	auditScriptsEnv        = "AUDIT_SCRIPTS"
+	auditSourceRootEnv     = "AUDIT_SOURCE_ROOT"
+	auditPreviousEnv       = "AUDIT_PREVIOUS_BROKER"
+	auditBinariesEnv       = "AUDIT_BINARIES"
+	auditDriverEnv         = "AUDIT_DRIVER"
+	auditControlsEnv       = "AUDIT_CONTROLS"
+	auditEvidenceEnv       = "AUDIT_EVIDENCE"
 )
 
 func auditChild() bool { return os.Getenv(auditChildEnv) == "1" }
@@ -62,11 +64,11 @@ type auditRecord struct {
 
 // previous is the broker extracted from the pinned production image, or "" when the build
 // could not extract it.
-type auditInputs struct{ broker, agentSecrets, evidence, label, scripts, source, previous string }
+type auditInputs struct{ broker, capacityBroker, agentSecrets, evidence, label, scripts, source, previous string }
 
 func childInputs(t *testing.T) auditInputs {
 	t.Helper()
-	in := auditInputs{broker: os.Getenv(auditBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv), previous: os.Getenv(auditPreviousEnv)}
+	in := auditInputs{broker: os.Getenv(auditBrokerEnv), capacityBroker: os.Getenv(auditCapacityBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv), previous: os.Getenv(auditPreviousEnv)}
 	for name, value := range map[string]string{auditBrokerEnv: in.broker, auditAgentSecretsEnv: in.agentSecrets, auditEvidenceFileEnv: in.evidence, auditScriptsEnv: in.scripts, auditSourceRootEnv: in.source} {
 		if !filepath.IsAbs(value) {
 			t.Fatalf("the audit child needs %s, an absolute path, and has %q", name, value)
@@ -80,6 +82,22 @@ func childInputs(t *testing.T) auditInputs {
 	}
 	return in
 }
+
+// capacity requires the manifest-selected tagged target. A control must never rebuild clean
+// source or silently use the ordinary broker when its own variant is missing.
+func (in auditInputs) capacity(t *testing.T) string {
+	t.Helper()
+	if !filepath.IsAbs(in.capacityBroker) {
+		t.Fatal("UNKNOWN: the scenario needs its own manifest-selected AUDIT_CAPACITY_BROKER")
+	}
+	if info, err := os.Stat(in.capacityBroker); err != nil || info.Mode()&0o111 == 0 {
+		t.Fatalf("UNKNOWN: the capacity broker is not executable: %v", err)
+	}
+	return in.capacityBroker
+}
+
+const capacityPageBound = 3
+const capacityPageBoundEnv = "BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3"
 
 type auditEvidence struct {
 	t     *testing.T
@@ -97,19 +115,26 @@ func openAuditEvidence(t *testing.T, in auditInputs) *auditEvidence {
 	t.Cleanup(func() { _ = file.Close() })
 	return &auditEvidence{t: t, label: in.label, file: file}
 }
+
+// record writes one evidence line. Drivers record from subtests, on goroutines other than the one
+// running e.t, so a failure to encode or write is reported with Errorf and the line is left out,
+// never with FailNow: the property it would have carried then has no record, which the runner
+// reads as UNKNOWN.
 func (e *auditEvidence) record(property auditProperty, caseName string, status auditStatus, expected, observed any) {
 	e.t.Helper()
 	line, err := json.Marshal(auditRecord{Label: e.label, Property: property, Case: caseName, Status: status, Expected: expected, Observed: observed, At: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
-		e.t.Fatalf("encode evidence of %s in %s: %v", property, caseName, err)
+		e.t.Errorf("encode evidence of %s in %s: %v", property, caseName, err)
+		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, err := e.file.Write(append(line, '\n')); err != nil {
-		e.t.Fatalf("write evidence of %s in %s: %v", property, caseName, err)
+		e.t.Errorf("write evidence of %s in %s: %v", property, caseName, err)
+		return
 	}
 	if err := e.file.Sync(); err != nil {
-		e.t.Fatalf("sync evidence: %v", err)
+		e.t.Errorf("sync evidence: %v", err)
 	}
 }
 func (e *auditEvidence) judge(property auditProperty, caseName string, ok bool, expected, observed any) {
@@ -131,14 +156,10 @@ func auditScriptsDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", "..", "scripts"))
 }
 
-var auditBuild struct {
-	sync.Once
-	inputs map[string]string
-}
-
 func runAuditScenario(t *testing.T, mode string) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
+	// architecture runs the architecture checker and its coverage helper over note files alone.
+	if mode != "architecture" && os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
 		t.Fatalf("audit %s requires %s; missing runtime proof cannot skip", mode, storetest.DatabaseURLEnv)
 	}
 	scripts := auditScriptsDir(t)
@@ -146,7 +167,7 @@ func runAuditScenario(t *testing.T, mode string) {
 	binaries, driver, controls, previous := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv), os.Getenv(auditPreviousEnv)
 	switch {
 	case binaries == "" && driver == "":
-		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))))
+		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))), mode)
 		binaries, driver, controls, previous = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv], built[auditPreviousEnv]
 	case binaries == "" || driver == "":
 		t.Fatalf("%s and %s must be given together", auditBinariesEnv, auditDriverEnv)
@@ -167,16 +188,52 @@ func runAuditScenario(t *testing.T, mode string) {
 	if previous != "" {
 		args = append(args, "--previous-broker", previous)
 	}
+	if mode == "writer" || mode == "backfill" {
+		inputs := [][2]string{
+			{"AUDIT_WRITER_CATALOG", "--writer-catalog"},
+			{"AUDIT_COMPAT_BASE", "--compat-base"},
+			{"AUDIT_COMPAT_PREVIOUS", "--compat-previous"},
+		}
+		if mode == "writer" {
+			inputs = append(inputs, [2]string{"AUDIT_CAPTURE_BASELINE", "--capture-baseline"})
+		}
+		for _, input := range inputs {
+			if value := os.Getenv(input[0]); value != "" {
+				args = append(args, input[1], value)
+			}
+		}
+	}
 	out, code := runAuditScript(t, args, auditBinariesEnv+"="+binaries)
 	if code != 0 {
 		t.Fatalf("audit-check.sh %s exited %d; want all head properties passed and each causal control caught:\n%s", mode, code, out)
 	}
 }
-func runAuditBuild(t *testing.T, script, root string) map[string]string {
+
+var auditBuilds sync.Map
+
+type auditBuild struct {
+	sync.Once
+	inputs map[string]string
+}
+
+// runAuditBuild builds the inputs of mode once per source root and baseline. writer and backfill
+// capture the real producers of the integration base, so their build also builds that base, and
+// the two share it.
+func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
 	t.Helper()
-	auditBuild.Do(func() {
+	baseline := ""
+	if mode == "writer" || mode == "backfill" {
+		baseline = testbaseline.Commit(t)
+	}
+	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline, &auditBuild{})
+	build := entry.(*auditBuild)
+	build.Do(func() {
 		head := releaseGit(t, root, "rev-parse", "HEAD")
-		text, code := runAuditScript(t, []string{script, "build", "--source-root", root, "--head", head, "--out", cmdtest.TempDir(t, "audit-build-")})
+		args := []string{script, "build", "--source-root", root, "--head", head, "--out", cmdtest.TempDir(t, "audit-build-")}
+		if baseline != "" {
+			args = append(args, "--integration-base", baseline)
+		}
+		text, code := runAuditScript(t, args)
 		if code != 0 {
 			t.Fatalf("audit-check.sh build exited %d:\n%s", code, text)
 		}
@@ -193,12 +250,12 @@ func runAuditBuild(t *testing.T, script, root string) map[string]string {
 		if built[auditBinariesEnv] == "" || built[auditDriverEnv] == "" {
 			t.Fatalf("build printed no binaries/driver:\n%s", text)
 		}
-		auditBuild.inputs = built
+		build.inputs = built
 	})
-	if auditBuild.inputs == nil {
+	if build.inputs == nil {
 		t.Fatal("audit build incomplete")
 	}
-	return auditBuild.inputs
+	return build.inputs
 }
 func runAuditScript(t *testing.T, args []string, env ...string) (string, int) {
 	t.Helper()

@@ -250,6 +250,33 @@ name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
+Each broker process currently builds at most one `GET /v1/grant-log` page at a time.
+This bound of 1 is a measurement candidate, not an adopted production value.
+A page takes its place before it reads the audit table on the store's work pool, and keeps it
+until its answer is written, so pages always leave at least one of the work pool's four
+connections to the audit exporter's fills and runs, and the bound also bounds the memory of the
+pages being encoded and written. A page that finds every place taken waits up to 2 seconds for
+one. If none frees, the page is refused `429 RATE_LIMITED` with the same body and the same
+`Retry-After` as a listed caller whose address has spent its request bucket, so a caller retries
+the two alike. A page whose caller goes away while it waits is answered `503 REQUEST_ENDED` and
+counted `cancelled`, as every request whose caller went away is.
+The bound and wait are source constants: `GrantLogPageBound` and `GrantLogPageWait` in
+`packages/envoy/internal/cipher/api/handlers_grantlog.go`. No deployment setting changes them.
+A new value requires a measurement on the code it ships with.
+The measurement uses continuous pages at the admitted rate across a period that holds one 8-MiB audit row.
+The exporter must still deliver within two minutes and end each source transaction within ten seconds.
+The allowed maximum remains three, below the work pool's four connections.
+Each pod keeps its own bound, so candidate 1 permits up to N pages building across N pods.
+Only separate capacity tests use `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`, through a `cipher_test_time_unit` build.
+That input permits integer values 1 through 3 on a development store outside Kubernetes.
+Unset or empty, it preserves the compiled defaults.
+Whitespace-only, noninteger, zero, negative and above-3 values are refused.
+Ordinary builds refuse every nonempty override, including 1.
+A nonempty `KUBERNETES_SERVICE_HOST` and every nondevelopment store independently refuse it before database access.
+It is not a deployment knob and changes neither the wait nor the work pool.
+`cipher_grant_log_pages_building` and `cipher_grant_log_pages_refused_total` ([Metrics](#metrics))
+read the pages building and the pages refused.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
@@ -1658,19 +1685,28 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes six subcommands: `migrate` (below), `end-sessions`, `versions` ([A migration
-recorded under another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins`
-(step 3 of rolling `BROKER_DISPATCH_SIGNIN` back, above), `database-rights` and `profiles check`.
-The last two are database-offline: `database-rights` prints the embedded rights policy and
-`profiles check` reads the file named on its command line.
-The removed `airlock-check` is refused naming `profiles check`, anything else is refused with a
-usage line, and `envoy-broker` with no argument serves.
-The four database subcommands bind no listener.
-`end-sessions` and `versions` read the broker's settings, so either needs all three items below.
-`migrate` and `revoke-dispatch-signins` read no broker setting but `BROKER_DATABASE_URL`, so they
-need the first item alone, signing in by RDS IAM token or by password as that item says.
-Use the serving LOGIN for both operator writes and the non-owner observer LOGIN for `versions`;
-only `migrate` receives the separate migration LOGIN:
+The broker accepts these subcommands instead of serving:
+
+- `end-sessions <login>` and `revoke-dispatch-signins` perform operator writes under restricted serving authority.
+- `versions` checks migration history with a non-owner, read-only session.
+- `migrate` applies pending migrations, including concurrent indexes, under the separate migration LOGIN.
+- `audit-generation rotate <fresh-uuid>` fences writers and rotates a destination's generation before writers resume.
+- `audit-facts backfill` freezes historical facts under migration authority.
+- `database-rights` prints the offline rights policy.
+- `audit-export verify --bucket <bucket> --index <batch-index-key> (--row-id <audit-id> | --all-rows)` verifies archived records.
+- `profiles check` validates the file named on its command line.
+
+Serving applies no migrations.
+Every subcommand binds no listener.
+The last three open no database.
+Archive verification uses Cloud Storage Application Default Credentials and GET requests only.
+Its development stand-in requires `BROKER_AUDIT_TEST_GCS_URL` and a development `BROKER_SECRETS_STORE`.
+`packages/envoy/cmd/cipherd/README.md` describes each audit command's output and exit codes.
+The removed `airlock-check` names `profiles check` in its refusal.
+An unknown command exits with usage, and no arguments starts serving.
+
+`end-sessions` and `versions` load serving configuration and need all three items below.
+The other database commands need only the first item and their stated LOGIN authority:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   command's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1731,6 +1767,9 @@ migration must grant its exact new-object rights explicitly.
 | `end-sessions <login>` | Restricted serving LOGIN, with the same authority check before its data write. |
 | `revoke-dispatch-signins` | Restricted serving LOGIN, with the same authority check before its data writes and audit records. |
 | `versions` | Configured non-owner LOGIN with serving-granted SELECT. Retains its read-only transaction and incoming `PGOPTIONS`; never selects the migration role or adds a serving-authority gate. |
+| `audit-generation rotate` | Migration LOGIN. Fences writers and rotates the source generation without schema migration. |
+| `audit-facts backfill` | Migration LOGIN. Freezes historical facts in bounded transactions. |
+| `audit-export verify` | Database-offline archive verification with storage GET requests only. |
 | `migrate` | Read-only LOGIN preflight, then migration-only connections selecting `cipher_migrate` at connection startup for every execution and version record. |
 | `database-rights` | Offline embedded policy output; no broker settings, URL, credentials, database connection or network. |
 | `profiles check` | Database-offline file validation; no broker configuration load, database or listener. |
@@ -2781,6 +2820,12 @@ The table names each line by its `message`, then its fields as `field=<value>`, 
 severity it is written at (WARN is written `WARNING`). These are the lines worth searching on; an
 alert reads a metric where one holds the condition ([What to alert on](#what-to-alert-on)).
 
+The shared record redactor covers `reason`, `call_reason` and `command` in release rows and lines.
+It removes known credential shapes and the release values covered by the command-redaction rules below.
+Grant-log answers and lines also redact known credential shapes from reasons, decision detail and raw event detail.
+They apply this redaction to legacy projections without changing stored rows or signed authority data.
+Legacy projections cannot recover release values that the database no longer holds.
+
 | Log line | Meaning |
 | --- | --- |
 | `broker stop budget drain=<drain> shutdown=60s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS` and the 60 seconds in-flight requests get after it. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s total=65s` ([Running more than one pod](#running-more-than-one-pod)). |
@@ -3409,6 +3454,8 @@ own listing.
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
+| `cipher_grant_log_pages_building` | gauge | | The `GET /v1/grant-log` pages this pod builds now: 0 to its effective bound, currently candidate 1, or 3 in the separate guarded capacity tests. A page holds its place from before its read until its answer is written ([What to run](#what-to-run)). A page waiting for a place holds none and is not counted. |
+| `cipher_grant_log_pages_refused_total` | counter | | Each `GET /v1/grant-log` page refused `429 RATE_LIMITED` because every place of the pod's effective page bound stayed taken through the page's 2-second wait. `broker_answers_total` counts the same answer `rate_limited`. A page whose caller went away while it waited is not counted here: `broker_answers_total` counts it `cancelled`. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a

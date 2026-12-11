@@ -2,12 +2,14 @@
 # must fail: serve-runs-no-ddl
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -362,6 +362,9 @@
+@@ -362,7 +362,11 @@
  	// connections sign in with RDS IAM tokens minted from it.
  	st, err := openStore(ctx, cfg)
  	fatal(err)
-+	// Scratch causal control, never shipped: serving migrates at boot again, as before the
-+	// explicit migrate command, then judges the versions it just applied.
+ 	fatal(st.CheckServingAuthority(ctx))
++	// Scratch causal control, never shipped: serving attempts version-table DDL and migrates at
++	// boot again, as before the explicit migrate command, then judges the versions it applied.
++	_, _ = st.Pool.Exec(ctx, "create table if not exists broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now())")
 +	fatal(st.MigrateAll(ctx))
  	versions, err := st.CheckVersions(ctx)
  	fatal(err)

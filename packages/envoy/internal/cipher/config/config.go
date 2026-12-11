@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -552,6 +553,31 @@ type Config struct {
 	// production start, one whose store (BROKER_SECRETS_STORE) is no development store, is
 	// refused naming it.
 	JudgeTestSkipChecks bool
+	// BROKER_AUDIT_EXPORT_BUCKET: the Cloud Storage bucket the broker archives its audit rows to,
+	// a bucket name (lowercase letters, digits, dots, dashes and underscores, beginning and ending
+	// with a letter or digit, 3 to 222 characters), not a gs:// URL. Optional, and read once at
+	// start: a change takes effect when the broker restarts. Set, the broker exports every
+	// committed audit row once, in bounded batch objects it creates and never overwrites, with
+	// Application Default Credentials (object create and get, no delete or list), on the work
+	// pool: once at start, then every 60 seconds; it samples cipher_audit_export_lag_seconds
+	// every 30 seconds and reports cipher_audit_export_enabled 1. Unset, it exports nothing,
+	// makes no storage request, reports cipher_audit_export_enabled 0 and no lag series. A
+	// failed export holds no release back.
+	AuditExportBucket string
+	// BROKER_AUDIT_TEST_GCS_URL: the absolute http(s) URL, with no path, of a Cloud Storage
+	// stand-in (internal/gcstest) that the audit exporter and `envoy-broker audit-export verify`
+	// reach instead of Cloud Storage, with no credential. Read once at start: a change takes
+	// effect when the broker restarts. Needs BROKER_AUDIT_EXPORT_BUCKET. For the broker's local
+	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
+	// store, is refused naming it before the database is opened, and so is the verify command.
+	AuditTestGCSURL string
+	// BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND: a test-only grant-log page-build bound from 1
+	// through store.WorkPoolSize-1 (currently 3). Unset or empty, it is 0 and serving keeps the
+	// compiled bound and two-second wait. Nonempty values must be whole numbers in that range.
+	// Read once at start. Only a cipher_test_time_unit build permits it, on a development store
+	// outside Kubernetes. Ordinary builds, nondevelopment stores and a nonempty
+	// KUBERNETES_SERVICE_HOST refuse it before database access. It changes no pool or wait.
+	AuditTestGrantLogPageBound int
 	// BROKER_PROJECT_ACCESS_URL: the base URL of the Dispatch the broker asks whether a project
 	// is private, whether a person may see it, what kind of member a person is, and which Slack
 	// channels a private project's owner named (internal/cipher/projectaccess), and which
@@ -2650,6 +2676,46 @@ func httpURLSetting(name, value string) error {
 	return nil
 }
 
+// AuditExportBucketSetting and AuditTestGCSURLSetting name the audit archive's settings, which
+// Load reads for the exporter. cmd/cipherd's audit-export verify reads AuditTestGCSURLSetting alone
+// and takes its bucket as --bucket.
+const (
+	AuditExportBucketSetting = "BROKER_AUDIT_EXPORT_BUCKET"
+	AuditTestGCSURLSetting   = "BROKER_AUDIT_TEST_GCS_URL"
+)
+
+// auditBucketName is a Cloud Storage bucket name: lowercase letters, digits, dots, dashes and
+// underscores, beginning and ending with a letter or digit, 3 to 222 characters.
+var auditBucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$`)
+
+// ParseAuditBucket reads the bucket name value gives name, trimmed; blank is no bucket. Anything
+// that is no bucket name, a gs:// URL among them, is refused naming the setting.
+func ParseAuditBucket(name, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value != "" && !auditBucketName.MatchString(value) {
+		return "", fmt.Errorf("%s must be a Cloud Storage bucket name (lowercase letters, digits, dots, dashes and underscores, beginning and ending with a letter or digit, 3 to 222 characters): %q", name, value)
+	}
+	return value, nil
+}
+
+// ParseAuditTestGCSURL reads BROKER_AUDIT_TEST_GCS_URL, trimmed; blank is no stand-in. It must
+// be an absolute http(s) URL with no user, path, query or fragment: the server whose JSON API is
+// at <URL>/storage/v1/, the root gcstest.GCS.URL answers.
+func ParseAuditTestGCSURL(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	if err := httpURLSetting(AuditTestGCSURLSetting, value); err != nil {
+		return "", err
+	}
+	parsed, _ := url.Parse(value)
+	if parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(value, "#") {
+		return "", fmt.Errorf("%s must name a server alone, with no user, path, query or fragment: %q", AuditTestGCSURLSetting, redact.URL(value))
+	}
+	return strings.TrimRight(value, "/"), nil
+}
+
 // databasePlaceholderNamed refuses a BROKER_DATABASE_URL that names the removed
 // BROKER_DATABASE_PASSWORD's placeholder rather than signing in with it as a literal password.
 // Load and LoadDatabase share the refusal by name, so the broker and a subcommand refuse one
@@ -2802,6 +2868,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting("BROKER_JUDGE_TEST_SKIP_CHECKS", getenv("BROKER_JUDGE_TEST_SKIP_CHECKS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
+	}
+	if cfg.AuditExportBucket, err = ParseAuditBucket(AuditExportBucketSetting, getenv(AuditExportBucketSetting)); err != nil {
+		return Config{}, err
+	}
+	if cfg.AuditTestGCSURL, err = ParseAuditTestGCSURL(getenv(AuditTestGCSURLSetting)); err != nil {
+		return Config{}, err
+	}
+	if cfg.AuditTestGCSURL != "" && cfg.AuditExportBucket == "" {
+		return Config{}, fmt.Errorf("%s names the stand-in the audit exporter writes to, and %s is unset, so nothing would", AuditTestGCSURLSetting, AuditExportBucketSetting)
 	}
 	if cfg.AzureLoginSecret != "" {
 		if _, err := policy.NameToSlug(cfg.AzureLoginSecret); err != nil {
@@ -3004,6 +3079,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.ProjectAccessTestFailureTTL, err = parseTestDuration("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", raw, 2*time.Second); err != nil {
 			return Config{}, err
 		}
+	}
+	if getenv("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND") != "" && cfg.kubernetesServiceHost != "" {
+		return Config{}, errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
 	}
 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
 		return Config{}, err
@@ -3212,6 +3290,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", &cfg.AuditTestGrantLogPageBound, 0, 1, store.WorkPoolSize - 1},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
 	}
 	for _, i := range ints {

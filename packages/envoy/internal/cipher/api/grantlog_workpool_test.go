@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGrantLogUsesWorkCapacityAndNeverFallsBackToRequests(t *testing.T) {
@@ -28,7 +30,7 @@ func TestGrantLogUsesWorkCapacityAndNeverFallsBackToRequests(t *testing.T) {
 		}
 	}()
 	for range 4 {
-		conn, err := work.Acquire(context.Background())
+		conn, err := work.Acquire(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}

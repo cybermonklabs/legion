@@ -2,10 +2,11 @@
 # must fail: serving-boot-skips-concurrent
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -362,9 +362,7 @@
+@@ -362,10 +362,8 @@
  	// connections sign in with RDS IAM tokens minted from it.
  	st, err := openStore(ctx, cfg)
  	fatal(err)
+ 	fatal(st.CheckServingAuthority(ctx))
 -	versions, err := st.CheckVersions(ctx)
 -	fatal(err)
 -	fatal(store.CheckServingVersions(versions))

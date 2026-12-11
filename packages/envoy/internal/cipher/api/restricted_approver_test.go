@@ -36,6 +36,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -77,7 +78,7 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	judgedGrant := func(t *testing.T, box string) string {
 		t.Helper()
 		held := ts.askPrivate(t, box, "SHARED_KEY")
-		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, map[string]any{"verdict": "grant"})
+		judged, err := ts.machine.ApplyJudgeDecision(t.Context(), *held.RecordID, hiddenJudgeModel, audit.Judged{Verdict: "grant"})
 		if err != nil || judged.GrantID == "" {
 			t.Fatalf("the judge's approval of SHARED_KEY on %s while PRIV is public = %+v, %v; want a grant", box, judged, err)
 		}

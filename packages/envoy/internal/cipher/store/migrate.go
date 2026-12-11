@@ -32,14 +32,20 @@ func widenVersions(columns map[string]string) []string {
 // spends one retry budget. The second transaction is a step no retry begins, so
 // BeforeStep gives it the cut of what is left of that budget, and its lock
 // timeout is diagnosed once it has rolled back (pgmigrate.DiagnoseLockTimeout).
-func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration) (*pgmigrate.Migration, error) {
+func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, guard *rightsGuard) (*pgmigrate.Migration, error) {
 	beforeConnect := s.Pool.Config().BeforeConnect
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
-			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, widenVersions)
+			if err := guard.safe(ctx, tx); err != nil {
+				return err
+			}
+			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, widenVersions); err != nil {
+				return err
+			}
+			return guard.safe(ctx, tx)
 		})
 	}); err != nil {
 		return nil, err
@@ -51,6 +57,9 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 	var pending *pgmigrate.Migration
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := lockAndPin(ctx, run, tx); err != nil {
+			return err
+		}
+		if err := guard.safe(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
@@ -84,6 +93,15 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 			if err := pgmigrate.Record(ctx, tx, versionTable, *migration); err != nil {
 				return err
 			}
+			if err := guard.safe(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := guard.safe(ctx, tx); err != nil {
+			return err
+		}
+		if pending == nil {
+			return guard.terminal(ctx, tx)
 		}
 		return nil
 	})
@@ -95,7 +113,7 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 	return pending, nil
 }
 
-func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (resultErr error) {
+func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) (resultErr error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
@@ -123,12 +141,12 @@ func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (resultErr error) {
 	// each transactional prefix and each concurrent build share its budget.
 	run := s.locking.ForRun()
 	for {
-		pending, err := s.migrateTransactionalOn(ctx, run, runner.Conn(), migrations)
+		pending, err := s.migrateTransactionalOn(ctx, run, runner.Conn(), migrations, guard)
 		if err != nil || pending == nil {
 			return err
 		}
 		if err := run.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
-			return s.applyNonTransactional(ctx, run, runner.Conn(), migrations, *pending)
+			return s.applyNonTransactional(ctx, run, runner.Conn(), migrations, *pending, guard)
 		}); err != nil {
 			return err
 		}
@@ -190,31 +208,45 @@ func closeMigrationRunner(ctx context.Context, conn *pgxpool.Conn) {
 // across the build. A failed build records nothing; pgmigrate removes its INVALID
 // index before the next attempt. run is migrateAll's run, whose budget each
 // attempt spends.
-func (s *Store) applyNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	applied, err := s.recordNonTransactional(ctx, run, conn, migrations, migration, false)
+func (s *Store) applyNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, guard *rightsGuard) error {
+	applied, err := s.recordNonTransactional(ctx, run, conn, migrations, migration, false, guard)
 	if err != nil || applied {
 		return err
 	}
 	if err := run.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
-	_, err = s.recordNonTransactional(ctx, run, conn, migrations, migration, true)
+	_, err = s.recordNonTransactional(ctx, run, conn, migrations, migration, true, guard)
 	return err
 }
 
-func (s *Store) recordNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, record bool) (bool, error) {
+func (s *Store) recordNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, record bool, guard *rightsGuard) (bool, error) {
 	var applied bool
 	var fixes []pgmigrate.Fix
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := lockAndPin(ctx, run, tx); err != nil {
 			return err
 		}
-		var err error
-		applied, fixes, err = pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
-		if err != nil || applied || !record {
+		if err := guard.safe(ctx, tx); err != nil {
 			return err
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		var err error
+		applied, fixes, err = pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		if err != nil {
+			return err
+		}
+		if !applied && record {
+			if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+				return err
+			}
+		}
+		if err := guard.safe(ctx, tx); err != nil {
+			return err
+		}
+		if record {
+			return guard.finishIfComplete(ctx, tx, migrations)
+		}
+		return nil
 	})
 	if err == nil {
 		pgmigrate.LogFixes(versionTable, fixes)

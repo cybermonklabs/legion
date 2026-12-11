@@ -1,0 +1,12 @@
+# check: c-export-fence
+# must fail: source-xact-within-premise
+--- a/packages/envoy/internal/cipher/store/audit_export.go
++++ b/packages/envoy/internal/cipher/store/audit_export.go
+@@ -146,6 +146,7 @@
+ 	if _, err := tx.Exec(ctx, boundIdleSource); err != nil {
+ 		return found, fmt.Errorf("bound the audit export discovery: %w", err)
+ 	}
++	time.Sleep(11 * time.Second)
+ 	var state, phase string
+ 	var xact *string
+ 	var lastID int64

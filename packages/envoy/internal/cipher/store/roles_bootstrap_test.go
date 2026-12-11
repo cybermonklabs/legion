@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/url"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -63,6 +65,7 @@ func preparedFixture(t *testing.T) preparedRoleFixture {
 	var policy struct {
 		Database struct {
 			Migration []string `json:"migration"`
+			Serving   []string `json:"serving"`
 		} `json:"database"`
 	}
 	if err := json.Unmarshal(data, &policy); err != nil {
@@ -72,7 +75,7 @@ func preparedFixture(t *testing.T) preparedRoleFixture {
 	if err := f.admin.QueryRow(t.Context(), `select current_database()`).Scan(&database); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(t, "revoke all on database "+pgx.Identifier{database}.Sanitize()+" from public; grant "+strings.Join(policy.Database.Migration, ",")+" on database "+pgx.Identifier{database}.Sanitize()+" to cipher_migrate,cipher_serving,migration_login")
+	f.exec(t, "revoke all on database "+pgx.Identifier{database}.Sanitize()+" from public; grant "+strings.Join(policy.Database.Migration, ",")+" on database "+pgx.Identifier{database}.Sanitize()+" to cipher_migrate,migration_login; grant "+strings.Join(policy.Database.Serving, ",")+" on database "+pgx.Identifier{database}.Sanitize()+" to cipher_serving")
 	return f
 }
 
@@ -126,7 +129,7 @@ func TestMigrateRequiresPreparedRoles(t *testing.T) {
 		{"database application ownership", `alter database $database owner to cipher_migrate`, "must remain administrator-owned"},
 		{"database PUBLIC CONNECT", `grant connect on database $database to public`, "PUBLIC CONNECT"},
 		{"database application CREATE", `grant create on database $database to cipher_serving`, "cipher_serving CREATE"},
-		{"database login CREATE", `grant create on database $database to migration_login`, "migration_login CREATE"},
+		{"database login TEMPORARY", `grant temporary on database $database to migration_login`, "migration_login TEMPORARY"},
 		{"database login grant option", `grant connect on database $database to migration_login with grant option`, "migration_login CONNECT"},
 		{"delegated protection bypass", `grant set on parameter session_replication_role to cipher_serving`, "session_replication_role"},
 	} {
@@ -478,3 +481,81 @@ func (r *migrationRoleTrace) watches() []uint32 {
 }
 
 var _ pgx.ConnectTracer = (*migrationRoleTrace)(nil)
+
+// The expansion's contained resource tests use their external PostgreSQL service.
+// Reuse the canonical fixture bootstrap under storetest's server-wide lock.
+func preparedExpansionStore(t *testing.T) *Store {
+	t.Helper()
+	ctx := t.Context()
+	config, err := pgx.ParseConfig(testServerURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Database = "postgres"
+	control, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := advisory.Hold(ctx, control, advisory.StoretestTemplate())
+	if err != nil {
+		control.Close(context.Background())
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, "python3", "roles_generate.py", "--fixed-roles-sql")
+	body, err := command.Output()
+	if err == nil {
+		_, err = control.Exec(ctx, string(body))
+	}
+	unlockErr := release(context.Background())
+	if err != nil || unlockErr != nil {
+		control.Close(context.Background())
+		t.Fatalf("canonical fixed-role bootstrap: %v, unlock: %v", err, unlockErr)
+	}
+	login := "expansion_migrate_" + rand.Text()
+	if _, err := control.Exec(ctx, "create role "+pgx.Identifier{login}.Sanitize()+" login noinherit password '"+preparedFixturePassword+"'; grant cipher_migrate to "+pgx.Identifier{login}.Sanitize()+" with inherit false,set true,admin false"); err != nil {
+		control.Close(context.Background())
+		t.Fatal(err)
+	}
+	control.Close(context.Background())
+	// Registered before the database so its ACL dependency disappears first.
+	t.Cleanup(func() {
+		control, err := pgx.ConnectConfig(context.Background(), config)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer control.Close(context.Background())
+		if _, err := control.Exec(context.Background(), "drop role "+pgx.Identifier{login}.Sanitize()); err != nil {
+			t.Error(err)
+		}
+	})
+	dsn := testDatabaseURL(t)
+	admin, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	policy, err := DatabaseRightsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := pgx.Identifier{strings.TrimPrefix(parsed.Path, "/")}.Sanitize()
+	if _, err := admin.Pool.Exec(ctx, "revoke all on schema public from public; grant usage,create on schema public to cipher_migrate; grant usage on schema public to cipher_serving; revoke all on database "+database+" from public; grant "+strings.Join(policy.Database.Migration, ",")+" on database "+database+" to cipher_migrate,"+pgx.Identifier{login}.Sanitize()+"; grant "+strings.Join(policy.Database.Serving, ",")+" on database "+database+" to cipher_serving"); err != nil {
+		t.Fatal(err)
+	}
+	parsed.User = url.UserPassword(login, preparedFixturePassword)
+	migration, err := OpenPreparedMigrations(ctx, parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = migration.MigrateAll(ctx)
+	migration.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin
+}

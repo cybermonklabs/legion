@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -25,6 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/migrationid"
 )
+
+// Only synthetic sets and explicitly pinned historical setups use this seam.
+// The exported embedded-set runner always applies the current-policy guard.
+func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) error {
+	return s.migrate(ctx, fsys, nil)
+}
 
 // Cipher's numbered series is closed; new files take real UTC timestamp ids.
 func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
@@ -70,7 +77,7 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
-	if _, err := s.migrateTransactionalOn(ctx, s.locking.ForRun(), conn, nil); err != nil {
+	if _, err := s.migrateTransactionalOn(ctx, s.locking.ForRun(), conn, nil, nil); err != nil {
 		t.Fatalf("prepare the version table for the migration lock census: %v", err)
 	}
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {

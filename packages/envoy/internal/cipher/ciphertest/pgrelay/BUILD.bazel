@@ -2,10 +2,24 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pgrelay",
-    srcs = ["pgrelay.go"],
+    srcs = [
+        "pgrelay.go",
+        "socket_linux.go",
+        "socket_other.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = [
+        "//packages/envoy/internal/testport",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -13,6 +27,7 @@ go_test(
     srcs = [
         "pgrelay_test.go",
         "rows_test.go",
+        "statements_test.go",
     ],
     embed = [":pgrelay"],
     deps = [
@@ -20,5 +35,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

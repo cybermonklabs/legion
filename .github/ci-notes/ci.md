@@ -3630,12 +3630,43 @@ These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
-Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
-once for the head broker, client, driver and each literal maintenance, advisory-registry,
-previous-release and serving-startup control.
-The normal tagged discovery still chooses the tests.
-`maintenance`, `locks`, `schema`, `previous-release` and `startup` use the same event/property/control runner and retain
-each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+The job runs as a matrix of five legs, each on a runner of its own, so the legs run beside each
+other: `core` is the job as it ran before the legs, under the raised bounds given below, and
+`backfill`, `export`, `export-large` and `reader-resources` each run one audit mode, its head and
+its controls.
+`backfill` left `core` when its head's 2,000,000-row copied corpus outlasted the mode's 15-minute
+child guard there (at `aaf6e00b`); its child guard is 60 minutes and its leg's bound 120.
+Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
+declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
+checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
+`BASELINE_SHA`.
+That build makes the ordinary head broker, client and driver, and an ordinary broker for each code
+mutant of the leg's checks under `testdata/audit-mutants`.
+It also builds the exact-source `cipher_test_time_unit` head when `--checks` is absent or includes
+`c-maintenance-prerequisite`, `c-export-fence` or `c-reader-resources`.
+Backfill-only, export-large-only and other ordinary-only builds omit that unused tagged head.
+Applicable mutants get their OWN tagged binary from the same patched source as their ordinary
+binary. `packages/envoy/scripts/README.md` lists the seven applicable property IDs.
+Seeded faults under `testdata/audit-seeds` use the exact head variants, including a matching
+`capacity_binary` when a declared property needs it.
+The manifests record each variant's hash, flags, source/head and, for code mutants, patch hash.
+The runner validates those records and refuses missing, inapplicable or mismatched tagged variants.
+Only children receive the selected `AUDIT_CAPACITY_BROKER`. `AUDIT_BROKER` stays ordinary.
+`core`'s build also makes the source-invariant test, the unchanged architecture checker and its
+test binary with the `go list` package inventory the architecture scenario judges, and the
+integration-base broker and client, and it extracts the pinned previous-serving image's binaries
+when the runner's container runtime can pull that image; `backfill`'s build makes the same, since
+its copied corpus reads the integration-base producers and the previous-serving broker.
+The `export`, `export-large` and `reader-resources` modes read none of those, so their builds make
+none of them.
+In `core`, tagged discovery excludes only the four parents that the other legs run.
+Each leg requires current pass events from every parent selected for that leg.
+`writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
+`architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`
+use the same event/property/control runner and retain each mutant's own source and binary
+identity through `AUDIT_SOURCE_ROOT`.
+`reader-resources` runs its head as five groups, one driver run each, and judges a property that
+several groups list across all of them.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
 The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
@@ -3663,8 +3694,16 @@ exporting workflow variables alone does not make them Bazel test inputs.
 The job's bound is 60 minutes and the tagged step uses `--test_timeout=2700` (45 minutes):
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
-The head broker, client, control brokers, copied maintenance brokers, archived baseline broker,
-storetest bootstraps and copied-source test targets use `-trimpath`.
+The bounds of the `export`, `export-large` and `reader-resources` legs are measurement guards, not
+budgets: each child of those modes has a 30-minute guard
+(`export`, and each `reader-resources` head group and control) or a 60-minute one
+(`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
+each leg's job takes that limit and its tagged step a `-timeout` of 340 minutes.
+Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
+The ordinary and tagged head brokers, client, each mutant's ordinary and applicable own tagged
+broker, integration-base broker and client, architecture checker and its test binary, copied
+maintenance brokers, archived lock/schema baseline broker, storetest bootstraps and copied-source
+test targets use `-trimpath`.
 With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
 The audit driver is built by `audit-check.sh build` with `go test -c -tags multiprocess`,
 without `-trimpath`; `.github/actions/bazel-test` runs the Bazel-built tagged test target.

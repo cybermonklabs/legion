@@ -88,7 +88,7 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer held.Rollback(context.Background())
-			if _, err := held.Exec(ctx, "select pg_advisory_xact_lock(8330001)"); err != nil {
+			if err := advisory.Xact(ctx, held, advisory.Migrate()); err != nil {
 				t.Fatal(err)
 			}
 			cmd := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand)

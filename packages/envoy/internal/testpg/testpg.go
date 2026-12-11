@@ -1,14 +1,17 @@
 // Package testpg gives a test that brings its own servers, as a natslive test does with testnats,
 // an empty Postgres database and the URL to hand a binary. The caller migrates it itself. URL is
 // the helper for a test that may have no server: it takes the one DISPATCH_TEST_DATABASE_URL
-// names, or starts a container when that variable is unset. A test that already holds the URL of
-// the server it runs on calls internal/testpg/testdb's DatabaseOn instead, which reads no variable,
-// starts nothing and links no testcontainers package. A test of Dispatch's store that wants a
-// migrated store rather than a URL calls internal/dispatch/store/storetest instead.
+// names, or starts a container when that variable is unset. Server is the helper for a test that
+// needs a server of its own whatever the lane provides: it always starts the container. A test
+// that already holds the URL of the server it runs on calls internal/testpg/testdb's DatabaseOn
+// instead, which reads no variable, starts nothing and links no testcontainers package. A test of
+// Dispatch's store that wants a migrated store rather than a URL calls
+// internal/dispatch/store/storetest instead.
 package testpg
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"testing"
@@ -69,11 +72,25 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL starts Image, waits for Postgres to finish its first initialization and be ready
-// again, and returns its postgres database's loopback connection URL. The container ends with t.
-// command, where given, replaces the image's own command, as a CI service's `command:` line does
-// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way).
+// containerURL is Server's URL for URL's caller, failing t when the container does not start.
+// command, where given, replaces the image's own command, as Server's does.
 func containerURL(t testing.TB, command ...string) string {
+	t.Helper()
+	server, err := Server(t, command...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
+// Server starts Image as a server of t's own, waits for Postgres to finish its first
+// initialization and be ready again, and returns its postgres database's loopback connection URL,
+// to hand testdb.DatabaseOn. It reads no variable: DISPATCH_TEST_DATABASE_URL never stands in for
+// it. The container ends with t. An error says what did not start, so a caller that must not fail
+// t, such as a runtime proof that records a missing server as unknown, can report it. command,
+// where given, replaces the image's own command, as a CI service's `command:` line does
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way).
+func Server(t testing.TB, command ...string) (string, error) {
 	t.Helper()
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
@@ -98,11 +115,11 @@ func containerURL(t testing.TB, command ...string) string {
 	})
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {
-		t.Fatalf("start Postgres: %v", err)
+		return "", fmt.Errorf("start Postgres: %w", err)
 	}
 	endpoint, err := container.PortEndpoint(ctx, "5432/tcp", "")
 	if err != nil {
-		t.Fatalf("Postgres endpoint: %v", err)
+		return "", fmt.Errorf("Postgres endpoint: %w", err)
 	}
-	return "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable"
+	return (&url.URL{Scheme: "postgres", User: url.UserPassword("postgres", "test"), Host: endpoint, Path: "/postgres", RawQuery: "sslmode=disable"}).String(), nil
 }

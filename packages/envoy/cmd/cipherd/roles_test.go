@@ -13,9 +13,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/gcstest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,6 +100,7 @@ func newCommandAuthorityFixture(t *testing.T) commandAuthorityFixture {
 	var policy struct {
 		Database struct {
 			Migration []string `json:"migration"`
+			Serving   []string `json:"serving"`
 		} `json:"database"`
 		Schema struct {
 			Migration []string `json:"migration"`
@@ -120,7 +124,8 @@ func newCommandAuthorityFixture(t *testing.T) commandAuthorityFixture {
 		grant `+strings.Join(policy.Schema.Migration, ",")+` on schema public to cipher_migrate;
 		grant `+strings.Join(policy.Schema.Serving, ",")+` on schema public to cipher_serving;
 		revoke all on database `+pgx.Identifier{database}.Sanitize()+` from public;
-		grant `+strings.Join(policy.Database.Migration, ",")+` on database `+pgx.Identifier{database}.Sanitize()+` to cipher_migrate,cipher_serving,command_migration`); err != nil {
+		grant `+strings.Join(policy.Database.Migration, ",")+` on database `+pgx.Identifier{database}.Sanitize()+` to cipher_migrate,command_migration;
+		grant `+strings.Join(policy.Database.Serving, ",")+` on database `+pgx.Identifier{database}.Sanitize()+` to cipher_serving`); err != nil {
 		t.Fatal(err)
 	}
 	for role, dest := range map[string]*string{"command_migration": &f.migrateURL, "command_serving": &f.servingURL} {
@@ -175,6 +180,28 @@ func TestMigrateCommandUsesPreparedAuthority(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no pending migration still refuses ACL drift", func(t *testing.T) {
+		if _, err := f.admin.Exec(t.Context(), `grant all on public.requests to cipher_serving`); err != nil {
+			t.Fatal(err)
+		}
+		var before []byte
+		if err := f.admin.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(v) order by version) from public.broker_schema_migrations v`).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), binary, migrateCommand)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "BROKER_DATABASE_URL=" + f.migrateURL}
+		out, err := cmd.CombinedOutput()
+		if exitCodeOf(t, err) != 1 || !strings.Contains(string(out), "public.requests") {
+			t.Fatalf("no-pending ACL refusal: %v\n%s", err, out)
+		}
+		var after []byte
+		if err := f.admin.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(v) order by version) from public.broker_schema_migrations v`).Scan(&after); err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("no-pending refusal changed history: %v", err)
+		}
+		if _, err := f.admin.Exec(t.Context(), `revoke all on public.requests from cipher_serving; grant select,insert,update on public.requests to cipher_serving`); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if _, err := f.admin.Exec(t.Context(), `alter table public.audit owner to command_serving`); err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +299,57 @@ func TestEveryDatabaseCommandHasAnAuthorityClass(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+	t.Run("audit-facts backfill uses prepared migration authority", func(t *testing.T) {
+		if _, err := f.admin.Exec(ctx, `insert into public.audit(kind,actor,detail) values('grant.revoked','authority-backfill','{}')`); err != nil {
+			t.Fatal(err)
+		}
+		var active uuid.UUID
+		if err := f.admin.QueryRow(ctx, `select active from public.audit_generation_registry`).Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+		before := applicationCatalog(t, f.admin)
+		refused := runBackfill(t, backfillCommand(t, binary, f.servingURL, nil))
+		refused.failed(t, "serving LOGIN backfill", 0)
+		if !strings.Contains(refused.stderr, "cipher migration bootstrap required:") {
+			t.Fatalf("backfill did not refuse serving authority: %s", refused.stderr)
+		}
+		runBackfill(t, backfillCommand(t, binary, f.migrateURL, nil)).completed(t, "prepared migration backfill", 1, active, "command_migration")
+		if applicationCatalog(t, f.admin) != before {
+			t.Fatal("backfill changed application catalogs")
+		}
+	})
+	t.Run("audit-generation rotate uses prepared migration authority", func(t *testing.T) {
+		var initial uuid.UUID
+		if err := f.admin.QueryRow(ctx, `select active from public.audit_generation_registry`).Scan(&initial); err != nil {
+			t.Fatal(err)
+		}
+		fresh := uuid.New()
+		before := applicationCatalog(t, f.admin)
+		refused := rotate(t, binary, f.servingURL, fresh.String())
+		refused.refused(t, "serving LOGIN rotation", exitRotationFailed)
+		if !strings.Contains(refused.stderr, "cipher migration bootstrap required:") {
+			t.Fatalf("rotation did not refuse serving authority: %s", refused.stderr)
+		}
+		rotate(t, binary, f.migrateURL, fresh.String()).rotated(t, "prepared migration rotation", store.Rotated, fresh, initial)
+		if applicationCatalog(t, f.admin) != before {
+			t.Fatal("rotation changed application catalogs")
+		}
+	})
+	t.Run("audit-export verify is offline", func(t *testing.T) {
+		bucket := gcstest.ServeGCS(t, archiveTestBucket)
+		start := audit.GenerationStart(archiveGeneration)
+		row := projectionRow(audit.Cursor{Generation: archiveGeneration, Phase: audit.CursorLegacy, AuditID: 1}, archiveAt, 0)
+		key := writeArchive(t, bucket, start, row)
+		databaseURL, dialed := databaseWatch(t)
+		before := applicationCatalog(t, f.admin)
+		run := verify(t, binary, append(standEnv(bucket), "BROKER_DATABASE_URL="+databaseURL), "--bucket", archiveTestBucket, "--index", key, "--all-rows")
+		if run.exit != exitArchiveVerified || run.stderr != "" || run.last() != "PASS: 1 logical rows, 0 fragmented" || dialed.Load() != 0 {
+			t.Fatalf("offline audit-export verify: exit=%d database connections=%d stdout=%q stderr=%q", run.exit, dialed.Load(), run.stdout, run.stderr)
+		}
+		if applicationCatalog(t, f.admin) != before {
+			t.Fatal("archive verification changed application catalogs")
+		}
+	})
 	// These invoker triggers use only serving's existing audit INSERT/sequence rights. They
 	// observe the command's identities, not the administrator's or a SECURITY DEFINER's.
 	if _, err := f.admin.Exec(ctx, seedDispatchSignIns+`
@@ -428,8 +506,8 @@ func TestServeRefusesARoleThatMayChangeTheSchema(t *testing.T) {
 		refusal      []string
 	}{
 		{"direct owner", `alter table public.audit owner to command_serving`, []string{`identity/path "command_serving" has OWNER on `, "public.audit"}},
-		{"inherited owner", `grant cipher_migrate to command_serving with inherit true,set false,admin false`, []string{`identity/path "command_serving" has CREATE on schema public`}},
-		{"SET ROLE to owner", `grant cipher_migrate to command_serving with inherit false,set true,admin false`, []string{`identity/path "command_serving" --SET--> "cipher_migrate" has CREATE on schema public`}},
+		{"inherited owner", `grant cipher_migrate to command_serving with inherit true,set false,admin false`, []string{`identity/path "command_serving" has CREATE on database `}},
+		{"SET ROLE to owner", `grant cipher_migrate to command_serving with inherit false,set true,admin false`, []string{`identity/path "command_serving" --SET--> "cipher_migrate" has CREATE on database `}},
 		{"PUBLIC schema CREATE", `grant create on schema public to public`, []string{`identity/path "command_serving" has CREATE on schema public`}},
 		{"direct schema CREATE", `grant create on schema public to command_serving`, []string{`identity/path "command_serving" has CREATE on schema public`}},
 		{"database owner", `alter database $database owner to command_serving`, []string{`identity/path "command_serving" has CREATE`, " on database "}},

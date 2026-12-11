@@ -41,7 +41,10 @@ func TestMigrationRunnerWaitsIdleBeforeAnyVersionWriteAndCancels(t *testing.T) {
 			go func() { done <- s.migrateAll(waiting, set) }()
 			var pid int32
 			for _, pause := range []time.Duration{50 * time.Millisecond, 100 * time.Millisecond} {
-				fake.AwaitArmed(t, "the migration runner's client-side retry pause", 1)
+				armed := fake.AwaitArmed(t, "the migration runner's client-side retry pause", 1)
+				if want := fake.Now().Add(pause); len(armed) != 1 || !armed[0].Equal(want) {
+					t.Fatalf("the runner's retry pause is armed for %v; want one pause of %s, due %s", armed, pause, want)
+				}
 				var state string
 				var idle bool
 				err := holder.QueryRow(ctx, `select pid,state,xact_start is null and backend_xmin is null and not exists(select from pg_locks l where l.pid=a.pid and not l.granted)
@@ -117,7 +120,7 @@ func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 // TestMigrationRunnerUsesOnePoolSlotAndUnlocksBeforeReset: the runner takes one pool slot, and on
 // its backend the runner class's unlock goes out after the last version record and before the
 // session reset (DISCARD ALL) that follows it, which would also free a session lock and so hide a
-// missing unlock. The backend the pool hands out next can then take the class.
+// missing unlock. Another session can then take the class: no backend kept it.
 func TestMigrationRunnerUsesOnePoolSlotAndUnlocksBeforeReset(t *testing.T) {
 	ctx := testwait.Context(t)
 	original := emptySchemaStore(t)
@@ -166,14 +169,16 @@ func TestMigrationRunnerUsesOnePoolSlotAndUnlocksBeforeReset(t *testing.T) {
 	if record < 0 || unlock <= record || reset < 0 {
 		t.Fatalf("on the runner's backend the last version record is statement %d, the last unlock %d and the reset after it %d: want record < unlock < reset", record, unlock, reset)
 	}
-	conn, err := s.Pool.Acquire(ctx)
+	// From a session of another pool: an advisory lock is re-entrant within its own session, so
+	// the runner's backend would be granted a class it still held.
+	conn, err := original.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Release()
 	free, acquired, err := advisory.TryHold(ctx, conn.Conn(), advisory.MigrationRunner())
 	if err != nil || !acquired {
-		t.Fatalf("returned backend retained runner class: %t,%v", acquired, err)
+		t.Fatalf("another session could not take the runner class after the run: %t,%v", acquired, err)
 	}
 	if err := free(ctx); err != nil {
 		t.Fatal(err)

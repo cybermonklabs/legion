@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,14 +23,8 @@ var migrationDisposalTargets sync.Map
 
 func migrationDisposalTarget(t *testing.T, module string) string {
 	t.Helper()
-	entry, _ := migrationDisposalTargets.LoadOrStore(module, &struct {
-		sync.Once
-		path string
-	}{})
-	target := entry.(*struct {
-		sync.Once
-		path string
-	})
+	entry, _ := migrationDisposalTargets.LoadOrStore(module, &cipherdTarget{})
+	target := entry.(*cipherdTarget)
 	target.Do(func() {
 		source := cmdtest.TempDir(t, "migration-disposal-target-")
 		copyRuntimeModule(t, module, source)
@@ -39,12 +32,9 @@ func migrationDisposalTarget(t *testing.T, module string) string {
 		if err := os.WriteFile(filepath.Join(source, "internal/cipher/store/migrations/20261206000010_unlock_probe.up.sql"), []byte(probe), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		target.path = filepath.Join(cmdtest.TempDir(t, "migration-disposal-binary-"), "cipherd-target.test")
-		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", target.path, "./cmd/cipherd")
-		cmd.Dir, cmd.Env = source, append(os.Environ(), "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compile actual migrate target from %s: %v\n%s", module, err, out)
-		}
+		// The path is kept only after the compile succeeded, so a later caller after a failed
+		// compile meets the incomplete-build refusal below.
+		target.path = compileCipherdTarget(t, source, "migration-disposal-binary-", "compile actual migrate target from "+module)
 	})
 	if target.path == "" {
 		t.Fatal("migration disposal target build incomplete")

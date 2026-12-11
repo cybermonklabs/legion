@@ -94,10 +94,13 @@ packages/envoy:
       - internal/cipher/groups
       - internal/cipher/reread
       - internal/cipher/store/storetest
+      - internal/cipher/store/auditpartitiontest
       - internal/cipher/config
       - internal/cipher/answer
       - internal/cipher/projectaccess
       - internal/cipher/record
+      - internal/cipher/audit
+      - internal/cipher/auditexport
       - internal/cipher/logmask
       - internal/cipher/rulehost
       - internal/cipher/proof
@@ -325,6 +328,7 @@ packages/envoy:
       - internal/testpg
       - internal/testpg/roundtrips
       - internal/tests3
+      - internal/gcstest
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest
       - sessiontiming

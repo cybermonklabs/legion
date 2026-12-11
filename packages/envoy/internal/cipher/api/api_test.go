@@ -238,6 +238,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
 		// The recorder above reads each arrival on the same clock.
 		Clock: clk,
+		// The grant-log page bound's series, on the server's own registry as cmd/cipherd wires them.
+		GrantLogPages: api.NewGrantLogPageSeries(registry),
 	}
 	adjust(&deps)
 	api.Register(mux, deps)

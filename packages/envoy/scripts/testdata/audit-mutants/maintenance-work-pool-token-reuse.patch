@@ -2,7 +2,7 @@
 # must fail: work-pool-token-redial
 --- a/packages/envoy/internal/cipher/store/store.go
 +++ b/packages/envoy/internal/cipher/store/store.go
-@@ -194,6 +194,22 @@
+@@ -199,6 +199,22 @@
  		return s.work, nil
  	}
  	config := s.Pool.Config().Copy()
@@ -22,6 +22,6 @@
 +			return nil
 +		}
 +	}
- 	config.MaxConns = 4
+ 	config.MaxConns = WorkPoolSize
  	config.MinConns = 0
  	config.MinIdleConns = 0

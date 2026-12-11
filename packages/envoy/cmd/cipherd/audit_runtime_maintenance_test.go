@@ -5,8 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +22,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,16 +65,11 @@ func recordRuntimeTarget(t *testing.T, e *auditEvidence, binary, module string) 
 
 func runtimeBinaryDigest(t *testing.T, path string) string {
 	t.Helper()
-	file, err := os.Open(path)
+	digest, err := writerHashFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return digest
 }
 
 func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
@@ -83,8 +80,14 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
+	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal"}, testPageBoundGuards...)...)
 	module := filepath.Join(in.source, "packages/envoy")
+	for _, property := range testPageBoundGuards {
+		if selected[property] {
+			runtimePageBoundRefusals(t, e, in, selected)
+			break
+		}
+	}
 	if selected["migration-history"] {
 		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "the numbered files' original identities, bigint widening and late timestamp order preserved")
 	}
@@ -185,6 +188,85 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	e.record("", "scenario-complete", auditPass, "every requested scenario finished", "complete")
 }
 
+// runtimePageBoundRefusals records after pageBoundRefusals' join, never before its parallel
+// descendants finish. A mutant's own isolated row fails causally only at acceptance or DB access.
+func runtimePageBoundRefusals(t *testing.T, e *auditEvidence, in auditInputs, selected map[string]bool) {
+	t.Helper()
+	wanted, rows := pageBoundRefusals(t, in.broker, in.capacity(t))
+	for _, property := range testPageBoundGuards {
+		if !selected[property] {
+			continue
+		}
+		var observed []brokerRefusalObservation
+		for _, row := range rows {
+			if row.Property != property {
+				continue
+			}
+			observed = append(observed, row.brokerRefusalObservation)
+		}
+		const expected = "every required isolated actual-binary row exits nonzero naming the setting and its guard before database access or listening"
+		status := pageBoundGuardVerdict(wanted[property], observed)
+		evidence := map[string]any{"wanted": wanted[property], "seen": len(observed), "rows": observed}
+		if status == auditUnknown {
+			e.unknown(auditProperty(property), "isolated-actual-binary-guard", expected, fieldsOf(evidence))
+		} else {
+			e.judge(auditProperty(property), "isolated-actual-binary-guard", status == auditPass, expected, evidence)
+		}
+	}
+}
+
+// pageBoundGuardVerdict requires complete coverage before judging a guard. An unrelated
+// failure leaves the property UNKNOWN even when a sibling reached the database or accepted.
+func pageBoundGuardVerdict(wanted int, rows []brokerRefusalObservation) auditStatus {
+	if wanted <= 0 || len(rows) != wanted {
+		return auditUnknown
+	}
+	status := auditPass
+	for _, row := range rows {
+		if row.Database || row.Listening || row.Exit == 0 {
+			status = auditFail
+		} else if !row.Refused {
+			return auditUnknown
+		}
+	}
+	return status
+}
+
+func TestPageBoundGuardVerdictRequiresCompleteRows(t *testing.T) {
+	t.Parallel()
+	refused := brokerRefusalObservation{Exit: 1, Refused: true}
+	database := brokerRefusalObservation{Exit: 1, Database: true}
+	listening := brokerRefusalObservation{Exit: 1, Listening: true}
+	accepted := brokerRefusalObservation{Exit: 0}
+	unrelated := brokerRefusalObservation{Exit: 1}
+	for _, tc := range []struct {
+		name   string
+		wanted int
+		rows   []brokerRefusalObservation
+		want   auditStatus
+	}{
+		{"complete refusals", 2, []brokerRefusalObservation{refused, refused}, auditPass},
+		{"database reached", 2, []brokerRefusalObservation{refused, database}, auditFail},
+		{"listening", 2, []brokerRefusalObservation{refused, listening}, auditFail},
+		{"accepted", 2, []brokerRefusalObservation{refused, accepted}, auditFail},
+		{"unrelated failure", 2, []brokerRefusalObservation{refused, unrelated}, auditUnknown},
+		{"unrelated after acceptance", 2, []brokerRefusalObservation{accepted, unrelated}, auditUnknown},
+		{"unrelated before acceptance", 2, []brokerRefusalObservation{unrelated, accepted}, auditUnknown},
+		{"missing all rows", 2, nil, auditUnknown},
+		{"partial refusals", 2, []brokerRefusalObservation{refused}, auditUnknown},
+		{"partial database reached", 2, []brokerRefusalObservation{database}, auditUnknown},
+		{"extra refused row", 1, []brokerRefusalObservation{refused, refused}, auditUnknown},
+		{"no required rows", 0, nil, auditUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := pageBoundGuardVerdict(tc.wanted, tc.rows); got != tc.want {
+				t.Errorf("guard verdict = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // judgeTargetTests judges property in caseName by named real-PostgreSQL tests compiled from the
 // tested source; causes names each test's causal failure texts, and observations the reader of
 // each passing test's structured observation (runtimeTargetTests).
@@ -221,7 +303,7 @@ type redialReplacement struct {
 // readRedialObservation reads output's one redial observation and answers it when it shows what
 // work-pool-token-redial requires: four distinct first backends, the first token refused with
 // 28P01, and two distinct new backends, each started after the change with one fresh mint and a
-// password sign-in. Its errors quote no value of the output.
+// password sign-in. Its errors quote no value of the output, only counts read from it.
 func readRedialObservation(output string) (any, error) {
 	var lines []string
 	for line := range strings.Lines(output) {
@@ -274,21 +356,25 @@ type runtimeTestBuild struct {
 	path, digest string
 }
 
-// The target is compiled from the tested source, including each mutant's code.
+// The target is compiled from the tested source, including each mutant's code, as a static
+// CGO_ENABLED=0 binary with the multiprocess tag, so its tagged real-PostgreSQL helpers are in it
+// and it runs unchanged inside a contained process.
 // A nonzero process exit alone is never a causal failure: each named test must
 // have a terminal event, and a failing control must emit its assertion's reason.
 // observations reads, for each test it names that passes, that test's structured observation from
 // its output, which the result keeps; a passing test whose observation is missing or refused is
-// UNKNOWN. No other output is kept.
-func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string, observations map[string]func(string) (any, error)) (auditStatus, map[string]any) {
+// UNKNOWN. No other output is kept. A test's output includes its subtests'.
+// With one contained, the target runs inside that container (runContained), and a container that
+// fails its process limit leaves the result UNKNOWN.
+func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string, observations map[string]func(string) (any, error), contained ...containedOptions) (auditStatus, map[string]any) {
 	t.Helper()
 	key := module + ":" + pkg
 	entry, _ := runtimeTestTargets.LoadOrStore(key, &runtimeTestBuild{})
 	build := entry.(*runtimeTestBuild)
 	build.Do(func() {
 		build.path = filepath.Join(cmdtest.TempDir(t, "runtime-target-tests-"), "target.test")
-		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", build.path, pkg)
-		cmd.Dir, cmd.Env = module, append(os.Environ(), "GOWORK=off")
+		cmd := exec.Command("go", "test", "-c", "-tags", "multiprocess", "-trimpath", "-o", build.path, pkg)
+		cmd.Dir, cmd.Env = module, append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compile tested-source %s: %v\n%s", pkg, err, out)
 		}
@@ -301,11 +387,36 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
-	cmd := exec.Command("go", "tool", "test2json", "-t", "-p", pkg, build.path, "-test.v=test2json", "-test.run=^("+strings.Join(quoted, "|")+")$", "-test.timeout=5m")
-	cmd.Dir, cmd.Env = filepath.Join(module, strings.TrimPrefix(pkg, "./")), append(os.Environ(), "GOWORK=off")
-	out, runErr := cmd.Output()
-	if runErr != nil && cmd.ProcessState == nil {
-		t.Fatal(runErr)
+	args := []string{"-test.v=test2json", "-test.run=^(" + strings.Join(quoted, "|") + ")$", "-test.timeout=5m"}
+	var out []byte
+	var processExit int
+	switch len(contained) {
+	case 0:
+		cmd := exec.Command("go", append([]string{"tool", "test2json", "-t", "-p", pkg, build.path}, args...)...)
+		cmd.Dir, cmd.Env = filepath.Join(module, strings.TrimPrefix(pkg, "./")), append(os.Environ(), "GOWORK=off")
+		var runErr error
+		out, runErr = cmd.Output()
+		if runErr != nil && cmd.ProcessState == nil {
+			t.Fatal(runErr)
+		}
+		processExit = cmd.ProcessState.ExitCode()
+	case 1:
+		options := contained[0]
+		options.Binary, options.Args = build.path, args
+		got := runContained(t, options)
+		if !got.Isolation.Valid || got.OOMKilled {
+			return auditUnknown, map[string]any{"reason": "target container failed its process limit", "oom": got.OOMKilled, "isolation_valid": got.Isolation.Valid, "target_sha256": build.digest}
+		}
+		cmd := exec.Command("go", "tool", "test2json", "-t", "-p", pkg)
+		cmd.Stdin = strings.NewReader(got.Output)
+		var err error
+		out, err = cmd.Output()
+		if err != nil {
+			return auditUnknown, map[string]any{"reason": "contained target test2json conversion failed"}
+		}
+		processExit = got.Exit
+	default:
+		t.Fatal("runtime target accepts at most one contained execution")
 	}
 	type event struct{ Action, Test, Output string }
 	verdicts := map[string]string{}
@@ -328,8 +439,10 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 				verdicts[row.Test] = row.Action
 			}
 		}
-		if row.Test != "" {
-			outputs[row.Test] += row.Output
+		for _, name := range names {
+			if row.Test == name || strings.HasPrefix(row.Test, name+"/") {
+				outputs[name] += row.Output
+			}
 		}
 	}
 	status := auditPass
@@ -351,10 +464,10 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 			return auditUnknown, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
 		}
 	}
-	if cmd.ProcessState.ExitCode() != 0 && status == auditPass {
+	if processExit != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
-	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module}
+	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module, "contained": len(contained) == 1, "resource_scenario_complete": bytes.Contains(out, []byte("RESOURCE_SCENARIO_COMPLETE"))}
 	kept := map[string]any{}
 	for name, read := range observations {
 		if verdicts[name] != "pass" {
@@ -386,20 +499,30 @@ func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module stri
 		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-capacity", "actual connection authentication, four work connections, closure and no request fallback", fieldsOf(observed))
 		return
 	}
-	capacity := runtimeGrantLogCapacity(t, in.broker)
+	binary := in.capacity(t)
+	capacity := runtimeGrantLogCapacity(t, binary)
+	observed["binary_sha256"] = runtimeBinaryDigest(t, binary)
+	observed["bound"] = capacityPageBound
+	observed["holders_needed"] = store.WorkPoolSize
+	observed["holders_reached"] = capacityPageBound + 1
 	observed["http_work_waiters"] = capacity.work
+	observed["lag_sample_held"] = capacity.sampleHeld
+	observed["lag_sample_completed"] = capacity.sampleCompleted
 	observed["authenticated_request_status"] = capacity.request
 	observed["http_consumers_complete"] = !capacity.incomplete
-	if capacity.incomplete {
-		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "every real grant-log consumer returns an HTTP status", fieldsOf(observed))
+	if capacity.incomplete || !capacity.sampleTaken {
+		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "every real grant-log consumer returns an HTTP status and a real lag sample reaches its hold", fieldsOf(observed))
 		return
 	}
-	e.judge("work-pool-capacity-auth", "compiled-target-auth-and-real-http", status == auditPass && capacity.work == 4 && capacity.request == http.StatusOK, "four real grant-log consumers occupy only work capacity; authenticated requests retain request capacity; new work connections retain the token-minter hook", observed)
+	e.judge("work-pool-capacity-auth", "compiled-target-auth-and-real-http", status == auditPass && capacity.work == capacityPageBound && capacity.sampleHeld && capacity.sampleCompleted && capacity.request == http.StatusOK, "three real grant-log consumers and the real lag sample, held at its Execute, occupy every work connection and nothing else; authenticated requests retain request capacity; new work connections retain the token-minter hook", observed)
 }
 
+// grantLogCapacity is what the bound-3 real HTTP scenario observed: page consumers, the
+// authenticated request, and the actual sampler's hold and completion.
 type grantLogCapacity struct {
-	work, request int
-	incomplete    bool
+	work, request                            int
+	incomplete                               bool
+	sampleTaken, sampleHeld, sampleCompleted bool
 }
 
 type grantLogResult struct {
@@ -426,6 +549,14 @@ func TestGrantLogConsumerReportsIncompleteAfterGoexit(t *testing.T) {
 	}
 }
 
+// runtimeGrantLogCapacity starts the tested broker on a request pool of two connections, through
+// a relay of its own, with its audit export on against the Cloud Storage stand, so its real lag
+// sampler samples on the work pool. It holds every work connection with real work acquisitions:
+// the bound's grant-log consumers, blocked on an access-exclusive lock of the audit table, and a
+// lag sample held at its wire Execute before it reads anything, timed to a sample that ticks with
+// no export round, so no round's read meets the lock. An authenticated request must then be
+// answered on request capacity. The lock and the sample are let go after it, the sample after the
+// lock so its reads meet none, and each consumer and the sample must finish.
 func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -434,14 +565,20 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	if err != nil {
 		t.Fatal("test database URL does not parse")
 	}
-	settings := brokerURL.Query()
-	settings.Set("pool_max_conns", "2")
-	brokerURL.RawQuery = settings.Encode()
+	// testdb.DatabaseURL keeps the other query pairs byte for byte, which url.Values.Encode would not.
+	brokerDSN := testdb.DatabaseURL(*brokerURL, strings.TrimPrefix(brokerURL.Path, "/"), "pool_max_conns=2")
+	relay := pgrelay.Start(t, brokerURL.Host)
+	through, err := relay.URL(brokerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newExportStorage(t)
 	f := newApprovalFixture(t)
 	f.binary = binary
-	const reviewer = "system:serviceaccount:example:access-review"
-	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+reviewer)
-	process := f.start(t, brokerURL.String(), "http://127.0.0.1:0", env...)
+	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+partitionAuditReviewer,
+		"BROKER_AUDIT_EXPORT_BUCKET=audit-runtime", "BROKER_AUDIT_TEST_GCS_URL="+storage.server.URL, capacityPageBoundEnv)
+	started := time.Now()
+	process := f.start(t, through, "http://127.0.0.1:0", env...)
 	base := "http://" + process.Addr
 	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
@@ -451,6 +588,25 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	var requestID string
 	if err := db.QueryRow(ctx, "select id::text from requests where enrollment_id=$1 limit 1", pod.enrollmentID).Scan(&requestID); err != nil {
 		t.Fatal(err)
+	}
+	// The exporter samples as it starts and every LagSampleInterval, and runs a round as it starts
+	// and every ExportInterval, two sample intervals: a sample an odd number of intervals after the
+	// first ticks with no round.
+	auditWait(auditexport.LagSampleInterval, func() bool { return len(lagSampleStarts(relay, started)) > 0 })
+	tick, sampled := nextLagSample(relay, started, 5*time.Second)
+	if !sampled {
+		t.Fatal("the relay saw no lag sample of the capacity broker")
+	}
+	if first := lagSampleStarts(relay, started)[0]; tick.Sub(first).Round(auditexport.LagSampleInterval)/auditexport.LagSampleInterval%2 == 0 {
+		tick = tick.Add(auditexport.LagSampleInterval)
+	}
+	timer := time.NewTimer(time.Until(tick.Add(-3 * time.Second)))
+	<-timer.C
+	sampler := holdLagSampler(relay)
+	defer sampler.stop()
+	result := grantLogCapacity{sampleTaken: sampler.await(10 * time.Second)}
+	if !result.sampleTaken {
+		return result
 	}
 	admin := connectToBroker(t, storetest.AdminURL(t, dsn))
 	holder, err := admin.Begin(ctx)
@@ -463,27 +619,28 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	}
 	observer := connectToBroker(t, storetest.AdminURL(t, dsn))
 	client := ciphertest.NewClient(t, base, process.Addr)
-	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(reviewer, approvalPodAudience))
+	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(partitionAuditReviewer, approvalPodAudience))
 	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
-	done := make(chan grantLogResult, 4)
-	for range 4 {
+	done := make(chan grantLogResult, capacityPageBound)
+	for range capacityPageBound {
 		go grantLogConsumer(done, func() int {
 			status, _ := client.UI(t, http.MethodGet, "/v1/grant-log?"+period.Encode(), nil)
 			return status
 		})
 	}
-	result := grantLogCapacity{}
 	auditWait(15*time.Second, func() bool {
-		if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database() and query like '%left join enrollments e on e.id = a.enrollment_id%' and $1=any(pg_blocking_pids(pid))`, int32(holder.Conn().PgConn().PID())).Scan(&result.work); err != nil {
+		if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database() and query like $2 and $1=any(pg_blocking_pids(pid))`, int32(holder.Conn().PgConn().PID()), grantLogPageSQLPrefix+"%").Scan(&result.work); err != nil {
 			t.Fatal(err)
 		}
-		return result.work == 4
+		return result.work == capacityPageBound
 	})
 	result.request, _ = client.Session(t, pod.key, pod.enrollmentID, http.MethodGet, "/v1/requests/"+requestID, nil)
+	result.sampleHeld = sampler.intact(time.Now())
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for range 4 {
+	sampler.letGo()
+	for range capacityPageBound {
 		got := testwait.Receive(t, "real grant-log consumer after work release", done)
 		if !got.complete {
 			result.incomplete = true
@@ -491,6 +648,15 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 			t.Fatalf("grant-log consumer=%d", got.status)
 		}
 	}
+	// The held sample's own transaction, on its relay connection, reads and commits once let go.
+	result.sampleCompleted = auditWait(10*time.Second, func() bool {
+		for _, tx := range relay.Transactions() {
+			if tx.Conn == sampler.Conn && !tx.Begin.After(sampler.At) && !tx.End.IsZero() && sourceKindOf(tx) == "sampler" {
+				return true
+			}
+		}
+		return false
+	})
 	return result
 }
 

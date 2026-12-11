@@ -1346,8 +1346,14 @@ func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 // configuration and no database, and its exit status reaches the process, here 3 for a file one of
 // whose profiles' kinds only the store's tags give; `profiles` with no second word, or another, is
 // a usage error; the removed `airlock-check` exits 2 naming the command that replaces it, and reads
-// no file; and `end-sessions` and `revoke-dispatch-signins` still reach their own rather than
-// being swallowed by the new one.
+// no file; `end-sessions` and `revoke-dispatch-signins` still reach their own rather than being
+// swallowed by the new one; `audit-generation` reaches its own, refusing any use but
+// `rotate <fresh-uuid>` as a usage error before it reads any setting; `audit-facts` reaches its
+// own, refusing any use but `backfill` with nothing after it as a usage error before it reads any
+// setting; `audit-export` reaches its own, refusing any use but `verify` with a bucket, an index
+// key and one row selection as a usage error before it reads the archive; `migrate` with an
+// argument is a usage error; and an unknown word is refused with a usage that names
+// `audit-generation rotate`, `audit-facts backfill`, `audit-export verify` and `profiles check`.
 func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -1387,6 +1393,19 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	exitsTwo(t, []string{"usage: broker " + endSessionsCommand + " <login>"}, endSessionsCommand)
 	exitsTwo(t, []string{"usage: broker " + revokeDispatchSignInsCommand + ", with no argument"}, revokeDispatchSignInsCommand, "extra")
 	exitsTwo(t, []string{"usage: broker " + migrateCommand + ", with no argument"}, migrateCommand, "extra")
+	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand)
+	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand, auditGenerationRotateCommand)
+	exitsTwo(t, []string{"is not a fresh UUID"}, auditGenerationCommand, auditGenerationRotateCommand, "not-a-uuid")
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm + ", with no argument after it"}, auditFactsCommand)
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm}, auditFactsCommand, "fill")
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm}, auditFactsCommand, auditFactsBackfillCommand, "extra")
+	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm}, auditExportCommand)
+	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm}, auditExportCommand, "check")
+	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm, "--bucket is required"}, auditExportCommand, auditExportVerifyCommand)
+	index := "audit/v1/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/l-00000000000000000000-0000000000000000000.ndjson"
+	exitsTwo(t, []string{"give either --row-id or --all-rows"}, auditExportCommand, auditExportVerifyCommand, "--bucket", "example-audit-bucket", "--index", index)
+	exitsTwo(t, []string{"--index must be a batch index key"}, auditExportCommand, auditExportVerifyCommand, "--bucket", "example-audit-bucket", "--index", "index.ndjson", "--all-rows")
+	exitsTwo(t, []string{"unknown subcommand", auditGenerationRotateForm, auditFactsBackfillForm, auditExportVerifyName, profilesCheckForm}, "no-such-subcommand")
 }
 
 // userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that

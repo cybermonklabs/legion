@@ -1,0 +1,4 @@
+# check: c-reader-resources
+# must fail: replay-reference-bytes
+# must pass: seed-fault-observed
+# seed: resources-replay-bytes

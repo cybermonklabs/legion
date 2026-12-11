@@ -636,8 +636,11 @@ func routes() []apiRoute {
 		// verified, the secrets asked for and their decisions, the state, the approver and who
 		// decided. ?after resumes after an id and ?limit bounds the page, which is a thousand
 		// rows at most. ?until must be at least an hour before now, so that every row of the
-		// period has committed before the review reads it. It is the one route readsGrantLog
-		// reaches: the review reads the broker's record and changes nothing in it.
+		// period has committed before the review reads it. One broker process builds no more than
+		// GrantLogPageBound pages at a time. A page that waits 2 seconds for a place in vain is refused
+		// 429 RATE_LIMITED as a spent address bucket refuses a listed caller (listGrantLog). It is
+		// the one route readsGrantLog reaches: the review reads the broker's record and changes
+		// nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
 		// Answer an edge listener the repositories the issues of one project resolve to,
 		// ?project=<KEY>, as Dispatch answers them (GET /api/v1/access/projects/{key}/repositories

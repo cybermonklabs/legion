@@ -3,6 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "audit.go",
+        "audit_backfill.go",
+        "audit_export.go",
+        "audit_facts.go",
+        "audit_generation.go",
+        "audit_projection.go",
+        "audit_projection_run.go",
         "browser_sessions.go",
         "chainverifier.go",
         "grantlog.go",
@@ -17,6 +24,7 @@ go_library(
         "roles_authority.go",
         "roles_bootstrap.go",
         "roles_catalog.go",
+        "roles_metadata.go",
         "serving_gate.go",
         "session_lock.go",
         "signin_status.go",
@@ -27,12 +35,15 @@ go_library(
     # directory), so a new migration needs no line here, and the rights policy and its migration
     # template, which roles.go embeds. `# keep`: Gazelle leaves the list as it is.
     embedsrcs = [
+        "roles_catalog.sql",
         "roles_migration.sql",
+        "roles_objects.sql",
         "roles_policy.json",
     ] + glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
@@ -40,8 +51,10 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -52,6 +65,19 @@ go_test(
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
+        "audit_backfill_partition_test.go",
+        "audit_backfill_test.go",
+        "audit_export_test.go",
+        "audit_facts_test.go",
+        "audit_generation_test.go",
+        "audit_keep_test.go",
+        "audit_partition_test.go",
+        "audit_projection_resources_test.go",
+        "audit_projection_run_test.go",
+        "audit_projection_test.go",
+        "audit_projection_workspace_test.go",
+        "audit_rights_test.go",
+        "audit_writer_test.go",
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
@@ -71,6 +97,7 @@ go_test(
         "roles_authority_test.go",
         "roles_bootstrap_test.go",
         "roles_operations_test.go",
+        "roles_repair_test.go",
         "roles_test.go",
         "serving_gate_test.go",
         "signin_status_test.go",
@@ -83,6 +110,7 @@ go_test(
     # module cache, so they hold the module's tree.
     data = ["//packages/envoy:tree"],  # keep
     embed = [":store"],
+    embedsrcs = glob(["testdata/rights_history/*.up.sql"]),  # keep
     # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = [
@@ -92,11 +120,13 @@ go_test(
     ],  # keep
     visibility = ["//.github/ci/jobs:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/ciphertest/pgrelay",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/advisory",
+        "//packages/envoy/internal/cipher/store/auditpartitiontest",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
@@ -108,6 +138,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
