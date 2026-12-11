@@ -1,11 +1,11 @@
 /**
  * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
  * the line, inside its words and at their start; the block syntax it escapes in the words it puts
- * first in the new item and in the line it leaves; a heading or a quote on the marker line, which
- * it splits inside the item; the backslash it keeps at a paragraph's end; where it stays the
- * browser's, a table's row among those places; after item 999999999; a list written with it and
- * Tab; its one native command; and a box that takes no typing. The key's other cases are in the
- * `textarea-list-newline-*.test.ts` suites.
+ * first in the new item and in the line it leaves; the backslash it keeps at a paragraph's end;
+ * where it stays the browser's, a heading, a quote, code and a table's row inside an item among
+ * those places; after item 999999999; a list written with it and Tab; its one native command; and
+ * a box that takes no typing. The key's other cases are in the `textarea-list-newline-*.test.ts`
+ * suites.
  */
 
 import { expect, test } from "bun:test";
@@ -1425,82 +1425,58 @@ for (const [before, after, runs, typed] of [
   });
 }
 
-// In a heading or a quote that opens an item on its marker line, the newline key does what the
-// editor's Enter does there: it splits the block inside the item and starts no item. A heading goes
-// on as a heading of its level on the item's next line, at the item's content column, with the
-// words after the caret, at the first level, in a numbered item and in a sublist item. At the start
-// of its words the heading moves whole to that line, where the editor puts an empty paragraph
-// before it, which GFM reads as nothing; at their end, before a closing run of `#` too, the key
-// starts a new item, as the editor's Enter does. A quote's words after the caret go on as its next
-// paragraph, after a line of nothing but its `>`, at the start and at the end of its words too,
-// where the editor's empty paragraph reads as nothing, and before a line its paragraph goes on
-// with; words that would read as block syntax there take a backslash. GFM reads the item's blocks
-// as it reads the editor's stored Markdown (`blocks`), and so after `Zed` typed at the caret
-// (`typed`). `|` marks the caret, before the key and after it.
-for (const [before, after, blocks, typed] of [
-  [
-    "- # Title |more",
-    "- # Title \n  # |more",
-    [["heading 1: Title", "heading 1: more"]],
-    [["heading 1: Title", "heading 1: Zedmore"]],
-  ],
-  [
-    "- # Title| more",
-    "- # Title\n  # | more",
-    [["heading 1: Title", "heading 1: more"]],
-    [["heading 1: Title", "heading 1: Zed more"]],
-  ],
-  [
-    "- ## Plan |today",
-    "- ## Plan \n  ## |today",
-    [["heading 2: Plan", "heading 2: today"]],
-    [["heading 2: Plan", "heading 2: Zedtoday"]],
-  ],
-  [
-    "1. # Heading |words",
-    "1. # Heading \n   # |words",
-    [["heading 1: Heading", "heading 1: words"]],
-    [["heading 1: Heading", "heading 1: Zedwords"]],
-  ],
-  [
-    "- Alpha\n  - # Title |more",
-    "- Alpha\n  - # Title \n    # |more",
-    [
-      ["Alpha", "list"],
-      ["heading 1: Title", "heading 1: more"],
-    ],
-    [
-      ["Alpha", "list"],
-      ["heading 1: Title", "heading 1: Zedmore"],
-    ],
-  ],
-  ["- # |Title", "- \n  # |Title", [["heading 1: Title"]], [["heading 1: ZedTitle"]]],
-  ["- # Title|", "- # Title\n- |", [["heading 1: Title"], []], [["heading 1: Title"], ["Zed"]]],
-  ["- # Title| #", "- # Title #\n- |", [["heading 1: Title"], []], [["heading 1: Title"], ["Zed"]]],
-  ["- > a |b", "- > a \n  >\n  > |b", [["quote: a / b"]], [["quote: a / Zedb"]]],
-  ["1. > a |b", "1. > a \n   >\n   > |b", [["quote: a / b"]], [["quote: a / Zedb"]]],
-  [
-    "- Alpha\n  - > a |b",
-    "- Alpha\n  - > a \n    >\n    > |b",
-    [["Alpha", "list"], ["quote: a / b"]],
-    [["Alpha", "list"], ["quote: a / Zedb"]],
-  ],
-  ["- > a b|", "- > a b\n  >\n  > |", [["quote: a b"]], [["quote: a b / Zed"]]],
-  ["- > |a b", "- > \n  >\n  > |a b", [["quote: a b"]], [["quote: Zeda b"]]],
-  [
-    "- > a b|\n  > c",
-    "- > a b\n  >\n  > |\n  > c",
-    [["quote: a b / c"]],
-    [["quote: a b / Zed\nc"]],
-  ],
-  ["- > a |- b", "- > a \n  >\n  > |\\- b", [["quote: a / - b"]], [["quote: a / Zed- b"]]],
-] as const) {
-  test(`the newline key splits a heading or a quote inside its item: ${JSON.stringify(before)}`, () => {
-    const caret = after.indexOf("|");
-    const text = after.replace("|", "");
-    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
-    expect(itemBlocks(text)).toEqual(blocks);
-    expect(itemBlocks(typeZed(text, caret))).toEqual(typed);
+// A list item line is a line of the item's own paragraph only. A line that GFM reads as part of a
+// heading, a quote or code inside an item is none, also where that block starts on the item's
+// marker line: there the newline key is the browser's own, as outside a list, so the editor's
+// stored Markdown keeps the block. That holds on every line of the block, before, inside and after
+// its words, on the marker line with the caret before the marker too, for a heading written with
+// `#` or underlined with `===` or `---`, a quote, fenced code and indented code, in a bullet, a
+// numbered and a task list, at the first level and in a sublist, on the marker line and on a later
+// line of the item, and in a quote that holds the list. `|` marks the caret.
+for (const marked of [
+  "- # Title |more",
+  "- # Title| more",
+  "- ## Plan |today",
+  "1. # Heading |words",
+  "- Alpha\n  - # Title |more",
+  "- # |Title",
+  "- # Title|",
+  "- # Title| #",
+  "- # a\\|",
+  "|- # Title\n- Bravo",
+  "- # Head|ing\n- Bravo",
+  "1. ## Head|ing\n2. Bravo",
+  "- Ti|tle\n  ===\n- Bravo",
+  "- Ti|tle\n  ---\n- Bravo",
+  "- Alpha\n  # Head|ing\n- Bravo",
+  "- > a |b",
+  "1. > a |b",
+  "- Alpha\n  - > a |b",
+  "- > a b|",
+  "- > |a b",
+  "- > a b|\n  > c",
+  "- > a b\n  > c|",
+  "- > a |- b",
+  "- > quoted| words\n- Bravo",
+  "- Alpha\n  > quoted| words\n- Bravo",
+  "- ```js|\n  code\n  ```\n- Bravo",
+  "- ```js\n  co|de\n  ```\n- Bravo",
+  "- ```js\n  code\n  ```|\n- Bravo",
+  "- ~~~|\n  code\n  ~~~",
+  "1. ```|\n   code\n   ```",
+  "- Alpha\n  - ```js|\n    code\n    ```\n- Bravo",
+  "- Alpha\n  ```\n  co|de\n  ```\n- Bravo",
+  "- Alpha\n\n      co|de\n- Bravo",
+  "- [ ] Alpha\n  # Head|ing\n- [ ] Bravo",
+  "- [x] Alpha\n  > quo|ted\n- [ ] Bravo",
+  "- [ ] Alpha\n  ```\n  co|de\n  ```\n- [ ] Bravo",
+  "> - # Title |more",
+  "> - > a |b",
+  "> - Alpha\n>   # Ti|tle",
+  "> - ```|\n>   code\n>   ```",
+]) {
+  test(`the newline key in a heading, a quote or code inside an item is the browser's: ${JSON.stringify(marked)}`, () => {
+    expect(listNewlineEdit(marked.replace("|", ""), marked.indexOf("|"))).toBeUndefined();
   });
 }
 
@@ -1510,10 +1486,13 @@ for (const [before, after, blocks, typed] of [
 // start of the next line. So can the paragraph's next line under the new item's first line, the
 // words after the caret, where it read as none under the whole line, which held more cells:
 // `-|-` under `x | y`, the end of `a | x | y`, before the next item, in a numbered item and in a
-// quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it. A backslash escapes its
-// first character, as the editor's writer escapes a line that would read so, and GFM reads both
-// lines as the item's words, in no table (`blocks`), as the editor's items hold them. `^` marks the
-// caret, before the key and after it, since `|` is a table's.
+// quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it. So can a later line at
+// the end of the item's first line, where the paragraph's lazy lines move to the new item's
+// content column and GFM reads a table in them, where lazy lines hold none: `-|-` under `x | y`,
+// the new item's first line or a later one. A backslash escapes its first character, as the
+// editor's writer escapes a line that would read so, and GFM reads both lines as the item's
+// words, in no table (`blocks`), as the editor's items hold them. `^` marks the caret, before the
+// key and after it, since `|` is a table's.
 for (const [before, after, blocks] of [
   ["- a | b\n  -|-^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
   ["- a | b\n  :-|-:^x", "- a | b\n  \\:-|-:\n- ^x", [["a | b\n:-|-:"], ["x"]]],
@@ -1529,6 +1508,16 @@ for (const [before, after, blocks] of [
   ["1. a | ^x | y\n   -|-", "1. a | \n2. ^x | y\n   \\-|-", [["a |"], ["x | y\n-|-"]]],
   ["> - a | ^x | y\n>   -|-", "> - a | \n> - ^x | y\n>   \\-|-", [["a |"], ["x | y\n-|-"]]],
   ["- a | ^x | y\n  :-|-:", "- a | \n- ^x | y\n  \\:-|-:", [["a |"], ["x | y\n:-|-:"]]],
+  [
+    "- a | b | c^\nx | y\n-|-",
+    "- a | b | c\n- ^\n  x | y\n  \\-|-",
+    [["a | b | c"], ["x | y\n-|-"]],
+  ],
+  [
+    "- a | b | c^\nw\nx | y\n-|-",
+    "- a | b | c\n- ^\n  w\n  x | y\n  \\-|-",
+    [["a | b | c"], ["w\nx | y\n-|-"]],
+  ],
 ] as const) {
   test(`the newline key leaves no table delimiter row: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("^");
@@ -1561,16 +1550,16 @@ for (const marked of [
   });
 }
 
-// A backslash at the end of a paragraph's last line, or of a heading's words, is no hard break but
-// a word: GFM reads it so before the key, and the editor keeps it at the end of the item's words,
-// where GFM reads it so after the key too. Only right before the end of a line the paragraph goes
-// on past is it a hard break, which goes (above). So the newline key at the end of such a line
-// leaves the backslash where it is: on the marker line and on a later line, after a mark, before
-// the next item, and before a blank line and the item's next paragraph. The new item takes that
-// paragraph as its words: the editor's new item holds an empty paragraph before it, which
-// Markdown cannot write, so words typed there join it, as after any split at that place. GFM
-// reads the editor's items (`items`) and words (`runs`) after the key, and its words after `Zed`
-// typed at the caret (`typed`). `|` marks the caret, before the key and after it.
+// A backslash at the end of a paragraph's last line is no hard break but a word: GFM reads it so
+// before the key, and the editor keeps it at the end of the item's words, where GFM reads it so
+// after the key too. Only right before the end of a line the paragraph goes on past is it a hard
+// break, which goes (above). So the newline key at the end of such a line leaves the backslash
+// where it is: on the marker line and on a later line, after a mark, before the next item, and
+// before a blank line and the item's next paragraph. The new item takes that paragraph as its
+// words: the editor's new item holds an empty paragraph before it, which Markdown cannot write, so
+// words typed there join it, as after any split at that place. GFM reads the editor's items
+// (`items`) and words (`runs`) after the key, and its words after `Zed` typed at the caret
+// (`typed`). `|` marks the caret, before the key and after it.
 for (const [before, after, items, runs, typed] of [
   [
     "- a\\|",
@@ -1609,22 +1598,6 @@ for (const [before, after, items, runs, typed] of [
     ],
     plainItems("a\\", "more"),
     plainItems("a\\", "Zed\nmore"),
-  ],
-  [
-    "- # a\\|",
-    "- # a\\\n- |",
-    [
-      ["", null, 1, null],
-      ["", null, 1, null],
-    ],
-    [
-      [null, []],
-      [null, []],
-    ],
-    [
-      [null, []],
-      [null, [["Zed", ""]]],
-    ],
   ],
   [
     "- *a*\\|",

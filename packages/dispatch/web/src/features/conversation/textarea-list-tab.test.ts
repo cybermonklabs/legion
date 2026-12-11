@@ -2031,3 +2031,104 @@ test("Shift+Tab over an item's words and a table row of the item in it moves not
   expect(applyEdit(text, edit)).toBe(text);
   expect([edit.map(from), edit.map(to)]).toEqual([from, to]);
 });
+
+// A list item line is a line of the item's own paragraph only, so a line of a heading, a quote or
+// code inside an item is none, as a table's row is: there Tab and Shift+Tab are the browser's own,
+// as outside a list, where the Proof editor's list Tab moves only the items whose own paragraphs
+// its caret touches. That holds where the block starts on the item's marker line, the caret before
+// the marker too, and on a later line of the item, for a heading written with `#` or underlined
+// with `===`, a quote, fenced code and indented code, in a bullet, a numbered and a task list, in
+// a sublist and in a quote that holds the list. Each caret stands right after `mark`.
+for (const [text, mark] of [
+  ["- # Heading\n- Bravo", "# Head"],
+  ["- > quoted words\n- Bravo", "> quoted"],
+  ["1. ## Heading\n2. Bravo", "## Head"],
+  ["- Zero\n- # Title\n- Bravo", "Zero\n"],
+  ["- Zero\n  - > a b\n- Bravo", "> a"],
+  ["- Zero\n- ```js\n  code\n  ```\n- Bravo", "```js"],
+  ["- Zero\n- ```js\n  code\n  ```\n- Bravo", "co"],
+  ["- Zero\n- Title\n  ===\n- Bravo", "Ti"],
+  ["- Alpha\n  # Heading\n- Bravo", "# Head"],
+  ["- Alpha\n  > quoted words\n- Bravo", "> quoted"],
+  ["- Alpha\n\n      code\n- Bravo", "co"],
+  ["- Alpha\n  ```\n  code\n  ```\n- Bravo", "co"],
+  ["- [ ] Zero\n- [ ] Alpha\n  > quoted\n- [ ] Bravo", "> quo"],
+  ["> - Zero\n> - # Title\n> - Bravo", "# Ti"],
+  ["> - Zero\n> - > a b\n> - Bravo", "> a"],
+] as const) {
+  for (const outdent of [false, true]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} in a heading, a quote or code inside an item is the browser's own: ${JSON.stringify(text)} after ${JSON.stringify(mark)}`, () => {
+      const caret = text.indexOf(mark) + mark.length;
+      expect(listSelectionTabEdit(text, caret, caret, outdent)).toBeUndefined();
+    });
+  }
+}
+
+// Those lines make no item touched: a selection that holds only lines of a heading, a quote or code
+// inside an item is the browser's own, from the start of the item's marker line or of the block's
+// words on it, and on later lines of an item alike. Each end stands right after its mark.
+for (const [text, fromMark, toMark] of [
+  ["- Zero\n- # Title\n- Bravo", "Zero\n", "Title"],
+  ["- Zero\n- # Title\n- Bravo", "Zero\n- ", "Title"],
+  ["- Zero\n- > a\n  > b\n- Bravo", "Zero\n", "> b"],
+  ["- Zero\n- ```js\n  code\n  ```\n- Bravo", "Zero\n", "co"],
+  ["- Zero\n- Alpha\n  > q\n  > r\n- Bravo", "> q", "> r"],
+] as const) {
+  for (const outdent of [false, true]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} over the lines of a heading, a quote or code alone is the browser's own: ${JSON.stringify(text)} from ${JSON.stringify(fromMark)}`, () => {
+      const from = text.indexOf(fromMark) + fromMark.length;
+      const to = text.indexOf(toMark) + toMark.length;
+      expect(listSelectionTabEdit(text, from, to, outdent)).toBeUndefined();
+    });
+  }
+}
+
+// The Proof editor holds an empty first paragraph before a heading, a quote or code on an item's
+// marker line, and its list Tab counts that paragraph: a selection from an item's words into such a
+// block crosses it, and the key moves that item too, while one that starts on the block's line
+// moves only the items after it whose words it holds. The editor stores `* Zero\n  * Alpha\n  * #
+// Title\n* Charlie` for the first row and `* Zero\n* # Title\n  * Charlie` for the third. Each end
+// stands right after its mark.
+for (const [key, text, fromMark, toMark, after] of [
+  [
+    "Tab",
+    "- Zero\n- Alpha\n- # Title\n- Charlie",
+    "- Al",
+    "# Ti",
+    "- Zero\n  - Alpha\n  - # Title\n- Charlie",
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n  - # Title\n- Bravo",
+    "- Al",
+    "# Ti",
+    "- Zero\n- Alpha\n- # Title\n- Bravo",
+  ],
+  ["Tab", "- Zero\n- # Title\n- Charlie", "Zero\n", "Char", "- Zero\n- # Title\n  - Charlie"],
+  [
+    "Shift+Tab",
+    "- Zero\n  - # Title\n  - Charlie",
+    "Zero\n",
+    "Char",
+    "- Zero\n  - # Title\n- Charlie",
+  ],
+] as const) {
+  test(`${key} over a heading on an item's marker line moves the items whose words the selection holds or crosses to it: ${JSON.stringify(text)} from ${JSON.stringify(fromMark)}`, () => {
+    const from = text.indexOf(fromMark) + fromMark.length;
+    const to = text.indexOf(toMark) + toMark.length;
+    const edit = listSelectionTabEdit(text, from, to, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(text, edit)).toBe(after);
+  });
+}
+
+// A list marker alone on the line right under an item's words is a setext underline to GFM, which
+// then reads those words as a heading, but the box reads them as the item's paragraph and the
+// marker as the empty item Tab writes there: Tab on those words moves the item with that item.
+test("Tab moves an item whose words a bare marker under them underlines in GFM", () => {
+  const text = "- Zero\n- Alpha\n  - ";
+  const caret = text.indexOf("Al") + 2;
+  const edit = listSelectionTabEdit(text, caret, caret, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(applyEdit(text, edit)).toBe("- Zero\n  - Alpha\n    - ");
+});

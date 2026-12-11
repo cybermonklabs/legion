@@ -16,10 +16,11 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * columns (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list
  * context (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or
  * continues (`lineParagraph`, `lineContinuesParagraph`), the blank line inside a line's quotes
- * (`quotedBlankLine`), and the lines a table holds (`tableLines`). It plans no edit, but names the
- * shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are
- * in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and each
- * key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * (`quotedBlankLine`), and the lines that are no list item line (`blockLines`). It plans no edit,
+ * but names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys
+ * plan with are in `textarea-list-move.ts`, the places in an item's words in
+ * `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
+ * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -37,7 +38,7 @@ export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
  *  marks and the units of an item's words as the Proof editor holds them (`splitMarks`,
  *  `unitEdge`). A task's box stays words, as the list keys read it, and no other GFM construct
  *  changes which lines are list items; a table's rows stay words here, and are read apart
- *  (`tableLines`). The bare addresses' transform, which finds a few more of them in the text after
+ *  (`blockLines`). The bare addresses' transform, which finds a few more of them in the text after
  *  the parse, is left out: it leaves the links it makes, and the text around them, with no place
  *  in the source. */
 export const ITEM_WORDS: Options = {
@@ -48,28 +49,51 @@ export const ITEM_WORDS: Options = {
   ],
 };
 
-/** CommonMark with GFM's tables, read only for the lines a table holds (`tableLines`). */
+/** CommonMark with GFM's tables, read only for the lines that are no list item line
+ *  (`blockLines`). */
 const TABLES: Options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 
-/** The lines of `text`, counted from 1, that a GFM table holds, in an item, a quote or neither. A
- *  row of a table is no list item line, also where the table starts on an item's marker line: the
- *  list keys do there what they do in a table outside a list, where the Proof editor's Tab moves
- *  between cells and is no list key. Every table holds a `|`, so text with none is not parsed. */
-export function tableLines(text: string): ReadonlySet<number> {
+/** Whether `node`, a block of a list item, is words of the item as the list keys read them: a
+ *  paragraph, or a heading whose underline is a line that holds a list marker alone. GFM reads
+ *  `-` there as a setext underline, but the keys read the item's words above it as a paragraph and
+ *  the marker as an empty item, as Tab writes it there (`nestedByTab`). */
+function itemWords(text: string, node: Block): boolean {
+  if (node.type === "paragraph") return true;
+  const end = node.position?.end.offset;
+  return (
+    node.type === "heading" &&
+    end !== undefined &&
+    markerLine(text, lineStart(text, end))?.empty === true
+  );
+}
+
+/** The lines of `text`, counted from 1, that are no list item line: a list item line is a line of
+ *  one of the item's own paragraphs (`itemWords`). Each line that GFM reads as part of another
+ *  block inside an item is none: a heading, a quote, a table, code, indented or fenced, an HTML
+ *  block or a thematic break, also where the block starts on the item's marker line, as in
+ *  `- # Title`, `- > a b`, `- ```js` or `- | a | b |`. A list inside such a quote holds items whose
+ *  own paragraphs are list item lines, and a quote that holds a list keeps its items' paragraphs
+ *  list item lines. Each block outside every item is no list item line either. On such a line the
+ *  list keys do what they do outside a list, as the Proof editor's list Tab moves only the items
+ *  whose own paragraphs a caret or a selection touches (`touchesParagraph` in
+ *  `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An empty
+ *  item's marker line holds no block and is a list item line. `tree` is `text`'s own, read with
+ *  `ITEM_WORDS`, which reads a table's rows as a paragraph: text that holds a `|`, as every table
+ *  does, is read again with GFM's tables. */
+export function blockLines(text: string, tree: readonly Block[]): ReadonlySet<number> {
   const lines = new Set<number>();
-  if (!text.includes("|")) return lines;
-  const visit = (nodes: readonly Block[]) => {
+  const visit = (nodes: readonly Block[], inItem: boolean) => {
     for (const node of nodes) {
-      if (node.type === "table" && node.position !== undefined) {
+      if (node.type === "listItem") visit(node.children, true);
+      else if (node.type === "list" || node.type === "blockquote") visit(node.children, false);
+      else if (node.position !== undefined && !(inItem && itemWords(text, node))) {
         for (let line = node.position.start.line; line <= node.position.end.line; line++) {
           lines.add(line);
         }
-      } else if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
-        visit(node.children);
       }
     }
   };
-  visit(fromMarkdown(text, TABLES).children);
+  visit(text.includes("|") ? fromMarkdown(text, TABLES).children : tree, false);
   return lines;
 }
 

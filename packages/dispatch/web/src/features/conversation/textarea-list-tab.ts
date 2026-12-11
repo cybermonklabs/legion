@@ -17,6 +17,7 @@ import {
   afterTaskBox,
   atBareMarker,
   type Block,
+  blockLines,
   caretLineItem,
   contentIndent,
   continuedLine,
@@ -39,7 +40,6 @@ import {
   type SourceEdit,
   sameOffset,
   selectionMarker,
-  tableLines,
   withProbes,
   wordsPlace,
 } from "./textarea-list-source";
@@ -70,10 +70,12 @@ import {
  *  holds: the key moves that item as a caret in its words on its marker line does (`ownLineItem`),
  *  an inner item where markers share that line, and keeps the caret where the person put it, its
  *  line's quotes and indent included, which the move only shifts. The bare marker Tab writes there
- *  for an empty item is that item's own line, and moves it. A row of a table is no list item line,
- *  also where the table starts on an item's marker line (`tableLines`): there the key is the
- *  browser's own, as in a table outside a list. `tree` is `text`'s own, read with `ITEM_WORDS`,
- *  where the caller has already parsed it. */
+ *  for an empty item is that item's own line, and moves it. A list item line is a line of the
+ *  item's own paragraph only: on a line of a heading, a quote, a table or code inside an item, also
+ *  where that block starts on the item's marker line, as `- # Title` or `- > a b`, the key is the
+ *  browser's own, as outside a list (`blockLines`), as the editor's list Tab moves only the items
+ *  whose own paragraphs its caret touches, and its Tab in a table moves between cells. `tree` is
+ *  `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -83,8 +85,8 @@ export function listTabEdit(
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined && !markerBefore(text, start)) return undefined;
-  if (tableLines(text).has(text.slice(0, start).split("\n").length)) return undefined;
   const blocks = tree ?? fromMarkdown(text, ITEM_WORDS).children;
+  if (blockLines(text, blocks).has(text.slice(0, start).split("\n").length)) return undefined;
   const continued = continuedLine(text, start, candidate, blocks, true);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, blocks);
@@ -165,9 +167,13 @@ function toItemWords(
  *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
  *  reads it. A task's words start after its box. An item that opens with no words has one place,
  *  after its marker and box: the selection touches it when it reaches that place, including
- *  when its original end stood at the item's line start. The lines of a table, which this tree
- *  reads as a paragraph, are no words of the item (`tables`, `tableLines`): a selection that holds
- *  only those does not touch it. */
+ *  when its original end stood at the item's line start. A line that is no list item line, which
+ *  a table's row is though this tree reads it as a paragraph, holds no words of the item
+ *  (`lines`, `blockLines`): a selection that holds only such lines does not touch it. Where the
+ *  item's marker line is such a line, as where a heading, a quote or code opens the item there,
+ *  the editor holds an empty first paragraph before that block: a selection touches the item's
+ *  one place only where it reaches it from an earlier line, as the editor's crosses that
+ *  paragraph, and one that starts on that line, at the block's start or inside it, does not. */
 function touchesItem(
   text: string,
   item: Item,
@@ -175,18 +181,19 @@ function touchesItem(
   original: (offset: number) => number,
   from: number,
   to: number,
-  tables: ReadonlySet<number>
+  lines: ReadonlySet<number>
 ): boolean {
   if (head === undefined) return false;
+  const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
   const first = item.children[0];
   const firstEnd = first?.type === "paragraph" ? first.position?.end.offset : undefined;
   // A task's box alone, and the content a probe put after a bare marker, are no words.
   const opensWithWords = firstEnd !== undefined && !(head.empty && original(firstEnd) <= head.end);
   if (!opensWithWords) {
     const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
-    if (from <= end && end <= to) return true;
+    const reached = lines.has(lineOf(end)) ? from < end : from <= end;
+    if (reached && end <= to) return true;
   }
-  const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
   return item.children.some((child, index) => {
     if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
     const childStart = child.position?.start.offset;
@@ -196,11 +203,11 @@ function touchesItem(
     }
     const words = index === 0 ? afterTaskBox(text, original(childStart)) : original(childStart);
     if (words >= to) return false;
-    if (tables.size === 0) return true;
-    // The selected part of the paragraph holds a line that no table holds.
+    if (lines.size === 0) return true;
+    // The selected part of the paragraph holds a list item line.
     const last = lineOf(Math.min(to, original(childEnd)) - 1);
     for (let line = lineOf(Math.max(from, words)); line <= last; line++) {
-      if (!tables.has(line)) return true;
+      if (!lines.has(line)) return true;
     }
     return false;
   });
@@ -359,9 +366,10 @@ export function listSelectionTabEdit(
  *  at the one place of an empty item whose marker has nothing after it gets the space after that
  *  marker and goes past it, as a caret there does (`spaceAfterMarker`). Where the key moves
  *  nothing, as where a later line could keep its place only by more than a change of its leading
- *  spaces, the text and the selection stay as they were. The lines of a table make no item
- *  touched (`touchesItem`), so a selection that holds only those is the browser's own. `plain` is
- *  the tree of `text`. */
+ *  spaces, the text and the selection stay as they were. A line that is no list item line, of a
+ *  heading, a quote, a table or code inside an item, makes no item touched (`touchesItem`,
+ *  `blockLines`), so a selection that holds only such lines is the browser's own. `plain` is the
+ *  tree of `text`. */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -408,7 +416,7 @@ function selectionTabEdit(
   // Whether a later line could keep its place only by more than a change of its leading spaces,
   // or only by a move that overlaps a move planned inside it: the key then changes nothing.
   let stuck = false;
-  const tables = tableLines(text);
+  const lines = blockLines(text, plain);
   /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
    *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`).
    *  `shift` is the columns `shiftBlocksOut` has moved the lines of `nodes` by, which each move
@@ -522,7 +530,7 @@ function selectionTabEdit(
         const start = item.position?.start;
         if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
         const head = selectionMarker(text, item, quotes, original);
-        const selected = touchesItem(text, item, head, original, from, to, tables);
+        const selected = touchesItem(text, item, head, original, from, to, lines);
         if (selected) touched = true;
         // Selected parents carry their descendants; revisit only items that stay.
         if (selected && head !== undefined) {

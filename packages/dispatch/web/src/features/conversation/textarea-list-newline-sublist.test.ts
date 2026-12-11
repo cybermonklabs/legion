@@ -638,25 +638,13 @@ for (const [before, after, caret, inner] of [
 }
 
 // A line can look like a sublist's first marker after blank lines without being one, as in code
-// the item opens with. CommonMark reads no list there, so the newline key at the end of the
-// item's line puts the new marker line right after it, with nothing joined and nothing else
-// changed, and the words typed there are the browser's own.
+// the item opens with. CommonMark reads no list there. The item's marker line is the opening fence
+// of that code, which is no list item line, so the newline key there is the browser's own and
+// joins nothing, as it is on the line in the code that looks like a marker.
 test("the newline key joins no marker that stands in code", () => {
-  const before = "- ```\n\n  - \n  ```\n- Charlie";
-  const after = "- ```\n- \n\n  - \n  ```\n- Charlie";
-  expect(pressNewline(before, 5)).toEqual({ caret: 8, text: after });
-  expect(gfmItems(after)).toEqual([
-    ["", null, 1, null],
-    ["", null, 1, null],
-    ["", null, 1, null],
-  ]);
-  expect(listTypingEdit(after, 8, "More")).toBeUndefined();
-  expect(gfmItems(typeMore(after, 8))).toEqual([
-    ["", null, 1, null],
-    ["More", null, 1, null],
-    ["", "More", 2, null],
-    ["Charlie", null, 1, null],
-  ]);
+  const text = "- ```\n\n  - \n  ```\n- Charlie";
+  expect(pressNewline(text, 5)).toBeUndefined();
+  expect(pressNewline(text, text.indexOf("  - ") + 4)).toBeUndefined();
 });
 
 // After a task, the new item gets an empty box, which would make a sublist's marker after it on
