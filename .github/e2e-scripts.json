@@ -266,6 +266,43 @@
       "jj": true
     },
     {
+      "script": "first-message-receipt.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "first-message-phase.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "FIRST_MESSAGE_PHASE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "first-message-pod-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener and this head's worker image; it needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "late-completion.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

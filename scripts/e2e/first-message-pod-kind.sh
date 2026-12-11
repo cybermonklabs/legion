@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Prove first-message delivery through a whole daemon and listener into a kind issue pod.
+# Needs Docker, kind, kubectl, curl, jq and this checkout's head worker image by digest.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+
+if [ "${FIRST_MESSAGE_POD_INNER:-}" = 1 ]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
+  . "$root/scripts/e2e/lib/live-rig.sh"
+  live_rig_proof 'first message issue pod' first-message-pod '^TestFirstMessageInIssuePod$' \
+    "${FIRST_MESSAGE_POD_EVIDENCE_DIR:-}" pass standin
+  exit
+fi
+
+note() { printf '  %s\n' "$*"; }
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
+. "$root/scripts/e2e/lib/kind-sandbox.sh"
+if [ "$#" -ne 0 ]; then
+  echo 'usage: first-message-pod-kind.sh' >&2
+  exit 2
+fi
+image=${LEGION_E2E_SANDBOX_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
+[[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
+base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
+mkdir -p "$base"
+work=$(mktemp -d "$base/first-message-pod.XXXXXXXX")
+evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-$(mktemp -d "$base/first-message-pod-evidence.XXXXXXXX")}
+mkdir -p "$evidence" "$work/tmp" "$work/storage"
+pg="first-message-pod-pg-$$"
+cleanup() {
+  status=$?
+  kind_sandbox_teardown "$status" "$evidence"
+  docker rm -f "$pg" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+kind_sandbox_install_kind "$work"
+kind_sandbox_create "first-message-pod-$$" "$work" "$work/storage"
+kind_sandbox_install_agent_sandbox "$work"
+kind_sandbox_install_gvisor "$work"
+kind_sandbox_load_image "$image"
+kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
+docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw \
+  ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
+  postgres -c max_connections=400 >/dev/null
+for _ in {1..90}; do
+  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$pg" pg_isready -U postgres >/dev/null
+host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
+[ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
+kubectl_bin=$(command -v kubectl)
+docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
+  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
+  -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
+  -e HOME="$work" -e TMPDIR="$work/tmp" -e FIRST_MESSAGE_POD_INNER=1 \
+  -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+  -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
+  -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_SANDBOX_IMAGE="$image" \
+  -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBECONTEXT="kind-$kind_cluster" \
+  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" \
+  "$root/scripts/e2e/first-message-pod-kind.sh"

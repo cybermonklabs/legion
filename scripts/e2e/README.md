@@ -111,6 +111,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [first-message-phase.sh](docs/first-message-phase.md)
 
+## [first-message-pod-kind.sh](docs/first-message-pod-kind.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
