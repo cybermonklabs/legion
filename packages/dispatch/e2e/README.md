@@ -188,6 +188,37 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+`e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
+It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
+On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
+Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
+Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
+The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
+Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
+From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
+The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
+The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
+The timestamp's long and short forms still switch at 32rem.
+Where who asked at its least width, the time and the widest state of the badge do not fit on one line, the time and the badge take the next line together in every state, before Rewrite too.
+Outside `NoTooltips`, the time and badge do not wrap or shrink.
+There the name and a session's attribution truncate when the line has insufficient room.
+Then only the name's width and the time's horizontal position change.
+When the line has enough room, the name and time stay fixed.
+Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
+The header sweeps check these ordered groups geometrically at every sampled width (`readHeader`, `e2e/ask-header-reader.ts`).
+All requested widths are sampled in one browser call, which sizes the header to each width, reads it there and then restores its original style.
+A range sweep reads the host width separately to set its upper bound.
+Only card headers wait two native browser rendering frames, in the page, after each width and after the restoration, so their resize observers can choose the lines.
+With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame`, not the clock's callbacks.
+Decision-block and record headers use CSS layout and need no frame wait.
+Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
+The spec measures room before Rewrite and does not use displacement.
+It includes the state/copy group and its reserved float.
+When the failed badge is hidden, every box returns to its position before Rewrite.
+When the badge is shown again, every box returns to its failed-state position.
+`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
+Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
+`e2e:ask-card:run` does not name them, so they run on the full lane.
 
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
@@ -415,6 +446,13 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
+
+The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
+`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
+`e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
+Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
+`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
+A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
 
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
 While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.

@@ -58,6 +58,9 @@ jobs:
         # Cut to fit: other work 378 s (run 47321750565) leaves 5 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
+      # tests/codex-real.test.ts needs the native Codex to exercise the legacy hooks and inbox.
+      # Install .codex-pin here so those rows run in this lane instead of skipping.
+      - uses: ./.github/actions/install-codex
       - name: Pre-pull the NATS image the reply-grant row runs
         # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
         # (.github/actions/pull-test-images) -> 8 min.
@@ -95,6 +98,7 @@ jobs:
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
+          flags: --test_env=LEGION_TEST_CODEX
       # A reused pass keeps its tarball too, so a pack result that passed, executed or reused, with
       # no tarball fails here rather than skip the private-name check.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
