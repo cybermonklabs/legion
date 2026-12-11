@@ -1755,6 +1755,55 @@ run_effective "$root" -- --runner-temp
 check "effective refuses a missing runner directory through Failed" \
   "$(is "$effective_status/$(contains "$effective_out" '^::error::bazel-select effective: argument --runner-temp: expected one argument$')" 1/true)"
 
+echo "case: effective exports only resolved positive paths of admitted cache restores before the Bazel step"
+effective_called "$root" lint lint //tools/... <<'YAML'
+      - uses: ' actions/cache/restore@0123456789abcdef '
+        if: true
+        with:
+          path: |
+            ${{ runner.temp }}/go-build-darwin
+            /shared/literal
+            ${{ runner.temp }}/ci-unit-openapi
+
+            !foo
+            ${{ steps.x.outputs.path }}
+            ${{ runner.temp }}/go-build-darwin
+      - uses: actions/cache/restore
+        with:
+          path: /shared/literal
+      - uses: actions/cache/restore@0123456789abcdef
+        if: false
+        with:
+          path: ${{ runner.temp }}/false-restore
+      - uses: actions/cache/restore@0123456789abcdef
+        if: steps.x.outputs.restore == 'true'
+        with:
+          path: ${{ runner.temp }}/unknown-restore
+      - uses: actions/cache@0123456789abcdef
+        with:
+          path: ${{ runner.temp }}/not-a-restore
+      - uses: ./.github/actions/bazel-test
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        with:
+          job: lint
+          unit: lint
+          workflow: ${{ job.workflow_file_path }}
+          changes: ${{ inputs.ci-ok-changes }}
+      - uses: actions/cache/restore@0123456789abcdef
+        with:
+          path: ${{ runner.temp }}/late-restore
+YAML
+run_effective "$root"
+check "without --runner-temp only the literal restore path is exported, once" \
+  "$(is "$effective_status/$(pair lint | jq -c .cache_restore_paths)" '0/["/shared/literal"]')"
+run_effective "$root" -- --runner-temp '/some/dir with spaces'
+check "with --runner-temp resolved positive paths are sorted and deduplicated, with no exclusions or unknown paths" \
+  "$(is "$effective_status/$(pair lint | jq -c .cache_restore_paths)" \
+    '0/["/shared/literal","/some/dir with spaces/ci-unit-openapi","/some/dir with spaces/go-build-darwin"]')"
+check "a false or unknown restore gate, another cache action and a later restore contribute no paths" \
+  "$(is "$(pair lint | jq -c '[.cache_restore_paths[] | select(test("false-restore|unknown-restore|not-a-restore|late-restore"))]')" '[]')"
+
 echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
 # the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this

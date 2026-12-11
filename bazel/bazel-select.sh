@@ -236,8 +236,9 @@
 #                   `inherited` from the environment Bazel starts in, or `unresolved`;
 #                   unresolved, every field still unknown (an input, leg, changes, workflow,
 #                   env.<level>.<NAME>, labels); complete, admitted true with labels and nothing
-#                   unresolved; and matrix, unresolved_matrix, runs_on and setup_bazel_calls
-#                   (with export_go_env) as the units verb reads them.
+#                   unresolved; cache_restore_paths, sorted resolved positive paths from admitted
+#                   actions/cache/restore steps before this step; and matrix, unresolved_matrix,
+#                   runs_on and setup_bazel_calls (with export_go_env) as the units verb reads them.
 #         plain_checks
 #                   the checks CI runs outside Bazel: each step that is no
 #                   .github/actions/bazel-test step and whose env: marks it CHECK_CLASS: quality,
@@ -720,7 +721,11 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
            "matrix": concrete, "unresolved_matrix": unresolved,
            "setup_bazel": bool(setup_steps), "restore_cache": any(call["restore_cache"] for call in setup_calls),
            "setup_bazel_calls": setup_calls, "steps": runs_unit}
-    return run, {"sub": sub, "context": context, "setup_steps": setup_steps, "steps": read_steps}
+    restore_steps = [(index, step) for index, step in steps
+                     if (uses := str(step.get("uses", "")).strip()) == "actions/cache/restore"
+                     or uses.startswith("actions/cache/restore@")]
+    return run, {"sub": sub, "context": context, "setup_steps": setup_steps, "steps": read_steps,
+                 "cache_restore_steps": restore_steps}
 
 
 def answered_outputs():
@@ -1317,8 +1322,20 @@ def run_detail(run, read):
         written = step.get("with") or {}
         texts = {"command": entry["command"], "flags": flags,
                  **{name: loose(written.get(name, INVOCATION_FIELDS[name])) for name in ("startup-flags", "go-cpu-exec")}}
+        restore_paths = set()
+        for restore_index, restore_step in read["cache_restore_steps"]:
+            if (restore_index >= index
+                    or gate(restore_step, context, f"step {restore_index} of job {sub_id} of {path}")["admitted"] is not True):
+                continue
+            paths = (restore_step.get("with") or {}).get("path", "")
+            # Resolve each written line once, so one unknown path cannot hide the others.
+            for line in text_of(paths).splitlines():
+                for resolved in loose(line).splitlines():
+                    resolved = resolved.strip()
+                    if resolved and not resolved.startswith("!") and "${{" not in resolved:
+                        restore_paths.add(resolved)
         steps.append({**entry, "flags": flag_words(flags), "startup-flags": flag_words(texts["startup-flags"]),
-                      "go-cpu-exec": texts["go-cpu-exec"],
+                      "go-cpu-exec": texts["go-cpu-exec"], "cache_restore_paths": sorted(restore_paths),
                       "unresolved": [name for name, text in texts.items() if "${{" in text],
                       "detail": {"index": index, "id": step.get("id"), "name": step.get("name"),
                                  "gate": gate(step, context, f"step {index} of job {sub_id} of {path}"),
@@ -1380,6 +1397,7 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
             "source": source, "why": why, "legs": legs, "labels": labels,
             "inputs": {name: step[name] for name in INVOCATION_FIELDS},
             "runtime_id": runtime, "env": env, "forwarded": forwarded, "unresolved": unresolved,
+            "cache_restore_paths": step["cache_restore_paths"],
             "complete": (admitted is True and source is not None and not unresolved
                          and "unresolved" not in forwarded.values()),
             "matrix": run["matrix"], "unresolved_matrix": run["unresolved_matrix"], "runs_on": run["runs_on"],

@@ -88,13 +88,16 @@
 # argv and targets by atomic directory rename as that group ends. The final copy also retains an
 # interrupted group's files. runner.temp is <cache>/runner-temp, supplied to the evaluator, not
 # exported as RUNNER_TEMP. Each run holds <cache>/runner-temp.lock exclusively until exit and
-# empties the directory before use, so another run cannot remove its files. The Bazel launcher
-# also removes the run's bounded directory from PATH. A per-run path in an action's environment
-# changes its key, so equal inputs would not reuse a cached result. Nothing else of the caller's
-# environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*, CI and each variable the
-# selection, the bazel-test action or this script reads as an input is taken out first. When it
-# ends, it removes its worktree and its directory, unless a native failure record there may not yet
-# be joined into the marker (an interruption), where it leaves the directory and says so.
+# empties the directory before use, so another run cannot remove its files. Only a step's GOCACHE
+# strictly inside it, restored by CI before that step, links to persistent <cache>/go-caches;
+# its environment keeps CI's exact path. Every other runner.temp file starts absent.
+# The Bazel launcher also removes the run's bounded directory from PATH. A per-run path in an
+# action's environment changes its key, so equal inputs would not reuse a cached result.
+# Nothing else of the caller's environment chooses anything: every GITHUB_*, ACTIONS_*, RUNNER_*,
+# CI and each variable the selection, the bazel-test action or this script reads as an input is
+# taken out first. When it ends, it removes its worktree and its directory, unless a native failure
+# record there may not yet be joined into the marker (an interruption), where it leaves the
+# directory and says so.
 #
 # It needs python3, PyYAML (for bazel-select.sh), jq, git and coreutils' timeout. Its harness is
 # bazel/prepush.test.sh; packages/daemon/internal/leakguard/prepush_consumer_test.go pushes commits
@@ -484,10 +487,11 @@ def tags_of(labels):
     return tags
 
 
-def groups_of(record):
+def groups_of(record, runner_temp):
     """Group runnable checks by invocation and environment after querying the selected tests' tags.
     Untagged targets need no admission or invocation; Docker quality checks remain incomplete.
-    A runnable or unreadable pair needs all CI admission and invocation facts."""
+    A runnable or unreadable pair needs all CI admission and invocation facts. Return the groups
+    and the relative GOCACHE paths CI restores for their runnable pairs."""
     if type(record.get("schema")) is not int or record["schema"] != 1:
         raise ValueError("H's effective.json has a schema this script does not read")
     decision = record["decision"]
@@ -507,6 +511,7 @@ def groups_of(record):
     held = unknown = 0
     grouped, needs_docker = {}, set()
     go_environments = {}
+    go_caches = set()
     tags = tags_of(sorted({label for pair in pairs if pair.get("admitted") is not False
                            and (pair.get("inputs") or {}).get("command") == "test"
                            and isinstance(pair.get("labels"), list)
@@ -606,6 +611,14 @@ def groups_of(record):
             missing(f"{name}: no test runtime identity (the runtime-id verb's) for its workflow")
             continue
         started["LEGION_TEST_RUNTIME_ID"] = runtime
+        gocache = started.get("GOCACHE")
+        if isinstance(gocache, str) and gocache:
+            normalized = os.path.normpath(gocache)
+            relative = os.path.relpath(normalized, os.path.normpath(str(runner_temp)))
+            if (relative not in ("", ".") and not os.path.isabs(relative) and ".." not in Path(relative).parts
+                    and any(isinstance(path, str) and os.path.normpath(path) == normalized
+                            for path in pair.get("cache_restore_paths") or [])):
+                go_caches.add(relative)
         key = json.dumps([inputs, started], sort_keys=True)
         group = grouped.setdefault(key, {"inputs": inputs, "env": started, "labels": [], "names": []})
         group["labels"].extend(label for label in labels if label not in group["labels"])
@@ -616,7 +629,24 @@ def groups_of(record):
         f"{unknown} runnable or unreadable pairs whose admission this run cannot read")
     if needs_docker:
         missing(f"{len(needs_docker)} selected quality check(s) that run Docker are not run here")
-    return list(grouped.values())
+    return list(grouped.values()), go_caches
+
+
+def prepare_go_caches(paths, runner_temp):
+    """Link only the runnable pairs' CI-restored Go caches, keeping their environment unchanged."""
+    for relative in sorted(paths):
+        ancestor = next((parent for parent in Path(relative).parents if str(parent) in paths), None)
+        if ancestor is not None:
+            missing(f"CI-restored Go cache paths overlap: {ancestor} and {relative}")
+            return False
+    for relative in sorted(paths):
+        backing, link_path = cache / "go-caches" / relative, runner_temp / relative
+        backing.mkdir(parents=True, exist_ok=True)
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        if link_path.is_symlink() and os.readlink(link_path) == str(backing):
+            continue
+        os.symlink(backing, link_path)
+    return True
 
 
 def plain_steps(record):
@@ -844,12 +874,13 @@ def main():
                 f"answer {answer_status}, effective {effective_status}")
         return
     record = json.loads((select_dir / "effective.json").read_text())
-    groups = groups_of(record)
+    groups, go_caches = groups_of(record, runner_temp)
     plain_steps(record)
     evidence.mkdir(parents=True, exist_ok=False)
     preserve_selection()
     if groups:
-        execute(groups)
+        if prepare_go_caches(go_caches, runner_temp):
+            execute(groups)
     else:
         say("no check of CI's selection runs on this commit")
 

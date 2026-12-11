@@ -65,6 +65,9 @@
 #   runner.temp resolves in a quality pair's env to <cache>/runner-temp, the same path across runs,
 #     emptied at the start and locked for the whole run, never exported as RUNNER_TEMP; the
 #     caller's RUNNER_TEMP stays untouched | use a per-run path, keep old files, or omit the lock
+#   a CI-restored GOCACHE strictly under runner.temp survives between runs at its unchanged path,
+#     but other restored paths do not; outside paths and restores after the step do not qualify |
+#     keep all restored paths, rewrite GOCACHE or ignore the restore's position
 #   a run waits for another run's runner-temp lock before any Bazel call, then completes when the
 #     holder releases it; missing messages and failed helpers fail within 20 seconds | take the
 #     lock without waiting, run Bazel first, or wait silently without the message
@@ -221,12 +224,21 @@ probe = {}
 if command == "test" and os.environ.get("PROBE_RUNNER_TEMP"):
     runner_temp = Path(os.environ["PROBE_RUNNER_TEMP"])
     probe["runner_temp_planted"] = (runner_temp / "planted").exists()
+    probe["runner_temp_receipt"] = (runner_temp / "ci-unit-openapi/receipt").exists()
     with Path(str(runner_temp) + ".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             probe["runner_temp_locked"] = False
         except BlockingIOError:
             probe["runner_temp_locked"] = True
+if command == "test" and os.environ.get("PROBE_GO_CACHE") and os.environ.get("GOCACHE"):
+    gocache = Path(os.environ["GOCACHE"])
+    sentinel = gocache / "sentinel"
+    probe["go_cache_link"] = gocache.is_symlink()
+    probe["go_cache_sentinel"] = sentinel.read_text() if sentinel.is_file() else None
+    if os.environ.get("PROBE_WRITE_GO_CACHE"):
+        gocache.mkdir(parents=True, exist_ok=True)
+        sentinel.write_text("written by the first run\n")
 with open(os.environ["PROBE_LOG"], "a") as log:
     log.write(json.dumps({"command": command, "argv": args, "cwd": os.getcwd(),
                           "requested": Path(targets).read_text().split() if targets else None, "query": query,
@@ -481,7 +493,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 YAML
-  local text_steps='' slow_steps='' text_gate='' text_env='' text_flags='--config=later'
+  local text_steps='' text_after='' slow_steps='' text_gate='' text_env='' text_flags='--config=later'
   case "$mode" in
     untagged-output | quality-output)
       text_flags+=' --test_filter=${{ steps.other.outputs.filter }}'
@@ -489,11 +501,30 @@ YAML
     untagged-admission)
       text_gate="        if: \${{ steps.file-store.outcome == 'success' }}"
       ;;
-    runner-temp)
+    runner-temp | runner-temp-restored | runner-temp-late-restore)
       text_env='        env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin'
       ;;
+    runner-temp-outside)
+      text_env="        env:
+          GOCACHE: $root/cache/runner-temp-outside"
+      text_steps="      - uses: actions/cache/restore@0123456789abcdef
+        with:
+          path: $root/cache/runner-temp-outside"
+      ;;
   esac
+  if [ "$mode" = runner-temp-restored ] || [ "$mode" = runner-temp-late-restore ]; then
+    local restore='      - uses: actions/cache/restore@0123456789abcdef
+        with:
+          path: |
+            ${{ runner.temp }}/go-build-darwin
+            ${{ runner.temp }}/ci-unit-openapi'
+    if [ "$mode" = runner-temp-restored ]; then
+      text_steps=$restore
+    else
+      text_after=$restore
+    fi
+  fi
   if [ "$mode" = plain-step ]; then
     printf '%s\n%s\n' "$plain_steps" "$lint_steps" | called "$root" lint lint //checks/... 'PRECEDENCE: job'
     text_steps=$(marked_step 'Check the fixture text with its own rule' text)
@@ -514,6 +545,7 @@ YAML
           changes: ${{ inputs.ci-ok-changes }}
 YAML
     printf '          flags: %s\n' "$text_flags"
+    [ -z "$text_after" ] || printf '%s\n' "$text_after"
   } | called "$root" text-checks text-checks //later/... 'READS_BASE: "true"'
   { [ -z "$slow_steps" ] || printf '%s\n' "$slow_steps"; cat; } <<'YAML' | called "$root" slow slow //slow/...
       - uses: ./.github/actions/bazel-test
@@ -827,6 +859,8 @@ check 'runner-temp: the planted file is gone when each test command runs' \
   "$(rows "len(tests) == 2 and all(not row['runner_temp_planted'] for row in tests)")"
 check 'runner-temp: the exclusive lock is held while each test command runs' \
   "$(rows "len(tests) == 2 and all(row['runner_temp_locked'] for row in tests)")"
+check 'runner-temp: a GOCACHE without an earlier CI restore is not linked' \
+  "$(is "$(is_true test -L "$root/cache/runner-temp/go-build-darwin")/$(is_true test -e "$root/cache/go-caches")" false/false)"
 check 'runner-temp: effective.json records the resolved GOCACHE' \
   "$(is "$(jq -r '.pairs[] | select(.job == "text-checks") | .env.step.GOCACHE' "$evidence/select/effective.json")" \
     "$(python3 -c 'import json,sys; print([json.loads(line) for line in open(sys.argv[1]) if json.loads(line)["command"] == "test"][1]["env"]["GOCACHE"])' "$root/bazel.jsonl")")"
@@ -834,12 +868,73 @@ check 'runner-temp: caller scratch remains unchanged' \
   "$(is "$(cat "$root/caller-runner-temp/sentinel")/$(find "$root/caller-runner-temp" -type f | wc -l | tr -d ' ')" 'caller scratch stays untouched/1')"
 first_gocache=$(jq -r 'select(.command == "test" and .env.GOCACHE != null) | .env.GOCACHE' "$root/bazel.jsonl")
 printf 'left by the first run\n' > "$root/cache/runner-temp/planted"
+mkdir -p "$root/cache/runner-temp/go-build-darwin"
+printf 'not restored by CI\n' > "$root/cache/runner-temp/go-build-darwin/sentinel"
 run_case tip "PREPUSH_SCRATCH_PARENT=$root/another scratch parent" "RUNNER_TEMP=$root/caller-runner-temp" \
   "PROBE_RUNNER_TEMP=$root/cache/runner-temp"
 check 'runner-temp: another scratch parent keeps the same GOCACHE and both groups pass' \
   "$(is "$status/$(executed)/$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == '$first_gocache'")" "0/$expected_calls/true")"
 check 'runner-temp: the second run also empties and locks the directory while RUNNER_TEMP stays absent' \
   "$(rows "len(tests) == 2 and all(not row['runner_temp_planted'] and row['runner_temp_locked'] for row in tests) and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+check 'runner-temp: the non-restored GOCACHE sentinel is gone and the path is still not linked' \
+  "$(is "$(is_true test -e "$root/cache/runner-temp/go-build-darwin/sentinel")/$(is_true test -L "$root/cache/runner-temp/go-build-darwin")" false/false)"
+
+echo "case: runner-temp-restored: only the CI-restored GOCACHE persists at its exact CI path"
+repo runner-temp-restored
+mkdir -p "$root/scratch parent" "$root/another scratch parent"
+run_case tip "PREPUSH_SCRATCH_PARENT=$root/scratch parent" \
+  "PROBE_RUNNER_TEMP=$root/cache/runner-temp" PROBE_GO_CACHE=true PROBE_WRITE_GO_CACHE=true
+check 'runner-temp-restored: both quality groups pass, and the GOCACHE starts empty behind a link' \
+  "$(is "$status/$(executed)/$(rows "len(tests) == 2 and tests[1]['go_cache_link'] and tests[1]['go_cache_sentinel'] is None")" \
+    "0/$expected_calls/true")"
+check 'runner-temp-restored: the link points to the persistent backing directory' \
+  "$(is "$(readlink "$root/cache/runner-temp/go-build-darwin")" "$root/cache/go-caches/go-build-darwin")"
+first_gocache=$(jq -r 'select(.command == "test" and .env.GOCACHE != null) | .env.GOCACHE' "$root/bazel.jsonl")
+mkdir -p "$root/cache/runner-temp/ci-unit-openapi"
+printf 'unrelated runtime file\n' > "$root/cache/runner-temp/planted"
+printf 'not a Go cache\n' > "$root/cache/runner-temp/ci-unit-openapi/receipt"
+run_case tip "PREPUSH_SCRATCH_PARENT=$root/another scratch parent" \
+  "PROBE_RUNNER_TEMP=$root/cache/runner-temp" PROBE_GO_CACHE=true
+check 'runner-temp-restored: another scratch parent keeps the exact CI GOCACHE and both quality groups pass' \
+  "$(is "$status/$(executed)/$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == '$first_gocache' == '$root/cache/runner-temp/go-build-darwin'")" \
+    "0/$expected_calls/true")"
+check 'runner-temp-restored: the sentinel survives inside GOCACHE on the second run' \
+  "$(rows "len(tests) == 2 and tests[1]['go_cache_link'] and tests[1]['go_cache_sentinel'] == 'written by the first run\n'")"
+check 'runner-temp-restored: planted files and the other restored path are cleared before every test' \
+  "$(rows "len(tests) == 2 and all(not row['runner_temp_planted'] and not row['runner_temp_receipt'] for row in tests)")"
+check 'runner-temp-restored: no backing directory or link preserves the other restored path' \
+  "$(is "$(is_true test -e "$root/cache/go-caches/ci-unit-openapi")/$(is_true test -L "$root/cache/runner-temp/ci-unit-openapi")" false/false)"
+check 'runner-temp-restored: RUNNER_TEMP stays absent and the exclusive lock stays held' \
+  "$(rows "len(tests) == 2 and all(row['runner_temp_locked'] for row in tests) and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+check 'runner-temp-restored: CI names both restore paths, but its GOCACHE is unchanged' \
+  "$(is "$(jq -c --arg temp "$root/cache/runner-temp" '.pairs[] | select(.job == "text-checks") | [.env.step.GOCACHE == ($temp + "/go-build-darwin"), .cache_restore_paths == [($temp + "/ci-unit-openapi"), ($temp + "/go-build-darwin")]]' \
+    "$evidence/select/effective.json")" '[true,true]')"
+
+echo "case: runner-temp-outside: an exact CI restore outside runner.temp does not move or delete GOCACHE"
+repo runner-temp-outside
+mkdir -p "$root/cache/runner-temp-outside"
+printf 'outside cache stays untouched\n' > "$root/cache/runner-temp-outside/sentinel"
+outside_inode=$(stat -c '%d:%i' "$root/cache/runner-temp-outside")
+run_case tip PROBE_GO_CACHE=true
+check 'runner-temp-outside: both quality groups pass with the exact outside GOCACHE and no link' \
+  "$(is "$status/$(executed)/$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == '$root/cache/runner-temp-outside' and not tests[1]['go_cache_link'] and tests[1]['go_cache_sentinel'] == 'outside cache stays untouched\n'")" \
+    "0/$expected_calls/true")"
+check 'runner-temp-outside: the directory keeps its inode and contents, with no persistent backing directory' \
+  "$(is "$(stat -c '%d:%i' "$root/cache/runner-temp-outside")/$(cat "$root/cache/runner-temp-outside/sentinel")/$(is_true test -e "$root/cache/go-caches")" \
+    "$outside_inode/outside cache stays untouched/false")"
+check 'runner-temp-outside: CI really does restore the exact outside GOCACHE' \
+  "$(is "$(jq -c '.pairs[] | select(.job == "text-checks") | .env.step.GOCACHE as $gocache | .cache_restore_paths == [$gocache]' "$evidence/select/effective.json")" true)"
+
+echo "case: runner-temp-late-restore: a restore after the Bazel step cannot preserve GOCACHE"
+repo runner-temp-late-restore
+mkdir -p "$root/cache/runner-temp/go-build-darwin"
+printf 'left by an earlier run\n' > "$root/cache/runner-temp/go-build-darwin/sentinel"
+run_case tip PROBE_GO_CACHE=true
+check 'runner-temp-late-restore: both quality groups pass with a cold, unlinked GOCACHE' \
+  "$(is "$status/$(executed)/$(rows "len(tests) == 2 and not tests[1]['go_cache_link'] and tests[1]['go_cache_sentinel'] is None")" \
+    "0/$expected_calls/true")"
+check 'runner-temp-late-restore: the later restore is absent from the pair and makes no backing directory' \
+  "$(is "$(jq -c '.pairs[] | select(.job == "text-checks") | .cache_restore_paths' "$evidence/select/effective.json")/$(is_true test -e "$root/cache/go-caches")" '[]/false')"
 
 echo "case: runner-temp-wait: another run holds the lock until this run reports that it is waiting"
 repo runner-temp-wait runner-temp
