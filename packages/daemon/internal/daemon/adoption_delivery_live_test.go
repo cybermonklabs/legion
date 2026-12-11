@@ -55,7 +55,9 @@
 //     share. The stand-in then answers the held request 529 with a retry-after over Oh My Pi's own
 //     cap, so the implementer's turn ends in a provider error and its own task waits out the
 //     ladder's first 30 s rung; the tester's phase task is sent at the next sweep, before that rung
-//     ends, and its prompt reaches its stand-in.
+//     ends, and its prompt reaches its stand-in. The hold was far shorter than ten minutes, so 3 s
+//     after that prompt the daemon has written no Warn line of a long hold for the issue and told
+//     its architect no `worker-stalled` notice of one.
 //   - adopt-owner-only: the implementer and the reviewer of one issue in implementing share one
 //     workspace, since the local runtime gives every role of an issue one directory
 //     (localRuntime.workDir), so the check proves the author and gating rule for a shared working
@@ -558,7 +560,10 @@ func (r *adoptionDeliveryLive) refusedAdoptionResent() {
 // endedTurnHoldsNothing is R6 on a turn that ends in a provider error: while the implementer of the
 // issue in testing is in a turn, the tester's phase task waits rather than adopt the working copy
 // the two share; once that turn ends in a 529, the implementer's own task waits on the ladder's
-// backoff and holds nothing, and the tester's prompt reaches its stand-in at the next sweep.
+// backoff and holds nothing, and the tester's prompt reaches its stand-in at the next sweep. A
+// hold this short is told to nobody: once the prompt has arrived, the daemon has written no Warn
+// line of a hold past ten minutes for the issue and told its architect no `worker-stalled` notice
+// whose reason is a hold's (toldLines, holdNotices).
 //
 // The implementer's request is held from the deliver until the tester's pane has reported ready
 // and its task is held, which paneReady bounds at three minutes: inside the 300 s Oh My Pi waits
@@ -632,6 +637,19 @@ func (r *adoptionDeliveryLive) endedTurnHoldsNothing() {
 	})
 	r.note("%s's turn ended in a %v and its task waits out the ladder's %s; %s's phase task was adopted %s after the release, at the next sweep, and its prompt reached its stand-in",
 		implementer, errored.Attrs["httpStatus"], ladderDelays[0], tester, gap.Round(time.Millisecond))
+
+	// A notice the outbox publishes lands after the fact that enqueued it commits, so the reads
+	// of what the hold told wait liveSettle past the prompt.
+	time.Sleep(liveSettle)
+	if lines := r.toldLines(r.shared); len(lines) != 0 {
+		r.fails("no-hold-line", "the daemon wrote %d %q lines for %s, whose hold of %s's task ended with %s's turn, far short of ten minutes: %v",
+			len(lines), longHoldToldMessage, r.shared, tester, implementer, lines)
+	}
+	if notices := r.holdNotices(r.shared); len(notices) != 0 {
+		r.fails("no-hold-notice", "%s's architect was told %d worker-stalled notices of the hold of %s's task, which ended with %s's turn, far short of ten minutes: %v",
+			r.shared, len(notices), tester, implementer, notices)
+	}
+	r.note("%s after the prompt the daemon has written no %q for %s and told its architect no worker-stalled notice of the hold", liveSettle, longHoldToldMessage, r.shared)
 }
 
 // adoptOwnerOnly is R5 on the working copy an issue's roles share: only the task of the role whose

@@ -16,7 +16,10 @@
 # `worker-stalled` notice, and once the lock is removed the task reaches the stand-in at the
 # daemon's next sweep with no message and no operator call; `ended-turn-holds-nothing`, the
 # tester's phase task waits behind the implementer's turn on their shared workspace, and once that
-# turn ends in a provider error (a 529) the tester's prompt reaches its stand-in at the next sweep;
+# turn ends in a provider error (a 529) the tester's prompt reaches its stand-in at the next sweep,
+# and the daemon has written no `supervise: a phase task has waited more than 10 minutes behind
+# another claim of its issue in a turn; the issue's architect is told` for the issue and told its
+# architect no `worker-stalled` notice of that hold;
 # and `adopt-owner-only`, on a workspace an issue's implementer and reviewer share, the
 # implementer's phase task makes the implement App the author of the undescribed working-copy
 # change the driver authored, and then a reviewing task and an older daemon's update-round ask,

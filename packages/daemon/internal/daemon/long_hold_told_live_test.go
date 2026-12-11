@@ -124,17 +124,6 @@ const longHoldWatch = standinPingInterval
 // published within outboxLease of the line, with room for a loaded runner.
 const longHoldNoticeWithin = outboxLease + adoptionNextSweep
 
-// The daemon's own line and the words of its notice the checks read, beside adoptionHeldMessage.
-const (
-	// longHoldToldMessage is the Warn line of a hold past longHoldTold (supervise's
-	// heldBehindIssue), with `claim` the held claim's, `delivery` its task's, `holder` the claim in
-	// the turn and `heldBy` what holds it.
-	longHoldToldMessage = "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told"
-	// longHoldReason is the clause of a hold's notice (the daemon's issueHoldReason) that tells it
-	// from every other `worker-stalled` notice an architect is told.
-	longHoldReason = "behind another claim of its issue in a turn"
-)
-
 // longHoldToldLive is one run of the proof: the run every adoption proof is (adoptionProof), the
 // two checks' issues, and the file each tester's launch waits for.
 type longHoldToldLive struct {
@@ -423,26 +412,6 @@ func (r *longHoldToldLive) turnRuns(token claim.Token, began time.Time) {
 		r.fails("no-turn-end", "the store's last turn of %s started %s and is open %t, want the turn it started %s, with no end after its start",
 			token, start.Format(time.RFC3339Nano), open, began.Format(time.RFC3339Nano))
 	}
-}
-
-// toldLines is every Warn line of a hold past the bound the daemon has written for issue, oldest
-// first.
-func (r *longHoldToldLive) toldLines(issue string) []loggedRecord {
-	return r.logs(func(record loggedRecord) bool {
-		return record.Message == longHoldToldMessage && record.Attrs["issue"] == issue
-	})
-}
-
-// holdNotices is every `worker-stalled` notice issue's architect has been told whose reason is a
-// hold's (longHoldReason), each payload replaced by its reason (architectNotices).
-func (r *longHoldToldLive) holdNotices(issue string) []listenerPublish {
-	var held []listenerPublish
-	for _, told := range r.architectNotices(issue, "worker-stalled") {
-		if strings.Contains(told.Payload, longHoldReason) {
-			held = append(held, told)
-		}
-	}
-	return held
 }
 
 // untold fails the check at early-told unless the daemon has written no Warn line of a hold for

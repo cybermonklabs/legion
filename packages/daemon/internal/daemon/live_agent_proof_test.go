@@ -802,8 +802,8 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 // cause went, and the adoption's own jj commands, on a loaded runner.
 const adoptionNextSweep = 20 * time.Second
 
-// The daemon's own lines the proofs below read (internal/supervise), beside idleRigAdoptedLine,
-// an adoption the shim answered ok.
+// The daemon's own lines the proofs below read (internal/supervise), and the clause of its notice
+// of a long hold (internal/daemon), beside idleRigAdoptedLine, an adoption the shim answered ok.
 const (
 	// adoptionHeldMessage is a phase task held behind another claim of its issue in a turn
 	// (supervise's sendPending), written at each decision that holds it, with `claim` the held
@@ -813,6 +813,14 @@ const (
 	// of turnStartedLine's. A producer's report of how a turn ended is written under the same
 	// message, with the report's `sequence` and `refused` (supervise's turnOutcome).
 	adoptionTurnEndedMessage = "supervise: a turn ended"
+	// longHoldToldMessage is the Warn line of a hold that has lasted more than ten minutes
+	// (supervise's heldBehindIssue, issueHoldTold), written once for the hold, with `claim` the
+	// held claim's, `delivery` its task's, `issue`, `holder` the claim in the turn and `heldBy`
+	// what holds it.
+	longHoldToldMessage = "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told"
+	// longHoldReason is the clause of the notice of such a hold (the daemon's issueHoldReason) that
+	// tells it from every other `worker-stalled` notice an architect is told.
+	longHoldReason = "behind another claim of its issue in a turn"
 )
 
 // adoptionProof is a liveAgentProof whose issues' roles each share one jj workspace, as a pod's
@@ -1303,6 +1311,26 @@ func (r *adoptionProof) sentAfter(assertion, issue string, from int, completed t
 	r.t.Helper()
 	adopted := r.adoptedAfter(assertion, issue, from, completed, why)
 	return adopted.at.Sub(completed), r.prompted(assertion, issue, completed, why)
+}
+
+// toldLines is every Warn line of a hold past ten minutes (longHoldToldMessage) the daemon has
+// written for issue, oldest first.
+func (r *adoptionProof) toldLines(issue string) []loggedRecord {
+	return r.logs(func(record loggedRecord) bool {
+		return record.Message == longHoldToldMessage && record.Attrs["issue"] == issue
+	})
+}
+
+// holdNotices is every `worker-stalled` notice issue's architect has been told whose reason is a
+// hold's (longHoldReason), each payload replaced by its reason (architectNotices).
+func (r *adoptionProof) holdNotices(issue string) []listenerPublish {
+	var held []listenerPublish
+	for _, told := range r.architectNotices(issue, "worker-stalled") {
+		if strings.Contains(told.Payload, longHoldReason) {
+			held = append(held, told)
+		}
+	}
+	return held
 }
 
 // adoptionStandin is one pane's provider endpoint, over the stand-in every agent proof shares,
