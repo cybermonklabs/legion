@@ -9,15 +9,21 @@
  *
  * A text that holds a line break the editor puts in itself (`src/whole-text-input.ts`): one the
  * browser would insert, offered here as the `beforeinput` the browser sends first.
+ *
+ * A composition over a selection replaces the selected content, and each character it puts in
+ * carries the authorship mark a typed character carries (`src/authored-tracker.ts`): the browser
+ * edits the page, and ProseMirror's own DOM observer reads the edit back (`readDOMChange`).
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
 import type { Node } from "@milkdown/kit/prose/model";
-import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { AllSelection, type Selection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { endOfTask } from "../src/progressive-build";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import type * as Y from "yjs";
+import { domObserverOf, endOfTask } from "../src/progressive-build";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { placeCaret } from "./paste";
+import { placeCaret, withDomGlobals } from "./paste";
 
 /** The position before the first occurrence of `quote` in the document's text. */
 function before(doc: Node, quote: string): number {
@@ -733,3 +739,455 @@ for (const words of ["**Zed**\nMore", "Zed\n**More**", "**Zed\nMore**"]) {
     });
   });
 }
+
+/** The authorship mark, as JSON, that a character the reader `alice` types carries in `view`'s
+ *  editor. */
+function typedMark(view: EditorView): unknown {
+  return view.state.schema.marks.proofAuthored.create({ by: "human:alice" }).toJSON();
+}
+
+/** What `markedCharacters` reads over `runs`, each a text and whether its characters carry
+ *  `typed`, the marks of a typed character, or none. */
+function charactersOf(
+  runs: readonly (readonly [string, boolean])[],
+  typed: unknown
+): [string, unknown[]][] {
+  return runs.flatMap(([words, authored]) =>
+    [...words].map((character): [string, unknown[]] => [character, authored ? [typed] : []])
+  );
+}
+
+/** The document the shared Yjs document holds, which is where Dispatch stores authorship. */
+function sharedDocument(ydoc: Y.Doc, view: EditorView): Node {
+  return yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment("prosemirror"), view.state.schema);
+}
+
+/** Records, from now on, each text ProseMirror offers the `handleTextInput` props, through a
+ *  direct prop of the view, which ProseMirror asks first and which hands the text on to the one
+ *  it replaces, and answers the record. */
+function offeredTexts(view: EditorView): string[] {
+  const offered: string[] = [];
+  const own = view.props.handleTextInput;
+  view.setProps({
+    handleTextInput(view, from, to, text, deflt) {
+      offered.push(text);
+      return own?.call(view.props, view, from, to, text, deflt) ?? false;
+    },
+  });
+  return offered;
+}
+
+/**
+ * Sends a composition event of `type` carrying `data` to the editable, as the browser does: to every
+ * `handleDOMEvents` handler of its type, then to ProseMirror's own (prosemirror-view's
+ * `editHandlers`), which starts and ends its composition (`view.composing`) and, at a start over a
+ * selection, reads the page's selection and deletes a selection across blocks that reads back as
+ * the editor's. happy-dom's `CompositionEvent` takes no `data`, so the event carries `data` as a
+ * property of its own.
+ */
+function composeOnThePage(
+  view: EditorView,
+  type: "compositionend" | "compositionstart" | "compositionupdate",
+  data = ""
+): void {
+  const event = Object.assign(new window.CompositionEvent(type, { bubbles: true }), { data });
+  view.dom.dispatchEvent(event);
+}
+
+/** A place on the page: a DOM node and an offset in it. */
+type PagePlace = [globalThis.Node, number];
+
+/**
+ * Makes the page's edit of one update of a composition with `edit`, puts the page's caret at the
+ * place `edit` answers, and has ProseMirror's DOM observer read both now (`DOMObserver.flush`), as
+ * its `MutationObserver` would a microtask later. happy-dom reports the caret's move at once, which
+ * a browser reports in a task of its own, so that report is dropped. The first read of a view's DOM
+ * change calls `getComputedStyle` bare (`checkCSS`), so for the read that global is the window's.
+ */
+function readAnUpdate(view: EditorView, edit: () => PagePlace): void {
+  const page = view.dom.ownerDocument;
+  const drop = (event: Event) => event.stopImmediatePropagation();
+  withDomGlobals(["getComputedStyle"], () => {
+    const [node, offset] = edit();
+    page.addEventListener("selectionchange", drop, true);
+    try {
+      page.getSelection()?.collapse(node, offset);
+    } finally {
+      page.removeEventListener("selectionchange", drop, true);
+    }
+    domObserverOf(view).flush();
+  });
+}
+
+/** The page's edit of a composition's first update over a selection of every block, as the
+ *  browser leaves the page: the first block's first text node holds `text` and nothing after it,
+ *  and every other block is gone. Answers the place after `text`. */
+function overEveryBlock(view: EditorView, text: string): PagePlace {
+  const [first, ...rest] = Array.from(view.dom.children);
+  const node = first?.firstChild;
+  if (!node || node.nodeType !== node.TEXT_NODE) {
+    throw new Error("the page's first block opens with no text");
+  }
+  (node as Text).data = text;
+  while (node.nextSibling) node.nextSibling.remove();
+  for (const block of rest) block.remove();
+  return [node, text.length];
+}
+
+/** The page's edit of an update that puts `text` in at the page's caret, which stands where the
+ *  editor's selection does: `text` goes into the text node the caret stands in or after. Answers
+ *  the place after `text`. */
+function atTheCaret(view: EditorView, text: string): PagePlace {
+  const at = view.domAtPos(view.state.selection.head, -1);
+  let node: globalThis.Node | null = at.node;
+  let offset = at.offset;
+  if (node.nodeType !== node.TEXT_NODE) {
+    node = node.childNodes[offset - 1] ?? null;
+    while (node !== null && node.nodeType !== node.TEXT_NODE) node = node.lastChild;
+    if (node === null) throw new Error("no text stands before the page's caret");
+    offset = (node as Text).length;
+  }
+  (node as Text).insertData(offset, text);
+  return [node, offset + text.length];
+}
+
+/** The page's edit of an update that puts a line break and then `text` in at `place`, in the
+ *  top-level block `block`, as Chromium edits the page for a composition's line break: the block
+ *  splits there, and `text` opens a copy of it that holds what stood after `place`. Answers the
+ *  place after `text`. */
+function splitAt(view: EditorView, block: Element, place: PagePlace, text: string): PagePlace {
+  const page = view.dom.ownerDocument;
+  const after = page.createRange();
+  after.setStart(...place);
+  after.setEnd(block, block.childNodes.length);
+  const moved = after.extractContents();
+  const next = block.cloneNode(false);
+  const opening = page.createTextNode(text);
+  next.appendChild(opening);
+  next.appendChild(moved);
+  block.after(next);
+  return [opening, text.length];
+}
+
+/** `splitAt` the page's caret, which stands where the editor's selection does, in the top-level
+ *  block that holds it. */
+function splitAtTheCaret(view: EditorView, text: string): PagePlace {
+  const { $head } = view.state.selection;
+  const block = view.nodeDOM($head.before(1));
+  if (block === null || block.nodeType !== block.ELEMENT_NODE) {
+    throw new Error("the caret's block draws no element");
+  }
+  const { node, offset } = view.domAtPos($head.pos, 1);
+  return splitAt(view, block as Element, [node, offset], text);
+}
+
+/** Each text a composition's updates `updates` adds to the text before it. */
+function addedBy(updates: readonly string[]): string[] {
+  return updates.map((update, index) => update.slice(index === 0 ? 0 : updates[index - 1].length));
+}
+
+/** A selection a composition of `Zed` starts over in a document of the paragraphs `Alpha` and
+ *  `Bravo`: how a row makes it, the text blocks the start of the composition leaves, the page's
+ *  edit of its first update, the position the composed text starts at, the paragraph it leaves and
+ *  that paragraph's characters, each marked as typed or not, and whether ProseMirror offers
+ *  `handleTextInput` its first update. */
+const COMPOSED_SELECTIONS: {
+  name: string;
+  select: (doc: Node) => Selection;
+  started: string[][];
+  first: (view: EditorView, text: string) => PagePlace;
+  at: number;
+  paragraph: string;
+  characters: [string, boolean][];
+  firstOffered: boolean;
+}[] = [
+  {
+    name: "over the whole document",
+    select: (doc) => new AllSelection(doc),
+    // The whole document reads back off the page as a text selection, which ProseMirror takes in
+    // its place, and the browser deletes the blocks with the composition's first update.
+    started: [
+      ["paragraph", "Alpha"],
+      ["paragraph", "Bravo"],
+    ],
+    first: overEveryBlock,
+    at: 1,
+    paragraph: "Zed",
+    characters: [["Zed", true]],
+    firstOffered: false,
+  },
+  {
+    name: "over a selection from Al|pha to Bra|vo",
+    select: (doc) => TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
+    // A selection across blocks that reads back off the page as the editor's, ProseMirror
+    // deletes itself, and the composition goes on at the caret it leaves.
+    started: [["paragraph", "Alvo"]],
+    first: atTheCaret,
+    at: 3,
+    paragraph: "AlZedvo",
+    characters: [
+      ["Al", false],
+      ["Zed", true],
+      ["vo", false],
+    ],
+    firstOffered: true,
+  },
+];
+
+/** The two ways an input method sets `Zed`: in one update, and one character more at each. */
+const ZED_UPDATES = [
+  ["in one update", ["Zed"]],
+  ["one character more at each update", ["Z", "Ze", "Zed"]],
+] as const;
+
+/** What a row reads after the page's edit of one update is read: `markedCharacters` of the
+ *  document, and the anchor and head of the editor's selection. */
+interface UpdateRead {
+  characters: [string, unknown[]][];
+  selection: [number, number];
+}
+
+/**
+ * Starts a composition with the editor's selection at `select`, sets its text through `updates`,
+ * each a `compositionupdate` and then the page's edit of it, `edits.first` for the first update
+ * and `edits.next` for each after it, given the text the update adds, each read back by
+ * ProseMirror's own DOM observer, ends it with `ended` as its text, and waits for the input rules'
+ * run at its end. `started` reads the document right after the composition starts. Answers the
+ * texts ProseMirror offered `handleTextInput` meanwhile, and what the row read after each update.
+ */
+async function composeOver(
+  view: EditorView,
+  select: (doc: Node) => Selection,
+  updates: readonly string[],
+  edits: {
+    first: (view: EditorView, text: string) => PagePlace;
+    next: (view: EditorView, text: string) => PagePlace;
+  },
+  ended: string,
+  started: (doc: Node) => void = () => {}
+): Promise<{ offered: string[]; reads: UpdateRead[] }> {
+  view.focus();
+  view.dispatch(view.state.tr.setSelection(select(view.state.doc)));
+  const offered = offeredTexts(view);
+  composeOnThePage(view, "compositionstart");
+  started(view.state.doc);
+  const reads = addedBy(updates).map((added, index): UpdateRead => {
+    composeOnThePage(view, "compositionupdate", updates[index]);
+    readAnUpdate(view, () => (index === 0 ? edits.first : edits.next)(view, added));
+    const { anchor, head } = view.state.selection;
+    return { characters: markedCharacters(view.state.doc), selection: [anchor, head] };
+  });
+  composeOnThePage(view, "compositionend", ended);
+  // Waits for the input rules' run, which the `compositionend` handler sets in a `setTimeout`.
+  await endOfTask();
+  return { offered, reads };
+}
+
+/**
+ * A composition of one line that starts over a selection replaces the selected content, whether
+ * the input method sets `Zed` in one update or one character more at each: the blocks the
+ * selection ran across become one paragraph that holds `Zed` where the selection was, and each
+ * read of an update leaves the caret at the end of the text composed so far, as ProseMirror takes
+ * it off the page. Each composed character carries the authorship mark a typed character carries,
+ * in the editor and in the shared document, and the text outside the selection none. Over the
+ * whole document, ProseMirror reads the browser's deletion of the blocks and the first update as
+ * one replace across blocks, which it offers no `handleTextInput` (prosemirror-view's
+ * `readDOMChange`), so the rows over the whole document fail where only `handleTextInput` marks a
+ * composition's text. Over a selection from one paragraph into the next, ProseMirror deletes the
+ * selection when the composition starts, and offers each update to `handleTextInput`. While it
+ * composes, ProseMirror leaves the composition's text on the page as the browser drew it, without
+ * the authorship mark the document gives it, so each read after one that marked text differs from
+ * the document from the composition's first character, and ProseMirror offers `handleTextInput`
+ * the composition's whole text: `Ze`, then `Zed`, as it did before over a selection from one
+ * paragraph into the next, and as it now does over the whole document, where it offered `e`, then
+ * `d`, while the first update's text took no mark.
+ */
+for (const selection of COMPOSED_SELECTIONS) {
+  for (const [how, updates] of ZED_UPDATES) {
+    test(`Zed composed ${how} ${selection.name} replaces the selection, each composed character typed`, async () => {
+      await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+        const { offered, reads } = await composeOver(
+          view,
+          selection.select,
+          updates,
+          { first: selection.first, next: atTheCaret },
+          "Zed",
+          (doc) =>
+            expect(blocks(doc), "the blocks the composition starts on").toEqual(selection.started)
+        );
+        expect(
+          reads.map((read) => read.selection),
+          "the selection after each update's read"
+        ).toEqual(
+          updates.map((update) => [selection.at + update.length, selection.at + update.length])
+        );
+        const expected = charactersOf(selection.characters, typedMark(view));
+        expect(blocks(view.state.doc)).toEqual([["paragraph", selection.paragraph]]);
+        expect(markedCharacters(view.state.doc)).toEqual(expected);
+        expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+        expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(
+          selection.firstOffered ? [...updates] : updates.slice(1)
+        );
+      });
+    });
+  }
+}
+
+/**
+ * A composition whose text holds a line break is not this module's to mark: from the update whose
+ * text first holds one, every read of it is marked as before, through `handleTextInput` alone.
+ * Over the whole document, the first read of an update `Zed` is typed, and the next update,
+ * `Zed\nMore`, reads `Zed` off the page again, which ProseMirror drew without the mark. Where the
+ * page splits the paragraph at the line break, that read replaces the blocks and puts `Zed` back
+ * with no mark, so no character ends marked, as before. Where the page keeps the line break in the
+ * paragraph's text, which ProseMirror reads as a space, that read is offered to `handleTextInput`
+ * as `Zed More`, all of which the typing path marks: `Zed` keeps the typist's mark, where before
+ * only ` More` took it. Both rows fail where only `handleTextInput` marks a composition's text.
+ */
+for (const { how, next, ends } of [
+  {
+    how: "splits the paragraph there ends with no character marked",
+    next: (view: EditorView, added: string) => splitAtTheCaret(view, added.slice(1)),
+    ends: [
+      ["paragraph", "Zed", false],
+      ["paragraph", "More", false],
+    ],
+  },
+  {
+    how: "keeps it in the paragraph's text keeps the typist's mark on the first read's text",
+    next: atTheCaret,
+    ends: [["paragraph", "Zed More", true]],
+  },
+] as const) {
+  test(`a composition over the whole document whose later update holds a line break, which the page ${how}`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+      const { reads } = await composeOver(
+        view,
+        (doc) => new AllSelection(doc),
+        ["Zed", "Zed\nMore"],
+        { first: overEveryBlock, next },
+        "Zed\nMore"
+      );
+      const typed = typedMark(view);
+      expect(reads[0].characters, "after the first update").toEqual(
+        charactersOf([["Zed", true]], typed)
+      );
+      const expected = charactersOf(
+        ends.map(([, words, authored]): [string, boolean] => [words, authored]),
+        typed
+      );
+      expect(blocks(view.state.doc)).toEqual(ends.map(([type, words]) => [type, words]));
+      expect(markedCharacters(view.state.doc)).toEqual(expected);
+      expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+    });
+  });
+}
+
+/**
+ * Where the first update over the whole document already holds the line break, no character
+ * takes a mark, as before, whether the page keeps the line break in the block's text, which
+ * ProseMirror reads as a space in one paragraph, or splits the block there. The first row fails
+ * where the line break of an update does not end the record of the composition.
+ */
+for (const [how, first, paragraphs] of [
+  [
+    "keeps it in the block's text",
+    (view: EditorView) => overEveryBlock(view, "Zed\nMore"),
+    [["paragraph", "Zed More"]],
+  ],
+  [
+    "splits the block there",
+    (view: EditorView) => {
+      const place = overEveryBlock(view, "Zed");
+      return splitAt(view, view.dom.children[0], place, "More");
+    },
+    [
+      ["paragraph", "Zed"],
+      ["paragraph", "More"],
+    ],
+  ],
+] as const) {
+  test(`a composition over the whole document whose first update holds a line break, which the page ${how}, marks no character`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+      await composeOver(
+        view,
+        (doc) => new AllSelection(doc),
+        ["Zed\nMore"],
+        { first, next: atTheCaret },
+        "Zed\nMore"
+      );
+      expect(blocks(view.state.doc)).toEqual(paragraphs.map(([type, words]) => [type, words]));
+      const expected = charactersOf(
+        paragraphs.map(([, words]): [string, boolean] => [words, false]),
+        null
+      );
+      expect(markedCharacters(view.state.doc)).toEqual(expected);
+      expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+    });
+  });
+}
+
+/**
+ * A composition over the whole document that a write of the page meets before its first read, a
+ * change of the document that is no read of the composition, is marked as before: that read,
+ * which reaches no `handleTextInput`, puts `Zed` in with no mark. The row fails where such a write
+ * does not end the record of the composition.
+ */
+test("a composition of Zed over the whole document that a write of the page meets before its first read marks no character, as before", async () => {
+  await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+    await composeOver(
+      view,
+      (doc) => new AllSelection(doc),
+      ["Zed"],
+      { first: overEveryBlock, next: atTheCaret },
+      "Zed",
+      () => view.dispatch(view.state.tr.insertText("Kilo ", 1))
+    );
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Zed"]]);
+    const expected = charactersOf([["Zed", false]], null);
+    expect(markedCharacters(view.state.doc)).toEqual(expected);
+    expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+  });
+});
+
+/**
+ * A composition at a caret is marked as before: its first update `Zed`, read in one text node, is
+ * offered to `handleTextInput` and typed, and the next, `Zed\nMore`, whose page edit splits the
+ * paragraph, reads `Zed` off the page again, without the mark, and is offered to none.
+ */
+test("a composition at a caret whose later update holds a line break is marked as before", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view, ydoc }) => {
+    const { offered, reads } = await composeOver(
+      view,
+      (doc) => TextSelection.create(doc, before(doc, "Bravo")),
+      ["Zed", "Zed\nMore"],
+      { first: atTheCaret, next: (view, added) => splitAtTheCaret(view, added.slice(1)) },
+      "Zed\nMore"
+    );
+    const typed = typedMark(view);
+    expect(reads[0].characters, "after the first update").toEqual(
+      charactersOf(
+        [
+          ["Alpha ", false],
+          ["Zed", true],
+          ["Bravo", false],
+        ],
+        typed
+      )
+    );
+    const expected = charactersOf(
+      [
+        ["Alpha Zed", false],
+        ["MoreBravo", false],
+      ],
+      typed
+    );
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha Zed"],
+      ["paragraph", "MoreBravo"],
+    ]);
+    expect(markedCharacters(view.state.doc)).toEqual(expected);
+    expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+    expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(["Zed"]);
+  });
+});
