@@ -569,6 +569,8 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
+	// Historical bound of the single restored wait, captured on the test goroutine as B did.
+	wait := roomWait(t)
 	var purged atomic.Int64
 	var arming, beating atomic.Bool
 	var firstBeat, secondBeat atomic.Uint64
@@ -597,7 +599,11 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 			awaitInHook(t, "beforeAwarenessRecord", "alice's removal to be recorded while her second heartbeat's record waited", gone)
 		case first != 0 && announcesAlice(entries, first) && arming.CompareAndSwap(false, true):
 			close(armed)
-			awaitInHook(t, "beforeAwarenessRecord", "alice's second heartbeat to be decided while her first's record waited", sending)
+			select {
+			case <-sending:
+			case <-time.After(wait):
+				t.Error("alice's second heartbeat was never decided while her first's record waited")
+			}
 		}
 	}
 	runAwareness(t, pair.taskA)
