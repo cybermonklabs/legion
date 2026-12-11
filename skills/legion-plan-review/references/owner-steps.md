@@ -85,7 +85,7 @@ An owner working another current step cannot complete, sign off or return that s
 `OWNER_STEP_WAITS_FOR_MERGE_FORWARD` requires the retold step at the resulting head.
 The owner implementation step and owner retro retain their permitted completion paths.
 A merge-maker does not wait for a separate landed notice addressed to itself.
-A post-merge owner-review request waits for the review App and the required exact-head approval.
+A post-merge owner-review request waits for the review App and any approval that the repository requires at that head.
 It is the one forward message where the owner also works the current step.
 The merge ask ends on its merge, PR close/merge, implementation entry, leave, hold, reset, adoption or a newer ask to another agent.
 A lost merge/review assignment requires its recorded recovery. Do not substitute yourself for another failed agent.

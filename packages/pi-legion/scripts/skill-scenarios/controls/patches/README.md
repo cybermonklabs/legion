@@ -418,12 +418,12 @@ The source controls at `45b6f17be5c444d02a2967b490e3e687057e715c` were control-t
 Their bytes and retired paths are not live recipes here.
 
 **Approval procedure.**
-Neither original broad patch has an `outbox.go` hunk.
-Its independent conflict-resolution approval procedure is unchanged context, not a controlled rule,
-so every control keeps `record.MergedHeadApproval` and every caller unchanged.
-No patch restores `Ask no new review`.
+No patch has an `outbox.go` hunk.
+`record.MergedHeadApproval` keeps `main`'s wording: merge or queue the head once the required checks pass, and ask no new review.
+Every control keeps that helper and every caller unchanged.
 `MergeForwardMessage.Message`'s ask and landed-merger arms, and `startReport`'s merged-forward merger arm, still use that helper.
-The loaded `merge-the-base.md` retains clean-merge and independent exact-head approval, the reader's independence and repository-required reviews.
+The loaded `merge-the-base.md` states the forward-merge rule: no read, no new Legion approval and carries of non-CI passes.
+It also states the rule for a merge of another issue's branch, and it keeps repository-required reviews.
 
 **Live-proof observations.**
 `retroLive.mergedEarly` requires the report-first instruction immediately followed by the complete `DEFECT_ISSUE_CLOSED` fallback with the correct root topic.
@@ -440,7 +440,7 @@ The feature proof inputs have these SHA-256 values:
 | --- | --- |
 | `packages/daemon/internal/daemon/retro_after_close_live_test.go` | `e9ff178c0fe2a6f527c022007162d40e8a8a9212a741458bebfe433c80f1f462` |
 | `scripts/e2e/retro-after-close.sh` | `7a7babbe207ae7a0e559006f654699c2232d9e4aeb66ff1b0c1b063282043611` |
-| `scripts/e2e/docs/retro-after-close.md` | `947f635a9f18e1bbc8a270a1d93a6549968f18a899cd5d40b34bf62b7269e766` |
+| `scripts/e2e/docs/retro-after-close.md` | `fd1dc86b4404087e0dc6f6b5d70756f35ed5f7ef9d5e6f1dd70b1a5983141ea3` |
 
 The manifests name these exact inputs, in their recorded order:
 
@@ -450,8 +450,8 @@ The manifests name these exact inputs, in their recorded order:
 | `forward-main-texts.txt` | `21c713c45dbd8bfa7093cf13b5be5e4a7ad0e14b48ba210a03af0018f3b9d5c7` |
 | `forward-merged-task.txt` | `f24e619bcccbbb770f55f2cb8fb28910bd28ae516305c67ef12272666a2b2fef` |
 | `patches/forward-merged-route.patch` | `1f2c84762c2947578ddadb6ff91a8967525a6ed36c050705371cdbe817d0803b` |
-| `patches/forward-forward-only.patch` | `dd39f560492f1009b50d3f1b0fec4a0d291e695d753f4cd2c4625f1d4274a465` |
-| `patches/forward-main-texts.patch` | `741aaa232f859c701897954779ec689529867f271e9abf30939428f7c2173a41` |
+| `patches/forward-forward-only.patch` | `2f6cc32bc15bb192790263df9d52ff0ca006a479cf74980020d74b99df0288c5` |
+| `patches/forward-main-texts.patch` | `4bf10dabb34ec83611e4ef907cfa1ff0efa1e7ed723440862ac673d29fbd9d32` |
 | `patches/forward-merged-task.patch` | `dac3991d4d50da166285b1af0aac13320c60856300ba1ede55091e6ca045e27c` |
 | `patches/forward-stacked.patch` (unchanged) | `bc75a1242f082a9702b2008776f1a24190d24312b570620ec0f403bce0adbe32` |
 
@@ -524,6 +524,7 @@ The broad patch adds these cuts for forward-only and main-texts:
   The control restores the original fault-in-the-change return scope.
   Retained boundary: Base-required check comparison, valid-return adjacent-defect naming and no separate report,
   stale-design and architect-requested-ancestor routes, approvals and gates.
+  Re-cut: The step 5 context line of hunk `@@ -37,2 +36,2 @@` now quotes the v49 forward-merge rule's step 5; no cut line changed.
 
 - `skills/legion-retro/SKILL.md`
 
@@ -597,7 +598,7 @@ The broad patch adds these cuts for forward-only and main-texts:
   Cut: Retro row, unmet overview, stale-news exception, bounded merger returns,
   after-last-step report/no-phase/no-return and category list, no-deferral copy and already-merged reporting route.
   Retained boundary: Acceptance returns, automatic failed-check next changes, failed-CI exception, sibling/wording routes,
-  independent approvals, queued-conflict behavior, closed/stacked and next-change lifecycle.
+  the forward-merge carry and the rule for a merge of another issue's branch, queued-conflict behavior, closed/stacked and next-change lifecycle.
 
 - Site `troubleshooting.md`
 

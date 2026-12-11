@@ -43,7 +43,7 @@ Without those, follow the assigned task's actual completion path.
    Apply the check's current `when` and placement rules, including default-branch placement where required.
 9. Name each check and its result in the acceptance comment before `sign_off`.
 
-The finished worker of each deciding step judges a later base-merge head without restarting its phase.
+After a forward merge of the default branch, each non-CI pass carries to the new head, as `skill://legion-pr-state/references/merge-the-base.md` says.
+After a merge of another issue's branch, the finished worker of each deciding step judges the new head without restarting its phase.
 It carries unaffected evidence with the original control and reruns affected checks.
-A conflict resolution also needs the independent exact-head approval defined in the merge procedure.
 No maker-records-results fallback replaces that deciding worker.

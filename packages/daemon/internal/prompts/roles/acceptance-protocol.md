@@ -35,8 +35,9 @@ Do not sign off on behalf of the owner.
 
 A merge-forward hold stops workspace writes and old-head completion, not the running turn or own background jobs.
 The merging agent does not wait on its own merge message.
-After a landed merge, read its named head and apply the shared merge-impact procedure.
-Require the applicable independent conflict-resolution approval, not a new review round for a clean merge.
+After a landed merge, read its named head.
+A forward merge of the default branch needs no read of its resolution and no new Legion approval, and each pass that counted before it counts at the new head.
+Judge a merge of another issue's branch as `skill://legion-pr-state/references/merge-the-base.md` says.
 Report the resulting reviewed head explicitly.
 `HANDOFF_HEAD_MERGED_FORWARD` means the replaced-head report completed nothing.
 Do not resend it unchanged.

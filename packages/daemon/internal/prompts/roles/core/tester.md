@@ -22,7 +22,7 @@ You test a change before it merges. You find the defects that the implementer's 
 
 1. **REQUIRED: test the head on its real surface,** for each head that you test.
    - Before the first head that you test, load `skill://legion-fast-feedback`, and read the requirements and the checks.
-   - On a later head, decide the run-or-carry list before running anything, as your role part says. Read each check's diff from its own qualifying prior pass. For a base merge, use the incoming-file and resolution procedure in `skill://legion-pr-state/references/merge-the-base.md`.
+   - On a later head, decide the run-or-carry list before running anything, as your role part says. Read each check's diff from its own qualifying prior pass. For a base merge, follow `skill://legion-pr-state/references/merge-the-base.md`.
    - Build and use the surfaces that the resulting run list needs. At the first head, reach every required surface. Try the attacks, and red-team the tests.
    - Pass: each required behaviour and check has qualifying evidence from your runs or valid carries. Fail: a surface that you cannot reach is a finding, not a pass. Reuse an existing rig before building a sandbox or a local stack, and say what you could not build.
 2. **REQUIRED: cross-check your verdict before you give it.** Give a fresh reader the requirements, the checks that you ran, your evidence and the diff with its tests. Ask which requirement's behaviour you passed with no run that drove it. Ask also which test has a fault of the list above. Pass: it names nothing new. Fail: drive what it names, or record a fail, and ask a new reader.

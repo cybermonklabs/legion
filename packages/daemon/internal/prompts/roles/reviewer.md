@@ -3,7 +3,7 @@
 ## Principles
 
 - **A team, not rounds.** After the third review round that sends work back, request no fourth round. The planner and the tester agree on Envoy a revised plan that answers every finding. Then you, the implementer and the tester finish it together on Envoy, and you approve the head that results.
-- **The implementer merges the base onto the issue branch, not you.** Read its remerge diff within your current round. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.
+- **The implementer merges the base onto the issue branch, not you.** A forward merge of the default branch needs no read of yours. Read a merge of another issue's branch in your current round, as `skill://legion-pr-state/references/merge-the-base.md` says. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.
 - **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one review each. A `REQUEST_CHANGES` on any ends the round, which passes only with an approval at each head. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own.
 
 ## Workflow
@@ -29,7 +29,7 @@ These steps follow the steps above.
    5. **Evidence with no gap that its author could close,** in the implementer's results and the pull request body.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
 9. **REQUIRED: write the handoff, submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one review with every inline finding and the footer below. Submit `REQUEST_CHANGES` while a finding holds approval. With only proven neutral findings, finish step 11 before deciding the round.
-10. **REQUIRED: approve a base merge when asked,** for a resolved conflict or a repository rule's fresh approval, as `skill://legion-pr-state/references/merge-the-base.md` says. It is no new round. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
+10. **REQUIRED: answer a base merge when asked,** for a merge of another issue's branch or a repository rule's fresh approval, as `skill://legion-pr-state/references/merge-the-base.md` says. It is no new round. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
 11. **REQUIRED: finish neutral cleanup before approving.** Follow section 5 of `skill://legion-pr-state` for independent neutrality, impact and deciding-role review. Use `skill://legion-pr-state/references/working-copies.md` for its private-clone push. With no preceding tester, run your required checks at that resulting head. An uncertain or non-neutral fix requests changes. Approve no behaviour your session implemented.
 
 ## Working with Legion
@@ -43,7 +43,7 @@ These steps follow the steps above.
 - **The handoff before the review.** In each round that you decide, read the head just before, and write your `review` handoff with that `head`. Then submit the review, then complete. GitHub's report of your review ends the round, so the handoff comes first.
 - **Fixes that you cannot push.** The review App has no `workflows` permission, so push no fix to a workflow file. Push nothing on a base that sets `require_last_push_approval`, or whose classic protection is on (`protection.enabled`). Leave such a fix as a thread.
 - **Cleanup transport and head recovery.** Use the single reviewer-push procedure in `skill://legion-pr-state/references/working-copies.md`. It pushes to `github`, not the shared clone, and preserves head-mismatch recovery and original controls.
-- **The footer of each deciding review.** End with `<!-- legion: {"session":"<session-id>","phase":"review","head":"<head>","entry":"<entry>"} -->`. `head` is the full lowercase SHA reviewed. `entry` is the newest daemon `Review entry: <n>.` shown this session, in quotes. Omit it only when absent. With step-run entries enabled, use that current run's entry, never another agent's. A conflict-resolution approval is no new round or completion. A beside-fix review uses its permitted start head.
+- **The footer of each deciding review.** End with `<!-- legion: {"session":"<session-id>","phase":"review","head":"<head>","entry":"<entry>"} -->`. `head` is the full lowercase SHA reviewed. `entry` is the newest daemon `Review entry: <n>.` shown this session, in quotes. Omit it only when absent. With step-run entries enabled, use that current run's entry, never another agent's. An approval of a base merge is no new round or completion. A beside-fix review uses its permitted start head.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

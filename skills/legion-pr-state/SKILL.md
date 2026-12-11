@@ -54,9 +54,9 @@ A merge keeps each pushed commit that reviews, CI runs and stacked branches name
 
 For a head that is not queued, the daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age, a time window or a queue jump alone starts no merge. Merge nothing into a queued head, clean or conflicting, and push no merge of the base to it: part 3's queue reference decides. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
 
-Read `skill://legion-pr-state/references/merge-the-base.md` to make, check, read, approve or request a base merge, judge a moved-base head, or answer a merge-forward hold.
+Read `skill://legion-pr-state/references/merge-the-base.md` to make, check or request a base merge, carry or judge results at its new head, judge a moved-base head, or answer a merge-forward hold.
 
-An approval carries to the new head only where the merge is clean: one parent is the approved head, the other is on the base, and the remerge diff is empty. A merge that resolved a conflict needs an independent approving review of the exact new head, which is no new round, as that reference says. A review that the repository requires stays required.
+A forward merge of the default branch needs no read of its resolution and no new Legion approval, and no step runs again for it: each pass that counted at the head before it counts at the head after it. A merge of another issue's branch joins that work, so the tester and the reviewer work again on what it changed, as that reference says. A review that the repository requires stays required.
 
 ## 5. Read and record check results
 

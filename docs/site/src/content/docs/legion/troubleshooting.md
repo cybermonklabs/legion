@@ -2237,14 +2237,11 @@ These arrive as messages on the Dispatch issue:
   while the issue stays in `merging`, unless the head is still queued.
   For a queued base conflict, it leaves the entry queued, reports the head, base SHA and conflicting files once, and waits.
   It pushes nothing and takes nothing out for that conflict, as [the queue rule](/legion/legion/concepts/#the-merge) describes.
-  After a permitted base merge, the finished deciding workers judge their earlier passes and run affected checks again.
-  The daemon starts no review round for that head.
-  A clean merge needs no new Legion approval.
-  A conflict-resolving merge needs an approving GitHub review of the exact new head.
-  The reader must have made neither the merge nor a commit of an implementation step of the change.
-  It compares the pull request's own change before and after resolution.
+  After a permitted forward merge of the default branch, the merger records each non-CI `before_merge` pass at the new head as a carry, with no read of the merge and no run.
+  The daemon starts no review round for that head, and the head needs no new Legion approval.
+  After a merge of another issue's branch, the tester and the reviewer judge again what the merge changed.
   The procedures are in `skills/legion-pr-state/references/merge-the-base.md` and `skills/legion-pr-state/references/check-results.md`.
-  The merger merges once those results, the applicable approval and the repository's required checks and reviews stand.
+  The merger merges once those results and the repository's required checks and reviews stand.
   On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
@@ -2367,8 +2364,8 @@ completion is made again at the new head. A completion of a phase the issue has 
 recorded or refused as a completion behind its phase entry is
 ([Concepts](/legion/legion/concepts/#review-signalling)).
 A merge forward after the reviewer's approval starts no review round.
-A conflict-resolving merge still needs the independent approval of its exact new head, which the merger requests.
-A clean merge needs no new Legion approval, and the repository's required reviews remain required.
+A forward merge of the default branch, clean or with a resolved conflict, needs no new Legion approval, and each non-CI `before_merge` pass carries to the new head with no run.
+The tester and the reviewer judge again what a merge of another issue's branch changed, and the repository's required reviews remain required.
 A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:

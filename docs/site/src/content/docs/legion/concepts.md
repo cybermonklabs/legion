@@ -699,12 +699,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
   phase the issue has already left is recorded or refused as the next item says.
   A merge forward restarts no phase, before or after the reviewer's approval.
-  The finished worker that decides each check judges its earlier pass at the new head and runs an affected check again.
-  A clean merge needs no new Legion approval.
-  A conflict-resolving merge needs an approving GitHub review of the exact new head.
-  The reader must have made neither the merge nor a commit of an implementation step of the change.
-  It compares the pull request's own change before and after resolution, as `skills/legion-pr-state/references/merge-the-base.md` says.
-  This approval starts no review round.
+  A forward merge of the default branch, clean or with a resolved conflict, needs no read of its resolution and no new Legion approval, and runs no step again.
+  A pass that counted at the head before it counts at the head after it.
+  That pass of each non-CI `before_merge` check is recorded at the new head as a carry that names the merge, with no run: by the merger in `merging`, and before that by the step that decides the check, in its next round.
+  A merge of another issue's branch joins that work, so the tester and the reviewer judge again what it changed, as `skills/legion-pr-state/references/merge-the-base.md` says.
   Reviews required by the repository remain required.
   In `accepting`, the architect signs off the resulting head once its evidence and applicable approval stand.
   In `merging`, the merger merges that head under the same conditions and the repository's rules.
@@ -839,10 +837,9 @@ queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger applies [the same check and approval procedure](#review-signalling) after its own merge of the base.
-A clean merge needs no new Legion approval.
-A conflict-resolving merge needs the independent approving review of its exact new head.
-Each check the merge affects runs again, and the finished deciding workers judge the other passes there.
+The merger follows [the same rule](#review-signalling) after its own merge of the base.
+After a forward merge of the default branch, it asks no new Legion approval and records each non-CI `before_merge` pass at the new head as a carry, with no run.
+After a merge of another issue's branch, it asks the tester and the reviewer to judge again what the merge changed.
 Where the base's own rules
 require an approving review and drop an approval on a push, or require an approval of the last
 push, the merger asks the reviewer for that approval and merges once it is given.
@@ -872,11 +869,11 @@ The merger merges the base forward in the issue workspace and resolves the confl
 It adapts the change in that merge commit where the base changed code the change uses.
 It runs the merge's safety checks, posts the merge's comment and pushes.
 Those safety checks are not Verification results.
-The finished worker of each deciding step judges its earlier non-CI passes at the new head.
-It runs an affected check again and records an unaffected carry with its earlier head and reason.
+A forward merge of the default branch needs no read and no new Legion approval: the merger records each non-CI `before_merge` pass at the new head as a carry, with no run.
+After a merge of another issue's branch, the finished worker of each deciding step judges the new head: it runs an affected check again and carries an unaffected one with its earlier head and reason.
 The shared procedures are in `skills/legion-pr-state/references/merge-the-base.md` and `skills/legion-pr-state/references/check-results.md`.
 The daemon asks the merger when two reads find the head conflicting, and starts no review round for the resulting head.
-The merger obtains the [applicable approval](#review-signalling), including independent exact-head approval after conflict resolution, before merging.
+The merger obtains the [applicable approval](#review-signalling) before merging.
 For a queued head, neither that ask nor a `DIRTY` merge state proves a current base conflict.
 The merger first tests the head against the base's tip with `git merge-tree`.
 Whether that tree is clean or conflicting, the merger leaves the entry queued and pushes nothing for that condition.

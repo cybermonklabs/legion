@@ -3614,13 +3614,14 @@ func (p MergeForwardMessage) readMerge() string {
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
 }
 
-// MergedHeadApproval keeps merger tasks and merge-forward messages on one approval procedure.
-// The head can name the current SHA or the merge's future head in an ask.
-// No daemon review round restarts. A conflict resolution still needs independent approval.
+// MergedHeadApproval tells the merger to merge the pull request at head once the repository's
+// required checks pass, with no new review. The head is the one a merge of the base forward left,
+// named as its message names it ("head <sha>", or "the new head your merge leaves" in the ask).
+// The merger's merge-forward ask and landed message (MergeForwardMessage.Message) and its task at
+// a head a merge forward left (workflow's startReport) state that rule with it and nowhere else.
 func MergedHeadApproval(head string) string {
-	return " Merge the pull request at " + head + ", or put it in the merge queue there, only as `skill://legion-pr-state/references/merge-the-base.md` says." +
-		" A clean merge needs no new Legion approval, and a merge that resolved a conflict needs an approving review of " + head +
-		" by an agent that made neither the merge nor a commit of an implementation step of the change."
+	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the checks that the repository requires pass." +
+		" Ask no new review."
 }
 
 // PullRequestLinkRead is the daemon's read of a pull request that the row's issue links in Dispatch
