@@ -3,7 +3,8 @@ title: Giving a project to another owner
 ---
 ### Giving a project to another owner
 
-Every project has one owner, the full member who changes its access list and whether it is public or private (`projects.owner`).
+Every project has one owner, a full member recorded in `projects.owner`.
+Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh

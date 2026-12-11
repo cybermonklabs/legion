@@ -3,10 +3,10 @@
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:5175b48b3b05914fa6d5a3e11286ee67cd3dade60c21dafc60b765d61e34a5d2
 --
 -- The block schema moves from version 11 to version 12, for the decision and reading block
--- types. `pmdoc/schema/blocks.json` adds two typed blocks and one attribute of `ask`, each read
+-- types. `pmdoc/schema/blocks.json` added two typed blocks and one attribute of `ask`, each read
 -- from version 12. `decision` and `reading`, every attribute of `decision`, and `ask`'s `shaped`
--- are created only from version 13 (`creatable_since` 13), so a build of version 12 reads and
--- validates a stored one and refuses to create one:
+-- were created only from version 13 (`creatable_since` 13, raised to 15 by 20261201081635), so a
+-- build of version 12 reads and validates a stored one and refuses to create one:
 --
 -- - `decision`, an agent's decision, holding any blocks (`block+`), with the attributes
 --   `uncertainty` (an enum of low, medium and high with no default), `uncertainty_reason`,

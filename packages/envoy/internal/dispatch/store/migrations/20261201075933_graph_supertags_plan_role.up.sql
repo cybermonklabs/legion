@@ -3,14 +3,14 @@
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:021303c354bdbc00931b34df4341a67f70b489676b10f23037179bcf66f1dccb
 --
--- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gives the schema an
+-- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gave the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
 -- and whose two attributes are the strings `type` and `model`, each with the default "", a type a
--- build reads from version 13 and creates from version 14, and declares version 13. A
+-- build read from version 13 and created from version 14, and declared version 13. A
 -- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
 -- the type of its step, `model` its model and its text its prompt. A build of this release reads a
 -- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); the next release creates it.
+-- refuseUncreatable); later raises moved its creation to version 17 (20261210181500).
 --
 -- The raise keeps uncreatable the elements 20261129151022_graph_supertags_decision_reading
 -- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
@@ -53,7 +53,7 @@
 -- and installs a store schema above its own version at its own version (pmdoc.Install's
 -- asOfVersion), so it serves its own version, 12, which leaves `plan_role` out, and keeps serving.
 -- No build of this release puts `plan_role` into a document that holds none, so a document holds
--- one only where a build that creates it, at version 14 or later, wrote it. The release before
+-- one only where a build that creates it, at version 17 or later, wrote it. The release before
 -- reads such a document as holding an element it does not know (pmdoc.ErrUnknownElement), which
 -- the document routes answer 409 DOC_NEWER_CONTENT. It reads `decision`, `reading`, their
 -- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their

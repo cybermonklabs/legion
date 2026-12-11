@@ -2,7 +2,7 @@
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:52b32192184ce040f0ab0a06f4651d2c7fb0e4136cc41d7d2fba784829d2a891
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
--- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declares version 15,
+-- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
 -- the version of the release that holds the typed-node pass, the pass that writes the nodes of a
 -- `decision` block, of a `reading` block and of an ask's `shaped`. So this release creates them:
 -- 20261201081635_graph_supertags_check_ci_repo leaves the block types `decision` and `reading`,
@@ -16,12 +16,12 @@
 -- 20261201075933_graph_supertags_plan_role adds, read from version 13, and `check`'s attribute
 -- `ci_repo`, which 20261201081635 adds, read from version 14. A raise of the version by a change
 -- that is not an element's writer sets that element's `creatable_since` to the new version plus one
--- where it stands at the new version or below, and this release writes neither: the file creates
--- each from version 16. This migration moves the `creatable_since` of the type node `plan_role` and
--- of the attribute node `check/ci_repo` from 15 to 16 and leaves their `since` as it was: a store at
--- version 15 whose nodes kept 15 would have every build of this release create them. `plan_role`'s
--- attributes `type` and `model` carry no element versions and follow their type, so their nodes
--- stay as 20261201075933 wrote them.
+-- where it stands at the new version or below, and this release writes neither: the file then
+-- created each from 16 (20261210181500 moves both to 17). This migration moves the `creatable_since`
+-- of the type node `plan_role` and the attribute node `check/ci_repo` from 15 to 16 and leaves their
+-- `since` as it was: a store at version 15 whose nodes kept 15 would have every build of this
+-- release create them. `plan_role`'s attributes `type` and `model` carry no element versions and
+-- follow their type, so their nodes stay as 20261201075933 wrote them.
 --
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,
 -- not the file, so the change reaches a store only as a migration, in the release of the binary
@@ -68,7 +68,7 @@
 -- writes with a decision, a reading or an ask's `shaped`, and creates none of them, since their
 -- `creatable_since`, 15, is above its version. None of them creates `plan_role` or `ci_repo`, whose
 -- `creatable_since` is 16, and neither does this build, so a document holds one only where a build
--- of version 16 or later wrote it. The way back is the image alone, and the store stays at version
+-- of a version above 16 wrote it. The way back is the image alone, and the store stays at version
 -- 15: a build of version 12, 13 or 14 leaves a version schema_migrations records and it has no file
 -- of as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A
 -- later return to this release finds the migration recorded and runs nothing.

@@ -72,7 +72,10 @@ At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernet
 A deployment that runs more than one replica rolls, so scale it to zero first, as for the release that moves live updates to `/ws/live` and adds keyed writes, above.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
-A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`isSessionSwitch`, `api/messages.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
+A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
+It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
+A new server sends that shape with `connected_only`, whatever the request says (`internal/dispatch/api/message_delivery.go`).
+A stopped session refuses it and its attempt records `the session is stopped`:
 stored for a stopped session, the line would change that session's model at an unknown later time.
 Every other message whose body is such a line - an issue message, a mention, a broadcast copy, a BTW, a session's message, one an agent wrote for its person - reaches the session as a card and changes no model, so a new server queues it for a stopped session like any other message.
 A tab opened before the deploy sends the switch without `connected_only`, and a new server holds it to a running session by that rule all the same, so that tab needs no reload for it.
@@ -200,6 +203,7 @@ What the two processes share, and what each keeps to itself:
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
 
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs `api.RunParentStatusFixAtBoot` after every caller of the lease pool has reserved its connection.
@@ -487,6 +491,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+    Block schema version 16 reads and creates three optional `plan_task` values: `size`, written as `45m`, `2h` or `1h30m` and stored as whole minutes, and `skills` and `docs`, each a list of strings.
+    An omitted `size` stays absent; an empty list records no extra skills or documents.
+    During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
+    A later roll between builds of 16 adds no such freeze.
+    After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
     This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them ([migration `20261126040100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261126040100_refs_forms_decisions_relay_trigger.up.sql)).

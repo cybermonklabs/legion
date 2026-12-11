@@ -194,6 +194,19 @@ Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go tes
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
 
+The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
+Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
+Outside CI, the creation proof skips for a non-superuser because pg_textsearch is untrusted.
+On GitHub Actions (`GITHUB_ACTIONS=true`), it fails instead because CI must provide a superuser test login.
+Set `DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL` to a separate PostgreSQL 18 server with pgvector but no pg_textsearch extension files.
+Set `DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL` to a separate server with pgvector and pg_textsearch files, but without its library preloaded.
+Both failure fixtures need superuser test logins.
+Run these named checks from `packages/envoy`:
+
+```sh
+go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
+```
+
 The commands above do not run the opt-in memory, multiprocess and two-build suites.
 Use those suites for claims about real servers running together on one database.
 Each needs `DISPATCH_TEST_DATABASE_URL`.

@@ -4,7 +4,7 @@ title: Reference graph
 ## Reference graph
 
 Mentions (`dispatch://` references, and dashboard URLs at an address of the server's: `DISPATCH_SERVER_URL`, a served address or a former address) in document versions, ask questions, comment bodies, and issue messages are indexed into `refs` on every write;
-migration `0032_refs_provenance` gives each edge a `kind`, `created_at`, and `source_seq` (the `events.id` that introduced it), and creates the `graph_edges` view, which unions those mentions with the structural relations already stored on the node tables (`child_of`, `attached_to`, `anchored_to`, `owned_by`, `replies_to`, `followed_by`).
+migration `0032_refs_provenance` gives each edge a `kind`, `created_at`, and `source_seq` (the mention's publication position in `events.id`), and creates the `graph_edges` view, which unions those mentions with the structural relations already stored on the node tables (`child_of`, `attached_to`, `anchored_to`, `owned_by`, `replies_to`, `followed_by`).
 A tab of an issue that is a view of the issue, as the dashboard's pages file (`packages/contracts/src/dashboard-pages.json`, which the server embeds as the copy `internal/dispatch/text/dashboard-pages.json`) names them, is a mention of the issue: its page (`/issues/<KEY>/activity`) and its reference (`dispatch://<KEY>/activity`, and `dispatch://<KEY>/log` for the Conversation tab) are each an edge to the issue, and a document's page by the singular `/issues/<KEY>/artifact/<slug>` names the document as the plural does.
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block ([migration `20261101144855`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261101144855_block_pointer_links.up.sql)).
@@ -32,6 +32,11 @@ the node's `pin` carries the block's text at `N` and says whether the block is `
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
 an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
 Text stored before the release, and text an earlier build writes during the roll, is indexed by the server's block-index reconciliation (lease `block-index`), with no command run.
+A late block index publishes every mention no earlier read could have listed at the `references.published` event its own transaction appends.
+Already published mentions keep their positions, including a document's mention moved onto its blocks; creation and excerpt provenance stay unchanged, and graph tuples keep the indexed version's event as their cause, or the sentinel where no event recorded it.
+A pass that publishes no mention appends no event.
+The event's payload names the document (`artifact_id`), its indexed `version` and that version's `version_event_id`, null where no event recorded it.
+The event has no owner, is quiet and wakes nobody, and enters no owner's history or NATS topic.
 
 A comment and a message are blocks too (migrations `0142`-`0144`).
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;

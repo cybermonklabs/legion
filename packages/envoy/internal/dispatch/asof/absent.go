@@ -30,7 +30,6 @@ type AbsentField struct {
 // B: reasonMigrationFill.
 // T: reasonBody.
 // H: reasonGitHub and reasonCurrentDeploy.
-// S: reasonBroadened.
 const (
 	reasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	reasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
@@ -113,7 +112,6 @@ const (
 	// reasonCurrentDeploy covers not_counted for results of production or graph checks read
 	// after merge or on the default branch (api's readsTheLiveDeploy).
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	reasonBroadened     = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -395,7 +393,6 @@ func blockFields(prefix string) []AbsentField {
 // snippet tree, and not the snippet.
 func searchFields() []AbsentField {
 	return []AbsentField{
-		{"/query/broadened", reasonBroadened},
 		{"/results/*/href", reasonGraph},
 		{"/results/*/snippet", reasonAskWording},
 		{"/results/*/snippet_tree", reasonAskWording},

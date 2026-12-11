@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -54,7 +54,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 // make and the handler that then makes it cannot disagree about which object the path named
 // (project_scope.go).
 //
-// Such a value is no id written short (text.IsIDPrefix refuses its colons, braces, and a whole
+// Such a value is no id written short (mentions.IsIDPrefix refuses its colons, braces, and a whole
 // uuid alike), so without this it would reach a `::uuid` column as the caller spelled it.
 // Postgres reads the braced and 32-digit spellings and refuses `urn:uuid:` ("invalid input
 // syntax for type uuid"), so that one address, which this server reads, would answer 500 where
@@ -80,7 +80,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // does not hold is the route's IDs column, which a route file fills from its declaration's ID; a
 // route whose pattern carries no id is returned unwrapped and pays nothing.
 //
-// A value that is no id written short (text.IsIDPrefix — at least eight hex digits and hyphens,
+// A value that is no id written short (mentions.IsIDPrefix — at least eight hex digits and hyphens,
 // never a whole uuid) is left as written with no query, so a whole id, a slug, a numbered id, a
 // seven-character stub and a block id such as b1 or ship_it cost nothing and get the answer they
 // always got, the 400 of a route that parses its id included. The one such value this does
@@ -113,12 +113,12 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		canonicalizeUUIDPath(r, "id")
 		var id, blockID string
 		if entry.Kind != "" {
-			if value := r.PathValue("id"); text.IsIDPrefix(value) {
+			if value := r.PathValue("id"); mentions.IsIDPrefix(value) {
 				id = value
 			}
 		}
 		if entry.Blocks {
-			if value := r.PathValue("block_id"); text.IsIDPrefix(value) {
+			if value := r.PathValue("block_id"); mentions.IsIDPrefix(value) {
 				blockID = value
 			}
 		}
@@ -255,7 +255,7 @@ func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err 
 // describes: the route's own 404 where the value can start a uuid, and none where it cannot or
 // where the route answers no 404 for an id it does not hold (NoNotFound).
 //
-// A value text.IsIDPrefix accepts can still be no prefix of any id: one longer than a uuid, or
+// A value mentions.IsIDPrefix accepts can still be no prefix of any id: one longer than a uuid, or
 // one writing a hyphen where a uuid has a hex digit — `a061-e3f2-…`, the spelling with a hyphen
 // after every four digits, which Postgres reads as a whole uuid and every handler behind this
 // reads as the row it names (project_scope.go, INFRA-264). Such a value matches nothing because

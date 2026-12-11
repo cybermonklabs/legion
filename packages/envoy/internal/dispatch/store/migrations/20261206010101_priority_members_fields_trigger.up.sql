@@ -77,7 +77,7 @@
 -- Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every
 -- event a session appends with a title in its origin takes the lock at its commit, whatever its
 -- owner: an issue, a document, a project, or none (a message to a session, a priority's write;
--- `eventOwnerKey` in `internal/dispatch/events/broker.go`).
+-- the broker's owner-key function in `internal/dispatch/events/broker.go`).
 -- So a message, a document's event or a project's event of an agent waits at its commit, as an
 -- append to an issue does, for each recompute and each batch of the fills that holds the lock or
 -- asked for it first, the fields fill's last batch included, which reads all of `priority_members`

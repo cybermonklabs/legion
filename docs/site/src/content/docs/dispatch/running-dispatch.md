@@ -354,13 +354,14 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
 
 2. Build the web app:
 
@@ -684,9 +685,14 @@ before. It holds:
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
+  (the API and the GitHub proxy), `merge_window` (the merge window's reconcile and evaluator,
+  including the reads that confirm the conflict worker's token mints), `merge_group_cancel` (the
+  merge-group cancel's worker), `rate_reading` (the reading itself) and `other` (anything
   else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  today it calls with the App's own credential alone. The merge-group cancel calls with the
+  cancel App's tokens, so its calls count under the cancel App's installations, which the reading
+  never prints, since it lists the primary App's installations alone; the cancel's `dispatch:
+  merge group cancel request` lines carry those calls and their rate headers instead.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -696,8 +702,10 @@ send nothing while one holds, and may ban an integration that goes on. So once G
 of this server's calls with an installation's token with a secondary limit, the server sends that
 installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
 at most an hour), and the line carries the hold as its `error`. A reading that fails carries
-`error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+`error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
+refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
+gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
+before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
 more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
 For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
@@ -709,9 +717,12 @@ Accepted resets cannot extend the window beyond five minutes after its first res
 accepted answer's own reset schedules its last-minute reading. A new window starts only after
 the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each installation listed. A list that fails, or that holds no
-installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
-resets the server read before, so the reading before those resets is still taken.
+from. So a reading logs a line for each installation listed. A list that fails logs one error line
+for each installation the server's last answered list held, with that list's owner, permissions
+and installation count and `before_reset` from the resets the server knows. A list that holds no
+installation, or that fails while the server holds no installation from an earlier list, logs one
+line with its `error` and no `permissions`. A reading that fails keeps the resets the server read
+before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several

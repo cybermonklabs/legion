@@ -25,21 +25,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// openServerStore opens the server's database at production's pool sizes (store.Open), or for a
-// test process given DISPATCH_TEST_POOL_BUDGET within that budget (store.OpenWithin), whose scaled
-// pool sizes (store.PoolSizes) it logs so a test can read them.
+// openServerStore opens the server's database (store.Open), applying any test-only pool options
+// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
+// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
+// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
+// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	if boot.PoolBudget == 0 {
-		return store.Open(ctx, boot.DatabaseURL)
+	var opts []store.OpenOption
+	if boot.PoolBudget > 0 {
+		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
-	database, err := store.OpenWithin(ctx, boot.DatabaseURL, boot.PoolBudget)
+	if boot.PoolIdle > 0 {
+		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
+	}
+	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
-	sizes := database.Pool.Sizes()
-	slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-		"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
-		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	if boot.PoolBudget > 0 {
+		sizes := database.Pool.Sizes()
+		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	}
 	return database, nil
 }
 
@@ -56,6 +64,10 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
+	// The indexes a search of the present reads on search_items are built here, after the
+	// migrations, where the table is small, and otherwise by a background task once the process
+	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -245,6 +257,7 @@ func (startup *startupState) openDatabase() {
 	startup.webDistDir = webDistDir
 	startup.dashboardBuild = dashboardBuild
 	startup.fileStore = fileStore
+	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
 }
 
@@ -292,33 +305,57 @@ func defaultWebDistDir(configured string) (string, error) {
 	return filepath.Join(cwd, "packages", "dispatch", "web", "dist"), nil
 }
 
-// explainMigrateError wraps a migration failure Postgres attributes to a missing CREATE
-// permission on the vector extension (0072_embeddings_core.up.sql's `create extension if not
-// exists vector`) with what that actually means operationally: the deployment's own bootstrap
-// (the cluster's master role, which this application's migration role is not) must create the
-// extension before this Dispatch ever boots against this database - a one-time ops dependency,
-// not a bug in the migration retried. Every other migration failure passes through unchanged.
+// explainMigrateError wraps a migration failure that means the database server lacks what
+// Dispatch's extensions need, with what that means operationally, and passes every other
+// migration failure through unchanged:
+//   - a missing CREATE permission on the vector extension (0072_embeddings_core.up.sql's `create
+//     extension if not exists vector`): the deployment's own bootstrap (the cluster's master role,
+//     which this application's migration role is not) must create the extension before this
+//     Dispatch ever boots against this database - a one-time ops dependency, not a bug in the
+//     migration retried;
+//   - pg_textsearch (20261208053027_pg_textsearch.up.sql) on a server that ships none (0A000,
+//     `extension "pg_textsearch" is not available`) or that does not preload its library (P0001,
+//     raised by the extension's own script: "pg_textsearch library not loaded"): the server must
+//     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
+//     cloudsql.enable_pg_textsearch does.
+//
 // Classified the same way the rest of this codebase classifies a specific Postgres failure
 // (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code (42501, insufficient_privilege), not by matching the fully
-// wrapped error's text, which a locale or Postgres version could change; pgErr.Message is
-// Postgres's own unwrapped message, so the extension-name check still narrows to this specific
-// failure rather than every insufficient-privilege error any migration could ever raise.
+// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
+// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
+// the extension-name check still narrows each code to its one failure rather than every error of
+// that code any migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var pgErr *pgconn.PgError
-	const insufficientPrivilege = "42501"
-	if !errors.As(err, &pgErr) || pgErr.Code != insufficientPrivilege || !strings.Contains(pgErr.Message, `extension "vector"`) {
+	if !errors.As(err, &pgErr) {
 		return err
 	}
-	return fmt.Errorf(
-		"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-			"run as the cluster's master role, must install the vector extension before Dispatch boots "+
-			"against this database for the first time - not something retrying the migration fixes)",
-		err,
+	const (
+		insufficientPrivilege = "42501"
+		featureNotSupported   = "0A000"
+		raiseException        = "P0001"
 	)
+	switch {
+	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+		return fmt.Errorf(
+			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
+				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
+				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
+		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+		return fmt.Errorf(
+			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
+				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
+				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
+			err,
+		)
+	}
+	return err
 }
 
 // dashboardPublishTimeout bounds the boot's publish of its dashboard build and the prune after it.

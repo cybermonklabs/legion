@@ -89,9 +89,10 @@
 --
 -- Besides the reconcile and `pull_request` envelopes, a recorded result or an issue results read
 -- (`GET /api/v1/issues/{key}/results`) can read through for a commit that heads no stored pull
--- request. For a writer's results read, `delivery.Attributor.ReadThroughCommitPulls` stores the
--- heads, and the shared claim allows another read of the repository and commit no sooner than
--- `delivery.CommitPullReadStaleAfter`. A read-only results read uses `ReadCommitPulls` and keeps
+-- request. A recorded result stores the heads through `delivery.Attributor.ReadThroughCommitPulls`.
+-- A writer's results read asks GitHub through `delivery.Attributor.ReadCommitPulls` and stores the
+-- heads through `delivery.StoreCommitPulls` only once it takes the shared claim of the repository
+-- and commit, when it applies the answer. A read-only results read uses `ReadCommitPulls` and keeps
 -- its answer only for that request, taking no shared claim.
 --
 -- `pull_request_heads_issue_head` serves the results comparison. `pull_request_heads_open_stale`

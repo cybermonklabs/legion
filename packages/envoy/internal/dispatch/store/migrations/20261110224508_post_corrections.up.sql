@@ -23,7 +23,7 @@
 -- it and the time. One table serves both kinds, which is what a reader comparing a comment's
 -- history with a message's needs, and a polymorphic key cannot do that: two nullable columns
 -- with an exclusive check is this schema's own answer to one row with one owner of two kinds
--- (comments_one_owner, 0009_project_artifacts.up.sql:39). Each foreign key cascades, since a
+-- (comments_one_owner, 0009_project_artifacts.up.sql:45). Each foreign key cascades, since a
 -- history row is a part of its post and nothing without it. edited_at defaults to
 -- clock_timestamp() rather than now(), so two edits of one transaction order by it
 -- (0100_delivery_changes.up.sql:21 takes it for the same reason), and the id breaks a tie

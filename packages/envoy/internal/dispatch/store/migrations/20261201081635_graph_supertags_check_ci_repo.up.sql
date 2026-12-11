@@ -2,12 +2,12 @@
 -- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:a1ec6a4473548a8bec262b27c9607a70792009e01ee7aa34d94f3ca1095d3b48
 -- 20261201081635_graph_supertags_check_ci_repo.up.sql
 --
--- The block schema moves from version 13 to 14. `pmdoc/schema/blocks.json` gives the type `check`
+-- The block schema moves from version 13 to 14. `pmdoc/schema/blocks.json` gave the type `check`
 -- one attribute after `program`: `ci_repo`, a string that names one GitHub repository as
--- `owner/repo`, an attribute a build reads from version 14 and creates from version 15, and
--- declares version 14. A build of this release reads and validates a stored check that carries
--- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable); the next
--- release creates it.
+-- `owner/repo`, an attribute a build read from version 14 and created from version 15, and
+-- declared version 14. A build of this release reads and validates a stored check that carries
+-- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable); later
+-- raises moved its creation to version 17 (20261210181500).
 --
 -- This migration requires 20261201075933_graph_supertags_plan_role applied first, for the order of
 -- the versions: that migration moves every block type from 12 to 13 and adds `plan_role`, the
@@ -60,7 +60,7 @@
 -- (pgmigrate.Reconcile), and installs a store schema above its own version at its own version
 -- (pmdoc.Install's asOfVersion), so it serves its own version, 13 or below, which leaves `ci_repo`
 -- out, and keeps serving. No build of this release puts `ci_repo` into a document that holds none,
--- so a document holds one only where a build that creates it, at version 15 or later, wrote it. A
+-- so a document holds one only where a build that creates it, at version 17 or later, wrote it. A
 -- build of a release before reads such a document as holding an element it does not know
 -- (pmdoc.ErrUnknownElement), which the document routes answer 409 DOC_NEWER_CONTENT. It creates
 -- none of `decision`, `reading`, their attributes, `ask`'s `shaped` and `plan_role` at its version,

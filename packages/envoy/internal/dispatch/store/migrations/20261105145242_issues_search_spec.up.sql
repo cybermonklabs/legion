@@ -9,8 +9,9 @@
 -- at weight A, exactly the vector 0088's expression wrote, joined with the spec's lexemes at
 -- weight C.
 --
--- C and not B, because ts_rank_cd's default weights are A 1.0, B 0.4, C 0.2 (api/search.go ranks
--- every keyword arm with ts_rank_cd), and a spec is hundreds of times longer than the title it
+-- C and not B, because ts_rank_cd's default weights are A 1.0, B 0.4, C 0.2 (a search at a past
+-- time ranks every keyword arm by ts_rank_cd, api/search_as_of.go; BM25, which ranks a search of
+-- the present, reads no weight), and a spec is hundreds of times longer than the title it
 -- belongs to: it matches far more queries than the issue's own name does, so a weight a fifth of
 -- A keeps every key or title match above every spec-only match, where B, two fifths, leaves less
 -- room for the lexeme count and the proximity ts_rank_cd scores on. The spec's own words are

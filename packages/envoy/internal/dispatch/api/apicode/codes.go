@@ -441,16 +441,21 @@ var (
 	// path or query parameter (for example %FF). JSON decoding replaces invalid UTF-8 with
 	// U+FFFD rather than giving this code. As with [NULCharacter], the message names the
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
-	InvalidUTF8         = both("INVALID_UTF8", http.StatusBadRequest)
-	InvalidVersion      = both("INVALID_VERSION", http.StatusBadRequest)
-	IssueChanged        = both("ISSUE_CHANGED", http.StatusConflict)
-	IssueClaimed        = both("ISSUE_CLAIMED", http.StatusConflict)
-	IssueClosed         = both("ISSUE_CLOSED", http.StatusConflict)
-	IssueNotFound       = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType     = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput         = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput  = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	InvalidUTF8    = both("INVALID_UTF8", http.StatusBadRequest)
+	InvalidVersion = both("INVALID_VERSION", http.StatusBadRequest)
+	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
+	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
+	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	IssueNotFound  = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+	// IssueCreateScopeRequired refuses an issue create, in either API version, while
+	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
+	// issue-create, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
+	// names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -567,29 +572,34 @@ var (
 	// than op, find, with and occurrence, whatever its value. Nothing in the batch is written.
 	// An explicit with: "" deletes the match. The refusal names the operation and every
 	// offending member, explaining the effect of omitting with when it is missing.
-	ReplaceFields                  = both("REPLACE_FIELDS", http.StatusBadRequest)
-	ReplyForbidden                 = both("REPLY_FORBIDDEN", http.StatusForbidden)
-	RequestBodyUnreadable          = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
-	RequestTooLarge                = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
-	ResultCommitUnknown            = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
-	ResultContradicts              = both("RESULT_CONTRADICTS", http.StatusBadRequest)
-	ResultIDInput                  = both("RESULT_ID_INPUT", http.StatusBadRequest)
-	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
-	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
-	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
-	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
-	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
-	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
-	RoleHolderForbidden            = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden)
-	RoleHolderNotProven            = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
-	RouteChanged                   = both("ROUTE_CHANGED", http.StatusConflict)
-	RouteInvalid                   = both("ROUTE_INVALID", http.StatusBadRequest)
-	RunIDInput                     = both("RUN_ID_INPUT", http.StatusBadRequest)
-	SearchCoverageFoldBehind       = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
-	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	ReplaceFields            = both("REPLACE_FIELDS", http.StatusBadRequest)
+	ReplyForbidden           = both("REPLY_FORBIDDEN", http.StatusForbidden)
+	RequestBodyUnreadable    = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
+	RequestTooLarge          = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	ResultCommitUnknown      = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
+	ResultContradicts        = both("RESULT_CONTRADICTS", http.StatusBadRequest)
+	ResultIDInput            = both("RESULT_ID_INPUT", http.StatusBadRequest)
+	ResultInput              = both("RESULT_INPUT", http.StatusBadRequest)
+	ResultNotFound           = both("RESULT_NOT_FOUND", http.StatusNotFound)
+	ResultRetracted          = both("RESULT_RETRACTED", http.StatusConflict)
+	ResultsOnlyToken         = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
+	RetractionForbidden      = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
+	RetractionInput          = both("RETRACTION_INPUT", http.StatusBadRequest)
+	ReviewVersionMoved       = both("REVIEW_VERSION_MOVED", http.StatusConflict)
+	RoleHolderForbidden      = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden)
+	RoleHolderNotProven      = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
+	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
+	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
+	RunIDInput               = both("RUN_ID_INPUT", http.StatusBadRequest)
+	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
+	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
+	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
+	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	// SearchItemsNotFilled refuses a search of the present, before it runs a search statement,
+	// while search_items is not ready to read: its fill has not finished or has lost its record,
+	// or its search indexes are still being built after a deploy (prepareSearchOfThePresent). A
+	// search at a past time reads none of it and is never refused with it.
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -1127,9 +1137,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
