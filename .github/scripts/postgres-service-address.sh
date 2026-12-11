@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The address of a Postgres service container on the runner's Docker network.
-# ci-job-dispatch-memory.yaml and postgres-roundtrips.sh connect to it directly.
+# ci-job-dispatch-memory.yaml connects to it directly.
 #
 #   .github/scripts/postgres-service-address.sh <container id>
 #

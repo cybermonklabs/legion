@@ -178,9 +178,6 @@ jobs:
   #   * The NATS test container image of the package's own broker.
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
   #     test starts, and a step checks it, as every lane that starts one checks its own.
-  #   * The go test wrapper, in GOFLAGS, and pg-counters, the checkpoint reader it runs, so the
-  #     test binary's CPU time and the Postgres checkpoints around it are recorded, the service's
-  #     two readings around the step, and gotestsum, which keeps the step's go test events.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
@@ -266,12 +263,6 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's
-      # header), a program of the envoy module, built in its own workspace.
-      - name: Build pg-counters for step-models-chain
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
-
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
 
@@ -315,12 +306,6 @@ jobs:
           job: step-models-chain
           export-go-env: 'true'
 
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
-
       # The e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
@@ -334,12 +319,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: step-models-chain
           flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.

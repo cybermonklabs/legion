@@ -17,7 +17,6 @@ directory, and --attempt_<BEP attempt> when that target had retries. UNIT and LE
 invocation. `reused` prints the count of reused Go results and exits 0 only where complete Bazel
 evidence (cache_evidence) shows every Go result of the job reused and none executed.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,8 +26,6 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
-from datetime import datetime
 
 
 class ResultRows(list):
@@ -37,13 +34,11 @@ class ResultRows(list):
         super().__init__()
         self.by_label = defaultdict(list)
         self.summaries = {}
-        self.by_execution = defaultdict(list)
         self.finish_us = None
 
     def append(self, row):
         super().append(row)
         self.by_label[row["identity"]["label"]].append(row)
-        self.by_execution[result_key(row["identity"])[:4]].append(row)
 
 
 def result_key(identity):
@@ -71,30 +66,8 @@ def testlogs_path(value):
     return parts[split - 1], relative
 
 
-def cpu_identity_matches(cpu, identity, result):
-    """Bazel moves a failed attempt's original XML into test_attempts after the wrapper exits."""
-    if cpu.get("target") != identity["label"]:
-        return False
-    for field, value in (("run", identity["run"]), ("shard", identity["shard"] - 1),
-                         ("attempt", identity["attempt"])):
-        if cpu.get(field) is not None and str(cpu[field]) != str(value):
-            return False
-    xml = testlogs_path(cpu["test_xml"])
-    for output in result.get("testActionOutput", []):
-        if output["name"] != "test.xml":
-            continue
-        config, relative = testlogs_path(output["uri"])
-        if (config, relative) == xml:
-            return True
-        if (relative.parent.name == "test_attempts"
-                and relative.name == f"attempt_{identity['attempt']}.xml"
-                and (config, relative.parent.parent / "test.xml") == xml):
-            return True
-    return False
-
-
 def events(path):
-    """Strict event records for live timelines; native historical readers keep their decoder."""
+    """Strict complete event objects, including execution evidence read by cache_evidence."""
     with path.open(encoding="utf-8") as handle:
         for line, raw in enumerate(handle, 1):
             event = json.loads(raw)
@@ -109,26 +82,6 @@ def milliseconds_us(value):
     if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value) * 1000
     return None
-
-
-def seconds_us(value):
-    if type(value) not in (int, float, Decimal):
-        return None
-    try:
-        number = Decimal(str(value))
-        return number * 1000000 if number.is_finite() else None
-    except InvalidOperation:
-        return None
-
-
-def attempt_start_us(result):
-    if "testAttemptStartMillisEpoch" in result:
-        return milliseconds_us(result["testAttemptStartMillisEpoch"])
-    try:
-        stamp = datetime.fromisoformat(result["testAttemptStart"].replace("Z", "+00:00"))
-        return seconds_us(stamp.timestamp()) if stamp.tzinfo is not None else None
-    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
-        return None
 
 
 def execution(result):
@@ -153,84 +106,28 @@ def attempt_seconds(identity, result):
                      f"{identity['attempt']}) has no testAttemptDurationMillis or testAttemptDuration")
 
 
-def row_in_attempt(cpu, result, next_result, finish_us):
-    """BEP start precedes setup; duration is process time, not a wall-clock end minus start."""
-    start = seconds_us(cpu.get("start"))
-    wall = seconds_us(cpu.get("wall_s"))
-    attempt_start = attempt_start_us(result)
-    duration = milliseconds_us(result.get("testAttemptDurationMillis"))
-    if duration is None and "testAttemptDurationMillis" not in result:
-        raw = result.get("testAttemptDuration")
+def bazel_import_path(package: str) -> str | None:
+    """Resolve a target's package from its nearest go.mod, including nested modules."""
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if not workspace:
+        return None
+    directory = package
+    while True:
         try:
-            seconds = Decimal(raw[:-1]) if isinstance(raw, str) and raw.endswith("s") else None
-        except InvalidOperation:
-            seconds = None
-        if seconds is not None and seconds.is_finite() and seconds >= 0:
-            # Match the deprecated field's integer-millisecond precision, including zero.
-            duration = int(seconds * 1000) * 1000
-    if any(value is None for value in (start, wall, attempt_start, duration, finish_us)) or wall < 0:
-        return False
-    end = start + wall
-    if start < attempt_start or wall > duration + 1000 or end >= finish_us + 1000:
-        return False
-    if next_result is not None:
-        next_start = attempt_start_us(next_result)
-        if next_start is None or next_start <= attempt_start or end >= next_start + 1000:
-            return False
-    return True
-
-
-def capture_end_gap(cpu):
-    start, wall = seconds_us(cpu.get("start")), seconds_us(cpu.get("wall_s"))
-    capture_end = seconds_us(cpu.get("capture_end"))
-    if capture_end is None:
-        return "missing or invalid capture_end for live timeline"
-    if start is None or wall is None or wall < 0 or capture_end < start + wall:
-        return "capture_end precedes the binary end or the binary window is invalid"
-    return None
-
-
-def live_window_gap(cpu, result, first, terminal, eps=.001):
-    """The converter starts before the binary and flushes its terminal event after wait4."""
-    gap = capture_end_gap(cpu)
-    if gap:
-        return gap
-    start, wall = seconds_us(cpu["start"]), seconds_us(cpu["wall_s"])
-    capture_end = seconds_us(cpu["capture_end"])
-    first, terminal = seconds_us(first), seconds_us(terminal)
-    attempt_start = attempt_start_us(result)
-    if (first is None or terminal is None or attempt_start is None or first < attempt_start
-            or first > start + 1 or terminal < start + wall - seconds_us(eps)
-            or terminal > capture_end + 1):
-        return "live events lie outside the binary/capture execution window"
-    return None
-
-
-def valid_attempt_sequence(attempts):
-    starts = [attempt_start_us(result) for _, result in sorted(attempts)]
-    return all(start is not None for start in starts) and all(left < right for left, right in zip(starts, starts[1:]))
-
-
-def matching_results(cpu, rows):
-    """Bind full result identity using sequential attempts and the invocation's actual finish."""
-    matches = []
-    for row in rows.by_label.get(cpu.get("target"), []):
-        identity, result = row["identity"], row["result"]
-        if not cpu_identity_matches(cpu, identity, result):
-            continue
-        group = rows.by_execution[result_key(identity)[:4]]
-        if not valid_attempt_sequence([(other["identity"]["attempt"], other["result"]) for other in group]):
-            continue
-        later = [other for other in group if other["identity"]["attempt"] > identity["attempt"]]
-        following = min(later, key=lambda other: other["identity"]["attempt"])["result"] if later else None
-        if row_in_attempt(cpu, result, following, rows.finish_us):
-            matches.append(row)
-    return matches
-
-sys.dont_write_bytecode = True
-SPEC = importlib.util.spec_from_file_location("go_cpu_exec", Path(__file__).with_name("go-cpu-exec.py"))
-WRAPPER = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(WRAPPER)
+            with open(os.path.join(workspace, directory, "go.mod"), encoding="utf-8") as module:
+                for line in module:
+                    words = line.split()
+                    if len(words) >= 2 and words[0] == "module":
+                        path = words[1].strip('"')
+                        suffix = os.path.relpath(package or ".", directory or ".")
+                        return path + ("/" + suffix if suffix != "." else "")
+                return None
+        except FileNotFoundError:
+            if not directory:
+                return None
+            directory = os.path.dirname(directory)
+        except OSError:
+            return None
 
 
 def results(out):
@@ -321,7 +218,7 @@ def keep_events(configured, rows, out):
         identity = row["identity"]
         label = identity["label"]
         package, _ = label[label.index("//") + 2:].split(":", 1)
-        import_path = WRAPPER.bazel_import_path(package)
+        import_path = bazel_import_path(package)
         if import_path is None:
             continue
         filename = event_filename(row, rows, os.environ["UNIT"], os.environ["LEG"])

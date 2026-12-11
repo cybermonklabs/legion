@@ -5,11 +5,10 @@ description: >-
   shows that Bazel reused every Go result of the job from its cache and executed none.
   .github/actions/bazel-test converts only the results it executed, so such a job keeps no events;
   `.github/scripts/bazel-go-test-events.py reused` passes only complete BEP evidence
-  (its cache_evidence, the one go_cpu_record.py reads), and names what is missing otherwise.
+  (its cache_evidence), and names what is missing otherwise.
   "Upload the go test events" (.github/actions/go-test-events-upload) fails when it finds no file
   at all (`if-no-files-found: error`).
-  Other records, such as CPU rows, database spans or service readings, can satisfy that upload
-  check without preserving test2json events.
+  Bazel's evidence files can satisfy that upload check without preserving test2json events.
   This step fails a job that kept no `*.jsonl` and reused nothing, so a run whose events were lost never reads as green.
   The calling step goes right before the upload, under the upload's own `if:`, so it runs
   wherever the upload runs, on a failed or cancelled job too.

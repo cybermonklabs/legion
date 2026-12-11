@@ -44,12 +44,11 @@
 # artifact (docs/testing.md, "Which tests a CI job ran"). With it set, each run goes through
 # `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/<package>` into
 # $LABEL_TEXTS_EVENTS/pi-legion-<batch>-<package>-<test>-<start ns>-<pid>.jsonl, one file per run,
-# and through the label's .github/scripts/go-cpu-exec.py, which writes the binary's CPU row and
-# reads the checkpoint counters of the Postgres it names around it; the binary runs with
-# -test.v=test2json in place of -test.v, and the script prints the events' output text, the lines
-# it prints without the variable. <batch> is LABEL_TEXTS_BATCH, the label rig.sh's label_texts runs
-# the batch for, so two batches' runs are told apart. Before each run with the variable set, the
-# script records the batch in $RUNNER_TEMP/label-texts-batches, one line per batch name, so the CI
+# with the binary run directly and -test.v=test2json in place of -test.v. The script prints the
+# events' output text, the lines it prints without the variable. <batch> is LABEL_TEXTS_BATCH,
+# the label rig.sh's label_texts runs the batch for, so two batches' runs are told apart.
+# Before each run with the variable set, the script records the batch in
+# $RUNNER_TEMP/label-texts-batches, one line per batch name, so the CI
 # job reads a batch that meant to keep events and kept none (.github/scripts/label-texts-kept.sh)
 # as a failure rather than as a run that kept nothing. That needs python3 and jq beside go. Without
 # the variable, or with it empty, the script runs as it did before it took the variable.
@@ -200,8 +199,8 @@ require_pass() {
 
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
 # as go test runs a test binary, and exits 1 unless the test ran and passed. With
-# LABEL_TEXTS_EVENTS set the run goes through test2json and go-cpu-exec.py (the header), and the
-# exit status is test2json's, which is 1 whenever the binary's is not 0.
+# LABEL_TEXTS_EVENTS set the run goes through test2json (the header), and the exit status is
+# test2json's, which is 1 whenever the binary's is not 0.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0 events printed ran
@@ -222,7 +221,7 @@ run_test() {
         unset RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
       fi
       go tool test2json -t -p "github.com/sjawhar/legion/daemon/internal/$pkg" \
-        "$label/.github/scripts/go-cpu-exec.py" "$binary" -test.run "^$name\$" -test.v=test2json 2>&1 >"$events"
+        "$binary" -test.run "^$name\$" -test.v=test2json 2>&1 >"$events"
     ) || status=$?
     if ! printed=$(jq -j 'select(.Output != null) | .Output' "$events"); then
       echo "label-texts: jq could not read the go test events $events of $name" >&2

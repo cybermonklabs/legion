@@ -205,7 +205,7 @@ It is a public package of the Envoy module, so the daemon module's tests import 
 It imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn`.
 The typed `*pgconn.PgError` supplies a statement's SQLSTATE and the server's source location.
 The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory.
-In CI the `.github/actions/bazel-test` action sets it beside `go-cpu-exec`, and `.github/scripts/go-cpu-exec.py` sets it to `$RUNNER_TEMP/go-test-events/database-cost` for each binary it runs whose environment names none.
+Set that variable explicitly for an on-demand run. Required CI jobs leave it unset.
 Without it, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
 A span sends no statement to any server.
 Use constant helper labels and generated database names in spans, never a URL, DSN, host, password or error text.
@@ -271,7 +271,6 @@ The reader compares a build against the source-bound table, not against its majo
 The exact `server_version` is the result of `current_setting('server_version')`, not a guessed label.
 The server identity uses a timezone-independent postmaster-start value.
 Each reading also needs actual `read_start` and `read_end` in Unix wall-clock seconds around the reading itself.
-For a wrapper service these fields live inside each `postgres` entry's `before` and `after` objects.
 For an own-server span they live inside `attrs.reading`.
 Neither the span's post-query `start` nor a duration such as `read_s` supplies either missing boundary.
 An older own-server record without them remains an incomplete diagnostic record.
@@ -299,76 +298,6 @@ A scratch Dispatch that a daemon test starts runs `cmd/dispatch`, a program that
 Its first start (`scratchDispatch.start` in `packages/daemon/internal/daemon`) records one span of the test process instead: kind `migrate`, key `daemon scratch dispatch` and `process=child`, from just before the launch until `GET /api/v1` answers 200.
 The span holds the child's boot, its migration of the empty database included.
 A restart records no span.
-`.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
-
-In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ([the CPU rule](the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)).
-For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters, version text (`server_version`) and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row, with when each reading started and ended (`read_start`, `read_end`), since a reading lies outside the binary's window.
-A test binary whose environment names no server gets `postgres: []`, which `database_cost.py` reads as observed with no server, while a row with a `pid` and no `postgres` key reads `not read: no reading recorded`, and a row from before the wrapper wrote the reading times reads `not read` for them.
-Those counters and that log belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
-So a row's two readings give what the server did over the counter envelope, which begins before the binary and ends after it.
-`database_cost.py` shows those actual read windows beside the binary window and the count of other binaries on each server.
-It sums a server's observations only across established disjoint counter windows.
-Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
-A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
-The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy and succeeds, which opens a database's lifetime whatever the helper did after it, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
-A successful drop of a named database with no current established lifetime in the job, on its established server, adds `0–1 (bound: a successful drop of a name with no lifetime in the job)`, since `dropdb`'s only return before its checkpoint request is `IF EXISTS` of a missing database, and a sum that holds it reads as that labelled range.
-A drop that succeeds leaves no absent name behind, since SQL that no span records may create the name again, so a later successful drop of it with no recorded create between adds the bound again; only a drop after a create refused at the verified `55006` site adds 0.
-A create span of a retained pre-cutover run with no `strategy` attribute is a file copy, since every helper's create named `strategy file_copy` then.
-A create span of a current-source run names its strategy, and with none its requests read `not read`.
-Each statement outcome is read independently of a helper's later failure.
-A failed create or drop counts zero only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) exactly match an established pre-checkpoint site in `.github/scripts/database_cost_pg_sites.json`, on an accepted recorded or explicitly mapped build.
-The verified `dbcommands.c` source blob is `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302` for the supported PostgreSQL packages 18.6-1.pgdg12+2 and 18.7-1.pgdg13+5.
-Unknown outcomes, locations, builds or strategies remain labelled gaps that refuse measurement credit.
-A source-bound table beside it, `.github/scripts/database_cost_no_server.json`, reviewed with it, gives three more exact readings.
-First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
-The entry binds each of its test files by SHA-256 and gives the reason in words, and other binaries' requests name the entry beside that 0.
-Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things.
-The first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake `Execer` type, at a pin whose recorder writes it, or by a real (not a `synctest` bubble's virtual) time inside a named test's run window in the binary's go test events while no other test of the binary ran.
-The second is that the type is declared in a `_test.go` file and makes no network call.
-The entry binds the type's body and the body of each test that uses it by hash, and each statement of the span reads the server `no server: database_cost_no_server.json <entry>`.
-A test of them must build the type with a composite literal of its own, `T{...}` or `&T{...}`, and the entry binds too each package-level constant or variable the fake's bodies read.
-A window tie reads every occurrence of every test: one with no start, or with occurrences that overlap, makes no tie.
-Third, a span that names no server, in a row of two or more service entries, where it would read `not read: ambiguous server`, is on the service entry that a named environment variable gives ("server by variable"), when its entry shows three things at the run's pin.
-The first is that the helper that recorded the span takes its server from that variable alone: the entry binds by hash each body that starts a span of a key it names, the function that reads the variable, the constant that names it and each function on the path from that read to the span's connection, and none of them reads any other environment variable.
-The second is that the reader's own search of every `.go` file of the repository at the pin finds no in-process setter of the variable (a `Setenv(` or `Unsetenv(` that names it, any `Clearenv(`, or a child's `Env` that names it) in a package the binary links, its hits being exactly those the entry rules out for that pin, matched by file and line text, each with its reason.
-The third is that exactly one of the row's `postgres` entries lists the variable in its `vars`, on an established instance; the span then reads that entry's server, and a span that names its own server keeps it.
-An entry carries, for each pin it names, the hashes of that pin's own source, and checks a run only against its own pin's: its bound files and its search read the pin through a git repository at `--repo` that holds the pin's commit, or the plain tree at `--repo` only where every run the report reads is of that pin.
-An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
-So a helper's statements to a fake admin leave every server's request count only where an entry, reviewed beside the refusal table, binds the fake and each test that uses it at the run's pin, and a span of a two-service row takes the server its variable names only where an entry binds the helper's path from that variable there ([the note](../../.github/ci-notes/ci-database-cost.md#statement-outcomes-and-phase-domains)).
-Other binaries' request figures are finite L–U bounds over union windows, not their overlapping-binary count.
-The first rows cover each execution of `internal/dispatch/api` in `envoy-go-race-api` separately, labelled by Bazel target then share, with no sum across their separate runners.
-The phase details list the API targets the run reached.
-An unreached target has no phase row.
-A reached target without a completed, binary-running execution is `not read: <reason>`.
-A share execution without a readable Bazel target is a gap, never assigned a target.
-A run before the Bazel cutover keeps its single API race leg-3 row.
-The legionfacts seed phase follows, using seed-operation unions, then the dispatch/store migration phase, using complete tests with attributed setup and cleanup.
-Work outside a phase has its own table and remains in the complete package record.
-
-`database_cost.py` has four commands.
-`collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact, the run's `bazel-reached` artifact, each `bazel-bep-<job>-<unit>-<leg>` artifact that its source's units name, and the job logs it reads.
-`report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
-The users file is the output of `.github/scripts/database-users.sh --rule` at the measured head, each line a package's directory and the rule that lists it (`deps`, `name` or `both`); `report` writes its SHA-256 and that head into the method section, and `check` refuses a users file of another digest.
-A figure counts only on complete evidence.
-Each job must be a measurement, status `completed` and conclusion `success`, and a job that is not one is named with its status and conclusion and gives no time.
-For a retained native run, its workflow plan names the event files, wrapper rows, span files and own-server readings its artifact must hold.
-For a run of the merged tree, the pinned source's selector units, the run's `bazel-reached` selection, each leg's saved `targets.txt` and its BEP file name the Go targets it was to run, and `go_legs.py` names the packages of the native legs ([the note](../../.github/ci-notes/ci-database-cost.md#the-expected-workload-and-live-evidence-of-a-current-run)).
-Each such target must hold an uncached BEP result, a live timeline, a wrapper row, its spans and its readings.
-An execution that ran no test binary, a cached one, one of `[no test files]` or a failed build, gives no time.
-The method's facts come from the runs, never from fixed text: each run's event, head and attempt, and each measured job's workload, cache restore outcome (an exact hit, a hit on a fallback key, or a miss) and test population, which `check` computes again and fails on where they differ.
-A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
-A cut's times are diagnostic: the document gives them with their runs, or says that no run measured the cut, no figure fails `check`, and no run is started only to make one.
-For a cut `--wal-trial` names, each run needs every binary window of the cut's package and a valid own-service log where applicable.
-When the workflow and job both resolve and give the job no Postgres service, its service total is `not applicable`: the table names the workflow file and job and leaves the WAL value blank, never 0.
-Every binary window still needs its server's WAL readings, including for a job with no own Postgres service.
-An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`.
-A job with its own Postgres service still needs valid service readings.
-This preserves historical missing readings and failed runs as incomplete diagnostics.
-`kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
-It fails on a lost occurrence, a new skip or failure, or a changed result, and a cut that lost a test is not a measurement.
-The headers of `database_cost.py` and `list_corpus_census.py` give their inputs.
-Before/after timing figures, including whole-suite trial sums, are diagnosis and decide no merge.
-The reader still refuses incomplete evidence and lost-test comparisons.
 
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test

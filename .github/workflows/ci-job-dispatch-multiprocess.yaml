@@ -82,10 +82,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
-      - name: Build pg-counters for dispatch-multiprocess
-        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
-        working-directory: packages/envoy
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -109,11 +105,6 @@ jobs:
         run: |
           filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/dispatch)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
-      - name: Read the service's counters before the tests
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py before
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:
@@ -122,12 +113,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-multiprocess
           flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events

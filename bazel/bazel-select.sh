@@ -120,8 +120,7 @@
 #       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
 #       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
 #       each unit's steps give its targets, bazel/cache-fill.sh builds each job's units where
-#       they run, and .github/scripts/database_cost_bazel.py names each leg's BEP artifact by
-#       its step's leg.
+#       they run.
 #       Finite matrices produce one run per concrete runner shape, using ci_router_outputs'
 #       expression evaluator. A bazel-test call's changes and leg select work at runtime, not
 #       its runner/cache/configuration shape. Runtime-selected axes used only there stay in

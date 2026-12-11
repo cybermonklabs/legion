@@ -8,8 +8,8 @@ of packages/envoy/internal/dispatch/api/priority_list_corpus_test.go with six si
 triggers paused, and the corpus the seven native tests read must be the one the head before it built.
 
 Each path is a file of go test -json events (gotestsum's --jsonfile is one), a go test log, or a
-directory, every file under which is read: collect's go-test-events-<job id>/ of
-database_cost.py, or the directory of a whole run. A line that parses as a JSON object with an
+directory, every file under which is read, such as a downloaded go-test-events-<job id> artifact
+or the directory of a whole run. A line that parses as a JSON object with an
 Action is an event, and the Output of a test's events is joined in their order before it is cut
 into lines, since test2json splits a long line over several events; a line that parses as JSON
 with no Action (a span line of packages/envoy/testdbcost) is no output; any other line is a
