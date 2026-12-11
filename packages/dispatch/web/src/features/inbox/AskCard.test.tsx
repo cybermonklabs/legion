@@ -1862,10 +1862,9 @@ async function expectDefineOffered(
 }
 
 // Under Oldest first an open ask's thread stands between its question and its options. A
-// selection that crosses the thread or touches a reply without taking a reply's words is the
-// ask's own, so Define is offered over it: one from the question into the first option over a
-// thread with no replies, and Chromium's triple-click on the question, whose range ends at offset
-// 0 of the first reply drawn under it.
+// selection that crosses the thread without taking a reply's words is the ask's own, so Define
+// is offered over it, as over one from the question into the first option over a thread with no
+// replies, and over Chromium's triple-click on the question (the row after this one).
 test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
   const { view } = renderCard(
     <KeymapProvider>
@@ -1879,31 +1878,6 @@ test("Define is offered over a selection from an open ask's question into its fi
     expect(precedes(question, threadElement)).toBe(true);
     expect(precedes(threadElement, option)).toBe(true);
     await expectDefineOffered(view, question, option, option.childNodes.length);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Define is offered over a triple-click on an open ask's question that ends at the start of its first reply", async () => {
-  const replies = [
-    askReply("reply-1", "2026-10-08T01:00:00Z"),
-    askReply("reply-2", "2026-10-08T02:00:00Z"),
-  ];
-  const { view } = renderCard(
-    <KeymapProvider>
-      <AskCard ask={openQuestion} initialThread={{ ...thread(openQuestion), replies }} />
-    </KeymapProvider>
-  );
-  try {
-    const question = await view.findByText(openQuestion.question);
-    const threadElement = view.getByTestId("thread-ask-1");
-    const firstReply = (await view.findByText("Reply reply-1")).closest("[data-reply]");
-    if (firstReply === null) throw new Error("the card drew no reply");
-    // Nothing folded: the first element drawn under the question's thread is the reply.
-    expect(view.queryByRole("button", { name: /earlier repl/ })).toBeNull();
-    expect(precedes(question, threadElement)).toBe(true);
-    expect(precedes(threadElement, firstReply)).toBe(true);
-    await expectDefineOffered(view, question, firstReply, 0);
   } finally {
     view.unmount();
   }

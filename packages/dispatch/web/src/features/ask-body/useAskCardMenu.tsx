@@ -163,22 +163,26 @@ export function useAskCardMenu({
     }
     return selectedWordsIn(root);
   };
-  /** Those words where Define takes them, which are the ask's own: none where the selection takes
-   *  words of `NOT_THE_ASKS`, starting before such an element's end and ending after its start. A
-   *  selection that crosses the thread's block or its controls alone, as one from the question
-   *  into the options crosses an open ask's thread with no replies under Oldest first, or whose
-   *  boundary only touches a reply, as Chromium's triple-click on the question ends at offset 0 of
-   *  the reply drawn under it, takes none of them. */
+  /** Those words where Define takes them, which are the ask's own: none where the selection and
+   *  an element of `NOT_THE_ASKS` share text, read from the later of their two starts to the
+   *  earlier of their two ends. A selection that crosses the thread's block or its controls alone,
+   *  as one from the question into the options crosses an open ask's thread with no replies under
+   *  Oldest first, or whose boundary only reaches into a reply, as Chromium's triple-click on the
+   *  question ends at offset 0 of the first paragraph of the reply drawn under it, shares none. */
   const selectionInCard = () => {
     const selected = wordsInCard();
     if (selected === null || root === null) return selected;
+    const { range } = selected;
     const takesOthers = Array.from(root.querySelectorAll(NOT_THE_ASKS)).some((element) => {
-      const words = document.createRange();
-      words.selectNodeContents(element);
-      return (
-        selected.range.compareBoundaryPoints(Range.END_TO_START, words) < 0 &&
-        selected.range.compareBoundaryPoints(Range.START_TO_END, words) > 0
-      );
+      const shared = document.createRange();
+      shared.selectNodeContents(element);
+      if (shared.compareBoundaryPoints(Range.START_TO_START, range) < 0) {
+        shared.setStart(range.startContainer, range.startOffset);
+      }
+      if (shared.compareBoundaryPoints(Range.END_TO_END, range) > 0) {
+        shared.setEnd(range.endContainer, range.endOffset);
+      }
+      return shared.toString().trim() !== "";
     });
     return takesOthers ? null : selected;
   };
