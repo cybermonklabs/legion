@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -234,38 +233,6 @@ func fieldsOf(m map[string]any) string {
 		return fmt.Sprint(m)
 	}
 	return string(encoded)
-}
-
-// Match audit-check.sh's source copy: omit only Lean's generated .lake tree, and copy each
-// symbolic link as a link, as its tar does. Every Go, module and migration input remains from the
-// selected target source.
-func copyRuntimeModule(t *testing.T, module, target string) {
-	t.Helper()
-	if err := os.CopyFS(target, runtimeModuleFS{os.DirFS(module)}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// runtimeModuleFS is the module's os.DirFS without Lean's .lake tree. It passes ReadLink and Lstat
-// through (fs.ReadLinkFS), which the embedded fs.FS alone hides: without them os.CopyFS refuses
-// the module's tracked link (internal/dispatch/architecture/notes/testdata/mixed/link.md) as
-// "readlink: invalid argument", and every probe build fails before it compiles.
-type runtimeModuleFS struct{ fs.FS }
-
-func (source runtimeModuleFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(source.FS, name)
-	if name == "internal/cipher/proxyrules/lean" {
-		entries = slices.DeleteFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == ".lake" })
-	}
-	return entries, err
-}
-
-func (source runtimeModuleFS) ReadLink(name string) (string, error) {
-	return fs.ReadLink(source.FS, name)
-}
-
-func (source runtimeModuleFS) Lstat(name string) (fs.FileInfo, error) {
-	return fs.Lstat(source.FS, name)
 }
 
 // copyRuntimeModule copies a module that holds a symbolic link, as packages/envoy holds one, with

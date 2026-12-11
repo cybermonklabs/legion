@@ -1,4 +1,4 @@
-//go:build hotreadsprocess && multiprocess
+//go:build hotreadsprocess
 
 package main
 
