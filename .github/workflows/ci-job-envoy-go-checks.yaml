@@ -58,10 +58,10 @@ jobs:
     # ubuntu-24.04, the runner these script tests ran on when they shared a job with the pack step,
     # which needed it; that step is envoy-go-build's now.
     runs-on: ubuntu-24.04
-    # The setup below (Bun, the workspace install, Go and the go-envoy restore) is the one these
-    # tests ran under in that job, kept whole so that no test loses a tool it reads. Their steps took
-    # 15.8 min at the median and 21.4 at most over 695 pull-request runs of 2026-11-22; 30 minutes
-    # for them, and the CPU record's 3 (its start's 1 and its report's 2), make 33.
+    # The setup below (Bun, the workspace install and Go) holds every tool these tests read, and no
+    # Go cache, since none of them reads one. Their steps took 15.8 min at the median and 21.4 at
+    # most over 695 pull-request runs of 2026-11-22; 30 minutes for them, and the CPU record's 3
+    # (its start's 1 and its report's 2), make 33.
     timeout-minutes: 33
     env:
       JOB_TIMEOUT_MINUTES: 33 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

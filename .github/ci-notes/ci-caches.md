@@ -112,13 +112,13 @@ build job of release-envoy-infra.yaml).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries, a go vet target, or bazel-test's `go tool
-test2json` after a go_test. Bazel compiles a job's own Go tests with its own Go SDK, so a job
-whose host go does nothing more restores no family. Two such jobs restore none: plugin-pack, whose
-tests run Oh My Pi, `bun pm pack` and tar, and whose host go builds only the standard library's
-cmd/test2json for bazel-test, which reads no module; and envoy-go-checks, whose unit holds no
-go_test and whose harnesses that name go put a stand-in go on PATH, so its host go runs `go env`
-and nothing else.
+such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
+Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
+Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
+`go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
+an empty build cache in each run, so the job pays for that build rather than for a restore of
+the whole go-daemon entry. envoy-go-checks' unit holds no go_test, and its harnesses that name
+go put a stand-in go on PATH, so its host go runs `go env` and nothing else.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
