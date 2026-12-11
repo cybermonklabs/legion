@@ -239,7 +239,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
 	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
 	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
-	"the actor that wrote it. A q that is one issue key - "+
+	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
+	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
@@ -254,17 +255,16 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured, except that "+
-	"until comments and documents have vector indexes of their own a search of the present finds them by keyword "+
-	"only: a hit of either carries no block_id, and a search whose kind= names only comments, documents or both "+
-	"runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (as_of) is "+
+	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured. %s A search of "+
+	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
+	"and with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
 	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
+	contracts.SearchKindDepth, searchBroadenWords, searchOwnWindowBudgetDescription(), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
@@ -308,13 +308,14 @@ type searchResultsV2 struct {
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
-// (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
+// (searchAnswer), over the projects the request names, read as the acting person and held to the
+// projects the caller may read now (actingViewer), as /api/v1's is, and recorded as /api/v1's is
+// (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -327,7 +328,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.who = who
+	parameters.who, parameters.viewer = who, viewer
 	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
@@ -420,11 +421,11 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 // createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
 // /api/v1/going/requests records and answers (createGoingRequestFrom).
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.goingAsker(w, r)
+	caller, ok := s.goingAsker(w, r)
 	if !ok {
 		return
 	}
-	s.createGoingRequestFrom(w, r, actor, v2Body[createGoingRequestInput](r))
+	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
 }
 
 // usersV2Query is GET /api/v2/users's query: one page.

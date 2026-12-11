@@ -311,10 +311,13 @@ var (
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType      = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput          = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured  = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput   = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
+	// credential holds neither person nor issue-create; its challenge names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -925,9 +928,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)

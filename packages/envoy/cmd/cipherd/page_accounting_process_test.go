@@ -242,6 +242,7 @@ type pageAccountingSuite struct {
 	configuration                                                                   string
 	sourcePID                                                                       int
 	visibilityChecks                                                                atomic.Int64
+	setupM2                                                                         uint64
 	// complete is the in-process complete reader of the measured broker (completeReader), built
 	// from completeEnv, closeComplete releases it, and approveURL is the approve_url that broker
 	// gives a record.
@@ -385,7 +386,6 @@ func (s *pageAccountingSuite) measureScale(t *testing.T, scale string) {
 		membershipSQL(t, s.db, `update requests r set state='cancelled',decided_at=coalesce(r.decided_at,clock_timestamp()) from page_accounting_source_checkpoint c where r.id=c.id and r.state='pending'`)
 		s.reader(t)
 		s.stageEpoch(t)
-		s.acquireGuard(t)
 		for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
 			s.physical = phase
 			if phase == "post_vacuum" {
