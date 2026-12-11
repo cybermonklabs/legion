@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -635,4 +636,297 @@ func TestTheProposedReadTakesTheProposedIndex(t *testing.T) {
 	if !planReadsIndex(t, plan, "graph_nodes_proposed") {
 		t.Fatalf("the proposed read does not read graph_nodes_proposed:\n%s", plan)
 	}
+}
+
+// Documents opens overrides of another writer's records, not the author's ordinary moves.
+// Each narrowed token is stored and authenticated through the real HTTP handler.
+func TestTheDocumentsScopeOpensEachOverrideOfAnotherWritersRecords(t *testing.T) {
+	t.Parallel()
+	documents := []string{"documents"}
+	complement := []string{
+		"inbox", "asks", "messages", "people", "subscribers", "comments",
+		"credentials", "claims", "results", "approve", "p0",
+	}
+	requireTransition := func(t *testing.T, rig reasoningRig, address, previous, state string, before storedState, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s to %s: status=%d body=%s, want 200", address, state, response.Code, response.Body.String())
+		}
+		written := decodeBody[nodeStateWritten](t, response)
+		if before.state != previous || written.Previous != previous || written.Node.Address != address || written.Node.State != state {
+			t.Fatalf("%s to %s answers %+v after %+v, want %s to %s", address, state, written, before, previous, state)
+		}
+		node := storedNodeOf(t, rig.database, address)
+		history := stateHistoryOfNode(t, rig.database, node.Kind, node.ID)
+		if node.State != state || len(history) != before.tuples+1 {
+			t.Fatalf("%s stores state %q and %d state tuples, want %s and %d", address, node.State, len(history), state, before.tuples+1)
+		}
+		if newest := history[len(history)-1]; !newest.Asserted || newest.ToID != state || newest.SourceEvent != graphstore.NoEvent {
+			t.Fatalf("%s's newest state tuple is %+v, want an asserted %s at no event", address, newest, state)
+		}
+		if state != graphstore.StateGone {
+			requireNodeState(t, rig.handler, address, state)
+		}
+	}
+
+	for _, move := range []struct {
+		name, route, state, code string
+	}{
+		{"settle another writer's proposal", "settle", graphstore.StateSettled, codeSettleNotPermitted},
+		{"move another writer's proposal out of proposed", "state", graphstore.StateLive, codeStateNotPermitted},
+	} {
+		t.Run(move.name, func(t *testing.T) {
+			rig := newReasoningRig(t)
+			lens := rig.invoke(rig.spec, "trade-off", "bob", map[string]any{"visibility": graphstore.VisibilityProject})
+			if proposed := writeStateAs(t, rig.handler, rig.issue, lens.Address, graphstore.StateProposed, "bob"); proposed.Code != http.StatusOK {
+				t.Fatalf("bob proposes his lens: status=%d body=%s", proposed.Code, proposed.Body.String())
+			}
+			documentsToken := personalTokenOwnedBy(t, rig.database, "alice", documents...)
+			complementToken := personalTokenOwnedBy(t, rig.database, "alice", complement...)
+			body := map[string]any{"actor": sessionActor()}
+			if move.route == "state" {
+				body["state"] = move.state
+			}
+			path := statePath(rig.issue, lens.Address, move.route)
+			before := storedStateOf(t, rig.database, lens.Address)
+			history := stateHistoryOf(t, rig.database, lens.Address)
+			tuples := stateTupleCount(t, rig.database)
+			requireNodeState(t, rig.handler, lens.Address, graphstore.StateProposed)
+
+			refused := agentRequest(t, rig.handler, http.MethodPost, path, body, complementToken)
+			names := []string{lens.Address}
+			if move.route == "state" {
+				names = append(names, graphstore.StateProposed, graphstore.StateLive)
+			}
+			requireRefusedNaming(t, "every scope except documents", refused, http.StatusForbidden, move.code, names...)
+			if after := storedStateOf(t, rig.database, lens.Address); after != before {
+				t.Fatalf("the refused %s left %+v, want %+v", move.name, after, before)
+			}
+			if after := stateHistoryOf(t, rig.database, lens.Address); !reflect.DeepEqual(after, history) {
+				t.Fatalf("the refused %s changed state history from %+v to %+v", move.name, history, after)
+			}
+			if after := stateTupleCount(t, rig.database); after != tuples {
+				t.Fatalf("the refused %s changed state tuples from %d to %d", move.name, tuples, after)
+			}
+			requireNodeState(t, rig.handler, lens.Address, graphstore.StateProposed)
+
+			taken := agentRequest(t, rig.handler, http.MethodPost, path, body, documentsToken)
+			requireTransition(t, rig, lens.Address, graphstore.StateProposed, move.state, before, taken)
+		})
+	}
+
+	t.Run("take standing nodes gone", func(t *testing.T) {
+		for _, kind := range []string{"lens", "finding", "risk", "constraint", "author-owned lens"} {
+			t.Run(kind, func(t *testing.T) {
+				rig := newReasoningRig(t)
+				documentsToken := personalTokenOwnedBy(t, rig.database, "alice", documents...)
+				complementToken := personalTokenOwnedBy(t, rig.database, "alice", complement...)
+				var address string
+				switch kind {
+				case "lens", "author-owned lens":
+					author := "bob"
+					if kind == "author-owned lens" {
+						author = "alice"
+					}
+					address = rig.invoke(rig.spec, "trade-off", author, map[string]any{"visibility": graphstore.VisibilityProject}).Address
+				case "finding":
+					lens := rig.invoke(rig.spec, "trade-off", "bob", map[string]any{
+						"visibility": graphstore.VisibilityProject, "findings": []string{"A second region doubles the cost."},
+					})
+					if len(lens.Findings) != 1 {
+						t.Fatalf("bob's lens holds %d findings, want one", len(lens.Findings))
+					}
+					address = lens.Findings[0].Address
+				case "risk":
+					lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "bob", map[string]any{"visibility": graphstore.VisibilityProject})
+					response := rig.post("/risks", map[string]any{
+						"lens": lens.Address, "heading": "The cache fills", "early_warning": "Evictions climb",
+						"prevention": "A size bound", "visibility": graphstore.VisibilityProject,
+					}, "bob")
+					if response.Code != http.StatusCreated {
+						t.Fatalf("bob writes a risk: status=%d body=%s", response.Code, response.Body.String())
+					}
+					address = decodeBody[riskWritten](t, response).Address
+				case "constraint":
+					response := rig.post("/constraints", map[string]any{
+						"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityProject,
+					}, "bob")
+					if response.Code != http.StatusCreated {
+						t.Fatalf("bob writes a constraint: status=%d body=%s", response.Code, response.Body.String())
+					}
+					address = decodeBody[constraintRead](t, response).Address
+				}
+				path := statePath(rig.issue, address, "state")
+				body := map[string]any{"actor": sessionActor(), "state": graphstore.StateGone}
+				before := storedStateOf(t, rig.database, address)
+				history := stateHistoryOf(t, rig.database, address)
+				tuples := stateTupleCount(t, rig.database)
+				requireNodeState(t, rig.handler, address, graphstore.StateLive)
+
+				refused := agentRequest(t, rig.handler, http.MethodPost, path, body, complementToken)
+				requireRefusedNaming(t, "every scope except documents takes "+kind+" gone", refused, http.StatusForbidden, codeStateNotPermitted, address)
+				if after := storedStateOf(t, rig.database, address); after != before {
+					t.Fatalf("the refused gone left %+v, want %+v", after, before)
+				}
+				if after := stateHistoryOf(t, rig.database, address); !reflect.DeepEqual(after, history) {
+					t.Fatalf("the refused gone changed state history from %+v to %+v", history, after)
+				}
+				if after := stateTupleCount(t, rig.database); after != tuples {
+					t.Fatalf("the refused gone changed state tuples from %d to %d", tuples, after)
+				}
+				requireNodeState(t, rig.handler, address, graphstore.StateLive)
+
+				taken := agentRequest(t, rig.handler, http.MethodPost, path, body, documentsToken)
+				requireTransition(t, rig, address, graphstore.StateLive, graphstore.StateGone, before, taken)
+			})
+		}
+	})
+
+	t.Run("remove or retype another writer's answered ask through a document write", func(t *testing.T) {
+		handler, database := blockAskHandler(t)
+		documentsToken := personalTokenOwnedBy(t, database, "bob", documents...)
+		complementToken := personalTokenOwnedBy(t, database, "bob", complement...)
+		for _, write := range []struct {
+			name, project string
+			upload        bool
+			body          map[string]any
+			status        int
+			holds         string
+		}{
+			{
+				name: "delete", project: "DOA",
+				body:   map[string]any{"ops": []map[string]any{{"op": "delete", "block": "chosen"}}},
+				status: http.StatusOK, holds: keptAskContext,
+			},
+			{
+				name: "whole-document replacement", project: "DOB", upload: true,
+				body:   map[string]any{"name": "spec.md", "content": keptAskContext},
+				status: http.StatusCreated, holds: keptAskContext,
+			},
+			{
+				name: "retype", project: "DOC",
+				body: map[string]any{"ops": []map[string]any{{
+					"op": "retype", "block": "chosen", "type": "callout", "attributes": map[string]any{"kind": "note", "title": "Old choice"},
+				}}},
+				status: http.StatusOK, holds: `:::callout{#chosen kind="note" title="Old choice"}`,
+			},
+		} {
+			t.Run(write.name, func(t *testing.T) {
+				original := keptAskContext + "\n" +
+					":::ask{#chosen urgency=\"high\" multiple=\"false\"}\n" + keptAskQuestion + "\n\n- Keep: The name we have.\n- Change: A new one.\n:::\n"
+				issue := createInteractionIssue(t, handler, write.project, "An answered decision", original)
+				askID := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"chosen": keptAskQuestion})["chosen"]
+				answerDecisionBlock(t, handler, askID, "alice", []string{"Keep"}, keptAskAnswer, nil)
+				requireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
+				path := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+				body := map[string]any{"actor": sessionActor()}
+				for key, value := range write.body {
+					body[key] = value
+				}
+				if write.upload {
+					path = "/api/v1/issues/" + issue.Key + "/artifacts"
+					body["precondition"] = uploadBase(t, handler, issue.PrimaryArtifactID)
+				}
+				before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+				versions := documentVersions(t, handler, issue.PrimaryArtifactID)
+				ask := readBlockAsk(t, handler, askID)
+				removals := removalsOfAsk(t, database, askID)
+				requireAnswerInSpec(t, handler, issue.PrimaryArtifactID, "before the refused "+write.name)
+				if ask.State != "answered" || ask.Answer == nil || ask.Answer.User != "alice" || len(removals) != 0 {
+					t.Fatalf("the fixture holds state %q, answer %+v and removals %+v, want alice's answered ask with no removal", ask.State, ask.Answer, removals)
+				}
+
+				refused := agentRequest(t, handler, http.MethodPost, path, body, complementToken)
+				refusal := requireRefusedNaming(t, "every scope except documents: "+write.name, refused, http.StatusConflict, "ANSWERED_ASK_KEPT",
+					"dispatch://"+issue.Key+"/ask/"+askID, "dispatch://"+issue.Key+"/spec#b-chosen")
+				if !strings.Contains(refusal.Error, keptAskQuestion) {
+					t.Fatalf("the refused %s says %q, want the answered question %q", write.name, refusal.Error, keptAskQuestion)
+				}
+				awaitSettled(t, database, issue.PrimaryArtifactID)
+				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+					t.Fatalf("the refused %s changed the spec from %q to %q", write.name, before, after)
+				}
+				if after := documentVersions(t, handler, issue.PrimaryArtifactID); !reflect.DeepEqual(after, versions) {
+					t.Fatalf("the refused %s changed versions from %+v to %+v", write.name, versions, after)
+				}
+				requireAnswerInSpec(t, handler, issue.PrimaryArtifactID, "after the refused "+write.name)
+				if after := readBlockAsk(t, handler, askID); after.State != ask.State || !reflect.DeepEqual(after.Answer, ask.Answer) {
+					t.Fatalf("the refused %s changed the ask from state %q answer %+v to state %q answer %+v", write.name, ask.State, ask.Answer, after.State, after.Answer)
+				}
+				if after := removalsOfAsk(t, database, askID); !reflect.DeepEqual(after, removals) {
+					t.Fatalf("the refused %s changed removals from %+v to %+v", write.name, removals, after)
+				}
+
+				taken := agentRequest(t, handler, http.MethodPost, path, body, documentsToken)
+				if taken.Code != write.status {
+					t.Fatalf("documents alone: %s status=%d body=%s, want %d", write.name, taken.Code, taken.Body.String(), write.status)
+				}
+				awaitSettled(t, database, issue.PrimaryArtifactID)
+				markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+				if strings.Contains(markdown, ":::ask{#chosen") || !strings.Contains(markdown, keptAskContext) || !strings.Contains(markdown, write.holds) {
+					t.Fatalf("documents alone: %s left %q, want the context, %q and no ask block chosen", write.name, markdown, write.holds)
+				}
+				if held := removalsOfAsk(t, database, askID); len(held) != 1 || !held[0].Asserted ||
+					held[0].ToKind != graphstore.KindPerson || held[0].ToID != "bob" {
+					t.Fatalf("documents alone: %s left removals %+v, want one asserted to bob", write.name, held)
+				}
+			})
+		}
+	})
+
+	t.Run("a proved author settles its own proposal with no scope", func(t *testing.T) {
+		rig := newReasoningRig(t)
+		firstToken := personalTokenOwnedBy(t, rig.database, "bob")
+		secondToken := personalTokenOwnedBy(t, rig.database, "bob")
+		firstActor := map[string]any{"kind": "session", "id": "ses_documents_author_first"}
+		secondActor := map[string]any{"kind": "session", "id": "ses_documents_author_second"}
+		created := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/lenses", map[string]any{
+			"actor": firstActor, "on": rig.spec, "kind": "trade-off", "visibility": graphstore.VisibilityProject,
+		}, firstToken)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("the author's first scopeless token invokes a lens: status=%d body=%s", created.Code, created.Body.String())
+		}
+		lens := decodeBody[lensInvoked](t, created)
+		before := storedStateOf(t, rig.database, lens.Address)
+		proposed := agentRequest(t, rig.handler, http.MethodPost, statePath(rig.issue, lens.Address, "state"), map[string]any{
+			"actor": firstActor, "state": graphstore.StateProposed,
+		}, firstToken)
+		requireTransition(t, rig, lens.Address, graphstore.StateLive, graphstore.StateProposed, before, proposed)
+		before = storedStateOf(t, rig.database, lens.Address)
+		settled := agentRequest(t, rig.handler, http.MethodPost, statePath(rig.issue, lens.Address, "settle"), map[string]any{
+			"actor": secondActor,
+		}, secondToken)
+		requireTransition(t, rig, lens.Address, graphstore.StateProposed, graphstore.StateSettled, before, settled)
+	})
+
+	t.Run("a proved author without documents cannot take its own lens gone", func(t *testing.T) {
+		rig := newReasoningRig(t)
+		lens := rig.invoke(rig.spec, "trade-off", "bob", map[string]any{"visibility": graphstore.VisibilityProject})
+		token := personalTokenOwnedBy(t, rig.database, "bob")
+		path := statePath(rig.issue, lens.Address, "state")
+		before := storedStateOf(t, rig.database, lens.Address)
+		history := stateHistoryOf(t, rig.database, lens.Address)
+		tuples := stateTupleCount(t, rig.database)
+		requireNodeState(t, rig.handler, lens.Address, graphstore.StateLive)
+
+		refused := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+			"actor": sessionActor(), "state": graphstore.StateGone,
+		}, token)
+		requireRefusedNaming(t, "the author's scopeless gone", refused, http.StatusForbidden, codeStateNotPermitted, lens.Address)
+		if after := storedStateOf(t, rig.database, lens.Address); after != before {
+			t.Fatalf("the author's refused gone left %+v, want %+v", after, before)
+		}
+		if after := stateHistoryOf(t, rig.database, lens.Address); !reflect.DeepEqual(after, history) {
+			t.Fatalf("the author's refused gone changed state history from %+v to %+v", history, after)
+		}
+		if after := stateTupleCount(t, rig.database); after != tuples {
+			t.Fatalf("the author's refused gone changed state tuples from %d to %d", tuples, after)
+		}
+		requireNodeState(t, rig.handler, lens.Address, graphstore.StateLive)
+
+		overtaken := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+			"actor": sessionActor(), "state": graphstore.StateOvertaken,
+		}, token)
+		requireTransition(t, rig, lens.Address, graphstore.StateLive, graphstore.StateOvertaken, before, overtaken)
+	})
 }

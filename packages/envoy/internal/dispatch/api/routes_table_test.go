@@ -720,11 +720,9 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
-// authRefusal reports whether a response is the server turning the caller away for what its
-// credential is: 401, or a 403 whose code names the credential (OAUTH_SCOPE_REQUIRED is a
-// credential that holds none of the row's scopes; HANDOFF_FORBIDDEN is a cookie caller on the
-// bearer-only handoff write). Other 4xx/5xx are the handler proceeding past the gate on
-// placeholder input.
+// authRefusal classifies authentication-kind refusals on placeholder requests, not successful
+// route admission. Scoped probes use valid fixtures and exact successful statuses instead.
+// Callers using this classifier also reject 5xx; a decoder or lookup error is no admission proof.
 func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
@@ -775,29 +773,16 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 	return plaintext
 }
 
-// Every row's auth cell is checked against what its handler does to a cookie caller, a bearer,
-// and an anonymous request, so GET /api/v1 cannot describe a route the server refuses (or
-// admits) differently. A row that names OAuth scopes is checked against three bearers: the
-// deployment's shared token, which holds no scope and is refused OAUTH_SCOPE_REQUIRED; a
-// person's own token holding exactly the scopes the row declares, which is admitted; and, on a
-// row that names `approve`, a token of that person holding `person` alone, which is refused.
-// That last probe is what holds the gate to the table: without it a row the table declares
-// `approve` whose gate asked only for `person` would pass every test here. A row whose authority
-// rule holds on the probe itself - one that holds where a query key names no value, which the
-// probe never sends (GET /api/v2/agents/{session_id}/artifacts's list form) - is checked as a
-// row naming that rule's scopes is.
-//
-// A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
-// every route the others reach (G4 of dispatch://INFRA-5637): it is admitted on every row that
-// admits the token holding `person` and `approve`, and on every `any` row that names no scope,
-// where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
-// probe meets the check a priority of 0 makes.
+// Scoped rows use fresh domain fixtures and exact successful answers. The remaining rows keep
+// the authentication-kind walk; its placeholder requests are not scoped admission evidence.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
+	// Each group fails alone: a fatal setup in one leaves the others and the walk below running.
+	t.Run("scoped-admission", testScopedRouteAdmission)
+	t.Run("handler-checks", testScopeHandlerChecks)
+	t.Run("freed", testFreedRouteAdmission)
 	handler, database := newTestHandlerWithStore(t)
-	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
-	personOnly := personalTokenHolding(t, database, model.ScopePerson)
-	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	withP0 := personalTokenHolding(t, database, scopeProbeWords()...)
 	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
 	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
 	// loaded machine held past it, and the route then answered 5xx where it would have refused.
@@ -826,7 +811,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	expectAdmitted := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, why := authRefusal(response); refused {
+		if refused, why := authRefusal(response); refused || response.Code >= http.StatusInternalServerError {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
 	}
@@ -837,15 +822,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
 		}
 	}
-	expectScopeRefusal := func(t *testing.T, route apiRoute, credential string) {
-		t.Helper()
-		response := probe(t, route, credential)
-		refused, why := authRefusal(response)
-		if !refused || why != "403 "+apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.OAuthScopes, credential, response.Code, response.Body.String())
-		}
-	}
+	// Valid credential-request states and the absent-slug list have value authorities, proved
+	// with real requests in TestV2DeclaredAuthority rather than the generic union probe.
+	policy := scopedRouteExpectations()
 	for _, route := range (&server{}).routes() {
+		if _, scoped := policy[route.Method+" "+route.Pattern]; scoped ||
+			route.Pattern == "/api/v2/credential-requests/{id}/state" ||
+			slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
+			continue
+		}
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			switch route.Auth {
 			case authPublic:
@@ -853,15 +838,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case authAny:
 				expectRefused(t, route, "anonymous")
 				expectAdmitted(t, route, "cookie")
-				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
-					expectScopeRefusal(t, route, "bearer")
-					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
-						expectScopeRefusal(t, route, personOnly)
-					}
-					expectAdmitted(t, route, personal)
-					expectAdmitted(t, route, withP0)
-					return
-				}
 				expectAdmitted(t, route, "bearer")
 				expectAdmitted(t, route, withP0)
 			case authBearer:
@@ -873,126 +849,244 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
-// Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
-// below names with its reason, names the `person` scope now, and no other route of the /api/v1
-// table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
-// author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
-func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
+// Each scoped route needs exactly its one scope. These expected rows are literal policy,
+// independent of the declarations, so a missing gate cannot remove its own assertion. Test
+// hooks are enabled: their scoped publish route must appear at both versioned paths too.
+// A comment edit has no whole-route scope; its handler holds the caller to the author.
+func scopedRouteExpectations() map[string]string {
+	return map[string]string{
+		"GET /api/v1/inbox":                                         "inbox",
+		"GET /api/v1/me/answers":                                    "inbox",
+		"GET /api/v1/me/replies":                                    "inbox",
+		"GET /api/v1/me/reviews":                                    "inbox",
+		"PUT /api/v1/me/threads/{id}/read":                          "inbox",
+		"GET /api/v1/me/documents/{id}/read":                        "inbox",
+		"PUT /api/v1/me/documents/{id}/read":                        "inbox",
+		"POST /api/v1/me/inbox/read":                                "inbox",
+		"POST /api/v1/me/inbox/dismiss":                             "inbox",
+		"GET /api/v1/me/state":                                      "inbox",
+		"PUT /api/v1/me/issues/{key}/state":                         "inbox",
+		"GET /api/v1/me/agents/state":                               "inbox",
+		"PUT /api/v1/me/agents/{session_id}/state":                  "inbox",
+		"PUT /api/v1/me/asks/{id}/snooze":                           "inbox",
+		"DELETE /api/v1/me/asks/{id}/snooze":                        "inbox",
+		"GET /api/v1/credential-requests":                           "inbox",
+		"POST /api/v1/credential-requests/{id}/dismiss":             "inbox",
+		"POST /api/v1/asks/{id}/answer":                             "asks",
+		"POST /api/v1/asks/{id}/decline":                            "asks",
+		"PUT /api/v1/asks/{id}/asked-of":                            "asks",
+		"POST /api/v1/asks/{id}/rewrites":                           "asks",
+		"POST /api/v1/definitions":                                  "asks",
+		"GET /api/v1/definitions/{id}":                              "asks",
+		"GET /api/v1/me/definitions":                                "asks",
+		"GET /api/v1/agents/{session_id}/messages":                  "messages",
+		"POST /api/v1/agents/{session_id}/messages":                 "messages",
+		"POST /api/v1/agents/{session_id}/interrupts":               "messages",
+		"GET /api/v1/agents/{session_id}/stream/history":            "messages",
+		"GET /api/v1/broadcasts":                                    "messages",
+		"POST /api/v1/broadcasts":                                   "messages",
+		"GET /api/v1/broadcasts/{id}":                               "messages",
+		"GET /api/v1/agents/{session_id}/artifacts":                 "messages",
+		"POST /api/v1/agents/{session_id}/stream/_test/publish":     "messages",
+		"GET /api/v1/people/{login}/nodes":                          "people",
+		"GET /api/v1/settings/project-default-assignees":            "people",
+		"PUT /api/v1/projects/{key}/default-assignee":               "people",
+		"DELETE /api/v1/projects/{key}/proven-sessions":             "people",
+		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}": "people",
+		"POST /api/v1/artifacts/{id}/rebuild":                       "documents",
+		// Document deletion remains scoped until the delete-and-restore policy frees it.
+		"DELETE /api/v1/artifacts/{id}":                         "documents",
+		"GET /api/v1/credential-grants":                         "credentials",
+		"GET /api/v1/machine-logins":                            "credentials",
+		"GET /api/v1/signins":                                   "credentials",
+		"GET /api/v1/credentials/capabilities":                  "credentials",
+		"GET /api/v1/me/agent-tokens":                           "credentials",
+		"POST /api/v1/artifacts/{id}/reviews":                   "approve",
+		"POST /api/v1/artifacts/{id}/versions/{number}/reviews": "approve",
+		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":    "approve",
+		"POST /api/v1/credential-requests/{id}/approve":         "approve",
+		"POST /api/v1/credential-requests/{id}/deny":            "approve",
+		"POST /api/v1/credential-requests/machine-lookup":       "approve",
+		"POST /api/v1/credential-grants/{id}/revoke":            "approve",
+		"POST /api/v1/machine-logins/{id}/revoke":               "approve",
+		"POST /api/v1/signins/{id}/revoke":                      "approve",
+		"POST /api/v1/me/agent-tokens":                          "approve",
+		"PATCH /api/v1/me/agent-tokens/{id}":                    "approve",
+		"DELETE /api/v1/me/agent-tokens/{id}":                   "approve",
+
+		"GET /api/v2/me/answers":                                "inbox",
+		"GET /api/v2/me/threads":                                "inbox",
+		"GET /api/v2/me/marks":                                  "inbox",
+		"PATCH /api/v2/me/marks":                                "inbox",
+		"GET /api/v2/me/marks/{kind}/{id}":                      "inbox",
+		"PATCH /api/v2/me/marks/{kind}/{id}":                    "inbox",
+		"GET /api/v2/credential-requests":                       "inbox",
+		"POST /api/v2/asks/{id}/rewrites":                       "asks",
+		"POST /api/v2/definitions":                              "asks",
+		"GET /api/v2/definitions/{id}":                          "asks",
+		"GET /api/v2/me/definitions":                            "asks",
+		"GET /api/v2/agents/{session_id}/messages":              "messages",
+		"POST /api/v2/agents/{session_id}/messages":             "messages",
+		"POST /api/v2/agents/{session_id}/interrupts":           "messages",
+		"GET /api/v2/agents/{session_id}/stream/history":        "messages",
+		"GET /api/v2/broadcasts":                                "messages",
+		"POST /api/v2/broadcasts":                               "messages",
+		"GET /api/v2/broadcasts/{id}":                           "messages",
+		"POST /api/v2/_test/agents/{session_id}/stream/publish": "messages",
+		"GET /api/v2/nodes":                                     "people",
+		"POST /api/v2/artifacts/{id}/rebuilds":                  "documents",
+		"DELETE /api/v2/artifacts/{id}":                         "documents",
+		"GET /api/v2/credential-grants":                         "credentials",
+		"GET /api/v2/machine-logins":                            "credentials",
+		"GET /api/v2/me/signins":                                "credentials",
+		"GET /api/v2/settings/credential-broker":                "credentials",
+		"GET /api/v2/me/agent-tokens":                           "credentials",
+		"POST /api/v2/artifacts/{id}/reviews":                   "approve",
+		"PUT /api/v2/issues/{key}/decisions/{block_id}/state":   "approve",
+		"POST /api/v2/machine-login-lookups":                    "approve",
+		"DELETE /api/v2/credential-grants/{id}":                 "approve",
+		"DELETE /api/v2/machine-logins/{id}":                    "approve",
+		"DELETE /api/v2/me/signins/{id}":                        "approve",
+		"POST /api/v2/me/agent-tokens":                          "approve",
+		"PATCH /api/v2/me/agent-tokens/{id}":                    "approve",
+		"DELETE /api/v2/me/agent-tokens/{id}":                   "approve",
+	}
+}
+
+func TestEachScopedRouteNeedsTheScopeOfTheRootsTable(t *testing.T) {
 	t.Parallel()
-	browserOnly := []string{
-		"GET /api/v1/settings/project-default-assignees",
-		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is INFRA-4764's own row, and the
-		// person's as the default assignee above is: it weakens a check, which no credential the
-		// deployment configured may do.
-		"DELETE /api/v1/projects/{key}/proven-sessions",
-		// Removing a project's spec source is #6380's own row, and the person's as turning the
-		// proven-sessions setting off is: it can take a repository's issues out of the person
-		// gate, which no credential the deployment configured may do.
-		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-		"GET /api/v1/me/agent-tokens",
-		"POST /api/v1/me/agent-tokens",
-		"DELETE /api/v1/me/agent-tokens/{id}",
-		"GET /api/v1/users",
-		// A person's own page is no older row either: it reads what one person wrote and what
-		// reached them, so a credential that proves no person has no business on it.
-		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/issues/{key}/subscribers",
-		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
-		"GET /api/v1/inbox",
-		"GET /api/v1/me/answers",
-		"GET /api/v1/me/replies",
-		"GET /api/v1/me/reviews",
-		"PUT /api/v1/me/threads/{id}/read",
-		// The Inbox's Mark all read is no older row either: it writes the person's own read
-		// marks, so it is theirs as the two rows above it are.
-		"POST /api/v1/me/inbox/read",
-		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
-		"POST /api/v1/me/inbox/dismiss",
-		"GET /api/v1/agents/{session_id}/messages",
-		// Which sessions Dispatch holds a record of is this change's own row: it answers only
-		// what the conversation read above already tells a caller, so it admits the callers
-		// that read admits and needs its scope.
-		"GET /api/v1/agents/known",
-		// The conversation's files are this change's own row: they are part of the conversation
-		// the read above shows, so the list admits the callers that read admits and needs its
-		// scope.
-		"GET /api/v1/agents/{session_id}/artifacts",
-		"POST /api/v1/agents/{session_id}/messages",
-		"POST /api/v1/broadcasts",
-		"GET /api/v1/broadcasts",
-		"GET /api/v1/broadcasts/{id}",
-		"POST /api/v1/asks/{id}/answer",
-		// A decline is the person's own word that they will not answer, which nobody may give
-		// for them: no agent and no deployment credential declines a question on their behalf.
-		"POST /api/v1/asks/{id}/decline",
-		// Handing an ask to another person is this change's own row, and it is the person's as
-		// the answer above it is: Dispatch takes who hands the question on from the credential,
-		// and a credential the deployment configured is nobody to hand one on.
-		"PUT /api/v1/asks/{id}/asked-of",
-		"POST /api/v1/comments/{id}/reopen",
+	wantScopes := scopedRouteExpectations()
+	// These rows must exist without a whole-route gate. In particular, the subscription
+	// remover's check belongs to the handler, so a session can remove its own subscription.
+	wantNoScopes := []string{
+		"PATCH /api/v1/artifacts/{id}",
 		"POST /api/v1/comments/{id}/accept",
 		"POST /api/v1/comments/{id}/reject",
+		"POST /api/v1/comments/{id}/reopen",
+		"GET /api/v1/users",
+		"GET /api/v1/agents/known",
+		"GET /api/v1/issues/{key}/subscribers",
 		"GET /api/v1/artifacts/{id}/subscribers",
+		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
-		"POST /api/v1/artifacts/{id}/rebuild",
-		"POST /api/v1/artifacts/{id}/reviews",
-		// The review that names the version its caller read is this change's own row, and the
-		// person's as the review above it is: it records the same review in the person's name.
-		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// The title correction is this change's own row: a document's title is what every
-		// reader sees it by, so the person whose credential it is corrects one.
-		"PATCH /api/v1/artifacts/{id}",
-		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is, as that person's title correction is.
-		"DELETE /api/v1/artifacts/{id}",
-		"GET /api/v1/me/state",
-		"PUT /api/v1/me/issues/{key}/state",
-		"GET /api/v1/me/agents/state",
-		"PUT /api/v1/me/agents/{session_id}/state",
-		"GET /api/v1/me/documents/{id}/read",
-		"PUT /api/v1/me/documents/{id}/read",
-		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
-		"PUT /api/v1/me/asks/{id}/snooze",
-		"DELETE /api/v1/me/asks/{id}/snooze",
-		"GET /api/v1/credential-requests",
-		"POST /api/v1/credential-requests/{id}/approve",
-		"POST /api/v1/credential-requests/{id}/deny",
-		// The dismissal of an expired request is this change's own row, and the person's for the
-		// reason the decisions above it are: Dispatch names the caller as the one who dismissed.
-		"POST /api/v1/credential-requests/{id}/dismiss",
-		"POST /api/v1/credential-requests/machine-lookup",
-		"GET /api/v1/credential-grants",
-		"POST /api/v1/credential-grants/{id}/revoke",
-		"GET /api/v1/machine-logins",
-		"POST /api/v1/machine-logins/{id}/revoke",
-		// The sign-in rows and the capabilities read are this change's own, and are the
-		// browser's alone for the reason the credential rows above them are: each names the
-		// calling person, whom Dispatch takes from the credential and never from the request.
-		"GET /api/v1/signins",
-		"POST /api/v1/signins/{id}/revoke",
-		"GET /api/v1/credentials/capabilities",
-		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
-		// person's own, as the mint and the revoke beside it are.
-		"PATCH /api/v1/me/agent-tokens/{id}",
+		"PATCH /api/v2/artifacts/{id}",
+		"PUT /api/v2/comments/{id}/state",
+		"GET /api/v2/users",
+		"GET /api/v2/known-sessions",
+		"GET /api/v2/issues/{key}/subscribers",
+		"GET /api/v2/artifacts/{id}/subscribers",
+		"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
+		"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}",
+		"PATCH /api/v1/comments/{id}",
+		// Each valid credential-request state has its own authority below, not a shared gate.
+		"PUT /api/v2/credential-requests/{id}/state",
 	}
-	for _, name := range browserOnly {
-		route, declared := declaredRoute(name)
-		if !declared || !slices.Contains(route.OAuthScopes, model.ScopePerson) {
-			t.Errorf("%s names %v (declared=%t), want the %s scope among them", name, route.OAuthScopes, declared, model.ScopePerson)
+	// Authorities are pinned separately from whole-route scopes: a state, query value,
+	// member's presence or key's absence must not lose its assertion with its declaration.
+	wantAuthorities := map[string][]authorityRule{
+		"GET /api/v2/asks": {
+			{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: routeScopeSet{"inbox"}},
+			{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{"inbox"}},
+		},
+		"GET /api/v2/asks/{id}": {
+			{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{"inbox"}},
+		},
+		"GET /api/v2/artifacts/{id}/asks": {
+			{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{"inbox"}},
+		},
+		"GET /api/v2/issues/{key}/asks": {
+			{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{"inbox"}},
+		},
+		"PATCH /api/v2/asks/{id}": {
+			{Where: authorityWhere{In: partBody, Name: "asked_of"}, Scopes: routeScopeSet{"asks"}},
+		},
+		"PUT /api/v2/asks/{id}/state": {
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "answered", Scopes: routeScopeSet{"asks"}},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "declined", Scopes: routeScopeSet{"asks"}},
+		},
+		"GET /api/v2/agents/{session_id}/artifacts": {
+			{Where: authorityWhere{In: partQuery, Name: "slug"}, Absent: true, Scopes: routeScopeSet{"messages"}},
+		},
+		"GET /api/v2/issues": {
+			{Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{"inbox"}},
+		},
+		"GET /api/v2/projects/{key}/issues": {
+			{Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{"inbox"}},
+		},
+		"GET /api/v2/projects": {
+			{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "default_assignee", Scopes: routeScopeSet{"people"}},
+		},
+		"PATCH /api/v2/projects/{key}": {
+			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: routeScopeSet{"people"}},
+			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Value: "false", Scopes: routeScopeSet{"people"}},
+		},
+		"PUT /api/v2/credential-requests/{id}/state": {
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: routeScopeSet{"approve"}},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "denied", Scopes: routeScopeSet{"approve"}},
+			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "dismissed", Scopes: routeScopeSet{"inbox"}},
+		},
+	}
+	for _, scope := range model.Scopes {
+		if scope == "person" {
+			t.Error("model.Scopes still names person")
 		}
 	}
-	scoped := 0
-	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
-			scoped++
+	checkScopes := func(name string, scopes routeScopeSet) {
+		for _, scope := range scopes {
+			if scope == "person" {
+				t.Errorf("%s still names the person scope", name)
+			} else if !slices.Contains(model.Scopes, scope) {
+				t.Errorf("%s names the unknown scope %q, outside model.Scopes %v", name, scope, model.Scopes)
+			}
 		}
 	}
-	if scoped != len(browserOnly) {
-		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
+	served := map[string]apiRoute{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		name := route.Method + " " + route.Pattern
+		served[name] = route
+		checkScopes(name, route.OAuthScopes)
+		if scope, expected := wantScopes[name]; expected {
+			if !slices.Equal(route.OAuthScopes, routeScopeSet{scope}) {
+				t.Errorf("%s names scopes %v, want exactly [%s]", name, route.OAuthScopes, scope)
+			}
+		} else if len(route.OAuthScopes) != 0 {
+			t.Errorf("%s names scopes %v, but is absent from the scoped inventory", name, route.OAuthScopes)
+		}
+		rules := wantAuthorities[name]
+		if len(route.Authorities) != len(rules) {
+			t.Errorf("%s declares authorities %+v, want exactly %+v", name, route.Authorities, rules)
+		}
+		for _, rule := range route.Authorities {
+			checkScopes(fmt.Sprintf("%s authority %+v", name, rule.Where), rule.Scopes)
+		}
+		for _, want := range rules {
+			if !slices.ContainsFunc(route.Authorities, func(got authorityRule) bool {
+				return got.Where == want.Where && got.Value == want.Value && got.Absent == want.Absent &&
+					slices.Equal(got.Scopes, want.Scopes)
+			}) {
+				t.Errorf("%s declares authorities %+v, missing the exact rule %+v", name, route.Authorities, want)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(wantScopes)) {
+		if _, mounted := served[name]; !mounted {
+			t.Errorf("the scoped inventory names %s, which the table does not mount", name)
+		}
+	}
+	for _, name := range wantNoScopes {
+		if scope, scoped := wantScopes[name]; scoped {
+			t.Errorf("%s must be unscoped but the scoped inventory requires %s", name, scope)
+		}
+		route, mounted := served[name]
+		if !mounted {
+			t.Errorf("the unscoped inventory names %s, which the table does not mount", name)
+		} else if len(route.OAuthScopes) != 0 {
+			t.Errorf("%s names scopes %v, want no whole-route scope", name, route.OAuthScopes)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(wantAuthorities)) {
+		if _, mounted := served[name]; !mounted {
+			t.Errorf("the authority inventory names %s, which the table does not mount", name)
+		}
 	}
 }

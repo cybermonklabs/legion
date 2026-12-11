@@ -3,21 +3,20 @@ package api
 import (
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove holds each route that settles what only
-// the person settles to the approve scope in its declaration. The refusal test walks whatever
+// the person settles to approve alone in its declaration. The refusal test walks whatever
 // rows name approve, so a row that stops naming it leaves that walk and the test still passes.
 // The missing scope check could admit a broker token that does not hold approve.
 // This pins the rows themselves: a review, a decision's Keep, a credential's approve, deny and
 // machine lookup, the revoke of a credential grant, a machine login and a sign-in, and a personal
 // token's mint, change and revoke. Each is pinned at /api/v1 (its declaration's OAuthScopes) and
 // at the /api/v2 route that answers it, on that row's own scopes or, for the decision a credential
-// request's state sets, on the rule of that state (its Authorities).
+// request's state sets, on that state's one rule (its Authorities), with no whole-route gate.
 func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 	t.Parallel()
+	want := routeScopeSet{"approve"}
 	for _, name := range []string{
 		"POST /api/v1/artifacts/{id}/reviews",
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
@@ -34,9 +33,9 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 	} {
 		route, declared := declaredRoute(name)
 		scopes := route.OAuthScopes
-		if !declared || !slices.Contains(scopes, model.ScopeApprove) {
-			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token that lacks %s may use the route",
-				name, scopes, model.ScopeApprove, model.ScopeApprove)
+		if !declared || !slices.Equal(scopes, want) {
+			t.Errorf("%s names the scopes %v (declared=%t), want exactly %v",
+				name, scopes, declared, want)
 		}
 	}
 
@@ -62,18 +61,34 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		{"DELETE /api/v2/me/agent-tokens/{id}", ""},
 	} {
 		route, mounted := served[row.name]
-		switch {
-		case !mounted:
+		if !mounted {
 			t.Errorf("%s is no route the table mounts", row.name)
-		case row.state == "" && !slices.Contains(route.OAuthScopes, model.ScopeApprove):
-			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token that lacks %s may use the route",
-				row.name, route.OAuthScopes, model.ScopeApprove, model.ScopeApprove)
-		case row.state != "" && !slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
-			return rule.Where.In == partBody && rule.Where.Name == "state" && rule.Value == row.state &&
-				slices.Contains(rule.Scopes, model.ScopeApprove)
-		}):
-			t.Errorf("%s holds the state %s to the rules %+v, want one naming %s: without it a broker token that lacks %s may decide there",
-				row.name, row.state, route.Authorities, model.ScopeApprove, model.ScopeApprove)
+			continue
+		}
+		if row.state == "" {
+			if !slices.Equal(route.OAuthScopes, want) {
+				t.Errorf("%s names the scopes %v, want exactly %v", row.name, route.OAuthScopes, want)
+			}
+			continue
+		}
+		if len(route.OAuthScopes) != 0 {
+			t.Errorf("%s names the whole-route scopes %v, want none: each state has its own authority",
+				row.name, route.OAuthScopes)
+		}
+		matches := 0
+		for _, rule := range route.Authorities {
+			if rule.Where.In != partBody || rule.Where.Name != "state" || rule.Value != row.state {
+				continue
+			}
+			matches++
+			if rule.Absent || !slices.Equal(rule.Scopes, want) {
+				t.Errorf("%s state %s declares the rule %+v, want that state's presence to require exactly %v",
+					row.name, row.state, rule, want)
+			}
+		}
+		if matches != 1 {
+			t.Errorf("%s declares %d rules for state %s, want exactly one requiring %v: %+v",
+				row.name, matches, row.state, want, route.Authorities)
 		}
 	}
 }

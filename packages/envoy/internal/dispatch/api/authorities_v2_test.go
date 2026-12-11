@@ -10,11 +10,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // widgetAccepted and widgetApproved are arms of the gate's made-up state union beside
-// widgetResolved: accepting needs person, approving person and approve.
+// widgetResolved: accepting needs asks, approving approve alone.
 type widgetAccepted struct {
 	State string `json:"state"`
 }
@@ -114,7 +113,7 @@ func assertGateRefused(t *testing.T, what string, response *httptest.ResponseRec
 func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	person, approve := routeScopeSet{model.ScopePerson}, routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	asks, approve, inboxScope := routeScopeSet{"asks"}, routeScopeSet{"approve"}, routeScopeSet{"inbox"}
 
 	transition := madeUpRow()
 	transition.Versions, transition.Method, transition.Pattern, transition.Kind = onlyV2, http.MethodPut, "/widgets/{id}/state", kindState
@@ -123,19 +122,19 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 		"resolved": widgetResolved{}, "accepted": widgetAccepted{}, "approved": widgetApproved{},
 	}}
 	transition.Authorities = []authorityRule{
-		{Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: person},
+		{Where: authorityWhere{In: partBody, Name: "state"}, Value: "accepted", Scopes: asks},
 		{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: approve},
 	}
 	change := madeUpRow()
 	change.Versions, change.Method, change.Pattern, change.Kind = onlyV2, http.MethodPatch, "/widgets/{id}", kindItem
 	change.Scope = scopeDeployment
 	change.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
-	change.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: person}}
+	change.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "owner"}, Scopes: asks}}
 	inbox := madeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = onlyV2, widgetInboxQuery{}, listBounds{}
 	inbox.Authorities = []authorityRule{
-		{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: person},
-		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: person},
+		{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: inboxScope},
+		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: inboxScope},
 	}
 	var runs atomic.Int32
 	handler := mountMadeUpRows(served, &runs, transition, change, inbox)
@@ -144,7 +143,9 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 
 	scopeless := personalTokenOwnedBy(t, database, "alice")
-	personOnly := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	asksOnly := personalTokenOwnedBy(t, database, "alice", "asks")
+	approveOnly := personalTokenOwnedBy(t, database, "alice", "approve")
+	inboxOnly := personalTokenOwnedBy(t, database, "alice", "inbox")
 	for _, refused := range []struct {
 		what   string
 		method string
@@ -153,13 +154,13 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 		token  string
 		scope  string
 	}{
-		{"a state that needs person", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "accepted"}, scopeless, model.ScopePerson},
-		{"a state that needs approve", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "approved"}, personOnly, model.ScopeApprove},
-		{"a member that needs person", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"title": "Renamed", "owner": "bob"}, scopeless, model.ScopePerson},
-		{"that member set to null", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"owner": nil}, scopeless, model.ScopePerson},
-		{"that member spelled in capitals", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"OWNER": "bob"}, scopeless, model.ScopePerson},
-		{"a query value that needs person", http.MethodGet, "/api/v2/widgets?waiting_on=me", nil, scopeless, model.ScopePerson},
-		{"a comma-list member that needs person", http.MethodGet, "/api/v2/widgets?include=thread,mark", nil, scopeless, model.ScopePerson},
+		{"a state that needs asks", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "accepted"}, personalTokenHolding(t, database, otherScopeProbeWords("asks")...), "asks"},
+		{"a state that needs approve", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "approved"}, personalTokenHolding(t, database, otherScopeProbeWords("approve")...), "approve"},
+		{"a member that needs asks", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"title": "Renamed", "owner": "bob"}, scopeless, "asks"},
+		{"that member set to null", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"owner": nil}, scopeless, "asks"},
+		{"that member spelled in capitals", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"OWNER": "bob"}, scopeless, "asks"},
+		{"a query value that needs inbox", http.MethodGet, "/api/v2/widgets?waiting_on=me", nil, personalTokenHolding(t, database, otherScopeProbeWords("inbox")...), "inbox"},
+		{"a comma-list member that needs inbox", http.MethodGet, "/api/v2/widgets?include=thread,mark", nil, scopeless, "inbox"},
 	} {
 		before := runs.Load()
 		assertScopeRefused(t, refused.what, tokenRequest(t, handler, refused.method, refused.target, refused.body, refused.token, ""), refused.scope)
@@ -175,11 +176,12 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 		token  string
 	}{
 		{"a state that needs nothing", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "resolved"}, scopeless},
-		{"a state that needs person, with it", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "accepted"}, personOnly},
+		{"a state that needs asks, with it", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "accepted"}, asksOnly},
+		{"a state that needs approve alone", http.MethodPut, "/api/v2/widgets/w1/state", map[string]any{"state": "approved"}, approveOnly},
 		{"a member that needs nothing", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"title": "Renamed"}, scopeless},
-		{"a member that needs person, with it", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"owner": "bob"}, personOnly},
+		{"a member that needs asks, with it", http.MethodPatch, "/api/v2/widgets/w1", map[string]any{"owner": "bob"}, asksOnly},
 		{"a query value that needs nothing", http.MethodGet, "/api/v2/widgets?waiting_on=bob&include=thread", nil, scopeless},
-		{"a query value that needs person, with it", http.MethodGet, "/api/v2/widgets?waiting_on=me&include=mark", nil, personOnly},
+		{"a query value that needs inbox, with it", http.MethodGet, "/api/v2/widgets?waiting_on=me&include=mark", nil, inboxOnly},
 	} {
 		if response := tokenRequest(t, handler, admitted.method, admitted.target, admitted.body, admitted.token, ""); response.Code != http.StatusOK {
 			t.Errorf("%s: answered %d %s, want the handler's 200", admitted.what, response.Code, response.Body.String())
@@ -195,7 +197,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	// alice's scopeless token and alice at a browser are one login, so one key is one key for
 	// both: the refusal under it is no answer the key keeps.
 	accept := map[string]any{"state": "accepted"}
-	assertScopeRefused(t, "an accept under a key", tokenRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, scopeless, "gate-key-1"), model.ScopePerson)
+	assertScopeRefused(t, "an accept under a key", tokenRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, scopeless, "gate-key-1"), "asks")
 	if run := keyedRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, "alice", "gate-key-1"); run.Code != http.StatusOK || replayed(run) {
 		t.Fatalf("the person's accept under the refused request's key: answered %d %s (replayed %v), want a run of its own",
 			run.Code, run.Body.String(), replayed(run))
@@ -209,12 +211,12 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	person := routeScopeSet{model.ScopePerson}
+	inboxScope := routeScopeSet{"inbox"}
 	inbox := madeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = onlyV2, widgetInboxQuery{}, listBounds{}
 	inbox.Authorities = []authorityRule{
-		{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: person},
-		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: person},
+		{Where: authorityWhere{In: partQuery, Name: "waiting_on"}, Value: "me", Scopes: inboxScope},
+		{Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: inboxScope},
 	}
 	var carried atomic.Bool
 	inbox.Handler = func(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +228,7 @@ func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 	for _, route := range mountRow(inbox) {
 		mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
 	}
-	token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	token := personalTokenOwnedBy(t, database, "alice", "inbox")
 	if response := tokenRequest(t, mux, http.MethodGet, "/api/v2/widgets?waiting_on=me&include=mark", nil, token, ""); response.Code != http.StatusOK {
 		t.Fatalf("a read both rules hold for, by a token holding their scope: answered %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -239,7 +241,7 @@ func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 // the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
 // session writes into no other session's rows, and an arm whose id is no session is not held to
 // it. The made-up row, which declares no OAuth scopes, stands for the agent marks of PATCH
-// /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the person scope and
+// /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the inbox scope and
 // which TestV2DeclaredAuthority holds to the same rule.
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	t.Parallel()

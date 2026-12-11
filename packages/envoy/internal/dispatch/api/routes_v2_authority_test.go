@@ -4,162 +4,205 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestV2DeclaredAuthority is c-authority of dispatch://INFRA-4071: the authority the states, fields
-// and query values of the /api/v2 routes need holds at run time, declared on the routes' rows and
-// held by their wrapper (gateV2Authorities) before the handler runs. A session token that holds no
-// person scope - alice's personal token holding no scope, acting for tourSession - resolves a
-// comment and an ask, and changes a project's gated steps, but is refused 403 OAUTH_SCOPE_REQUIRED
-// naming person for a comment's accept, an ask's answer, an ask's asked_of, waiting_on=me,
-// pinned=true, a claim's force and a project's default assignee; a person's token without approve
-// is refused an approval naming approve; a broker token scoped to one project is refused an agent
-// mark naming person, whichever session it marks, and one held to no project, which holds person,
-// marks its own session's agent conversation and is refused 403 SESSION_SCOPE for another
-// session's, on PATCH /api/v2/me/marks/{kind}/{id} and in an agent item of PATCH
-// /api/v2/me/marks alike. A case whose route /api/v2 does not serve fails (requireMounted).
-//
-// Each refusal of a declared value must be the wrapper's own, whose text names the rule
-// (assertGateRefused): the comment's accept and the ask's answer are refused by their handlers
-// too, so a code alone would pass a wrapper that skipped them. Its negative control: a scratch
-// build whose gateV2Authorities skips the state rules answers those two with the handlers' own
-// refusal, which names no rule, and this test fails on both.
+// TestV2DeclaredAuthority drives every declared resource rule through the mounted route with
+// real data. Each complement refusal must come from the wrapper and name its rule, not merely
+// from a handler that happens to refuse the same operation later.
 func TestV2DeclaredAuthority(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
+	tour, service := newScopeRouteTour(t)
 	scopeless := tourBearer(tour.scopelessToken)
 	asSession := url.Values{"session": {tourSession}}
-
-	t.Run("a comment's states", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
-		issue := tour.issue(t)
-		// A bearer names its session in actor, as the resolve's own rule for a bearer writes it
-		// (resolveCommentStateInput), beside the route map's {state: resolved}.
-		resolved := tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.comment(t, issue)}, Query: asSession,
-			Body: map[string]any{"state": "resolved", "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
-		}, "")
-		if resolved.Code != http.StatusOK {
-			t.Errorf("the session token resolving a comment: %d %s, want 200", resolved.Code, resolved.Body.String())
+	type valueProbe struct {
+		name, method, pattern, scope, rule string
+		setup                              func(*testing.T, *routeTour) scopedProbe
+	}
+	askMark := func(pattern string) func(*testing.T, *routeTour) scopedProbe {
+		return func(t *testing.T, tour *routeTour) scopedProbe {
+			path := map[string]string{}
+			var id string
+			if pattern == "/artifacts/{id}/asks" {
+				document := tour.document(t)
+				id = tour.documentAsk(t, document)
+				path["id"] = document
+			} else {
+				issue := tour.issue(t)
+				id = tour.ask(t, issue)
+				path["id"], path["key"] = id, issue.Key
+			}
+			query := url.Values{"include": {"thread,mark"}}
+			if pattern == "/asks" {
+				project, _, _ := strings.Cut(path["key"], "-")
+				query["project"] = []string{project}
+			}
+			return scopedProbe{request: tourRequest{Path: path, Query: query}, status: http.StatusOK,
+				result: probeContains(id, `"mark":`, `"snoozed_until":`)}
 		}
-		assertGateRefused(t, "the session token accepting a comment", tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.comment(t, issue)}, Query: asSession,
-			Body: map[string]any{"state": "accepted"}, As: scopeless,
-		}, ""), model.ScopePerson, "state accepted")
-	})
-
-	t.Run("an ask's states", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodPut, "/asks/{id}/state")
-		issue := tour.issue(t)
-		// A resolve takes its reason, and a bearer names its session in actor, as the route map's
-		// {state, reason} body and the resolve's own rule for a bearer write them.
-		resolved := tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.ask(t, issue)}, Query: asSession,
-			Body: map[string]any{
-				"state": "resolved", "reason": "Settled on the issue.",
-				"actor": map[string]any{"kind": "session", "id": tourSession},
-			}, As: scopeless,
-		}, "")
-		if resolved.Code != http.StatusOK {
-			t.Errorf("the session token resolving an ask: %d %s, want 200", resolved.Code, resolved.Body.String())
+	}
+	pinned := func(projectOnly bool) func(*testing.T, *routeTour) scopedProbe {
+		return func(t *testing.T, tour *routeTour) scopedProbe {
+			key := tour.pinIssue(t)
+			project, _, _ := strings.Cut(key, "-")
+			query := url.Values{"pinned": {"true"}}
+			if !projectOnly {
+				query["project"] = []string{project}
+			}
+			return scopedProbe{request: tourRequest{Path: map[string]string{"key": project}, Query: query}, status: http.StatusOK,
+				result: probeContains(key)}
 		}
-		assertGateRefused(t, "the session token answering an ask", tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.ask(t, issue)}, Query: asSession,
-			Body: map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}, As: scopeless,
-		}, ""), model.ScopePerson, "state answered")
-	})
-
-	t.Run("an ask's asked_of", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodPatch, "/asks/{id}")
-		assertGateRefused(t, "the session token handing an ask to bob", tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, Query: asSession,
-			Body: map[string]any{"asked_of": "bob"}, As: scopeless,
-		}, ""), model.ScopePerson, "the member asked_of")
-	})
-
-	t.Run("the asks waiting on me", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodGet, "/asks")
-		assertGateRefused(t, "the session token reading waiting_on=me", tour.send(t, route, tourRequest{
-			Query: url.Values{"waiting_on": {"me"}, "session": {tourSession}}, As: scopeless,
-		}, ""), model.ScopePerson, "waiting_on=me")
-	})
-
-	t.Run("the issues pinned by me", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodGet, "/issues")
-		assertGateRefused(t, "the session token reading pinned=true", tour.send(t, route, tourRequest{
-			Query: url.Values{"pinned": {"true"}, "session": {tourSession}}, As: scopeless,
-		}, ""), model.ScopePerson, "pinned=true")
-	})
-
-	t.Run("a claim taken by force", func(t *testing.T) {
-		// The holder's force is a check on the data the handler makes, not a declared value, so
-		// the handler answers the scope refusal the gate would.
-		route := tour.requireMounted(t, http.MethodPut, "/issues/{key}/claim")
-		assertScopeRefused(t, "the session token forcing a claim", tour.send(t, route, tourRequest{
-			Path: map[string]string{"key": tour.issue(t).Key}, Query: asSession,
-			Body: map[string]any{"force": true, "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
-		}, ""), model.ScopePerson)
-	})
-
-	t.Run("a project's fields", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodPatch, "/projects/{key}")
-		project := tour.project(t)
-		// A bearer names its session in actor, as the gated steps' own rule for a bearer writes it
-		// (patchProjectV2Input, as projectGatedStepsInput), beside the route map's {gated_steps}.
-		gated := tour.send(t, route, tourRequest{
-			Path: map[string]string{"key": project}, Query: asSession,
-			Body: map[string]any{"gated_steps": []string{"spec"}, "actor": map[string]any{"kind": "session", "id": tourSession}}, As: scopeless,
-		}, "")
-		if gated.Code != http.StatusOK {
-			t.Errorf("the session token publishing gated steps: %d %s, want 200", gated.Code, gated.Body.String())
+	}
+	probes := []valueProbe{
+		{"waiting-on-me", http.MethodGet, "/asks", "inbox", "waiting_on=me", func(t *testing.T, tour *routeTour) scopedProbe {
+			issue := tour.issue(t)
+			id := tour.ask(t, issue)
+			probeStatus(t, dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/asks/"+id+"/asked-of", map[string]any{"asked_of": "alice"}, "alice"), http.StatusOK)
+			return scopedProbe{request: tourRequest{Query: url.Values{"waiting_on": {"me"}, "project": {tour.projectOf(t, issue)}}},
+				status: http.StatusOK, result: probeContains(id)}
+		}},
+		{"asks-include-mark", http.MethodGet, "/asks", "inbox", "include=mark", askMark("/asks")},
+		{"ask-include-mark", http.MethodGet, "/asks/{id}", "inbox", "include=mark", askMark("/asks/{id}")},
+		{"document-asks-include-mark", http.MethodGet, "/artifacts/{id}/asks", "inbox", "include=mark", askMark("/artifacts/{id}/asks")},
+		{"issue-asks-include-mark", http.MethodGet, "/issues/{key}/asks", "inbox", "include=mark", askMark("/issues/{key}/asks")},
+		{"asked-of", http.MethodPatch, "/asks/{id}", "asks", "the member asked_of", func(t *testing.T, tour *routeTour) scopedProbe {
+			id := tour.ask(t, tour.issue(t))
+			return scopedProbe{request: tourRequest{Path: map[string]string{"id": id}, Body: map[string]any{"asked_of": "bob"}},
+				status: http.StatusOK, result: probeContains(id, `"asked_of":"bob"`)}
+		}},
+		{"artifacts-with-no-slug", http.MethodGet, "/agents/{session_id}/artifacts", "messages", "a read with no slug", func(t *testing.T, tour *routeTour) scopedProbe {
+			session := "session-authority-files"
+			file := tour.agentFile(t, session)
+			return scopedProbe{request: tourRequest{Path: map[string]string{"session_id": session}}, status: http.StatusOK, result: probeContains(file.ID)}
+		}},
+		{"pinned-issues", http.MethodGet, "/issues", "inbox", "pinned=true", pinned(false)},
+		{"pinned-project-issues", http.MethodGet, "/projects/{key}/issues", "inbox", "pinned=true", pinned(true)},
+		{"projects-include-default-assignee", http.MethodGet, "/projects", "people", "include=default_assignee", func(t *testing.T, tour *routeTour) scopedProbe {
+			key := tour.project(t)
+			probeStatus(t, dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/default-assignee", map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
+			var offset int
+			if err := tour.database.Pool.QueryRow(t.Context(), `select count(*) from projects where key < $1`, key).Scan(&offset); err != nil {
+				t.Fatal(err)
+			}
+			return scopedProbe{request: tourRequest{Query: url.Values{"include": {"default_assignee"}, "limit": {"1"}, "offset": {strconv.Itoa(offset)}}},
+				status: http.StatusOK, result: probeContains(key, `"default_assignee":"bob"`)}
+		}},
+		{"project-default-assignee", http.MethodPatch, "/projects/{key}", "people", "the member default_assignee", func(t *testing.T, tour *routeTour) scopedProbe {
+			return scopedProbe{request: tourRequest{Path: map[string]string{"key": tour.project(t)}, Body: map[string]any{"default_assignee": "bob"}},
+				status: http.StatusOK, result: probeContains(`"default_assignee":"bob"`)}
+		}},
+		{"project-proven-sessions-false", http.MethodPatch, "/projects/{key}", "people", "proven_sessions false", func(t *testing.T, tour *routeTour) scopedProbe {
+			key := tour.project(t)
+			probeStatus(t, dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", nil, "alice"), http.StatusOK)
+			return scopedProbe{request: tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}},
+				status: http.StatusOK, result: probeContains(`"proven_sessions":false`)}
+		}},
+	}
+	for _, state := range []string{"answered", "declined"} {
+		probes = append(probes, valueProbe{"ask-state-" + state, http.MethodPut, "/asks/{id}/state", "asks", "state " + state,
+			func(t *testing.T, tour *routeTour) scopedProbe {
+				id := tour.ask(t, tour.issue(t))
+				body := map[string]any{"state": state, "text": "Yes.", "expected_edited_at": nil}
+				if state == "declined" {
+					body = map[string]any{"state": state, "reason": "The session should decide."}
+				}
+				return scopedProbe{request: tourRequest{Path: map[string]string{"id": id}, Body: body}, status: http.StatusOK,
+					result: func(t *testing.T, response *httptest.ResponseRecorder) {
+						ask := readBlockAsk(t, tour.handler, id)
+						if state == "answered" && (ask.State != "answered" || ask.Answer == nil || ask.Answer.Text != "Yes.") {
+							t.Fatalf("answered ask = %+v", ask)
+						}
+						if state == "declined" && (ask.Resolution == nil || ask.Resolution.Kind != "declined") {
+							t.Fatalf("declined ask = %+v", ask)
+						}
+						probeContains(id)(t, response)
+					}}
+			}})
+	}
+	for _, state := range []string{"approved", "denied", "dismissed"} {
+		scope := "approve"
+		if state == "dismissed" {
+			scope = "inbox"
 		}
-		assertGateRefused(t, "the session token setting the default assignee", tour.send(t, route, tourRequest{
-			Path: map[string]string{"key": project}, Query: asSession,
-			Body: map[string]any{"default_assignee": "bob"}, As: scopeless,
-		}, ""), model.ScopePerson, "the member default_assignee")
-	})
-
-	t.Run("an approval without approve, and a dismissal with person alone", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
-		record := uuid.NewString()
-		// A decision needs approve and a dismissal the person scope alone, so the route's own
-		// scopes (its row's OAuthScopes) are person and the state's rule refuses the approval,
-		// naming that rule.
-		assertGateRefused(t, "a person's token without approve approving", tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": record}, Body: map[string]any{"state": "approved", "code": "ABCD-1234"},
-			As: tourBearer(tour.personToken),
-		}, ""), model.ScopeApprove, "state approved")
-		if relayed := tour.secrets.callsTo(http.MethodPost, "/v1/credential-requests/"+record+"/approve"); relayed != 0 {
-			t.Errorf("the refused approval reached the broker %d times, want never", relayed)
-		}
-		tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
-			"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z",
+		probes = append(probes, valueProbe{"credential-state-" + state, http.MethodPut, "/credential-requests/{id}/state", scope, "state " + state,
+			func(t *testing.T, tour *routeTour) scopedProbe { return scopeCredentialDecisionFixture(t, tour, state) }})
+	}
+	for _, probe := range probes {
+		t.Run(probe.name, func(t *testing.T) {
+			route := tour.requireMounted(t, probe.method, probe.pattern)
+			for _, caller := range []struct{ name, token string }{
+				{"every-other-scope", personalTokenHolding(t, tour.database, otherScopeProbeWords(probe.scope)...)},
+				{"shared", "agent-token"}, {"scopeless", tour.scopelessToken}, {"verified-service-account", service},
+			} {
+				t.Run(caller.name, func(t *testing.T) {
+					fixture := probe.setup(t, tour)
+					fixture.request.As = tourBearer(caller.token)
+					before, broker, unsubscribes, modelCalls := scopeRefusalSnapshot(t, tour)
+					assertGateRefused(t, probe.name, tour.send(t, route, fixture.request, ""), probe.scope, probe.rule)
+					scopeRefusalUnchanged(t, tour, before, broker, unsubscribes, modelCalls)
+				})
+			}
+			t.Run("one-scope", func(t *testing.T) {
+				fixture := probe.setup(t, tour)
+				fixture.request.As = tourBearer(personalTokenHolding(t, tour.database, probe.scope))
+				lookups := tour.secrets.callsTo(http.MethodPost, "/v1/machine-logins/lookup")
+				response := tour.send(t, route, fixture.request, "")
+				probeStatus(t, response, fixture.status)
+				fixture.result(t, response)
+				if probe.pattern == "/credential-requests/{id}/state" && probe.scope == "approve" &&
+					tour.secrets.callsTo(http.MethodPost, "/v1/machine-logins/lookup") < lookups+2 {
+					t.Fatal("the admitted decision did not read its matching record before and after the decision")
+				}
+			})
 		})
-		dismissed := tour.send(t, route, tourRequest{
-			Path: map[string]string{"id": record}, Body: map[string]any{"state": "dismissed"},
-			As: tourBearer(tour.personToken),
-		}, "")
-		if dismissed.Code != http.StatusOK {
-			t.Errorf("a person's token without approve dismissing: %d %s, want 200", dismissed.Code, dismissed.Body.String())
+	}
+	t.Run("credential-state-invalid", func(t *testing.T) {
+		route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
+		for _, body := range []any{map[string]any{"state": "unknown"}, map[string]any{}, map[string]any{"state": 7}} {
+			before, broker, unsubscribes, modelCalls := scopeRefusalSnapshot(t, tour)
+			response := tour.send(t, route, tourRequest{Path: map[string]string{"id": "invalid-state-record"}, Body: body, As: scopeless}, "")
+			requireRefused(t, response, http.StatusBadRequest, "STATE_INVALID")
+			probeContains("approved", "denied", "dismissed")(t, response)
+			scopeRefusalUnchanged(t, tour, before, broker, unsubscribes, modelCalls)
 		}
-		if relayed := tour.secrets.callsTo(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss"); relayed != 1 {
-			t.Errorf("the dismissal reached the broker %d times, want once", relayed)
+	})
+	t.Run("partial-authorities-keep-ungated-values", func(t *testing.T) {
+		issue := tour.issue(t)
+		for _, kind := range []string{"ask", "comment"} {
+			pattern, id, body := "/asks/{id}/state", tour.ask(t, issue), map[string]any{"state": "resolved", "reason": "Settled on the issue.", "actor": sessionActor()}
+			body["actor"] = map[string]any{"kind": "session", "id": tourSession}
+			if kind == "comment" {
+				pattern, id, body = "/comments/{id}/state", tour.comment(t, issue), map[string]any{"state": "resolved", "actor": map[string]any{"kind": "session", "id": tourSession}}
+			}
+			response := tour.send(t, tour.requireMounted(t, http.MethodPut, pattern), tourRequest{Path: map[string]string{"id": id}, Query: asSession, Body: body, As: scopeless}, "")
+			probeStatus(t, response, http.StatusOK)
+			probeContains(id)(t, response)
 		}
+		project := tour.project(t)
+		for _, body := range []map[string]any{
+			{"gated_steps": []string{"spec"}, "actor": map[string]any{"kind": "session", "id": tourSession}},
+			{"proven_sessions": true, "actor": map[string]any{"kind": "session", "id": tourSession}},
+		} {
+			response := tour.send(t, tour.requireMounted(t, http.MethodPatch, "/projects/{key}"),
+				tourRequest{Path: map[string]string{"key": project}, Query: asSession, Body: body, As: scopeless}, "")
+			probeStatus(t, response, http.StatusOK)
+			probeContains(project)(t, response)
+		}
+		session := "session-authority-single-file"
+		file := tour.agentFile(t, session)
+		response := tour.send(t, tour.requireMounted(t, http.MethodGet, "/agents/{session_id}/artifacts"),
+			tourRequest{Path: map[string]string{"session_id": session}, Query: url.Values{"slug": {file.Slug}}, As: scopeless}, "")
+		probeStatus(t, response, http.StatusOK)
+		probeContains(file.ID)(t, response)
 	})
 
 	t.Run("an agent mark by a broker token", func(t *testing.T) {
-		// The rows need the person scope, which a session's token scoped to one project does not
-		// hold, so the project-scoped token is refused naming person whichever session it marks,
-		// its own among them. A token held to no one project holds person, and is held to the
-		// session it proved though the rows declare OAuth scopes (refusesSessionOtherThanProved):
-		// it marks its own session's agent conversation and is refused another session's.
+		// Project-scoped broker tokens still hold no inbox authority. A broker token held to
+		// no project may mark its proved session, but not another session, on either route.
 		caller := newBrokerCaller(t)
 		const scoped, unscoped = "a-broker-token-for-one-project", "a-broker-token-for-no-one-project"
 		tour.brokerTokens.Says(scoped, liveNamedToken(caller.jkt))
@@ -186,7 +229,7 @@ func TestV2DeclaredAuthority(t *testing.T) {
 				return response
 			}
 			for _, session := range []string{"session-someone-else", brokerTestSession} {
-				assertScopeRefused(t, write.name+" by a broker token scoped to one project marking "+session, mark(scoped, session), model.ScopePerson)
+				assertScopeRefused(t, write.name+" by a broker token scoped to one project marking "+session, mark(scoped, session), "inbox")
 			}
 			if own := mark(unscoped, brokerTestSession); own.Code != http.StatusOK {
 				t.Errorf("%s by a broker token for %s held to no one project, marking its own session: %d %s, want 200",

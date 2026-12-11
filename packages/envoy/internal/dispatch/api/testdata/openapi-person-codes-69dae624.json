@@ -1,0 +1,542 @@
+{
+  "_comment": "Captured from main commit 69dae6245ca1d8b91d10e078379e7af1e5d15a22 with:\nd=$(mktemp -d \"$TMPDIR/codes.XXXXXX\") && git -C \"$LEGION_WORKSPACE\" archive 69dae6245ca1d8b91d10e078379e7af1e5d15a22 packages/contracts/schemas/dispatch-openapi-v2/paths | tar -x -C \"$d\" && python3 - \"$d/packages/contracts/schemas/dispatch-openapi-v2/paths\" <<'PY'\nimport json, os, sys, urllib.parse\nroot, rows = sys.argv[1], []\nfor name in sorted(os.listdir(root)):\n    with open(os.path.join(root, name)) as file:\n        document = json.load(file)\n    for method, operation in document.items():\n        whole = operation.get(\"x-oauth-scopes\", [])\n        values = sorted(rule.get(\"value\", \"\") for rule in operation.get(\"x-authorities\", []) if \"person\" in rule.get(\"scopes\", []))\n        if \"person\" not in whole and not values:\n            continue\n        codes = operation.get(\"x-refusal-codes\", {})\n        rows.append({\"path\": urllib.parse.unquote(name[:-len(\".json\")]), \"method\": method.upper(),\n                     \"whole_route\": \"person\" in whole, \"authority_values\": values,\n                     **{code: code in codes for code in (\"ACTOR_SESSION_MISMATCH\", \"ACTOR_KIND\", \"OAUTH_SCOPE_REQUIRED\")}})\nprint(json.dumps({\"operations\": rows}, indent=2))\nPY",
+  "operations": [
+    {
+      "path": "/api/v2/_test/agents/{session_id}/stream/publish",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": false,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": false
+    },
+    {
+      "path": "/api/v2/agents/{session_id}/artifacts",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        ""
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/agents/{session_id}/interrupts",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/agents/{session_id}/messages",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/agents/{session_id}/messages",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/agents/{session_id}/stream/history",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}/asks",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "mark"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}/rebuilds",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}/reviews",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}/subscribers/{session_id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}/subscribers",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/artifacts/{id}",
+      "method": "PATCH",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/asks/{id}/rewrites",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/asks/{id}/state",
+      "method": "PUT",
+      "whole_route": false,
+      "authority_values": [
+        "answered",
+        "declined"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": true,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/asks/{id}",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "mark"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/asks/{id}",
+      "method": "PATCH",
+      "whole_route": false,
+      "authority_values": [
+        ""
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": true,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/asks",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "mark",
+        "me"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/broadcasts/{id}",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/broadcasts",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/broadcasts",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/comments/{id}/state",
+      "method": "PUT",
+      "whole_route": false,
+      "authority_values": [
+        "accepted",
+        "open",
+        "rejected"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": true,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/credential-grants/{id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/credential-grants",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/credential-requests/{id}/state",
+      "method": "PUT",
+      "whole_route": true,
+      "authority_values": [
+        "approved",
+        "denied",
+        "dismissed"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/credential-requests",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/definitions/{id}",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/definitions",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/issues/{key}/asks",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "mark"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/issues/{key}/decisions/{block_id}/state",
+      "method": "PUT",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/issues/{key}/subscribers/{session_id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/issues/{key}/subscribers",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/issues",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "true"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/known-sessions",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/machine-login-lookups",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/machine-logins/{id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/machine-logins",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/agent-tokens/{id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/agent-tokens/{id}",
+      "method": "PATCH",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/agent-tokens",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/agent-tokens",
+      "method": "POST",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/answers",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/definitions",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/marks/{kind}/{id}",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/marks/{kind}/{id}",
+      "method": "PATCH",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/marks",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/marks",
+      "method": "PATCH",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/signins/{id}",
+      "method": "DELETE",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/signins",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/me/threads",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/nodes",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/projects/{key}/issues",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "true"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/projects/{key}",
+      "method": "PATCH",
+      "whole_route": false,
+      "authority_values": [
+        "",
+        "false"
+      ],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": true,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/projects",
+      "method": "GET",
+      "whole_route": false,
+      "authority_values": [
+        "default_assignee"
+      ],
+      "ACTOR_SESSION_MISMATCH": false,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/settings/credential-broker",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    },
+    {
+      "path": "/api/v2/users",
+      "method": "GET",
+      "whole_route": true,
+      "authority_values": [],
+      "ACTOR_SESSION_MISMATCH": true,
+      "ACTOR_KIND": false,
+      "OAUTH_SCOPE_REQUIRED": true
+    }
+  ]
+}

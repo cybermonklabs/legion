@@ -52,8 +52,9 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
-	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
-	// and one holding no scope: an agent of alice's acting with and without her authority.
+	// personToken and scopelessToken are alice's personal tokens, one holding the ten scopes a
+	// person's credential holds and one holding no scope: an agent of alice's acting with and
+	// without her authority.
 	personToken, scopelessToken string
 	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
 	// ask as it stands and defines `tour`.
@@ -106,7 +107,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		agentStream:    agentStream,
-		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
+		personToken:    personalTokenOwnedBy(t, database, "alice", model.PersonScopes...),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
