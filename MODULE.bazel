@@ -11,6 +11,20 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # else its copy, held to the row's digest (bazel/ci_tools.bzl).
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
 
+# The history checks consume real objects keyed by names.sh's resolved commit ids.
+git_facts = use_repo_rule("//bazel/history:repositories.bzl", "git_facts")
+
+git_facts(
+    name = "history_changelog",
+    mode = "changelog",
+    packages = "//:.github/changelog-packages",
+)
+
+git_facts(
+    name = "history_moves",
+    mode = "moves",
+)
+
 ci_tools_archive(
     name = "nats_server_linux_amd64",
     build_file_content = 'exports_files(["nats-server"])',

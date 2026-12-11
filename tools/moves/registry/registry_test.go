@@ -4,7 +4,10 @@ package registry_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,11 +57,44 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	return check.Head(ctx, ".", main)
 }
 
-// TestMain runs the tests in the checkout's directory of this package, whose history
-// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
-// test in its runfiles tree of links to the target's files, the directory this file's link
-// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
-// another repository's history changes into it itself (report_test.go).
+// TestMain materializes Bazel's declared Git objects in a writable scratch repository.
+// Plain go test keeps the checkout path. report_test.go changes into its own repositories.
 func TestMain(m *testing.M) {
-	testcheckout.Main(m, "registry_test.go")
+	facts := os.Getenv("LEGION_HISTORY_FACTS")
+	if facts == "" {
+		testcheckout.Main(m, "registry_test.go")
+	}
+	os.Exit(historyMain(m, facts))
+}
+
+func historyMain(m *testing.M, facts string) int {
+	runfile := func(path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	}
+	temporary := os.Getenv("TEST_TMPDIR")
+	if temporary == "" {
+		fmt.Fprintln(os.Stderr, "registry history: TEST_TMPDIR is not set")
+		return 1
+	}
+	dir, err := os.MkdirTemp(temporary, "registry-history-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "registry history:", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	// The shared materializer strips inherited GIT_* variables before every Git child.
+	cmd := exec.Command("python3", runfile(os.Getenv("LEGION_HISTORY_MATERIALIZER")), runfile(facts), dir)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "registry history: %v\n%s", err, out)
+		return 1
+	}
+	if err := os.Chdir(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "registry history:", err)
+		return 1
+	}
+	return m.Run()
 }

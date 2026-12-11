@@ -1197,18 +1197,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
-# keep
-filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
 # (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
 # keep

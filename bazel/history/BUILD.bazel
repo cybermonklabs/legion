@@ -1,0 +1,33 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+exports_files(
+    [
+        "materialize.py",
+        "names.sh",
+        "pack.py",
+        "repositories.bzl",
+        "with-history.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Job text-checks: real Git and jj scratch histories, the pack closure, and refusal on missing objects.
+harness_test(
+    name = "history_test",
+    src = "history.test.sh",
+    data = [
+        "materialize.py",
+        "names.sh",
+        "pack.py",
+        "with-history.sh",
+        "//.github/scripts:release-push.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Every file of this package, for the root tree aggregate.
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

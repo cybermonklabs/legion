@@ -17,6 +17,23 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+The two history consumers, `//tools/moves/registry:registry_test` and `//.github/scripts:release_push_fold_check`, read generated Git facts instead of the live checkout.
+Before each local run, resolve their commit ids and shallow state from the repository root:
+
+```sh
+env $(bazel/history/names.sh) bazel test //tools/moves/registry:registry_test //.github/scripts:release_push_fold_check
+```
+
+The resolver uses Git's `HEAD`, or jj's single `@-`, and `refs/remotes/origin/main` when present.
+It selects the innermost checkout and ignores inherited `GIT_*` settings.
+Its four `NAME=value` lines also work as GitHub step outputs.
+The store path must contain no whitespace for shell word splitting in `env $(...)`.
+The repository rules key the facts on those names and the shallow-file digest, not worktree files.
+They still load without the names, so queries and affected-target selection need no history.
+The consumers then fail on absent facts and name the resolver.
+Both checks keep their `no-sandbox` and `external` tags.
+The fold check still needs the job's installed changie on `PATH`.
+
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
