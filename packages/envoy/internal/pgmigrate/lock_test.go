@@ -852,7 +852,7 @@ func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
 func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn := connect(t, ctx, testpg.URL(t))
+	url := testpg.URL(t)
 	const statementTimeoutSetting = "select current_setting('statement_timeout')"
 	for _, row := range []struct {
 		timeout time.Duration
@@ -872,6 +872,8 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 		{timeout: 2147483648 * time.Millisecond, want: "7s", refused: true},
 	} {
 		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
+			// A rollback under the 1 ms bound can fail and make pgx close this row's connection.
+			conn := connect(t, ctx, url)
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
