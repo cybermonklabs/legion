@@ -1380,10 +1380,10 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
 }
 
 /**
- * Writes each soft break of a textblock holding a formula whose canonical source holds `\text{` as
- * the space it draws as, as pmdoc's writer writes every soft break, without changing the live
- * document. Only such a formula opens a group the boundary scan holds (writeMathBoundaries), and a
- * soft break written as a line ending would end the scan's line where pmdoc's scan reads it on.
+ * Writes each soft break of a textblock holding a formula whose canonical source holds `\text{`
+ * as the space it draws as, matching pmdoc's written tree without changing the live document.
+ * Both boundary scans start from those same spaces; either writer can spell one as a soft line
+ * ending where the later unescapable brace needs a line slot (writeMathBoundaries).
  */
 export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf || (doc.isTextblock && !holdsTextGroupFormula(doc))) return doc;
@@ -1480,6 +1480,15 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
   return false;
 }
 
+/** Stored formulas select the math writing grammar even on a build that cannot create them. */
+function holdsWrittenMath(node: MathWriteNode): boolean {
+  if (node.type === "math_inline" || node.type === "math_block") return true;
+  for (const child of node.children ?? []) {
+    if (holdsWrittenMath(child)) return true;
+  }
+  return false;
+}
+
 /**
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
  * (`writeMathBoundaries`) and each digit that opens a text right after a formula is given its
@@ -1489,8 +1498,31 @@ function hasTextGroupCandidate(node: MathWriteNode): boolean {
  * (`hardBreakHandlers` in
  * ./hard-break-before-html.ts), which therefore composes this one around its own.
  */
-export function withMathBoundaries(root: Handle): Handle {
+export function withMathBoundaries(
+  root: Handle,
+  keepsCodeLine: (line: string) => boolean
+): Handle {
   return (node, parent, state, info) => {
+    const escapesDollars = state.unsafe.some(
+      (pattern) => pattern.character === "$" && pattern.inConstruct === "phrasing"
+    );
+    const math = escapesDollars || holdsWrittenMath(node as MathWriteNode);
+    if (math && !escapesDollars)
+      state.unsafe.push({ character: "$", inConstruct: "phrasing" });
+    if (math) {
+      // Labels are decoded in the tree but references and definitions match as written.
+      // Escape braces in both, using the same document grammar that escapes text dollars.
+      const safe = state.safe;
+      state.safe = (value, config) => {
+        const written = safe.call(state, value, config);
+        const holder = state.stack.at(-2);
+        const part = state.stack.at(-1);
+        return (holder === "footnoteReference" && part === "reference") ||
+          (holder === "footnoteDefinition" && part === "label")
+          ? written.replaceAll("}", "\\}")
+          : written;
+      };
+    }
     // GFM's footnote writer indents every nonempty line, including a formula's whitespace-only
     // source line. Its reader takes no footnote indentation from a blank line, so those four
     // spaces would become source. Use its existing blank-line map for just those formula lines.
@@ -1528,7 +1560,25 @@ export function withMathBoundaries(root: Handle): Handle {
     };
     state.handlers.image = withEscapedSafeBraces(state.handlers.image, defaultHandlers.image.peek);
     state.handlers.link = withEscapedSafeBraces(state.handlers.link, defaultHandlers.link.peek);
-    writeMathBoundaries(node as MathWriteNode);
+    const writeCode = state.handlers.inlineCode as Handle & { peek?: Handle };
+    state.handlers.inlineCode = Object.assign(
+      (...args: Parameters<Handle>) => {
+        const [code, codeParent, codeState, codeInfo] = args;
+        const value = paddedBoundaryCodes.get(code);
+        if (value === undefined) return writeCode(code, codeParent, codeState, codeInfo);
+        const written = writeCode({ ...code, value } as typeof code, codeParent, codeState, codeInfo);
+        const fence = /^`+/.exec(written)?.[0] ?? "`";
+        const padded =
+          value.startsWith("`") ||
+          value.endsWith("`") ||
+          (/^[ \n]/.test(value) && /[ \n]$/.test(value) && /[^ \n]/.test(value));
+        const pad = padded ? 1 : 0;
+        const body = written.slice(fence.length + pad, -fence.length - pad);
+        return `${fence}\n${body} ${fence}`;
+      },
+      { peek: writeCode.peek ?? defaultHandlers.inlineCode.peek }
+    );
+    writeMathBoundaries(node as MathWriteNode, keepsCodeLine);
     writeDigitsAfterFormulas(node as MathWriteNode);
     return root(node, parent, state, info);
   };
@@ -1595,17 +1645,18 @@ function escapeKeptBraces(written: string, value: string, offsets: Set<number>):
  * Writes only the serializer's mdast, never the live document. Each textblock gets one scan,
  * through its marks, and each table cell a separate scan. This is pmdoc's formulaBoundaries: a
  * brace in prose, in an image's alt, or in a link's or an image's url or title can be escaped,
- * which both readers decode; a brace in another node's bytes (another formula's source, a code
- * span, raw HTML, an autolink) instead spaces the earlier incomplete `\text{`. Complete groups use
- * exactly heldTextGroups' brace rule.
+ * which both readers decode. A brace in another node's bytes first ends the line at the last
+ * available prose space, or at code-span padding, preserving every formula byte. Only a tree
+ * with no line slot writes an opener apart: a verb is split before its apparent group brace;
+ * only a real open text group is spaced. Complete groups use heldTextGroups' brace rule.
  */
-function writeMathBoundaries(root: MathWriteNode): void {
+function writeMathBoundaries(root: MathWriteNode, keepsCodeLine: (line: string) => boolean): void {
   function walk(node: MathWriteNode, cell: boolean): void {
     cell ||= node.type === "tableCell";
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       if (!hasTextGroupCandidate(node)) return;
       const lineBreaks = !cell && (node.type !== "heading" || (node.depth ?? 1) <= 2);
-      const scan = new MathBoundaryScan(cell, lineBreaks, node.type === "paragraph");
+      const scan = new MathBoundaryScan(cell, lineBreaks, keepsCodeLine);
       scan.walk(node);
       scan.finish(node);
     } else {
@@ -1645,51 +1696,175 @@ function writeDigitsAfterFormulas(node: MathWriteNode): void {
   if (written !== undefined) node.children = written;
 }
 
+/** One literal, formula or real break in the textblock's writing order, through its marks. */
+interface BoundaryPiece {
+  node?: MathWriteNode;
+  part?: BoundaryBrace["part"];
+  value?: string;
+  formula?: MathWriteNode;
+  line?: boolean;
+  prose?: boolean;
+  startSlot?: boolean;
+  endSlot?: boolean;
+  beforeHtml?: boolean;
+  blockedAfter?: boolean;
+  code?: MathWriteNode;
+}
+
+/** A prose slot and the number of kept braces when its literal was entered. */
+interface BoundarySlot {
+  piece: number;
+  at: number;
+  braces: number;
+}
+
+// Only serializer-owned nodes enter these weak collections. The HTML/break handlers preserve a
+// soft slot's LF before HTML; the code handler writes padding around the original literal value.
+const softBoundaryBreaks = new WeakSet<object>();
+const paddedBoundaryCodes = new WeakMap<object, string>();
+
+export function isMathBoundarySoftBreak(node: object): boolean {
+  return softBoundaryBreaks.has(node);
+}
+
+/** The same padded first line pmdoc's codeStartsLine asks its line-start judgement about. */
+function codeStartsLine(value: string, keepsLine: (line: string) => boolean): boolean {
+  if (!/[^ \n]/.test(value)) return false;
+  const end = value.indexOf("\n");
+  if (end >= 0) return keepsLine(value.slice(0, end));
+  let width = 1;
+  for (const run of value.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+  return keepsLine(`${value} ${"`".repeat(width)}`);
+}
+
+/**
+ * Same ordered rewrite as pmdoc's writtenApart. Each literal part goes through verbSpelling's
+ * existing delimiter choice and splits: copying an unsafe raw delimiter could add a brace the
+ * dollar scan would count. Only openers outside closed verb content receive a space.
+ */
+function writtenApart(source: string, offsets: number[], cell: boolean): string {
+  if (offsets.length === 0) return source;
+  const parts: string[] = [];
+  let written = 0;
+  let next = 0;
+  const taken = new VerbTaken();
+  eachVerb(source, (verb) => {
+    while (next < offsets.length && offsets[next] < verb.start) {
+      const at = offsets[next++];
+      parts.push(source.slice(written, at), " ");
+      written = at;
+    }
+    if (verb.end < 0) {
+      taken.add(verb.delimiter.charCodeAt(0));
+      return;
+    }
+    let start = verb.at + verb.openingWidth;
+    const end = verb.end - verb.width;
+    if (next === offsets.length || offsets[next] < start || offsets[next] >= end) return;
+    parts.push(source.slice(written, verb.start));
+    const argument = boundaryVerbArgument(source, verb.start);
+    if (argument) parts.push("{");
+    const opener = source.slice(verb.start, verb.at);
+    while (next < offsets.length && offsets[next] < end) {
+      const at = offsets[next++];
+      parts.push(verbSpelling(opener, verb.delimiter, source.slice(start, at), cell, taken));
+      start = at;
+    }
+    parts.push(verbSpelling(opener, verb.delimiter, source.slice(start, end), cell, taken));
+    if (argument) parts.push("}");
+    written = verb.codePointEnd;
+  });
+  for (const at of offsets.slice(next)) {
+    parts.push(source.slice(written, at), " ");
+    written = at;
+  }
+  parts.push(source.slice(written));
+  return parts.join("");
+}
+
+/** Keep a verb after a control word, `^` or `_` as one argument when splitting its content. */
+function boundaryVerbArgument(source: string, start: number): boolean {
+  let at = start;
+  while (at > 0 && /[ \t\r\n]/.test(source.charAt(at - 1))) at--;
+  if (at > 0 && (source.charAt(at - 1) === "^" || source.charAt(at - 1) === "_"))
+    return backslashesBefore(source, at - 1) % 2 === 0;
+  const end = at;
+  while (at > 0 && controlWordLetter.test(source.charAt(at - 1))) at--;
+  return (
+    at < end && at > 0 && source.charAt(at - 1) === "\\" && backslashesBefore(source, at - 1) % 2 === 0
+  );
+}
+
 class MathBoundaryScan {
-  private readonly stack: BoundaryOpen[] = [];
+  private readonly stack: (BoundaryOpen & { piece: number })[] = [];
   private readonly braces: BoundaryBrace[] = [];
-  private readonly spaced = new Map<MathWriteNode, number[]>();
+  private readonly apart = new Map<MathWriteNode, number[]>();
+  private readonly pieces: BoundaryPiece[] = [];
+  private readonly lines = new Map<MathWriteNode, number[]>();
   private reading = false;
+  private heldCount = 0;
+  private codeLineAllowed: boolean | undefined;
+  private index = 0;
+  private slot: BoundarySlot | undefined;
+  private restart: { piece: number; from: number } | undefined;
 
   constructor(
     private readonly cell: boolean,
     private readonly lineBreaks: boolean,
-    private readonly paragraph: boolean
+    private readonly keepsCodeLine: (line: string) => boolean
   ) {}
 
-  walk(node: MathWriteNode, next?: MathWriteNode): void {
+  // Flatten only the writer's existing nodes, not their bytes. Restarting at a slot then uses
+  // this same brace scan, and each restarted interval ends before the next interval starts.
+  walk(
+    node: MathWriteNode,
+    next?: MathWriteNode,
+    prose = false,
+    startSlot = true,
+    endSlot = true,
+    definitionAfter = false
+  ): void {
     switch (node.type) {
       case "math_inline":
-        this.formula(node);
+        this.pieces.push({ formula: node });
         return;
       case "text":
-        this.bytes(node.value ?? "", node, "value", next?.type === "html");
+        this.pieces.push({
+          node,
+          part: "value",
+          value: node.value ?? "",
+          prose,
+          startSlot,
+          endSlot,
+          beforeHtml: next?.type === "html",
+          blockedAfter:
+            definitionAfter ||
+            (next?.type === "inlineCode" &&
+              next.value?.includes("\n") === true &&
+              next.value.includes("``") &&
+              !next.value.slice(0, next.value.indexOf("\n")).includes("`")),
+        });
         return;
       case "inlineCode":
+        this.pieces.push({ value: node.value ?? "", code: node });
+        return;
       case "html":
-        this.bytes(node.value ?? "");
+        this.pieces.push({ value: node.value ?? "" });
         return;
       case "break":
-        // A paragraph's writer keeps a hard break's line ending before raw HTML too
-        // (./hard-break-before-html.ts). A setext heading's writes it there as a space, so that
-        // the HTML stays inline (mdast-util-to-markdown's containerPhrasing): the written line
-        // goes on there.
-        if (this.lineBreaks && (this.paragraph || next?.type !== "html")) this.endLine();
+        this.pieces.push({ line: true });
         return;
       case "image":
-        this.bytes(node.alt ?? "", node, "alt");
+        this.pieces.push({ node, part: "alt", value: node.alt ?? "" });
         this.resource(node);
         return;
       case "footnoteReference":
-        this.bytes(`[^${node.identifier ?? ""}]`);
+        this.pieces.push({ value: `[^${(node.identifier ?? "").replaceAll("}", "\\}")}]` });
         return;
       case "link": {
         const text = node.children?.length === 1 ? node.children[0] : undefined;
         const value = text?.type === "text" ? text.value : undefined;
         const url = node.url ?? "";
-        // The writer writes the link as an autolink where mdast-util-to-markdown 2.1.2's
-        // formatLinkAsAutolink (lib/util/format-link-as-autolink.js) does; its scheme and
-        // character tests are that file's own.
         const autolink =
           !node.title &&
           value !== undefined &&
@@ -1697,55 +1872,68 @@ class MathBoundaryScan {
           /^[a-z][a-z+.-]+:/i.test(url) &&
           !/[\0- <>\u007F]/.test(url);
         if (autolink) {
-          this.bytes(`<${url}>`);
+          // mdast-util-to-markdown 2.1.2 doubles backslashes before punctuation even in an
+          // autolink. Its reader takes these bytes literally, including the resulting braces.
+          this.pieces.push({ value: `<${url.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\")}>` });
           return;
         }
-        this.children(node);
+        this.children(node, true);
         this.resource(node);
         return;
       }
-      default:
-        this.children(node);
+      default: {
+        const block =
+          node.type === "paragraph" || node.type === "heading" || node.type === "tableCell";
+        const transparent = node.type === "proofMark" || node.type === "dispatchMark";
+        this.children(node, block || prose, block || transparent);
+      }
     }
   }
 
-  private children(node: MathWriteNode): void {
+  private children(node: MathWriteNode, prose: boolean, freeEdges = false): void {
     const children = node.children ?? [];
-    for (const [index, child] of children.entries()) this.walk(child, children[index + 1]);
+    for (const [index, child] of children.entries())
+      this.walk(
+        child,
+        children[index + 1],
+        prose,
+        freeEdges || index > 0,
+        freeEdges || index + 1 < children.length,
+        children[index + 1]?.type === "footnoteReference" &&
+          children[index + 2]?.type === "text" &&
+          (children[index + 2].value?.startsWith(":") ?? false)
+      );
   }
 
-  /**
-   * Reads the url and title written after a link's text or an image's alt, between `](` and `)`,
-   * whose braces the writer escapes as it escapes text's (`withEscapedSafeBraces`): both readers
-   * decode `\}` as `}` in a destination, between angle brackets too, and in each title form. The
-   * bytes the writer writes around them take no code point of them.
-   */
   private resource(node: MathWriteNode): void {
-    this.bytes(node.url ?? "", node, "url");
-    this.bytes(node.title ?? "", node, "title");
+    this.pieces.push({ node, part: "url", value: node.url ?? "" });
+    this.pieces.push({ node, part: "title", value: node.title ?? "" });
   }
 
-  /**
-   * Reads the bytes of `value`, which the writer escapes where `node` is given: `part` of `node`.
-   * `beforeHtml` is whether raw HTML follows it: a line ending that ends `value` is then written as
-   * a space, so that the HTML stays inline (mdast-util-to-markdown's containerPhrasing), in a
-   * paragraph as in a heading.
-   */
-  private bytes(
-    value: string,
-    node?: MathWriteNode,
-    part: BoundaryBrace["part"] = "value",
-    beforeHtml = false
-  ): void {
-    let start = 0;
+  private bytes(piece: BoundaryPiece, from: number): void {
+    const value = piece.value ?? "";
+    this.codeLineAllowed = undefined;
+    if (this.reading && this.lineBreaks && piece.prose) {
+      let at = value.lastIndexOf(" ");
+      if (at === value.length - 1 && (piece.blockedAfter || !piece.endSlot))
+        at = at === 0 ? -1 : value.lastIndexOf(" ", at - 1);
+      if (at === 0 && !piece.startSlot) at = -1;
+      // Go writes a text LF as a hard break. Before HTML the default browser writer would
+      // replace it with a space. Keep it as a possible hard-line slot instead.
+      if (piece.beforeHtml && value.endsWith("\n")) at = value.length - 1;
+      if (at >= from) this.slot = { piece: this.index, at, braces: this.braces.length };
+    }
+    let start = from;
     for (;;) {
       let newline = this.lineBreaks ? value.indexOf("\n", start) : -1;
-      if (beforeHtml && newline === value.length - 1) newline = -1;
+      if (piece.beforeHtml && newline === value.length - 1) newline = -1;
       const end = newline < 0 ? value.length : newline;
       if (this.reading) {
         textGroupBraces(value.slice(start, end), false, (at, code) => {
-          if (code === 123) this.stack.push({ at: -1, held: false, first: -1, last: -1 });
-          else this.close(node, part, start + at);
+          if (!this.reading || this.restart !== undefined) return;
+          if (code === 123)
+            this.stack.push({ at: -1, held: false, first: -1, last: -1, piece: this.index });
+          else this.close(piece.node, piece.part ?? "value", start + at, piece.code);
         });
       }
       if (newline < 0) return;
@@ -1761,31 +1949,48 @@ class MathBoundaryScan {
     this.reading = true;
     let own = 0;
     textGroupBraces(source, false, (at, code) => {
+      if (this.restart !== undefined) return;
       if (code === 123) {
-        this.stack.push({ formula: node, at, held: false, first: -1, last: -1 });
+        this.stack.push({
+          formula: node,
+          at,
+          held: false,
+          first: -1,
+          last: -1,
+          piece: this.index,
+        });
         own++;
       } else if (own > 0) {
         this.stack.pop();
         own--;
-      } else {
-        this.close();
-      }
+      } else this.close();
     });
+    if (this.restart !== undefined) return;
     for (let top = this.stack.length - own; top < this.stack.length; top++) {
       const opener = this.stack[top];
       opener.held =
         opensTextGroup(source, opener.at) && backslashesBefore(source, opener.at - 5) % 2 === 0;
+      if (opener.held) this.heldCount++;
     }
   }
 
-  private close(node?: MathWriteNode, part: BoundaryBrace["part"] = "value", at = 0): void {
+  // Probe only a code span whose closer actually needs padding, once even in a cascade.
+  private padsCode(code: MathWriteNode): boolean {
+    if (!this.lineBreaks) return false;
+    if (this.codeLineAllowed === undefined)
+      this.codeLineAllowed = codeStartsLine(code.value ?? "", this.keepsCodeLine);
+    return this.codeLineAllowed;
+  }
+
+  private close(
+    node?: MathWriteNode,
+    part: BoundaryBrace["part"] = "value",
+    at = 0,
+    code?: MathWriteNode
+  ): void {
     const opener = this.stack[this.stack.length - 1];
     if (opener === undefined) return;
-    if (!opener.held) {
-      this.stack.pop();
-      return;
-    }
-    if (node !== undefined) {
+    if (node !== undefined && this.heldCount > 0) {
       const index = this.braces.length;
       this.braces.push({ node, part, at, next: -1, escaped: false });
       if (opener.first < 0) opener.first = index;
@@ -1793,27 +1998,85 @@ class MathBoundaryScan {
       opener.last = index;
       return;
     }
-    // A later unescapable brace forces the opener apart. Its first kept prose brace now
-    // closes it, and the remaining list and trigger are read against the openers below.
+    if (!opener.held) {
+      for (let brace = opener.first; brace >= 0; brace = this.braces[brace].next)
+        this.braces[brace].escaped = true;
+      this.stack.pop();
+      return;
+    }
     let first = -1;
     while (this.stack.length > 0) {
-      const open = this.stack.pop() as BoundaryOpen;
+      const open = this.stack[this.stack.length - 1];
       if (open.held) {
+        if (this.slot !== undefined && this.slot.piece > open.piece) {
+          this.endLineAtSlot(this.slot);
+          return;
+        }
+        if (code !== undefined && this.padsCode(code)) {
+          const value = code.value ?? "";
+          paddedBoundaryCodes.set(code, value);
+          code.value = `\n${value} `;
+          this.endLine();
+          return;
+        }
         if (open.first >= 0) {
           if (first >= 0) this.braces[open.last].next = first;
           first = open.first;
         }
         const formula = open.formula as MathWriteNode;
-        let offsets = this.spaced.get(formula);
+        let offsets = this.apart.get(formula);
         if (offsets === undefined) {
           offsets = [];
-          this.spaced.set(formula, offsets);
+          this.apart.set(formula, offsets);
         }
         offsets.push(open.at);
+        this.heldCount--;
+        if (this.heldCount > 0) {
+          // Keep earlier text braces escaped while a held opener lies below this one. Only
+          // the unescapable trigger closes the newly written-apart group.
+          for (let brace = first; brace >= 0; brace = this.braces[brace].next)
+            this.braces[brace].escaped = true;
+          this.stack.pop();
+          return;
+        }
       }
+      this.stack.pop();
       if (first < 0) return;
       first = this.braces[first].next;
     }
+  }
+
+  private endLineAtSlot(slot: BoundarySlot): void {
+    const piece = this.pieces[slot.piece];
+    const node = piece.node as MathWriteNode;
+    let cut = slot.braces;
+    while (
+      cut < this.braces.length &&
+      this.braces[cut].node === node &&
+      this.braces[cut].part === "value" &&
+      this.braces[cut].at < slot.at
+    )
+      cut++;
+    for (const opener of this.stack) {
+      for (let brace = opener.first; brace >= 0; brace = this.braces[brace].next)
+        if (brace < cut) this.braces[brace].escaped = true;
+    }
+    this.braces.length = cut;
+    for (let index = slot.piece + 1; index <= this.index; index++) {
+      const formula = this.pieces[index].formula;
+      if (formula !== undefined) this.apart.delete(formula);
+    }
+    let offsets = this.lines.get(node);
+    if (offsets === undefined) {
+      offsets = [];
+      this.lines.set(node, offsets);
+    }
+    offsets.push(slot.at);
+    this.stack.length = 0;
+    this.heldCount = 0;
+    this.reading = false;
+    this.slot = undefined;
+    this.restart = { piece: slot.piece, from: slot.at + 1 };
   }
 
   private endLine(): void {
@@ -1822,23 +2085,32 @@ class MathBoundaryScan {
         this.braces[brace].escaped = true;
     }
     this.stack.length = 0;
+    this.heldCount = 0;
     this.reading = false;
+    this.slot = undefined;
   }
 
   finish(root: MathWriteNode): void {
-    this.endLine();
-    for (const [formula, offsets] of this.spaced) {
-      const source = formula.value ?? "";
-      const parts: string[] = [];
-      let written = 0;
-      for (const at of offsets.reverse()) {
-        parts.push(source.slice(written, at), " ");
-        written = at;
+    let from = 0;
+    for (this.index = 0; this.index < this.pieces.length; ) {
+      const piece = this.pieces[this.index];
+      if (piece.formula !== undefined) this.formula(piece.formula);
+      else if (piece.line) {
+        if (this.lineBreaks) this.endLine();
+      } else this.bytes(piece, from);
+      if (this.restart !== undefined) {
+        this.index = this.restart.piece;
+        from = this.restart.from;
+        this.restart = undefined;
+      } else {
+        this.index++;
+        from = 0;
       }
-      parts.push(source.slice(written));
-      formula.value = parts.join("");
     }
-    const escapes = new Map<MathWriteNode, number[]>();
+    this.endLine();
+    for (const [formula, offsets] of this.apart)
+      formula.value = writtenApart(formula.value ?? "", offsets.reverse(), this.cell);
+    const escapes = new Map<MathWriteNode, Set<number>>();
     for (const brace of this.braces) {
       if (!brace.escaped) continue;
       if (brace.part !== "value") {
@@ -1857,33 +2129,46 @@ class MathBoundaryScan {
       }
       let offsets = escapes.get(brace.node);
       if (offsets === undefined) {
-        offsets = [];
+        offsets = new Set();
         escapes.set(brace.node, offsets);
       }
-      offsets.push(brace.at);
+      offsets.add(brace.at);
     }
+    const lines = this.lines;
     function split(parent: MathWriteNode): void {
       let children: MathWriteNode[] | undefined;
       for (const [index, child] of (parent.children ?? []).entries()) {
-        const offsets = escapes.get(child);
-        if (offsets === undefined) {
+        const kept = escapes.get(child);
+        const slots = lines.get(child);
+        if (kept === undefined && slots === undefined) {
           split(child);
           children?.push(child);
           continue;
         }
         children ??= parent.children?.slice(0, index) ?? [];
         const value = child.value ?? "";
+        const breaks = new Set(slots);
         let written = 0;
-        for (const at of offsets) {
-          if (at > written) children.push({ type: "text", value: value.slice(written, at) });
-          children.push({ type: "dispatchMathBrace", value: "}" });
-          written = at + 1;
+        for (let at = 0; at < value.length; at++) {
+          if (kept?.has(at)) {
+            if (at > written) children.push({ type: "text", value: value.slice(written, at) });
+            children.push({ type: "dispatchMathBrace", value: "}" });
+            written = at + 1;
+          } else if (breaks.has(at)) {
+            if (at > written) children.push({ type: "text", value: value.slice(written, at) });
+            if (at === value.length - 1 && parent.children?.[index + 1]?.type === "html") {
+              const br = { type: "break" };
+              if (value.charAt(at) === " ") softBoundaryBreaks.add(br);
+              children.push(br);
+            } else children.push({ type: "text", value: "\n" });
+            written = at + 1;
+          }
         }
         if (written < value.length) children.push({ type: "text", value: value.slice(written) });
       }
       if (children !== undefined) parent.children = children;
     }
-    if (escapes.size > 0) split(root);
+    if (escapes.size > 0 || lines.size > 0) split(root);
   }
 }
 

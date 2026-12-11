@@ -508,6 +508,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	r.htmlLine = 0
 	writing := formulaBoundaries(nodes, context.boundaries)
 	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
+	r.lineSlots, r.lineCode, r.slotHTML = writing.lines, writing.padded, nil
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
@@ -627,7 +628,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:        textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
+			// Inline HTML right after a space written as a line ending stands at the start of the
+			// next line, as HTML right after a hard break does, and its line is judged as that
+			// one is (indentHTMLLine).
+			slotBeforeHTML := index+1 < len(nodes) && nodes[index+1].Type == "html" && r.endsInLineSlot(n)
 			r.writeInlineText(n, &position, prefix, text)
+			if slotBeforeHTML {
+				r.htmlLineAt, r.slotHTML = r.b.Len(), nodes[index+1]
+			}
 		case "hardbreak":
 			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
@@ -672,13 +680,13 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n] || r.slotHTML == n)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, nodes[:index], escapePipes)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
+			r.writeSyntax("[^" + escapeFootnoteLabel(label, r.math) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
@@ -816,7 +824,11 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	}
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
 	r.writeSyntax(r.inlineCodeFence)
-	if r.inlineCodePadded {
+	if len(r.lineCode) > 0 && r.lineCode[0] == nodes[index] {
+		// The span's value stands after a line ending, which the text writer writes, and before a
+		// space: the two are the padding both readers take off it (lineCode).
+		r.inlineCodePadded = true
+	} else if r.inlineCodePadded {
 		r.writeSyntax(" ")
 	}
 }
@@ -919,6 +931,40 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
+// endsInLineSlot reports whether node ends in a space the run writes as a line ending.
+func (r *renderer) endsInLineSlot(node *Node) bool {
+	for _, slot := range r.lineSlots {
+		if slot.node != node {
+			break
+		}
+		if slot.offset == len(node.Text)-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// withLineSlots is node's text with the run's next line slots in it written as line endings.
+// Their offsets do not move: a space and a line feed are each one byte. The text writer's usual
+// escapes protect neighbouring whitespace and a backslash that would make the break hard.
+func (r *renderer) withLineSlots(node *Node) string {
+	if len(r.lineSlots) == 0 || r.lineSlots[0].node != node {
+		return node.Text
+	}
+	var value strings.Builder
+	value.Grow(len(node.Text))
+	written := 0
+	for len(r.lineSlots) > 0 && r.lineSlots[0].node == node {
+		at := r.lineSlots[0].offset
+		value.WriteString(node.Text[written:at])
+		value.WriteByte('\n')
+		written = at + 1
+		r.lineSlots = r.lineSlots[1:]
+	}
+	value.WriteString(node.Text[written:])
+	return value.String()
+}
+
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
 		// A code span's text is written as it is; a line feed in it still ends a line. In a table
@@ -926,6 +972,15 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
 		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
+		// A span whose value stands after a line ending (lineCode) writes that line ending first,
+		// and the textblock's prefix after it, as a hard break's next line stands behind it: the
+		// value opens with no whitespace for a container to take in the prefix's place
+		// (codeStartsLine).
+		padLine := len(r.lineCode) > 0 && r.lineCode[0] == node
+		if padLine {
+			value = "\n" + value
+			r.lineCode = r.lineCode[1:]
+		}
 		endsLine := false
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
@@ -936,9 +991,10 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.endLine(true)
 			r.writeText(value[lineEnd : lineEnd+1])
 			value = value[lineEnd+1:]
-			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
+			if padLine || r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
 			}
+			padLine = false
 			endsLine, position.afterLine = value == "", true
 		}
 		r.writeText(value)
@@ -947,7 +1003,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		return
 	}
 
-	value := node.Text
+	value := r.withLineSlots(node)
 	context.scan = newForwardScan(value)
 	segmentStart := 0
 	lineStart, textLineStart := -1, -1
@@ -1009,6 +1065,12 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			segmentStart = byteOffset
 			r.endLine(true)
+			if node.Text[byteOffset] == ' ' {
+				// A space written as a line ending (withLineSlots): the next line stands behind the
+				// textblock's prefix, as a hard break's next line does.
+				r.writeSyntax("\n" + prefix)
+				segmentStart = byteOffset + width
+			}
 			lineStart, textLineStart = byteOffset+width, byteOffset+width
 			position.afterLine = true
 		}

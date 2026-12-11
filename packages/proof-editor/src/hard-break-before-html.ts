@@ -58,7 +58,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { withMathBoundaries } from "./math.js";
+import { isMathBoundarySoftBreak, withMathBoundaries } from "./math.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -166,8 +166,9 @@ function breakBeforeHtmlHandler(
   state: State,
   info: Info
 ): string {
-  const written = defaultHandlers.break(node, parent, state, info);
-  const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
+  const soft = isMathBoundarySoftBreak(node);
+  const written = soft ? "\n" : defaultHandlers.break(node, parent, state, info);
+  const spelled = !soft && written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
   if (parent === undefined) return spelled;
   const index = indexIn(parent, node, state);
   if (parent.children[index + 1]?.type !== "html") return spelled;
@@ -176,7 +177,10 @@ function breakBeforeHtmlHandler(
 // A peek reads the first character alone. The default's is the one this handler writes, except
 // after a backslash, where this handler writes a space: there the peek's backslash is what makes
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
-breakBeforeHtmlHandler.peek = defaultHandlers.break;
+// A boundary slot is a soft line ending, whose neighbours' whitespace needs the default text
+// writer's line-ending escapes. Its HTML sibling still writes the actual LF.
+breakBeforeHtmlHandler.peek = (node: Break, parent: Parent | undefined, state: State, info: Info) =>
+  isMathBoundarySoftBreak(node) ? "\n" : defaultHandlers.break(node, parent, state, info);
 
 /** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
 interface TreeNode {
@@ -413,7 +417,9 @@ htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler writes the
  *  formula boundaries (`withMathBoundaries`), then finds the HTML on the lines hard breaks open. */
 export const hardBreakHandlers = {
-  root: withMathBoundaries(rootHandler),
+  // Code padding must continue a paragraph too: reuse the same reader-backed line-start
+  // judgement as HTML lines, rather than rejecting every possible Markdown opener character.
+  root: withMathBoundaries(rootHandler, (line) => !changesParagraph(line, "x`", true)),
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };

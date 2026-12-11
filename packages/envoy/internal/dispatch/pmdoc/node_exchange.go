@@ -388,7 +388,7 @@ func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exc
 	if err != nil {
 		return Exchange{}, err
 	}
-	keys := KeyFootnoteLabels(FootnoteDefinitionLabels(doc))
+	keys := KeyFootnoteLabels(FootnoteDefinitionLabels(doc), header.Math)
 	for _, inline := range reader.inline {
 		children, err := readExchangeInline(inline.body, keys, inline.line, header.Math, budget)
 		if err != nil {
@@ -681,7 +681,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath 
 	labels := keys.Written(body)
 	var standIns strings.Builder
 	for _, label := range labels {
-		writeStandInDefinition(&standIns, label)
+		writeStandInDefinition(&standIns, label, readMath)
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()

@@ -541,6 +541,13 @@ test("a kept text's formulas read as Go reads them and the text writes back exac
       previous = tree;
       current = engine.serializeMarkdown(doc);
       expect([markdown, save, current]).toEqual([markdown, save, want]);
+      const back = engine.parseMarkdown(current);
+      expect([markdown, save, formulaSources(back, "math_inline"), withoutIds(back.toJSON())]).toEqual([
+        markdown,
+        save,
+        formulas,
+        tree,
+      ]);
     }
   }
 });
@@ -607,7 +614,7 @@ test("held text groups stop at every written formula boundary", async () => {
   }
 });
 
-test("soft breaks keep the formula boundary on the same written line", async () => {
+test("soft breaks keep exact formula bytes when a later boundary needs a line slot", async () => {
   const engine = await creatingEngine();
   const named = new Set(["later formula", "prose after formula"]);
   for (const row of mathCanonicalData.boundaries) {
@@ -630,7 +637,10 @@ test("soft breaks keep the formula boundary on the same written line", async () 
     const live = insert(original, false);
     const before = live.toJSON();
     const want = withoutIds(insert(canonical, true).toJSON());
-    const written = row.written.replace("$ ", "$  ");
+    // Both spaces still read back. The last one ends the line and the preceding one is
+    // protected from line-end trimming (Go spells its reference as &#32;).
+    const written =
+      row.name === "later formula" ? "$\\text{a$&#x20;\n$}$\n" : row.written.replace("$ ", "$  ");
     let current = live;
     for (let pass = 0; pass < 2; pass++) {
       expect(engine.serializeMarkdown(current)).toBe(written);
@@ -642,32 +652,28 @@ test("soft breaks keep the formula boundary on the same written line", async () 
   expect([...named], "the named boundary rows that no row of the shared file holds").toEqual([]);
 });
 
-// Text's line ending immediately before raw HTML is written as a space, unlike a hard break.
-// The HTML's `}` therefore remains on the formula's written line.
-test("a text's line ending before raw HTML keeps the formula boundary on its line", async () => {
+// A text LF draws as a hard break. Preserve that line slot before HTML, matching Go, instead
+// of flattening it to a space and changing the formula's source.
+test("a text's line ending before raw HTML keeps the formula source through a line slot", async () => {
   const engine = await creatingEngine();
-  const paragraph = (formula: string, text: string) => ({
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          { type: "math_inline", content: [{ type: "text", text: formula }] },
-          { type: "text", text },
-          { type: "html", attrs: { value: '<i data-x="}">' } },
-        ],
-      },
-    ],
-  });
-  const written = '$\\text {a$x <i data-x="}">\n';
-  let current = documentFromJSON(engine.schema, paragraph("\\text{a", "x\n"));
+  const row = mathCanonicalData.boundaries.find(
+    ({ name }) => name === "text line ending before raw HTML"
+  );
+  expect(row).toBeDefined();
+  if (row === undefined) throw new Error("the shared text-LF boundary row is missing");
+  expect(row.written).toBe('$\\text{a$x\\\n<i data-x="}">\n');
+  const original = documentFromJSON(engine.schema, row.tree);
+  const before = original.toJSON();
+  let current = original;
   for (let pass = 0; pass < 2; pass++) {
-    expect(engine.serializeMarkdown(current)).toBe(written);
-    current = engine.parseMarkdown(written);
+    expect(engine.serializeMarkdown(current)).toBe(row.written);
+    current = engine.parseMarkdown(row.written);
+    expect(formulaSources(current, "math_inline")).toEqual(["\\text{a"]);
     expect(withoutIds(current.toJSON())).toEqual(
-      withoutIds(documentFromJSON(engine.schema, paragraph("\\text {a", "x ")).toJSON())
+      withoutIds(documentFromJSON(engine.schema, row.canonical).toJSON())
     );
   }
+  expect(original.toJSON()).toEqual(before);
 });
 
 // The browser's twin of Go's TestMathDigitRightAfterAFormulaIsWrittenAsAReference: a formula's
@@ -773,4 +779,44 @@ test("80 KB of unclosed verbs canonicalizes in linear time", () => {
   expect(new TextEncoder().encode(unclosedVerbs.grow(unclosedVerbs.full)).length).toBe(80_000);
   expect(canonicalInlineSource(canonical)).toBe(canonical);
   expect(canonical.match(/\\verb\*/g)?.length).toBe(8_000);
+});
+
+test("footnote brace labels use the document writing grammar without changing base output", async () => {
+  const base = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const math = await creatingEngine();
+  expect(mathCanonicalData.footnote_grammars.map((row) => row.math)).toEqual([false, true]);
+  for (const row of mathCanonicalData.footnote_grammars) {
+    const writer = row.math ? math : base;
+    let current = row.markdown;
+    let previous: unknown;
+    for (const save of [1, 2]) {
+      const doc = writer.parseMarkdown(current);
+      const tree = withoutIds(doc.toJSON());
+      expect(formulaSources(doc, "math_inline")).toEqual([]);
+      if (previous !== undefined) expect(tree).toEqual(previous);
+      previous = tree;
+      current = writer.serializeMarkdown(doc);
+      expect([row.math, save, current]).toEqual([row.math, save, row.written]);
+      expect(withoutIds(writer.parseMarkdown(current).toJSON())).toEqual(tree);
+    }
+  }
+});
+
+test("a reading-build browser writes stored math, text dollars and footnote braces as Go does", async () => {
+  const writer = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const reader = await creatingEngine();
+  const row = mathCanonicalData.boundaries.find(
+    ({ name }) => name === "stored math grammar escapes dollars and footnote braces"
+  );
+  expect(row).toBeDefined();
+  if (row === undefined) throw new Error("missing shared stored-math grammar row");
+  expect(row.written).toBe("$x$ \\$ [^a\\}].\n\n[^a\\}]: Note.\n");
+  let doc = documentFromJSON(writer.schema, row.tree);
+  const original = doc.toJSON();
+  for (const save of [1, 2]) {
+    expect(writer.serializeMarkdown(doc)).toBe(row.written);
+    doc = documentFromJSON(writer.schema, reader.parseMarkdown(row.written).toJSON());
+    expect(formulaSources(doc, "math_inline")).toEqual(["x"]);
+    expect([save, withoutIds(doc.toJSON())]).toEqual([save, withoutIds(original)]);
+  }
 });

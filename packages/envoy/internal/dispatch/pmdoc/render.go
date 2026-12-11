@@ -110,6 +110,15 @@ type renderer struct {
 	// an explicit link, so that the Go and browser boundary scans see the same bytes
 	// (boundaryWWWNodes).
 	explicitWWW map[*Node]bool
+	// lineSlots is each text space of the inline run being written that is written as a line
+	// ending, in writing order, and lineCode each code span of it whose value is written after a
+	// line ending and before a space: the slots at which the line scan keeps a `}` it cannot
+	// escape off the line of a formula whose `\text{` group that brace would close
+	// (formulaBoundaries). slotHTML is the html node the run writes right after such a line
+	// ending, whose line is judged as the line a hard break opens is (indentHTMLLine).
+	lineSlots []textBrace
+	lineCode  []*Node
+	slotHTML  *Node
 	// segments records cuts and spellings while a run is searched or written by segments.
 	segments *runSegments
 	// markRuns records delimiter runs beside text for the first writing's flanking check.
@@ -556,7 +565,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.table(n, prefix)
 	case "footnote_definition":
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
-		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
+		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label, r.math)
 		if r.definitionOpensOnALaterLine() {
 			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
@@ -1170,13 +1179,14 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 // opens a run shaped as a character reference (characterReferenceLength), and white space, which
 // no label holds as written, is a numeric character reference, whose `&` a backslash right before
 // it would escape.
-// A label that reads back as written stays as it is.
-func escapeFootnoteLabel(label string) string {
+// In the math grammar a `}` is escaped too, so a label cannot close an earlier formula's held
+// group. Base-grammar documents keep their existing spelling.
+func escapeFootnoteLabel(label string, math bool) string {
 	var written strings.Builder
 	written.Grow(len(label))
 	for index, char := range label {
 		switch {
-		case char == '[' || char == ']' || char == '|':
+		case char == '[' || char == ']' || char == '|' || math && char == '}':
 			written.WriteByte('\\')
 		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')

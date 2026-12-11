@@ -470,7 +470,7 @@ func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
 	}
 	held = CanonicalInlineSource(held, cell)
 	wanted := CanonicalInlineSource(MathSource(node), cell)
-	return held == wanted || comparableInlineSource(held) == comparableInlineSource(wanted)
+	return held == wanted || comparableInlineSource(held, cell) == comparableInlineSource(wanted, cell)
 }
 
 func equalYElementAttrs(raw map[string]any, node *Node) bool {

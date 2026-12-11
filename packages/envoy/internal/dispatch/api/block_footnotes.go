@@ -83,7 +83,7 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 			return
 		}
 		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.read.Grammar()))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels), source.read.Grammar())
+	}, pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), source.read.Grammar())
 }
 
 // withoutStandInDefinitions is tree, the display tree of a block's content read with count
@@ -293,7 +293,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		}
 		parse := footnoteParseOf(markdown, artifactID, read, version != 0 || len(ranged[artifactID]) > 0)
 		if wanted := calling[artifactID]; len(wanted) > 0 {
-			maps.Copy(called, footnotesCalledIn(parse, wanted))
+			maps.Copy(called, footnotesCalledIn(parse, wanted, read.ReadsMath()))
 		}
 		for _, key := range ranged[artifactID] {
 			if prefix, found := rangedPrefix(markdown, parse.Nested, texts[key].text); found {
@@ -367,7 +367,7 @@ type drawnText struct {
 // nothing refers to, which is taken out of the tree with the rest (registerBlockTree). It answers
 // the map it makes: a text that calls no such label has no entry in it, and the parse of a
 // markdown the parser refuses answers none.
-func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText) map[K]blockTreeSource {
+func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText, math bool) map[K]blockTreeSource {
 	if !parse.Read {
 		return nil
 	}
@@ -380,7 +380,7 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 		labels, held := parse.Called[text.block.BlockID]
 		if !held {
 			if !keyed {
-				defined, keyed = pmdoc.KeyFootnoteLabels(parse.Defined), true
+				defined, keyed = pmdoc.KeyFootnoteLabels(parse.Defined, math), true
 			}
 			labels = defined.Written(text.text)
 		}

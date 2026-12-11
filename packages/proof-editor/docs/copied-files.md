@@ -298,6 +298,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The tokenizers, source serializers and formula views stay in those modules.
     Both entry points import `withoutEmptyInlineMath` and `withTextGroupSoftBreaksAsSpaces` from `./math` and apply them in that order before Markdown serialization.
     The first leaves out an erased inline formula, or one whose canonical source (`canonicalInlineSource`) is empty, so that such a formula writes no text or empty mark wrapper; the second writes each soft break of a textblock holding a formula whose canonical source holds `\text{` as a space, as pmdoc's writer writes every soft break, so that the break ends no line of the boundary scan.
+    The boundary writer may spell such a space as a soft line ending, or use code-span line-ending padding, to keep a later literal brace off the formula's line without changing its source.
+    Without a line slot, a verb containing an apparent text-group opener is split into verbs with the same literal content; a space in that content is never a boundary escape.
+    Pieces of a split verb after a control word, `^` or `_` stay in one brace group, so the consumer still receives one argument.
+    The math writing grammar also escapes closing braces in footnote references and definitions together; base-grammar labels keep their previous spelling.
     The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.
     The live math view removes that node when the caret leaves a source whose canonical form is empty, makes each edge of an inline formula one caret stop for the arrow keys, Backspace and Delete, and moves an end of a selection that lies in a formula's source, while the selection reaches past the formula, to one of the formula's edges.
 

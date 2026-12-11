@@ -157,7 +157,8 @@ func footnoteHash(key string) uint64 {
 	return hash
 }
 
-func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+// KeyFootnoteLabels keys labels in the spelling written by the selected document grammar.
+func KeyFootnoteLabels(labels []string, math bool) FootnoteLabelKeys {
 	keys := FootnoteLabelKeys{
 		labels: labels,
 		keys:   make([]footnoteKey, 0, len(labels)),
@@ -165,7 +166,7 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	}
 	var keyer footnoteKeyer
 	for index, label := range labels {
-		key := keyer.key(escapeFootnoteLabel(label))
+		key := keyer.key(escapeFootnoteLabel(label, math))
 		keys.longest = max(keys.longest, len(key))
 		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
 		last, ok := keys.byHash[at]
@@ -377,8 +378,9 @@ func allASCII(value string) bool {
 // the read-back of a run the renderer wrote (parseInlineWithDefinitions) and the display tree of
 // a block's markdown cut out of the document that defines the labels both read markdown so. The
 // stand-ins are the last blocks of that reading, one footnote definition each, unless markdown
-// ends in a block a definition's line continues. With no labels it is markdown.
-func WithStandInDefinitions(markdown string, labels []string) string {
+// ends in a block a definition's line continues. With no labels it is markdown. math selects
+// the same label spelling as the document's writer, not the grammar this build creates.
+func WithStandInDefinitions(markdown string, labels []string, math bool) string {
 	if len(labels) == 0 {
 		return markdown
 	}
@@ -391,7 +393,7 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	full.WriteString(markdown)
 	for _, label := range labels {
 		full.WriteString("\n\n")
-		writeStandInDefinition(&full, label)
+		writeStandInDefinition(&full, label, math)
 	}
 	return full.String()
 }
@@ -402,9 +404,9 @@ const standInDefinitionText = "x"
 // writeStandInDefinition writes to out the stand-in definition of label, `[^label]: x`, the label
 // written as the renderer writes one (escapeFootnoteLabel), so every reader reads it back as that
 // label: a footnote definition holding one paragraph, whose text is standInDefinitionText.
-func writeStandInDefinition(out *strings.Builder, label string) {
+func writeStandInDefinition(out *strings.Builder, label string, math bool) {
 	out.WriteString("[^")
-	out.WriteString(escapeFootnoteLabel(label))
+	out.WriteString(escapeFootnoteLabel(label, math))
 	out.WriteString("]: " + standInDefinitionText)
 }
 

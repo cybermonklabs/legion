@@ -442,7 +442,7 @@ test("the classifier uses the written form's held groups when a new verb delimit
   });
 });
 
-test("KaTeX rejects both contextual spellings of every rewritten incomplete group", async () => {
+test("contextual openers either remain KaTeX errors or use the drawing classifier's verb split", async () => {
   const sources = (tree: DocumentJSON): string[] =>
     tree.type === "math_inline"
       ? [(tree.content ?? []).map((child) => child.text ?? "").join("")]
@@ -450,17 +450,86 @@ test("KaTeX rejects both contextual spellings of every rewritten incomplete grou
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
     let changed = 0;
+    let splits = 0;
     for (const row of mathCanonicalData.boundaries) {
+      // Argument splits have their separate no-error contract below, not exact-drawing parity.
+      if (row.name.endsWith(" argument before adjacent raw HTML")) continue;
       const before = sources(row.tree);
       const after = sources(row.canonical);
       for (const [index, source] of before.entries()) {
         if (source === after[index]) continue;
-        expect(after[index].replaceAll("\\text {", "\\text{")).toBe(source);
-        expect(drawn(target, source)).toBeNull();
-        expect(drawn(target, after[index])).toBeNull();
+        if (after[index].replaceAll("\\text {", "\\text{") === source) {
+          expect(drawn(target, source)).toBeNull();
+          expect(drawn(target, after[index])).toBeNull();
+        } else {
+          const draw = (value: string) => drawn(target, value);
+          const original = draw(source);
+          const written = draw(after[index]);
+          expect([row.name, original === null, written === null]).toEqual([row.name, false, false]);
+          expect(drawingException(source, after[index], { cell: false }, original, written, draw)).toEqual([
+            "splits",
+          ]);
+          splits++;
+        }
         changed++;
       }
     }
     expect(changed).toBeGreaterThan(0);
+    expect(splits).toBeGreaterThan(0);
+  });
+});
+
+// Reinstating the old space inside the valid verb changes a visible character, not merely a
+// verb wrapper. Keep this negative control separate from parser and byte-round-trip assertions.
+test("the drawing classifier refuses the old spaced-verb boundary fallback", async () => {
+  const row = mathCanonicalData.boundaries.find(
+    ({ name }) => name === "verb before adjacent raw HTML"
+  );
+  expect(row).toBeDefined();
+  if (row === undefined) throw new Error("the shared adjacent-HTML verb row is missing");
+  const source = row.tree.content?.[0].content?.[0].content?.[0].text ?? "";
+  const split = row.canonical.content?.[0].content?.[0].content?.[0].text ?? "";
+  expect(source).toBe("\\verb|\\text{a|");
+  expect(split).toBe("\\verb|\\text|\\verb|{a|");
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (value: string) => drawn(target, value);
+    const before = draw(source);
+    const after = draw(split);
+    expect([before === null, after === null]).toEqual([false, false]);
+    expect(drawingException(source, split, { cell: false }, before, after, draw)).toEqual(["splits"]);
+    const spaced = "\\verb|\\text {a|";
+    const wrong = draw(spaced);
+    expect(wrong).not.toBeNull();
+    expect(wrong).not.toBe(before);
+    expect(drawingException(source, spaced, { cell: false }, before, wrong, draw)).toBeNull();
+    expect(drawingException(source, split, { cell: false }, before, null, draw)).toBeNull();
+  });
+});
+
+test("contextual argument splits stay one drawable argument, including operator limits", async () => {
+  const rows = [
+    ["operator", "\\mathop\\verb|\\text{a|\\limits", "\\mathop{\\verb|\\text|\\verb|{a|}\\limits"],
+    ["superscript", "x^\\verb|\\text{a|", "x^{\\verb|\\text|\\verb|{a|}"],
+    ["subscript", "x_\\verb|\\text{a|", "x_{\\verb|\\text|\\verb|{a|}"],
+  ];
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    for (const [name, source, stored] of rows) {
+      const row = mathCanonicalData.boundaries.find(
+        (row) => row.name === `${name} argument before adjacent raw HTML`
+      );
+      expect(row).toBeDefined();
+      if (row === undefined) throw new Error(`missing shared ${name} argument row`);
+      expect(row.tree.content?.[0].content?.[0].content?.[0].text).toBe(source);
+      expect(row.canonical.content?.[0].content?.[0].content?.[0].text).toBe(stored);
+      expect([name, drawn(target, source) === null, drawn(target, stored) === null]).toEqual([
+        name,
+        false,
+        false,
+      ]);
+      // No exact-drawing classifier here: one grouped argument may draw differently. The
+      // shared full-tree suites check one formula, fixed storage and both writers' spelling.
+    }
   });
 });

@@ -2378,7 +2378,7 @@
           }
         ]
       },
-      "written": "$\\text{a{b$}\\}\\}\n"
+      "written": "$\\text{a{b$\\}\\}\\}\n"
     },
     {
       "name": "strong boundary",
@@ -3157,6 +3157,622 @@
       "written": "$\\text{a$\\\n    <!-- } -->\n"
     },
     {
+      "name": "text line ending before raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x\n"
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "x"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a$x\\\n<i data-x=\"}\">\n"
+    },
+    {
+      "name": "verb before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text|\\verb|{a|"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text|\\verb|{a|$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "brace-delimited verb before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb}\\text{a\\}"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text|\\verb|{a\\|"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text|\\verb|{a\\|$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "operator argument before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\mathop\\verb|\\text{a|\\limits"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\mathop{\\verb|\\text|\\verb|{a|}\\limits"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\mathop{\\verb|\\text|\\verb|{a|}\\limits$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "superscript argument before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x^\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x^{\\verb|\\text|\\verb|{a|}"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x^{\\verb|\\text|\\verb|{a|}$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "subscript argument before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x_\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x_{\\verb|\\text|\\verb|{a|}"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x_{\\verb|\\text|\\verb|{a|}$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "code padding before a non-heading",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "#}",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "#}",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text{a|$`\n#} `\n"
+    },
+    {
+      "name": "code padding refused before a heading",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "# }",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\verb|\\text|\\verb|{a|"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "# }",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\verb|\\text|\\verb|{a|$`# }`\n"
+    },
+    {
+      "name": "refused text group before adjacent raw HTML",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text {a"
+                  }
+                ]
+              },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i data-x=\"}\">"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text {a$<i data-x=\"}\">\n"
+    },
+    {
+      "name": "stored math grammar escapes dollars and footnote braces",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " $ "
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a}"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a}"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " $ "
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "a}"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "a}"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$ \\$ [^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
       "name": "image alt brace",
       "tree": {
         "type": "doc",
@@ -3580,7 +4196,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -3601,7 +4217,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ $}$\n"
+      "written": "$\\text{a$\n$}$\n"
     },
     {
       "name": "later code span",
@@ -3648,7 +4264,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -3669,7 +4285,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ `}`\n"
+      "written": "$\\text{a$\n`}`\n"
     },
     {
       "name": "later raw HTML",
@@ -3713,7 +4329,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a"
+                    "text": "\\text{a"
                   }
                 ]
               },
@@ -3731,7 +4347,7 @@
           }
         ]
       },
-      "written": "$\\text {a$ <i data-x=\"}\">\n"
+      "written": "$\\text{a$\n<i data-x=\"}\">\n"
     },
     {
       "name": "later link destination",
@@ -3920,7 +4536,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\\text {a\\text {b"
+                    "text": "\\text{a\\text {b"
                   }
                 ]
               },
@@ -3941,7 +4557,7 @@
           }
         ]
       },
-      "written": "$\\text {a\\text {b$}$}$\n"
+      "written": "$\\text{a\\text {b$\\}$}$\n"
     },
     {
       "name": "two incomplete formulas before a www link",
@@ -8283,6 +8899,83 @@
         "\\verb|\\text{a|"
       ],
       "written": "Before $\\verb|\\text{a|$ `\\}` after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n`}` after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$\n`}` after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$`\n}\n` after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$`\n} ` after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n<i data-x=\"}\"> after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$\n<i data-x=\"}\"> after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|${\\}`}` after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|${\\}`}` after.\n"
+    },
+    {
+      "markdown": "**Before $\\verb|\\text{a|$\n`}` after.**\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "**Before $\\verb|\\text{a|$\n`}` after.**\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n[^a}].\n\n[^a}]: Note.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ [^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
+      "markdown": "Before $\\text{a$[^a\\}].\n\n[^a\\}]: Note.\n",
+      "formulas": [
+        "\\text{a"
+      ],
+      "written": "Before $\\text{a$[^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
+      "markdown": "Before $\\text{a$\n[^a}].\n\n[^a}]: Note.\n",
+      "formulas": [
+        "\\text{a"
+      ],
+      "written": "Before $\\text{a$ [^a\\}].\n\n[^a\\}]: Note.\n"
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n"
     }
   ],
   "kept_formula_sources": [
@@ -8291,6 +8984,24 @@
       "formulas": [
         "\\verb|\\text{a|"
       ]
+    },
+    {
+      "markdown": "Before $\\verb|\\text{a|$\n`}` after.\n===\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ]
+    }
+  ],
+  "footnote_grammars": [
+    {
+      "math": false,
+      "markdown": "See $ [^a}].\n\n[^a}]: Note.\n",
+      "written": "See $ [^a}].\n\n[^a}]: Note.\n"
+    },
+    {
+      "math": true,
+      "markdown": "See $ [^a}].\n\n[^a}]: Note.\n",
+      "written": "See \\$ [^a\\}].\n\n[^a\\}]: Note.\n"
     }
   ]
 }

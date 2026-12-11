@@ -259,7 +259,7 @@ func opensAfterParagraphAlone(block *Node) bool {
 	case "blockquote", "code_block", "math_block", "hr", "footnote_definition":
 		return true
 	case "heading":
-		return !holdsHardBreak(block.Children)
+		return !holdsHardBreak(block.Children) && textblockBoundaries(block, block.Children, false).heading
 	case "bullet_list", "ordered_list":
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false

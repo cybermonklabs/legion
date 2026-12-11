@@ -1056,6 +1056,20 @@ type mathBoundaryReading struct {
 	BrowserCanonical *jsonNode `json:"browser_canonical,omitempty"`
 }
 
+type mathFootnoteGrammarRow struct {
+	Math     bool   `json:"math"`
+	Markdown string `json:"markdown"`
+	Written  string `json:"written"`
+}
+
+func mathFootnoteGrammarRows() []mathFootnoteGrammarRow {
+	const markdown = "See $ [^a}].\n\n[^a}]: Note.\n"
+	return []mathFootnoteGrammarRow{
+		{false, markdown, markdown},
+		{true, markdown, "See \\$ [^a\\}].\n\n[^a\\}]: Note.\n"},
+	}
+}
+
 // mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
@@ -1074,6 +1088,7 @@ type mathCanonicalSourceFile struct {
 	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
 	KeptFormulaTexts      []mathKeptFormulaText     `json:"kept_formula_texts"`
 	KeptFormulaSources    []mathFormulaReading      `json:"kept_formula_sources"`
+	FootnoteGrammars      []mathFootnoteGrammarRow  `json:"footnote_grammars"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -1095,6 +1110,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
 		FenceEndings: mathFenceEndingRows(), KeptFormulaTexts: mathKeptFormulaTexts(),
 		KeptFormulaSources: mathKeptFormulaSources(),
+		FootnoteGrammars:   mathFootnoteGrammarRows(),
 	}
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
@@ -1656,6 +1672,71 @@ func mathKeptFormulaTexts() []mathKeptFormulaText {
 			Formulas: []string{"\\verb|\\text{a|"},
 			Written:  "Before $\\verb|\\text{a|$ `\\}` after.\n",
 		},
+		// A soft LF is the same text space on the next read; it must not become a space inside
+		// the valid verb. The old contextual `\text {` fallback fails this exact output.
+		{
+			Markdown: "Before $\\verb|\\text{a|$\n`}` after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$\n`}` after.\n",
+		},
+		// The two LF padding characters read as no part of the code value. A leading LF and
+		// trailing space give that same value and keep its brace off the formula's line.
+		{
+			Markdown: "Before $\\verb|\\text{a|$`\n}\n` after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$`\n} ` after.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$\n<i data-x=\"}\"> after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$\n<i data-x=\"}\"> after.\n",
+		},
+		// An escapable prose closer above a held opener stays escaped, rather than popping the
+		// ordinary brace and exposing the held opener to the code span's unescapable closer.
+		{
+			Markdown: "Before $\\verb|\\text{a|${\\}`}` after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|${\\}`}` after.\n",
+		},
+		{
+			Markdown: "**Before $\\verb|\\text{a|$\n`}` after.**\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "**Before $\\verb|\\text{a|$\n`}` after.**\n",
+		},
+		// Backticks in the would-be info string keep this three-backtick span from opening a
+		// code block on the next line, so its prose slot remains usable.
+		{
+			Markdown: "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$\n```x}``\ny``` after.\n",
+		},
+		// Both references and definitions use the math grammar's label spelling. The first
+		// source has no line slot; the second shows that a decoded brace needs no forced LF.
+		{
+			Markdown: "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$[^a\\}].\n\n[^a\\}]: Note.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$\n[^a}].\n\n[^a}]: Note.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$ [^a\\}].\n\n[^a\\}]: Note.\n",
+		},
+		{
+			Markdown: "Before $\\text{a$[^a\\}].\n\n[^a\\}]: Note.\n",
+			Formulas: []string{`\text{a`},
+			Written:  "Before $\\text{a$[^a\\}].\n\n[^a\\}]: Note.\n",
+		},
+		{
+			Markdown: "Before $\\text{a$\n[^a}].\n\n[^a}]: Note.\n",
+			Formulas: []string{`\text{a`},
+			Written:  "Before $\\text{a$ [^a\\}].\n\n[^a\\}]: Note.\n",
+		},
+		{
+			Markdown: "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n",
+			Formulas: []string{`\verb|\text{a|`},
+			Written:  "Before $\\verb|\\text{a|$\n[^a]<i data-x=\"}\"> after.\n\n[^a]: Note.\n",
+		},
 	}
 }
 
@@ -1682,6 +1763,10 @@ func TestMathKeptFormulaTextsReadTheirFormulasAndWriteBackExactly(t *testing.T) 
 				t.Errorf("save %d of %q writes %q, want %q: %v", save, row.Markdown, written, row.Written, err)
 				break
 			}
+			back, err := ParseRendered(written, true)
+			if err != nil || !back.Equal(tree) || !slices.Equal(formulaSources(back, "math_inline"), row.Formulas) {
+				t.Fatalf("read written save %d of %q = %#v, %v; want the full original tree and formula bytes", save, row.Markdown, back, err)
+			}
 		}
 	}
 }
@@ -1695,6 +1780,9 @@ func TestMathKeptFormulaTextsReadTheirFormulasAndWriteBackExactly(t *testing.T) 
 func mathKeptFormulaSources() []mathFormulaReading {
 	return []mathFormulaReading{
 		{"Before $\\verb|\\text{a|$ <https://x/`\\}> after.\n", []string{"\\verb|\\text{a|"}},
+		// A level-1 heading uses setext when the source-preserving slot needs another line.
+		// The writers size the underline differently; this shared suite compares formula bytes.
+		{"Before $\\verb|\\text{a|$\n`}` after.\n===\n", []string{`\verb|\text{a|`}},
 	}
 }
 
@@ -2215,6 +2303,35 @@ func TestMathCellRoomKeepsATypedSourceAndMarksLandAfterIt(t *testing.T) {
 		}
 		if found, marked, ok := FindMark(after, "proofComment", id); !ok || marked != quote || found != r {
 			t.Errorf("the comment over %q at %+v reads %q at %+v (found %t)", quote, r, marked, found, ok)
+		}
+	}
+}
+
+func TestMathFootnoteLabelsFollowTheWritingGrammar(t *testing.T) {
+	for _, row := range mathFootnoteGrammarRows() {
+		tree, err := ParseRendered(row.Markdown, row.Math)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for save := 1; save <= 2; save++ {
+			// Use the renderer's actual document-wide grammar seam, not a label-only switch.
+			written, err := renderDocument(tree, maxSpanCells, true, false, func(bool) bool { return row.Math })
+			if err != nil || written.math != row.Math || written.b.String() != row.Written {
+				t.Fatalf("math %t save %d = %#v, %v; want %q", row.Math, save, written, err, row.Written)
+			}
+			back, err := ParseRendered(written.b.String(), row.Math)
+			if err != nil || !back.Equal(tree) {
+				t.Fatalf("math %t save %d changed the full tree: %v", row.Math, save, err)
+			}
+			if got := KeyFootnoteLabels([]string{"a}"}, row.Math).Written(written.b.String()); !slices.Equal(got, []string{"a}"}) {
+				t.Fatalf("math %t label keys found %q", row.Math, got)
+			}
+			label := escapeFootnoteLabel("a}", row.Math)
+			call := "See [^" + label + "]."
+			if got := WithStandInDefinitions(call, []string{"a}"}, row.Math); got != call+"\n\n[^"+label+"]: x" {
+				t.Fatalf("math %t stand-in = %q", row.Math, got)
+			}
+			tree = back
 		}
 	}
 }

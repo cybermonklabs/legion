@@ -52,12 +52,18 @@
 // A held group must not cross a written formula boundary. A brace that would complete a formula's
 // incomplete \text{ group is written \} in prose, an image's alt text, or a link's or an image's
 // destination or title; both values and source stay unchanged. A completing brace in another
-// formula, code, raw HTML, or text written as its own link cannot be escaped there, so only the
-// earlier incomplete opener becomes \text {, with one space. Read and the position walk use that
-// contextual source; Update preserves the live typed source.
-// Real line endings and paragraphs end this context; a soft break written as a space does not.
+// formula, code, raw HTML, or text written as its own link cannot be escaped there. Both writers
+// first keep it off the formula's line by writing a prose space as a soft line ending or by
+// putting a line ending in code-span padding; both forms keep the reader's tree and formula bytes.
+// In an editor-only tree with no such line slot, a verb holding an apparent opener is split before
+// its brace, preserving its literal content. Only a refused open text group uses \text {.
+// Read and the position walk use that contextual source; Update preserves the live typed source.
+// Real line endings and paragraphs end this context; other soft breaks stay spaces.
 // Each table cell has its own context. The shared full-tree boundary rows in
 // math-canonical-source.json hold both writers to two stable writes and reads.
+// In the math writing grammar, every footnote label escapes its closing braces, in references
+// and definitions alike. Base-grammar labels keep their previous spelling. Label keys and
+// stand-in definitions use that same grammar so exchange and block reads resolve the same calls.
 //
 // # Equivalence with the browser
 //

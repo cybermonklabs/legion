@@ -19,6 +19,9 @@ type mathBoundaryRow struct {
 	written          string
 	browserWritten   string
 	browserCanonical *Node
+	// stored is the contextual tree before text line feeds are written as hard breaks. Only
+	// the text-LF row differs from canonical; both trees keep exactly the same formula sources.
+	stored *Node
 }
 
 func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
@@ -40,7 +43,8 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	keep("prose brace", doc(para(formula(`\text{a`), text("}"))), "$\\text{a$\\}\n")
 	keep("prose after formula", doc(para(formula(`\text{a`), text(" after } text."))), "$\\text{a$ after \\} text.\n")
 	keep("every prose brace", doc(para(formula(`\text{a`), text("}}"))), "$\\text{a$\\}\\}\n")
-	keep("nested prose braces", doc(para(formula(`\text{a{b`), text("}}}"))), "$\\text{a{b$}\\}\\}\n")
+	// Prose closers remain escaped even above an ordinary opener while a held group lies below.
+	keep("nested prose braces", doc(para(formula(`\text{a{b`), text("}}}"))), "$\\text{a{b$\\}\\}\\}\n")
 	keep("strong boundary", doc(para(formula(`\text{a`, strong), text("}", strong))), "**$\\text{a$\\}**\n")
 	keep("emphasis boundary", doc(para(formula(`\text{a`, emphasis), text("}", emphasis))), "*$\\text{a$\\}*\n")
 	keep("link boundary", doc(para(formula(`\text{a`, link), text("}", link))), "[$\\text{a$\\}](u)\n")
@@ -60,6 +64,50 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	}
 	keep("hard break before raw HTML", doc(para(formula(`\text{a`), hardbreak, inlineHTML(`<i data-x="}">`))), "$\\text{a$\\\n<i data-x=\"}\">\n")
 	keep("hard break before an HTML comment", doc(para(formula(`\text{a`), hardbreak, inlineHTML(`<!-- } -->`))), "$\\text{a$\\\n    <!-- } -->\n")
+	rows = append(rows, mathBoundaryRow{name: "text line ending before raw HTML",
+		tree:      doc(para(formula(`\text{a`), text("x\n"), inlineHTML(`<i data-x="}">`))),
+		canonical: doc(para(formula(`\text{a`), text("x"), hardbreak, inlineHTML(`<i data-x="}">`))),
+		stored:    doc(para(formula(`\text{a`), text("x\n"), inlineHTML(`<i data-x="}">`))),
+		written:   "$\\text{a$x\\\n<i data-x=\"}\">\n"})
+	rows = append(rows, mathBoundaryRow{name: "verb before adjacent raw HTML",
+		tree:      doc(para(formula(`\verb|\text{a|`), inlineHTML(`<i data-x="}">`))),
+		canonical: doc(para(formula(`\verb|\text|\verb|{a|`), inlineHTML(`<i data-x="}">`))),
+		written:   "$\\verb|\\text|\\verb|{a|$<i data-x=\"}\">\n"})
+	// A raw `}` delimiter cannot be copied at the split: each part chooses a safe delimiter
+	// through verbSpelling, including the part ending in a literal backslash.
+	rows = append(rows, mathBoundaryRow{name: "brace-delimited verb before adjacent raw HTML",
+		tree:      doc(para(formula(`\verb}\text{a\}`), inlineHTML(`<i data-x="}">`))),
+		canonical: doc(para(formula(`\verb|\text|\verb|{a\|`), inlineHTML(`<i data-x="}">`))),
+		written:   "$\\verb|\\text|\\verb|{a\\|$<i data-x=\"}\">\n"})
+	// A consuming command or script still receives one argument, not only the first split part.
+	// The operator's limits must remain attached to that operator.
+	for _, row := range []struct{ name, source, canonical string }{
+		{"operator", `\mathop\verb|\text{a|\limits`, `\mathop{\verb|\text|\verb|{a|}\limits`},
+		{"superscript", `x^\verb|\text{a|`, `x^{\verb|\text|\verb|{a|}`},
+		{"subscript", `x_\verb|\text{a|`, `x_{\verb|\text|\verb|{a|}`},
+	} {
+		rows = append(rows, mathBoundaryRow{name: row.name + " argument before adjacent raw HTML",
+			tree:      doc(para(formula(row.source), inlineHTML(`<i data-x="}">`))),
+			canonical: doc(para(formula(row.canonical), inlineHTML(`<i data-x="}">`))),
+			written:   "$" + row.canonical + "$<i data-x=\"}\">\n"})
+	}
+	keep("code padding before a non-heading", doc(para(formula(`\verb|\text{a|`), text("#}", code))),
+		"$\\verb|\\text{a|$`\n#} `\n")
+	rows = append(rows, mathBoundaryRow{name: "code padding refused before a heading",
+		tree:      doc(para(formula(`\verb|\text{a|`), text("# }", code))),
+		canonical: doc(para(formula(`\verb|\text|\verb|{a|`), text("# }", code))),
+		written:   "$\\verb|\\text|\\verb|{a|$`# }`\n"})
+	// Unlike verb content, a real open text group is already a KaTeX error and may be spaced
+	// in an editor-only tree with no line slot.
+	rows = append(rows, mathBoundaryRow{name: "refused text group before adjacent raw HTML",
+		tree:      doc(para(formula(`\text{a`), inlineHTML(`<i data-x="}">`))),
+		canonical: doc(para(formula(`\text {a`), inlineHTML(`<i data-x="}">`))),
+		written:   "$\\text {a$<i data-x=\"}\">\n"})
+	label := Attrs{Core: FootnoteAttrs{Label: Some("a}")}}
+	keep("stored math grammar escapes dollars and footnote braces",
+		doc(para(formula("x"), text(" $ "), &Node{Type: "footnote_reference", Attrs: label}, text(".")),
+			&Node{Type: "footnote_definition", Attrs: label, Children: []*Node{para(text("Note."))}}),
+		"$x$ \\$ [^a\\}].\n\n[^a\\}]: Note.\n")
 	image := func(src, alt string) *Node {
 		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
 	}
@@ -82,19 +130,20 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"later code span", text("}", code), "`}`"},
 		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}}, `<i data-x="}">`},
 	} {
-		rows = append(rows, mathBoundaryRow{name: row.name,
-			tree:      doc(para(formula(`\text{a`), text(" "), row.later)),
-			canonical: doc(para(formula(`\text {a`), text(" "), row.later)),
-			written:   "$\\text {a$ " + row.written + "\n"})
+		// Each tree is Markdown-readable with a soft line ending at its space. Keep the source,
+		// rather than recording the old spaced-opener fallback.
+		keep(row.name, doc(para(formula(`\text{a`), text(" "), row.later)), "$\\text{a$\n"+row.written+"\n")
 	}
 	// A `}` in a link's or an image's destination is written `\}`, which both readers decode as
 	// `}`, so the formula keeps its source.
 	keep("later link destination", doc(para(formula(`\text{a`), text(" "), text("link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u}"), Title: Null[string]()}}}))), "$\\text{a$ [link](u\\})\n")
 	keep("later image destination", doc(para(formula(`\text{a`), text(" "), image("u}", "a"))), "$\\text{a$ ![a](u\\})\n")
 	rows = append(rows, mathBoundaryRow{name: "cascade through prose",
-		tree:      doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
-		canonical: doc(para(formula(`\text {a\text {b`), text("}"), formula("}"))),
-		written:   "$\\text {a\\text {b$}$}$\n"})
+		tree: doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
+		// Only the inner refused group needs spacing. Keep the prose closer escaped so it cannot
+		// expose the outer held group to the later formula's brace.
+		canonical: doc(para(formula(`\text{a\text {b`), text("}"), formula("}"))),
+		written:   "$\\text{a\\text {b$\\}$}$\n"})
 	www := text("www.a.b/}", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.b/}"), Title: Null[string]()}}})
 	// The www link is written as an explicit link, whose text and destination braces are both
 	// written `\}`.
@@ -196,7 +245,11 @@ func TestMathHeldTextGroupBoundariesReadBack(t *testing.T) {
 				if readBack, err := ReadBack(current); err != nil || !readBack.Equal(row.canonical) {
 					t.Fatalf("ReadBack %d = %#v, %v", pass, readBack, err)
 				}
-				if clean := StripAnchorMarks(current); !clean.Equal(row.canonical) {
+				stored := row.canonical
+				if pass == 0 && row.stored != nil {
+					stored = row.stored
+				}
+				if clean := StripAnchorMarks(current); !clean.Equal(stored) {
 					t.Fatalf("StripAnchorMarks %d did not use contextual sources", pass)
 				}
 				current = back
@@ -204,19 +257,23 @@ func TestMathHeldTextGroupBoundariesReadBack(t *testing.T) {
 			doc, fragment := writeTree(t, row.tree)
 			_ = doc
 			read, err := Read(fragment)
-			if err != nil || !read.Equal(row.canonical) {
+			stored := row.canonical
+			if row.stored != nil {
+				stored = row.stored
+			}
+			if err != nil || !read.Equal(stored) {
 				t.Fatalf("room read = %#v, %v; want full contextual tree", read, err)
 			}
 		})
 	}
 }
 
-func TestMathSoftBreakKeepsTheFormulaBoundaryOnItsLine(t *testing.T) {
+func TestMathSoftBreakKeepsFormulaBytesAtALineSlot(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	// spellings is Go's spelling of each named row's tree with a soft break after its formula.
 	spellings := map[string]string{
-		"later formula":       "$\\text {a$  $}$\n",
+		"later formula":       "$\\text{a$&#32;\n$}$\n",
 		"prose after formula": "$\\text{a$  after \\} text.\n",
 	}
 	for _, row := range mathBoundaryRows(t) {
@@ -255,7 +312,8 @@ func TestMathContextualSourceKeepsTypingAndMarkPositions(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			restore := CreateStagedForTest()
-			tree, err := Parse("Before $a$ after words $b$ tail words.\n\nNext words.\n")
+			// A level-3 heading has no line slot, so this retains the contextual-width check.
+			tree, err := Parse("### Before $a$ after words $b$ tail words.\n\nNext words.\n")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +380,7 @@ func TestMathWWWSpellingChangesOnlyAtAHeldGroupBoundary(t *testing.T) {
 		{"x", "www.a.b/}", "http://www.a.b/}", "$x$ www.a.b/}\n"},
 		{`\text{ok}`, "www.a.b/}", "http://www.a.b/}", "$\\text{ok}$ www.a.b/}\n"},
 		{`\text{a`, "www.a.b/{x}", "http://www.a.b/{x}", "$\\text{a$ www.a.b/{x}\n"},
-		{`\text{a`, "https://a.b/}", "https://a.b/}", "$\\text {a$ https://a.b/}\n"},
+		{`\text{a`, "https://a.b/}", "https://a.b/}", "$\\text{a$\nhttps://a.b/}\n"},
 	} {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 			{Type: "math_inline", Children: mathText(row.source)},
@@ -332,5 +390,58 @@ func TestMathWWWSpellingChangesOnlyAtAHeldGroupBoundary(t *testing.T) {
 		if written, err := Render(tree); err != nil || written != row.written {
 			t.Fatalf("%q beside %q = %q, %v; want %q", row.source, row.url, written, err, row.written)
 		}
+	}
+}
+
+// The adjacent HTML tree is editor-only: no line slot can keep its raw brace away from the
+// formula. Read uses a split verb, while an unrelated room edit keeps the source as typed.
+func TestMathBoundaryVerbSplitKeepsTypingAndMarkPositions(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			restore := CreateStagedForTest()
+			tree, err := Parse("Before $a$<i data-x=\"}\"> after words.\n\nNext words.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, fragment := writeTree(t, tree)
+			if !build.creating {
+				restore()
+			} else {
+				defer restore()
+			}
+			formula, source := formulaElement(t, fragment)
+			typeInto(doc, source, `\verb|\text{a|`)
+			read, err := Read(fragment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := MathSource(read.Children[0].Children[1]); got != `\verb|\text|\verb|{a|` {
+				t.Fatalf("contextual source = %q, want the content-preserving verb split", got)
+			}
+			for _, quote := range []string{"after words", "Next words"} {
+				r, err := FindQuote(read, quote, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc.Transact(func(txn *crdt.Transaction) {
+					err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(quote), By: Some("user:bob")}}})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				marked, err := Read(fragment)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, text, ok := FindMark(marked, "proofComment", quote); !ok || got != r || text != quote {
+					t.Fatalf("mark %q = %+v %q %t; want %+v", quote, got, text, ok, r)
+				}
+			}
+			read.Children[1].Children[0].Text = "Next words, unrelated edit."
+			writeUpdate(t, doc, fragment, read)
+			if kept, _ := formulaElement(t, fragment); kept != formula || roomSource(doc, formula) != `\verb|\text{a|` {
+				t.Fatalf("unrelated edit rewrote live source to %q", roomSource(doc, formula))
+			}
+		})
 	}
 }

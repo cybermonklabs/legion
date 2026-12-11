@@ -10,6 +10,7 @@ import {
   yXmlFragmentToProsemirrorJSON,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula, drawMath } from "../src/math-dom";
 import { outlineFoldsKey } from "../src/outliner-folds";
@@ -20,6 +21,7 @@ import {
 } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
+import { mathCanonicalData } from "./math-testdata";
 
 const table = JSON.parse(
   readFileSync(
@@ -123,6 +125,76 @@ test("a math edit keeps the source DOM under the caret and writes the same sourc
     },
     { blockSchema: stagedSchema }
   );
+});
+
+test("contextual verb splits keep live typed source through an unrelated room edit", async () => {
+  const engine = await createHeadlessProof({ blockSchema: stagedSchema });
+  const names = new Set([
+    "verb before adjacent raw HTML",
+    "brace-delimited verb before adjacent raw HTML",
+  ]);
+  for (const row of mathCanonicalData.boundaries) {
+    if (!names.delete(row.name)) continue;
+    const stored = documentFromJSON(engine.schema, row.tree);
+    const source = formulas(stored)[0];
+    expect(source).toContain("\\text{");
+    const paragraph = stored.firstChild;
+    if (paragraph === null) throw new Error("the boundary tree holds no paragraph");
+    const seed = paragraph.copy(
+      paragraph.content.replaceChild(
+        0,
+        engine.schema.node("math_inline", null, engine.schema.text("x"))
+      )
+    );
+    for (const schema of [blockSchema, stagedSchema]) {
+      await withMarksEditor(
+        "",
+        ({ view, handle, ydoc }) => {
+          const peer = new Y.Doc();
+          try {
+            const room = peer.getXmlFragment("prosemirror");
+            const seeded = engine.schema.node("doc", null, [
+              seed,
+              engine.schema.node("paragraph", null, engine.schema.text("Next words.")),
+            ]);
+            prosemirrorToYXmlFragment(seeded, room);
+            Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+            let position = -1;
+            let width = 0;
+            view.state.doc.descendants((node, at) => {
+              if (node.type.name === "math_inline") {
+                position = at;
+                width = node.content.size;
+              }
+            });
+            expect(position).toBeGreaterThanOrEqual(1);
+            view.dispatch(view.state.tr.insertText(source, position + 1, position + 1 + width));
+            expect(formulas(view.state.doc)).toEqual([source]);
+            expect(handle.getMarkdown()).toBe(`${row.written}\nNext words.\n`);
+            Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+            const paragraph = room.get(1);
+            expect(paragraph).toBeInstanceOf(Y.XmlElement);
+            if (!(paragraph instanceof Y.XmlElement)) throw new Error("missing room paragraph");
+            const text = paragraph.get(0);
+            expect(text).toBeInstanceOf(Y.XmlText);
+            if (!(text instanceof Y.XmlText)) throw new Error("missing room text");
+            peer.transact(() => text.insert(0, "Unrelated "));
+            Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+            expect(formulas(view.state.doc)).toEqual([source]);
+            expect(handle.getMarkdown()).toBe(`${row.written}\nUnrelated Next words.\n`);
+            const liveRoom = engine.schema.nodeFromJSON(
+              yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment("prosemirror"))
+            );
+            expect(formulas(liveRoom)).toEqual([source]);
+          } finally {
+            peer.destroy();
+          }
+        },
+        { blockSchema: schema }
+      );
+    }
+  }
+  expect([...names]).toEqual([]);
 });
 
 test("an erased inline source stays editable until the caret leaves, then saves as prose", async () => {
