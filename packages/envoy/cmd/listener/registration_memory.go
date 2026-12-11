@@ -235,9 +235,6 @@ func (m *registrationMemory) clear() {
 func (m *registrationMemory) finish(sessionID string, generation uint64, kept *keptRegistration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sessions[sessionID].generation != generation {
-		return
-	}
 	if kept == nil {
 		if m.sessions[sessionID].kept == nil {
 			delete(m.sessions, sessionID)
