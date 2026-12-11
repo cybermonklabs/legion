@@ -225,7 +225,7 @@ func conversationMessages(messages []model.Message) []model.Message {
 }
 
 // commentsOnReturnedText retains admitted conversation and, as context, every otherwise
-// unvoiced comment thread anchored in returned typed text. It does not open other documents or
+// unselected comment thread anchored in returned typed text. It does not open other documents or
 // recursively import the context of the text it finds.
 func (b *issueTreeBuilder) commentsOnReturnedText(comments, conversation []model.Comment) ([]model.Comment, map[string]bool) {
 	admitted := make(map[string]bool, len(conversation))
@@ -248,7 +248,8 @@ func (b *issueTreeBuilder) commentsOnReturnedText(comments, conversation []model
 			anchor := parent.Anchor
 			if anchor != nil && !anchor.Orphaned && anchor.BlockID != nil {
 				if target, held := b.textTargets[[2]string{anchor.ArtifactID, *anchor.BlockID}]; held {
-					if _, visible := b.nodes[target]; visible {
+					_, context := b.contexts[target]
+					if _, visible := b.nodes[target]; visible || context {
 						onText[comment.ID] = true
 						kept = append(kept, comment)
 					}

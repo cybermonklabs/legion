@@ -7350,6 +7350,77 @@ On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tabl
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
 
+## The issue tree read
+
+`GET /api/v1/issues/{key}/tree?view=&kind=&cursor=&comments_before=` reads an issue that has not moved to the node store from its existing sources.
+It changes no existing endpoint and answers `{issue, converted, view, kinds, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}`, with `view` only on a view read and `kinds` only on a kind read.
+`converted` is always `false`; `documents` holds the spec, Verification and plan artifact ids, with `null` for a missing role.
+The issue node repeats these fields.
+Blocks use their store addresses (`refs.BlockAddress`, `<ref_key>#<block_id>`), not their document-local `block_id`.
+Without `view` or `kind`, the route preserves the original unswitched skeleton and does not read the extra coverage, results, descendant or standing-node selection sources.
+`view=spec`, `view=verification` and `view=decisions` select members with `role: query` and retain required nodes with `role: context`.
+Plan is not served.
+Repeated `kind` selects an OR-set through the same builder, order, placement and pager, with unselected visible ancestors as context.
+Kinds are deduplicated and sorted, so reordering an equivalent filter does not invalidate its cursor.
+A kind read answers `kinds`, the kinds it applied in that order, and a view read answers `view`; a server that reads neither parameter answers the whole walk with neither field, so a reader tells a selected answer from the whole tree.
+`callout` selects only the opening memo; `ask` selects the existing ask UUID, not a second block copy; `check` does not select results unless `kind=result` is also supplied; and `issue` selects child issues, not the requested root.
+Typed-block kinds come from the installed schema, not a separate producer list.
+Generic `block`, empty and unknown kinds are refused.
+The installed block schema declares no `criterion` type, and this route does not synthesize criterion nodes.
+
+Spec selects the opening memo and current requirements, with required ancestor, conversation, constraint and shaped-decision context.
+A child's own spec remains its own; ancestor requirements its checks serve are context, not child checks selected as Spec members.
+Verification selects own checks and their results, every own requirement as context, other requirements those checks serve, and applicable descendant checks/results serving the requested issue's requirements.
+Unserved requirements are ordinary pageable walk entries with `role: context`, including on an issue with zero checks.
+They count toward both page bounds and `remaining`.
+Foreign evidence carries its owning `issue` and `read_only: true`.
+Many-to-many coverage retains one check identity and one result node per result.
+Requirement `checks` counts, including present zeros, reuse the existing coverage answer; check comparison, `pass_stands` and complete singular `result` payloads reuse the existing results reader.
+Decisions selects question asks, decisions and admitted readings, not approval-request asks.
+It preserves question/options/answer bytes, open/answered/declined distinctions, `decided_by` and actual stamped session titles; an unstamped title remains absent.
+
+Validation tests parameter presence, not only a nonempty value.
+Empty or unknown views, Plan, invalid kinds, `kind` beside `view` or `v`, missing-view or invalid `v`, and repeated singleton `view`, `v`, `version`, `cursor`, `comments_before` or `session` are `400 INVALID_QUERY` naming the parameter.
+Equal repeated singleton values are still refused.
+There is no `version` alias.
+Otherwise-valid historical `v` selection is explicitly refused: this route never returns current content as a historical version.
+
+The tree chooses each conversation node's parent itself, from the facts the existing loaders read.
+A message stands under the message it answers (`in_reply_to`), else under the issue; a direct message has no issue and is no node of a tree.
+A comment stands under the comment it answers (`answers`), else its `reply_to`, else its `ask_id`, else the node the existing comment loader gives it: its document, else the issue.
+A reply's `replies_to_block` is its `Re:` block, which the node answers as its `replies_to_block` pointer `{kind, id}`, never as its parent.
+The pointer is absent when the reply names no block, or when the reader cannot see that block or its item, or the block is gone.
+The shared comment and message loaders keep their order, so every other read answers as before.
+A hidden or removed parent is replaced by its nearest visible ancestor, without a hidden marker, count or position.
+A hidden typed block's Markdown is also cut out of the text of each visible block that holds it.
+Detached context nodes do not recursively import their own context.
+Compulsory requirement/evidence walk entries may retain visible parents already selected; their presence does not recursively select another context's dependencies.
+A comment answered as context on returned text names no parent and imports no context; it keeps only its tuples to the walk's nodes.
+Each context node stands on the first page that names it: as a node's parent, at a node's tuple's far end, or at the far end of the tuple of a context that page answers.
+It arrives there with its own tuples, beside the context whose tuple names it when that comes first.
+`tuples` holds current asserted stored relations between returned nodes, of every kind, with store identities at both ends; parent fields do not manufacture tuples.
+`document_nodes` lists non-role documents with unopened block counts, and their blocks remain available through the existing blocks read.
+A document block's `placement_seq`, when available, is its actual current `part_of` tuple's sequence.
+Legacy issue, ask, comment, message and context sources that store no placement sequence omit `placement_seq`; they do not answer `null`, zero, or a commit position.
+
+Each node page holds at most `contracts.TreePageMaxNodes` (12,000) nodes and `contracts.TreePageMaxBytes` (2,000,000) uncompressed JSON bytes.
+Both bounds include context; the byte bound includes tuples, the envelope, requested display trees and the trailing newline.
+A test process alone may reduce the node bound with `DISPATCH_TEST_TREE_PAGE_NODES` under `DISPATCH_TEST_HOOKS=1`; the byte bound never changes.
+The separate comment page holds the newest 200 by creation time and then id.
+A cursor also binds its issue, reader, canonical view/kind selection and visible legacy-source contents and order; a changed source returns `400 INVALID_QUERY`, asking the reader to restart instead of silently losing or repeating a moved node.
+The source digest covers each node as this build encodes it, so a cursor an earlier build answered for a tree holding a question ask or a decision, whose encoding this build extends, is refused the same way; the reader reads the first page again and loses nothing.
+`comments_before` names its oldest comment when older ones remain, otherwise `null`.
+Node cursors retain the same comment window and input `comments_before`.
+`remaining` is the exact positive count of the walk's nodes after a nonfinal node page, and of the context nodes the later pages answer; both it and the node cursor are `null` at the end.
+The count covers the complete continuation, including consecutive refusals and refusals beyond ordinary pages; refused walk nodes count, and contexts that no later page delivers do not.
+A nonempty page stops before a node that does not fit beside it, by bytes or by nodes, and points its cursor at that node.
+A page whose first node cannot fit within the byte bound answers `413 TREE_NODE_TOO_LARGE`: `{code, error, node: {kind, id}, encoded_bytes, bound, cursor}`.
+A page whose first node, with the context nodes it brings, holds more nodes than the page's node bound answers `413 TREE_NODE_CONTEXT_TOO_LARGE`: `{code, error, node: {kind, id}, node_count, bound, cursor}`, `bound` being the node bound in force.
+A node that fails both bounds answers `TREE_NODE_TOO_LARGE`.
+Each refusal's cursor continues after the node, or is `null` at the end.
+It owes each context the refused node would have brought that a later page still names, directly or through a context's tuple, and that later page answers it.
+No text is shortened, no write limit is lowered, and the existing document and version reads still return the stored text whole.
+
 ## Dispatch topics
 
 Document events publish retained envelopes on `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
@@ -7883,6 +7954,51 @@ Before validating the checkout or builds, the transition removes an existing reg
 An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
+
+`TestNodeReadTree` (`node_read_tree_test.go`), `TestNodeReadCoverage` (`node_read_coverage_test.go`) and `TestNodeReadRollout` (`node_read_rollout_test.go`) join the existing `basebuild` suite.
+They send real HTTP requests to Dispatch processes backed by Postgres.
+The named-build fixture records each build's identity and binary digest in its evidence manifest.
+
+Run each test in an external build Job, not in an issue pod.
+Follow the complete procedure in the opening comment of `cmd/dispatch/named_builds_test.go`, substituting each test name for `<Test>`.
+That procedure requires:
+
+- Full immutable `HEAD_SHA` and `BASELINE_SHA` commit ids, available in the checkout.
+
+- A clean checkout whose files match `HEAD_SHA`, from which the fixture builds the stamped head binary.
+
+- A baseline binary built from `BASELINE_SHA`'s own source, stamped with that id, at `$TMPDIR/base-dispatch`.
+
+- A writable `TMPDIR` outside the checkout.
+
+- A Postgres server named by `DISPATCH_TEST_DATABASE_URL`, set from `LEGION_TEST_PG_DSN` in the procedure.
+
+- A writable `EVIDENCE_DIR` outside the checkout, required by these native tests.
+
+These tests require neither `ROLLBACK_SHA` nor a rollback binary.
+A missing identity, stamped binary, database or evidence directory fails the test, never skips it.
+Accept a run only when `go test` exits 0, its log contains that test's own `--- PASS:` line, and no `--- SKIP`.
+Keep the pipeline's exit status as the authoritative procedure shows, including failures during `TestMain` teardown.
+
+`TestNodeReadTree/legacy-skeleton` compares node identities, parents, reply pointers, order and the exact set of context nodes with the independent shared fixture manifest.
+`legacy-paging` walks both cursors, checks exact remaining counts and the parent context of later comment pages, exercises byte-first and test-limit node-first pages with context-bearing tuples, and tests before, at and after a 1,000,100-quote oversized block plus its whole document and version reads.
+The oversized block is written through the document upload route, whose body bound carries a document up to the shared Markdown limit.
+The node-bound cases use a two-node test cap and a node that brings two context nodes: the page before it ends at it, its own read answers `TREE_NODE_CONTEXT_TOO_LARGE`, and the refusal's cursor continues after it.
+`legacy-views`, `legacy-kind` and `query-errors` exercise the view/filter contract through real processes and share independent source-fixture assertions with the four focused API tests.
+The view rows include zero-check requirement paging and a `drop-unserved-requirement` omission control of the named compulsory-context assertion.
+The kind rows cover one ask UUID, selected-text human threads, deduplicated filters and equivalent-filter cursors.
+Select native rows with Go subtest expressions, such as `-run '^TestNodeReadTree$/^(legacy-views|legacy-kind|query-errors)$'`.
+`TestNodeReadCoverage/legacy-count` compares baseline/head coverage and results with the tree and real CLI answers for no-check, no-result, failed, retracted, older and current-pass cases.
+It retains the wire word `older` and includes independent stale-pass and placement-derived-count assertion controls.
+This is the legacy/count subset, not a claim that node-mode, approval-digest, deferred-version or placement coverage is complete.
+`TestNodeReadRollout/legacy-response` runs baseline and head on one database, compares retained issue, document and comment answers byte for byte on routes both builds serve, writes through both builds, and reads the head's unswitched tree.
+It checks the baseline's named `404 NOT_FOUND` answer for the new route rather than skipping it.
+`TestNodeReadTreeDefaultMatchesRU1` (`node_read_tree_default_test.go`) runs separately with `BASELINE_SHA=47c4815299d1bc7a5828dbde03ce914e2ce0fe32` and a baseline binary built from that commit.
+It compares the default tree, with and without display trees, on one owned database containing the original fixture plus real own/descendant results, a child issue and a standing constraint.
+Membership, order, tuples and all retained fields must match; only the explicitly added optional node, decision and ask fields may be absent from the baseline.
+It also checks `kind=result` keeps each result under its check and `kind=constraint` selects the standing node.
+The ordinary tree and rollout tests keep their main baseline.
+The evidence directory holds each fixture manifest and request/response bytes, including failures.
 
 ### Standalone version readers
 

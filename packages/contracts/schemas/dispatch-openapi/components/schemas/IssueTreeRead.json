@@ -34,6 +34,12 @@
     "issue": {
       "type": "string"
     },
+    "kinds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "nodes": {
       "items": {
         "$ref": "#/components/schemas/IssueTreeNode"
@@ -51,6 +57,14 @@
         "$ref": "#/components/schemas/IssueTreeTuple"
       },
       "type": "array"
+    },
+    "view": {
+      "enum": [
+        "spec",
+        "verification",
+        "decisions"
+      ],
+      "type": "string"
     }
   },
   "required": [

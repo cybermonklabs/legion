@@ -30,6 +30,13 @@ import (
 // issueTreeQuery is GET /api/v1/issues/{key}/tree's query: the cursor of a page past the first of
 // one comment page, and the position the comment page starts after.
 type issueTreeQuery struct {
+	// View selects spec, verification or decisions. Absent, the route reads the whole walk.
+	View string `query:"view" enum:"spec,verification,decisions"`
+	// Kind is a repeated OR-filter over tree candidates, with visible ancestors as context.
+	Kind []string `query:"kind"`
+	// V names a version of a view's query node beside view. The route serves no historical
+	// content, so it refuses every v, a well-formed one included, 400 INVALID_QUERY.
+	V string `query:"v"`
 	// Cursor is where a page past the first starts: the cursor the page before it answered,
 	// sent back beside the same comments_before. One of another shape, of another reader, beside
 	// another comments_before, or naming no node of the read is refused 400 INVALID_QUERY.
@@ -42,9 +49,14 @@ type issueTreeQuery struct {
 
 const (
 	treeRoleTree    = "tree"
+	treeRoleQuery   = "query"
 	treeRoleContext = "context"
 	// treeMemoType is the typed block an issue's memo is: the callout its spec opens with.
 	treeMemoType = "callout"
+	// The views view= names (issueTreeQuery.View).
+	treeViewSpec         = "spec"
+	treeViewVerification = "verification"
+	treeViewDecisions    = "decisions"
 )
 
 // getIssueTree is GET /api/v1/issues/{key}/tree.
@@ -169,8 +181,17 @@ type issueTreeBuilder struct {
 	replyBlocks map[refs.Target]string
 	pointers    map[refs.Target]*displaymodel.IssueTreeEnd
 	// spans is where each typed block's Markdown stands in its document, which cutHiddenText
-	// reads to take a hidden block's words out of the blocks that hold it.
+	// reads to take a hidden block's words out of the blocks that hold it; cuts is every hole it
+	// took out of each document, by artifact id, which it cuts from a block again each time.
 	spans map[refs.Target]treeTextSpan
+	cuts  map[string][][2]int
+	// blockTargets is the node each typed block a read of a document entered stands for, by
+	// artifact id and block id, across every read of that document (textTargets); tried is each
+	// block address loadTreeBlocks asked a document for.
+	blockTargets map[[2]string]refs.Target
+	tried        map[refs.Target]bool
+	selection    treeQuery
+	evidence     treeEvidence
 }
 
 // treeTextSpan is a typed block's Markdown range [from, to) in its document's text.
@@ -196,17 +217,20 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 		return nil, err
 	}
 	b := &issueTreeBuilder{
-		s: s, ctx: ctx, who: who, key: key, first: asked.before == nil,
-		issue:       refs.Target{Kind: graphstore.KindIssue, ID: key},
-		refKeys:     map[string]string{},
-		nodes:       map[refs.Target]*issueTreeCandidate{},
-		contexts:    map[refs.Target]displaymodel.IssueTreeNode{},
-		above:       map[refs.Target]refs.Target{},
-		textTargets: map[[2]string]refs.Target{},
-		replied:     map[refs.Target]refs.Target{},
-		replyBlocks: map[refs.Target]string{},
-		pointers:    map[refs.Target]*displaymodel.IssueTreeEnd{},
-		spans:       map[refs.Target]treeTextSpan{},
+		s: s, ctx: ctx, who: who, key: key, first: asked.before == nil, selection: asked,
+		issue:        refs.Target{Kind: graphstore.KindIssue, ID: key},
+		refKeys:      map[string]string{},
+		nodes:        map[refs.Target]*issueTreeCandidate{},
+		contexts:     map[refs.Target]displaymodel.IssueTreeNode{},
+		above:        map[refs.Target]refs.Target{},
+		textTargets:  map[[2]string]refs.Target{},
+		replied:      map[refs.Target]refs.Target{},
+		replyBlocks:  map[refs.Target]string{},
+		pointers:     map[refs.Target]*displaymodel.IssueTreeEnd{},
+		spans:        map[refs.Target]treeTextSpan{},
+		cuts:         map[string][][2]int{},
+		blockTargets: map[[2]string]refs.Target{},
+		tried:        map[refs.Target]bool{},
 	}
 	asks, err := b.readTreeAsks()
 	if err != nil {
@@ -238,16 +262,53 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 	if err != nil {
 		return nil, err
 	}
-	comments, onText := b.commentsOnReturnedText(comments, conversation)
 	if b.first {
+		// The issue's own node reads its facts beside the first comment page's other items.
+		items = append(items, b.issue)
+	}
+	narrowing := asked.selects()
+	// No view keeps a message or a comment, and neither stands above anything but its own kind,
+	// so a view or kind read reads each only where its kinds select it.
+	if b.first && (!narrowing || slices.Contains(asked.kinds, graphstore.KindMessage)) {
 		messages, err := b.readMessages()
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, messages...)
-	} else {
-		// Older comment windows still use the same text membership, but never repeat the
-		// skeleton itself. Their parents resolve separately as context.
+	}
+	selected := conversation
+	commentRoles := map[string]string{}
+	if narrowing {
+		// Membership is decided before admitting threads anchored on the returned text.
+		if slices.Contains(asked.kinds, graphstore.KindComment) {
+			items = append(items, b.addComments(conversation)...)
+		}
+		if err := b.resolveItems(items); err != nil {
+			return nil, err
+		}
+		if err := b.readTreeEvidence(); err != nil {
+			return nil, err
+		}
+		if err := b.selectTree(); err != nil {
+			return nil, err
+		}
+		items = nil
+		selected = conversation[:0]
+		for _, comment := range conversation {
+			target := refs.Target{Kind: graphstore.KindComment, ID: comment.ID}
+			if candidate := b.nodes[target]; candidate != nil {
+				selected = append(selected, comment)
+				commentRoles[comment.ID] = candidate.node.Role
+				// The comment page enters the selected comments it holds again.
+				delete(b.nodes, target)
+			}
+		}
+	}
+	// With no view and no kind, the threads on returned text are admitted while every ask the
+	// read entered is still a node, and resolveItems reads the items once, after them.
+	comments, onText := b.commentsOnReturnedText(comments, selected)
+	if !b.first {
+		// The same selection admits comments in every window, without repeating the skeleton.
 		b.nodes = map[refs.Target]*issueTreeCandidate{}
 		items = nil
 	}
@@ -257,6 +318,9 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 	}
 	items = append(items, b.addComments(window.comments)...)
 	for _, comment := range window.comments {
+		if role := commentRoles[comment.ID]; role != "" {
+			b.nodes[refs.Target{Kind: graphstore.KindComment, ID: comment.ID}].node.Role = role
+		}
 		if onText[comment.ID] {
 			b.nodes[refs.Target{Kind: graphstore.KindComment, ID: comment.ID}].node.Role = treeRoleContext
 		}
@@ -343,6 +407,16 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 	if err != nil {
 		return nil, err
 	}
+	if b.selection.view == treeViewDecisions {
+		// Only the Decisions view selects by them: each entry's node and each of its readings.
+		b.evidence.decisions = make(map[refs.Target]bool, len(entries))
+		for _, entry := range entries {
+			b.evidence.decisions[refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}] = true
+			for _, reading := range entry.Readings {
+				b.evidence.decisions[refs.Target{Kind: reading.Node.Kind, ID: reading.Node.ID}] = true
+			}
+		}
+	}
 	blockAsks := make(map[[2]string]string, len(asks))
 	for _, ask := range asks {
 		if ask.block != "" {
@@ -416,10 +490,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 		}
 		entered = append(entered, target)
 	}
-	byNode := make(map[refs.Target]displaymodel.Decision, len(decisions))
-	for _, decision := range decisions {
-		byNode[refs.Target{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
-	}
+	byNode := treeDecisionsByNode(decisions)
 	for _, entry := range entries {
 		target := refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}
 		candidate := b.nodes[target]
@@ -427,9 +498,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 		if candidate == nil || !decided {
 			continue
 		}
-		candidate.node.Decision = &displaymodel.IssueTreeDecision{
-			Decision: decision, Uncertainty: entry.Uncertainty, UncertaintyReason: entry.UncertaintyReason,
-		}
+		candidate.node.Decision = treeDecisionOf(entry, decision)
 		if target.Kind == refs.BlockNodeKind {
 			candidate.node.Text = decision.Text
 		}
@@ -443,11 +512,30 @@ func treeAskOf(entry decisionEntry) *displaymodel.IssueTreeAsk {
 		Options: entry.Options, Urgency: deref(entry.Urgency), Multiple: entry.Multiple != nil && *entry.Multiple,
 		AnswerState: deref(entry.AnswerState), Answer: entry.Answer, Selected: entry.Selected,
 		AnsweredBy: entry.AnsweredBy, AnsweredAt: entry.AnsweredAt, Declined: entry.Declined,
+		Resolution: entry.Resolution, DeclinedNote: entry.DeclinedNote,
 	}
 	if ask.Options == nil {
 		ask.Options = []model.AskOption{}
 	}
 	return ask
+}
+
+// treeDecisionsByNode is each of decisions, the Decisions read's, by the node that holds it.
+func treeDecisionsByNode(decisions []displaymodel.Decision) map[refs.Target]displaymodel.Decision {
+	byNode := make(map[refs.Target]displaymodel.Decision, len(decisions))
+	for _, decision := range decisions {
+		byNode[refs.Target{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
+	}
+	return byNode
+}
+
+// treeDecisionOf is a node's decision payload: decision as the Decisions read answers it, with
+// its entry's uncertainty, the uncertainty's reason and its decider.
+func treeDecisionOf(entry decisionEntry, decision displaymodel.Decision) *displaymodel.IssueTreeDecision {
+	return &displaymodel.IssueTreeDecision{
+		Decision: decision, Uncertainty: entry.Uncertainty, UncertaintyReason: entry.UncertaintyReason,
+		DecidedBy: entry.DecidedBy,
+	}
 }
 
 // readDocument enters the typed blocks of artifact the tree holds, as GET
@@ -479,6 +567,26 @@ func (b *issueTreeBuilder) readDocument(artifact model.Artifact, band int, role 
 		if memo < 0 && parents[at] < 0 {
 			memo = index
 		}
+	}
+	if !role && b.selection.selects() {
+		// A read a view or a kind selects keeps each named block's typed ancestors, though no
+		// unrelated subtree of its document. A read with neither enters the named blocks alone,
+		// each under the nearest typed block the tree holds, as the retained skeleton does.
+		for _, index := range placements {
+			if !named[[2]string{artifact.ID, unique[index].ID}] {
+				continue
+			}
+			for above := held[index]; above >= 0; above = held[above] {
+				if pmdoc.IsTypedBlock(unique[above].Type) {
+					named[[2]string{artifact.ID, unique[above].ID}] = true
+				}
+			}
+		}
+	}
+	// A block no typed block of the tree holds stands under the issue its document belongs to.
+	root := b.issue
+	if artifact.IssueKey != nil && *artifact.IssueKey != b.key {
+		root = refs.Target{Kind: graphstore.KindIssue, ID: *artifact.IssueKey}
 	}
 	targets := make(map[int]refs.Target, len(placements))
 	var addresses []string
@@ -522,7 +630,7 @@ func (b *issueTreeBuilder) readDocument(artifact model.Artifact, band int, role 
 		default:
 			addresses = append(addresses, address)
 		}
-		parent := b.issue
+		parent := root
 		for above := held[index]; above >= 0; above = held[above] {
 			if typed, taken := targets[above]; taken {
 				parent = typed
@@ -541,11 +649,16 @@ func (b *issueTreeBuilder) readDocument(artifact model.Artifact, band int, role 
 			b.spans[target] = treeTextSpan{artifact: artifact.ID, markdown: markdown, from: block.From, to: block.To}
 		}
 	}
+	for index, target := range targets {
+		b.blockTargets[[2]string{artifact.ID, unique[index].ID}] = target
+	}
 	// Anchors can name a paragraph inside a returned typed block rather than its opening
-	// block. Reuse the same placement chain to find the returned text that contains it.
+	// block. Reuse the same placement chain to find the returned text that contains it: the
+	// nearest typed block any read of the document entered, so a later read that names fewer
+	// of its blocks moves no paragraph to a block further out.
 	for _, index := range placements {
 		for above := index; above >= 0; above = held[above] {
-			if target, taken := targets[above]; taken {
+			if target, taken := b.blockTargets[[2]string{artifact.ID, unique[above].ID}]; taken {
 				b.textTargets[[2]string{artifact.ID, unique[index].ID}] = target
 				break
 			}
@@ -651,39 +764,45 @@ func (b *issueTreeBuilder) resolveBlocks(addresses []string) error {
 
 // cutHiddenText takes the Markdown of each hidden block out of the text of every block the tree
 // holds that holds it in the same document, so a typed block's text answers nothing of a block the
-// reader may not see: neither its id nor its words.
+// reader may not see: neither its id nor its words. Every hole a document had taken out stays on
+// the builder (cuts), and a block that holds a hole of hidden is cut again from all of them, so a
+// later read of the document that hides one block more brings back none an earlier read hid.
 func (b *issueTreeBuilder) cutHiddenText(hidden []refs.Target) {
-	cuts := map[string][][2]int{}
+	fresh := map[string][][2]int{}
 	for _, target := range hidden {
-		if span, held := b.spans[target]; held {
-			cuts[span.artifact] = append(cuts[span.artifact], [2]int{span.from, span.to})
+		span, held := b.spans[target]
+		if !held {
+			continue
+		}
+		hole := [2]int{span.from, span.to}
+		fresh[span.artifact] = append(fresh[span.artifact], hole)
+		if !slices.Contains(b.cuts[span.artifact], hole) {
+			b.cuts[span.artifact] = append(b.cuts[span.artifact], hole)
 		}
 	}
-	if len(cuts) == 0 {
+	if len(fresh) == 0 {
 		return
 	}
-	for _, ranges := range cuts {
-		slices.SortFunc(ranges, func(left, right [2]int) int { return cmp.Compare(left[0], right[0]) })
+	for artifact := range fresh {
+		slices.SortFunc(b.cuts[artifact], func(left, right [2]int) int { return cmp.Compare(left[0], right[0]) })
 	}
 	for target, span := range b.spans {
 		candidate, held := b.nodes[target]
-		if !held || len(cuts[span.artifact]) == 0 {
+		if !held || !slices.ContainsFunc(fresh[span.artifact], func(hole [2]int) bool { return hole[0] >= span.from && hole[1] <= span.to }) {
 			continue
 		}
 		var text strings.Builder
-		at, cut := span.from, false
-		for _, hole := range cuts[span.artifact] {
+		at := span.from
+		for _, hole := range b.cuts[span.artifact] {
 			if hole[0] < at || hole[1] > span.to {
 				// Before this block, outside it, or inside a hole already taken out.
 				continue
 			}
 			text.WriteString(sliceMarkdown(span.markdown, at, hole[0]))
-			at, cut = hole[1], true
+			at = hole[1]
 		}
-		if cut {
-			text.WriteString(sliceMarkdown(span.markdown, at, span.to))
-			candidate.node.Text = text.String()
-		}
+		text.WriteString(sliceMarkdown(span.markdown, at, span.to))
+		candidate.node.Text = text.String()
 	}
 }
 
@@ -761,27 +880,23 @@ func (b *issueTreeBuilder) addComments(comments []model.Comment) []refs.Target {
 	return targets
 }
 
-// resolveItems reads the node of each of items and of the issue through the visibility predicate
-// (refs.Nodes): its author, state and visibility, when it was made and a post's marks. A comment
-// and a message stand under the parent the tree's own rule names (treeCommentParent,
-// treeMessageParent), and a comment that names none under its loader's parent, its document,
-// else its issue (refs' loadCommentNodes); an ask under its document, else its issue
-// (loadAskNodes), which an ask of a block keeps from its block's placement. An item the reader may
-// not see, and an ask whose node is gone, is taken out of the tree, and a node under it stands
-// under the node above it (hide).
+// resolveItems reads the node of each of items, the issue's own among them on the first comment
+// page, through the visibility predicate (refs.Nodes): its author, state and visibility, when it
+// was made and a post's marks. A comment and a message stand under the parent the tree's own rule
+// names (treeCommentParent, treeMessageParent), and a comment that names none under its loader's
+// parent, its document, else its issue (refs' loadCommentNodes); an ask under its document, else
+// its issue (loadAskNodes), which an ask of a block keeps from its block's placement. An item the
+// reader may not see, and an ask whose node is gone, is taken out of the tree, and a node under it
+// stands under the node above it (hide).
 func (b *issueTreeBuilder) resolveItems(items []refs.Target) error {
-	targets := slices.Clone(items)
-	if b.first {
-		targets = append(targets, b.issue)
-	}
-	if len(targets) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
-	resolved, err := refs.Nodes(b.ctx, b.s.deps.Store.Pool, b.who, targets)
+	resolved, err := refs.Nodes(b.ctx, b.s.deps.Store.Pool, b.who, items)
 	if err != nil {
 		return fmt.Errorf("read the nodes of %s: %w", b.key, err)
 	}
-	for _, target := range targets {
+	for _, target := range items {
 		candidate := b.nodes[target]
 		if candidate == nil {
 			continue
@@ -882,7 +997,8 @@ func (b *issueTreeBuilder) resolveContexts() error {
 	for range refs.IssueDepthCap {
 		var targets []refs.Target
 		for _, target := range frontier {
-			if _, tree := b.nodes[target]; tree || seen[target] || target == (refs.Target{}) {
+			_, context := b.contexts[target]
+			if _, tree := b.nodes[target]; tree || context || seen[target] || target == (refs.Target{}) {
 				continue
 			}
 			seen[target] = true
@@ -1059,6 +1175,12 @@ func (b *issueTreeBuilder) walk() *issueTreeWalk {
 		}
 		parent, standsUnder := parents[target]
 		var names []refs.Target
+		for _, context := range b.evidence.names[target] {
+			if named, held := b.contexts[context]; held {
+				names = append(names, context)
+				walk.contexts[context] = named
+			}
+		}
 		if _, held := b.nodes[parent]; standsUnder && !held {
 			// A parent the read holds no tree node of is a context node, which standing
 			// answers only where the reader may see it: the issue it falls back to on a later
@@ -1071,7 +1193,9 @@ func (b *issueTreeBuilder) walk() *issueTreeWalk {
 				parent, standsUnder = refs.Target{}, false
 			}
 		}
-		if standsUnder && node.Role != treeRoleContext {
+		placedContext := b.evidence.placed(target)
+		_, heldParent := b.nodes[parent]
+		if standsUnder && (node.Role != treeRoleContext || placedContext && heldParent) {
 			node.Parent = b.parentOf(parent)
 			node.RepliesToBlock = b.pointers[target]
 		}
@@ -1096,15 +1220,17 @@ func (b *issueTreeBuilder) parentOf(parent refs.Target) *displaymodel.IssueTreeP
 	named := &displaymodel.IssueTreeParent{Kind: parent.Kind, ID: parent.ID, Supertag: parent.Kind}
 	if candidate, held := b.nodes[parent]; held {
 		named.Supertag, named.FirstLine = candidate.node.Supertag, treeFirstLine(candidate.node.Text)
+		named.Issue = candidate.node.Issue
 	} else if context, held := b.contexts[parent]; held {
 		named.Supertag, named.FirstLine = context.Supertag, treeFirstLine(context.Text)
+		named.Issue = context.Issue
 	}
 	return named
 }
 
 // issueTreeTuplesStatement reads the current asserted relations out of named nodes. Values are
 // attributes, not node endpoints. No relation kind is excluded.
-var issueTreeTuplesStatement = `select newest.from_kind, newest.from_id, newest.kind, newest.to_kind, newest.to_id from (
+var issueTreeTuplesStatement = `select ` + graphstore.AddressKindSQL(`newest.from_kind`, `newest.from_id`) + `, newest.from_id, newest.kind, ` + graphstore.AddressKindSQL(`newest.to_kind`, `newest.to_id`) + `, newest.to_id from (
 		` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
 	`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
 	`(t.from_kind, t.from_id) in (select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id))
@@ -1122,16 +1248,24 @@ func (b *issueTreeBuilder) readTuples(walk *issueTreeWalk) error {
 	kinds := make([]string, 0, len(walk.nodes)+len(walk.contexts))
 	ids := make([]string, 0, cap(kinds))
 	for _, node := range walk.nodes {
-		kinds, ids = append(kinds, node.Kind), append(ids, node.ID)
+		kinds, ids = append(kinds, refs.StoredKindOf(node.Kind)), append(ids, node.ID)
 	}
 	for context := range walk.contexts {
-		kinds, ids = append(kinds, context.Kind), append(ids, context.ID)
+		kinds, ids = append(kinds, refs.StoredKindOf(context.Kind)), append(ids, context.ID)
 	}
 	walk.tuples = make([][]displaymodel.IssueTreeTuple, len(walk.nodes))
 	// tree answers whether target is a node of the walk that stands in the tree, not as context.
 	tree := func(target refs.Target) bool {
 		at, held := walk.at[target]
-		return held && walk.nodes[at].Role == treeRoleTree
+		return held && walk.nodes[at].Role != treeRoleContext
+	}
+	// Compulsory requirement context is selected by the view itself, not recursively imported
+	// from another context. It carries its own fixed constraints on the same first-reference page.
+	imports := func(target refs.Target) bool {
+		_, held := walk.at[target]
+		return held && (tree(target) ||
+			b.selection.view == treeViewVerification && (b.evidence.requirements[target] || b.evidence.served[target]) ||
+			b.selection.view == treeViewSpec && b.evidence.specContext[target])
 	}
 	if len(kinds) == 0 {
 		return nil
@@ -1158,7 +1292,8 @@ func (b *issueTreeBuilder) readTuples(walk *issueTreeWalk) error {
 	}
 	wanted := map[refs.Target]bool{}
 	for _, tuple := range tuples {
-		if !tree(refs.Target{Kind: tuple.From.Kind, ID: tuple.From.ID}) {
+		from := refs.Target{Kind: tuple.From.Kind, ID: tuple.From.ID}
+		if !imports(from) {
 			continue
 		}
 		to := refs.Target{Kind: tuple.To.Kind, ID: tuple.To.ID}
@@ -1209,7 +1344,7 @@ func (b *issueTreeBuilder) readTuples(walk *issueTreeWalk) error {
 		}
 		at, fromWalk := walk.at[from]
 		switch {
-		case tree(from):
+		case imports(from):
 			walk.tuples[at] = append(walk.tuples[at], tuple)
 			if toContext && !slices.Contains(walk.names[at], to) {
 				walk.names[at] = append(walk.names[at], to)
@@ -1323,6 +1458,9 @@ func (b *issueTreeBuilder) readValues(walk *issueTreeWalk) error {
 				set(name, value)
 			}
 		}
+		if node.Kind == graphstore.KindLensBlock && supertag != nil {
+			node.Supertag = *supertag
+		}
 		if position > len(walk.nodes) {
 			if supertag != nil {
 				node.Supertag = *supertag
@@ -1340,6 +1478,8 @@ func (b *issueTreeBuilder) readValues(walk *issueTreeWalk) error {
 		}
 		if context, held := walk.contexts[refs.Target{Kind: parent.Kind, ID: parent.ID}]; held {
 			parent.Supertag, parent.FirstLine = context.Supertag, treeFirstLine(context.Text)
+		} else if at, held := walk.at[refs.Target{Kind: parent.Kind, ID: parent.ID}]; held {
+			parent.Supertag, parent.FirstLine = walk.nodes[at].Supertag, treeFirstLine(walk.nodes[at].Text)
 		}
 	}
 	return nil

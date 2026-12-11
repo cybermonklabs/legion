@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,22 +30,33 @@ import (
 
 // treeQuery is what one tree read reads, as parseIssueTreeQuery reads it off the request: the
 // digest of its reader (treeReaderDigest), the position its comment page starts after, nil for
-// the first comment page, and its cursor, nil for the first page of a comment page.
+// the first comment page, its cursor, nil for the first page of a comment page, and its
+// selection: the view it names, or the kinds it filters by, sorted and each once, both empty for
+// the whole walk.
 type treeQuery struct {
 	reader string
 	before *treeCommentPosition
 	cursor *treeCursor
+	view   string
+	kinds  []string
 }
 
 // parseIssueTreeQuery reads GET /api/v1/issues/{key}/tree's query for who, refusing 400
-// INVALID_QUERY a key given twice, a comments_before of another shape, a cursor of another shape,
-// one answered to another reader and one answered beside another comments_before.
+// INVALID_QUERY a view, v, version, cursor, comments_before or session given twice; any version;
+// a kind beside view or v, an empty or unknown kind, and the generic block; an empty or unknown
+// view, plan among them; v without view, a v that is no version number, and every other v, since
+// the route serves no historical content (selectQuery); a comments_before of another shape; and a
+// cursor of another shape, one answered to another reader, for another view or kind filter, or
+// beside another comments_before.
 func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) {
 	asked := treeQuery{reader: treeReaderDigest(who)}
-	for _, name := range []string{"cursor", "comments_before"} {
+	for _, name := range []string{"view", "v", "version", "cursor", "comments_before", "session"} {
 		if len(values[name]) > 1 {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is given once", name)
 		}
+	}
+	if err := asked.selectQuery(values); err != nil {
+		return treeQuery{}, err
 	}
 	if values.Has("comments_before") {
 		position, ok := parseTreeCommentPosition(values.Get("comments_before"))
@@ -61,6 +73,8 @@ func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) 
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor is no cursor a page of the tree answered: read the first page again")
 		case cursor.Reader != asked.reader:
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered to another reader: read the first page again")
+		case cursor.View != asked.view || !slices.Equal(cursor.Kinds, asked.kinds):
+			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered for another view or kind filter: read the first page again")
 		case cursor.Before != asked.beforeText():
 			return treeQuery{}, errorf(apicode.InvalidQuery,
 				"cursor was answered beside comments_before %q and the request gives %q: send it back beside the comments_before its page was read with", cursor.Before, asked.beforeText())
@@ -76,6 +90,12 @@ func (q treeQuery) beforeText() string {
 		return ""
 	}
 	return q.before.String()
+}
+
+// selects reports whether q names a view or a kind: a read that selects from the walk rather
+// than answering its retained skeleton.
+func (q treeQuery) selects() bool {
+	return q.view != "" || len(q.kinds) != 0
 }
 
 // treeReaderDigest binds a cursor to the credential used by the visibility predicate, including
@@ -182,10 +202,11 @@ func treeCommentWindowOf(key string, comments []model.Comment, asked treeQuery) 
 
 // treeCursor is what a cursor names: its reader (treeReaderDigest), the comments_before its pages
 // are read beside, "" for the first comment page, the floor and the ceiling of that comment page
-// (treeCommentWindow), both "" for a page of no comments, the node its page starts at, and the
-// context nodes owed to the pages after it: each one the node a 413 refused would have brought,
-// which the first later page whose node names it answers. It is written as JSON in URL base64 with
-// no padding.
+// (treeCommentWindow), both "" for a page of no comments, the node its page starts at, the
+// context nodes owed to the pages after it - each one the node a 413 refused would have brought,
+// which the first later page whose node names it answers - and the view or the sorted kinds its
+// pages were selected by, which a request that sends it back must name again. It is written as
+// JSON in URL base64 with no padding.
 type treeCursor struct {
 	Issue   string      `json:"p"`
 	Source  string      `json:"s"`
@@ -196,6 +217,8 @@ type treeCursor struct {
 	Kind    string      `json:"k"`
 	ID      string      `json:"i"`
 	Owed    [][2]string `json:"o,omitempty"`
+	View    string      `json:"view,omitempty"`
+	Kinds   []string    `json:"kinds,omitempty"`
 
 	floor, ceiling *treeCommentPosition
 }
@@ -219,8 +242,19 @@ func parseTreeCursor(written string) (treeCursor, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var cursor treeCursor
-	if err := decoder.Decode(&cursor); err != nil || decoder.More() || cursor.Reader == "" || cursor.Issue == "" || cursor.Source == "" || cursor.Kind == "" || cursor.ID == "" {
+	if err := decoder.Decode(&cursor); err != nil || cursor.Reader == "" || cursor.Issue == "" || cursor.Source == "" || cursor.Kind == "" || cursor.ID == "" {
 		return treeCursor{}, false
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return treeCursor{}, false
+	}
+	if !validTreeView(cursor.View) || cursor.View != "" && len(cursor.Kinds) != 0 {
+		return treeCursor{}, false
+	}
+	for index, kind := range cursor.Kinds {
+		if !validTreeKind(kind) || index > 0 && cursor.Kinds[index-1] >= kind {
+			return treeCursor{}, false
+		}
 	}
 	if cursor.Before != "" {
 		if _, ok := parseTreeCommentPosition(cursor.Before); !ok {
@@ -593,6 +627,11 @@ func registerTreeNodeText(trees *displayTreeReader, node *displaymodel.IssueTree
 		ask := *node.Ask
 		node.Ask = &ask
 		trees.textOf(&ask.AnswerTree, ask.Answer)
+	}
+	if node.Result != nil {
+		result := *node.Result
+		node.Result = &result
+		trees.text(&result.ObservedTree, result.Observed)
 	}
 }
 

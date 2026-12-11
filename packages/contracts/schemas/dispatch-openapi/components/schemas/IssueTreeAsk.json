@@ -38,6 +38,12 @@
     "declined": {
       "type": "boolean"
     },
+    "declined_note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "multiple": {
       "type": "boolean"
     },
@@ -46,6 +52,16 @@
         "$ref": "#/components/schemas/AskOption"
       },
       "type": "array"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskResolution"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "selected": {
       "items": {
@@ -69,7 +85,9 @@
     "selected",
     "answered_by",
     "answered_at",
-    "declined"
+    "declined",
+    "resolution",
+    "declined_note"
   ],
   "type": "object"
 }
