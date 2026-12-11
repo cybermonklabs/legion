@@ -11,8 +11,13 @@ import (
 // the scrub did not write is refused, naming the file and the field (scripts/scrub-github-fixture
 // says what the scrub writes).
 var (
-	// The authority of a URL: the scrub keeps the scheme, rewrites the host.
-	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/?#\s"'<>]*)`)
+	// The authority of a URL: the scrub keeps the scheme, rewrites the host. It ends where the
+	// scrub's own host ends a URL in text, at `(`, `)`, `,` and `;` too, so `(https://example.invalid)`
+	// keeps no closing parenthesis in its host; `[` and `]` stay for an IPv6 host.
+	urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^/?#\s"'<>(),;]*)`)
+	// The userinfo of a URL, through its @: refused except ssh://git@, then read as git@
+	// so no later finding prints a URL's user or password.
+	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"'<>(),;@]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
 	// A host outside a URL or an email: a name ending in a suffix the scrub refuses.
@@ -29,7 +34,8 @@ var (
 
 // tokenShapes are the credentials whose issuer marks them with a prefix, as
 // packages/envoy/infra/scripts/operator-token-minters.sh's credential_prefix lists them, and a PEM private key.
-// The scan names the kind and never the string.
+// The scan names the kind and never the string, and a finding of another kind never prints a value
+// that one of these shapes matches (shown).
 var tokenShapes = []struct {
 	kind string
 	re   *regexp.Regexp
@@ -51,40 +57,61 @@ func scan(name string, doc any) []string {
 	found := func(path, what string) {
 		findings = append(findings, fmt.Sprintf("%s: %s: %s", name, path, what))
 	}
+	// shown is " (value)" for a finding that names its value, or nothing where the value is
+	// shaped as a credential or holds URL userinfo: its own finding already names its kind.
+	shown := func(value string) string {
+		if userinfoRE.MatchString(value) {
+			return ""
+		}
+		for _, shape := range tokenShapes {
+			if shape.re.MatchString(value) {
+				return ""
+			}
+		}
+		return " (" + value + ")"
+	}
 	walkStrings(doc, "", func(path, key, s string) {
 		if (key == "login" || key == "username") && s != "" && !scrubbedLoginRE.MatchString(s) {
-			found(path, fmt.Sprintf("a login the scrub did not write (%s)", s))
+			found(path, "a login the scrub did not write"+shown(s))
 		}
 		for _, shape := range tokenShapes {
 			if shape.re.MatchString(s) {
 				found(path, shape.kind)
 			}
 		}
+		if userinfo := userinfoRE.FindAllString(s, -1); len(userinfo) != 0 {
+			for _, value := range userinfo {
+				if value != "ssh://git@" {
+					found(path, "a URL that carries userinfo")
+				}
+			}
+			s = userinfoRE.ReplaceAllString(s, "${1}git@")
+		}
 		rest := s
 		for _, m := range urlRE.FindAllStringSubmatch(s, -1) {
 			if host := urlHost(m[1]); host != "" && !strings.EqualFold(host, testHost) {
-				found(path, fmt.Sprintf("a host other than %s (%s)", testHost, host))
+				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(host)))
 			}
 		}
 		rest = urlRE.ReplaceAllString(rest, " ")
 		for _, m := range emailRE.FindAllStringSubmatch(s, -1) {
 			if !strings.EqualFold(m[2], testHost) {
-				found(path, fmt.Sprintf("a host other than %s (%s)", testHost, m[2]))
+				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[2])))
 			}
 			if local := m[1]; !scrubbedLoginRE.MatchString(local) && !gitUserRE.MatchString(local) {
-				found(path, fmt.Sprintf("a login the scrub did not write (%s)", local))
+				found(path, "a login the scrub did not write"+shown(local))
 			}
 		}
 		rest = emailRE.ReplaceAllString(rest, " ")
 		for _, m := range bareHostRE.FindAllStringSubmatch(rest, -1) {
-			found(path, fmt.Sprintf("a host other than %s (%s)", testHost, m[1]))
+			found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[1])))
 		}
 		for _, m := range ipv4RE.FindAllStringSubmatch(rest, -1) {
-			found(path, fmt.Sprintf("a host other than %s (%s)", testHost, m[1]))
+			found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[1])))
 		}
 		for _, m := range mentionRE.FindAllStringSubmatch(rest, -1) {
 			if m[2] == "" && !scrubbedLoginRE.MatchString(m[1]) {
-				found(path, fmt.Sprintf("a login the scrub did not write (@%s)", m[1]))
+				found(path, "a login the scrub did not write"+shown("@"+m[1]))
 			}
 		}
 	})

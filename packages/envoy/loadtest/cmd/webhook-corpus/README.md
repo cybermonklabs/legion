@@ -103,7 +103,9 @@ field (a jq path) and what it found:
   in a public suffix outside them, or an IP address;
 - a string shaped as a credential its issuer marks (a GitHub, Slack, Google, AWS, OpenAI,
   Dispatch, Datadog, GitLab or npm token, or a PEM private key), named by its kind and never
-  printed;
+  printed; no refusal prints a URL's userinfo;
+- a URL that carries userinfo, but for the `git@` of an `ssh://git@<host>` URL, named without its
+  user or password;
 - a login the scrub did not write: a `login` or `username` value, an email's local part or a
   `@mention` that is not `scrubbed-login-<n>`;
 - a pair with no recorded payload and no derivation, a derived payload that fails its schema

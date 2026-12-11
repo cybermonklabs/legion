@@ -108,7 +108,33 @@ func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	refuses(t, []plant{
 		{name: "a Slack token in a Slack body", slack: true, file: "event_callback.json", old: `"EC123ABC456"`, new: `"` + slackToken + `"`, names: []string{".event_context", "a Slack token"}, never: slackToken},
 		{name: "a GitHub token in a comment", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right! " + githubToken, names: []string{".comment.body", "a GitHub token"}, never: githubToken},
+		{name: "a GitHub token as an email's local part", file: "issue_comment-created.json", old: "You are totally right!", new: githubToken + "@example.invalid", names: []string{".comment.body", "a GitHub token"}, never: githubToken},
+		{name: "a GitHub token as a URL's userinfo", file: "issue_comment-created.json", old: "You are totally right!", new: "https://" + githubToken + "@example.invalid/x", names: []string{".comment.body", "a GitHub token", "a URL that carries userinfo"}, never: githubToken},
 	})
+}
+
+// A URL that carries userinfo is refused, naming the file, the field and the kind, never the
+// URL's user or password.
+func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
+	t.Parallel()
+	password := "not-a-real-" + "password"
+	refuses(t, []plant{
+		{name: "a URL's password", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
+		{name: "a URL's password with a port", file: "issue_comment-created.json", old: "You are totally right!", new: "https://user:" + password + "@example.invalid:8443/x", names: []string{".comment.body", "a URL that carries userinfo"}, never: password},
+		{name: "a URL's password in a login field", file: "check_run-created.json", old: `"login": "scrubbed-login-1"`, new: `"login": "https://user:` + password + `@example.invalid/x"`, names: []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}, never: password},
+	})
+}
+
+// The scrub's URLs in text pass the scan, as do its SSH URLs and git addresses.
+func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
+	t.Parallel()
+	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too","ssh":"ssh://git@example.invalid:22/o/r.git","git":"git@example.invalid:o/r"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findings := scan("scrubbed.json", doc); len(findings) != 0 {
+		t.Fatalf("the scrub's URLs fail their safety scan: %v", findings)
+	}
 }
 
 // A login the scrub did not write, as a login, an email's local part or a mention, is refused,
