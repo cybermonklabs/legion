@@ -21,7 +21,7 @@ go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provis
 | `-seed` | required | The seed of the deliveries' order, their delivery ids and the padding's words. |
 | `-out` | required | The corpus's directory, new or empty. |
 | `-payloads` | `scripts/fixtures/github/recorded` | The scrubbed recorded GitHub payloads, `<event>-<action>.json` (`push.json` for an event with no action), each from octokit/webhooks' payload examples at `aa80c24a3f55354465b8b1438d33dd5602956d0d`, scrubbed by `scripts/scrub-github-fixture`. |
-| `-slack` | `scripts/fixtures/slack` | Slack's published bodies, `<type>.json`. |
+| `-slack` | `scripts/fixtures/slack` | Slack's published bodies, one for each listener kind that has one (`slackBodies` in `generate.go`): `message` is `event_callback.json`. |
 | `-schemas` | `loadtest/cmd/webhook-corpus/schemas` | octokit/webhooks' JSON schemas at that commit that the derived payloads are checked against. |
 
 The same mix file, payloads, schemas and seed give the same bytes: two runs into two directories leave `diff -r` empty.
@@ -143,9 +143,10 @@ A mix file is JSON:
   Each bucket's `share` is the cumulative fraction at most `le` bytes, rising to 1.
   Sizes spread evenly between adjacent bounds.
 - `pairs` gives route, event, action and share of retained deliveries, with an optional `basis`.
-  An actionless event has an empty action.
+  A delivery with no action, counted by the listener as `none`, has an empty action.
   Retained shares add up to 1, and each pair receives its share of 10,000 within one delivery.
-- `excluded_pairs` names each GitHub pair without an upstream schema, its reason and its share of the **original read**, before normalization.
+- `excluded_pairs` names each pair the generator cannot make, its reason and its share of the **original read**, before normalization.
+  The mix builder excludes GitHub pairs counted as `other`, GitHub pairs without an upstream schema, and Slack kinds without a published body.
   The provisional mix explicitly records `issues` / `status_changed` at `(12892939 / 12896602) * 0.09 * (2 / 2338)`.
   Its existing retained shares and size estimates remain provisional.
 
@@ -171,19 +172,41 @@ All three flags are required and have no default:
 | `-reading` | The query's source, span and evaluation time, recorded in the mix. |
 | `-out` | The new mix file, which must not exist. |
 
-The read is the Prometheus HTTP API's answer (`GET /api/v1/query`) to this query over the
-listener's webhook delivery series and their body-size histogram:
+The read is one Prometheus HTTP API answer (`GET /api/v1/query`), of result type `vector`, to this query over the listener's webhook series:
 
-```text
-sum by (route, event, action, hook, le) (increase(<the webhook body-size histogram>_bucket[7d]))
+```promql
+sum by (route, event, action, hook) (increase(envoy_webhook_deliveries_total[<span>]))
+or
+sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[<span>]))
 ```
 
-The builder sums each pair's `+Inf` counts across hooks.
-It excludes GitHub pairs absent from the pinned upstream schema inventory, including their histogram bucket counts.
-Each retained pair's share uses the retained total.
-Each route's histogram uses only retained deliveries on that route.
+The listener counts each verified delivery in `envoy_webhook_deliveries_total` and observes its body in `envoy_webhook_body_bytes` in the same call.
+The counter's labels are route, event, hook, action and result; the query sums over result.
+The histogram's only label is route, so its buckets carry route and le alone.
+Its finite bounds are 1024, 4096, 16384, 65536, 262144, 1048576, 4194304 and 16777216 bytes, then `+Inf`.
+Prometheus 3 writes them as `1024.0` or `1.048576e+06`; the builder reads any number Go's `strconv.ParseFloat` reads.
+
+A sample with an `le` label is a route's bucket and must carry route and le alone.
+Any other sample is a delivery count and must carry route, event, action and hook.
+Counts may be fractions, as `increase()` gives them.
+The listener serves a zero-valued cell for each action of an event that has had a delivery; the builder checks such a cell's labels and makes no pair of it.
+
+The builder maps each delivery count to a generator pair:
+
+- GitHub's action `none`, a delivery with no action, becomes an empty action.
+- Hooks are summed: a pair's count is its count over all hooks.
+  GitHub's hook is the `X-GitHub-Hook-ID` header; Slack's is `none`.
+- GitHub's action `other` is excluded: the listener counted an action outside its action list as `other`, so the read does not say which action it was.
+- A GitHub pair with no schema at the pinned octokit commit is excluded.
+- Slack's event is the listener's kind: `mention` for a body whose inner `event.type` is `app_mention`, otherwise `message`.
+  Its action is `none`, so its pair is `slack/<kind>` with an empty action.
+  Only `message` has a published body (`scripts/fixtures/slack/event_callback.json`), so a `mention` count is excluded.
+
+Each excluded pair's share is its count over the original total, and its reason says which rule excluded it.
+Each retained pair's share is its count over the retained total.
+Each route's histogram is its buckets over its `+Inf` count, and holds **all** of the route's deliveries, excluded pairs' included: the buckets carry no event or action, so the builder cannot take an excluded pair's sizes out.
 Deliveries above the largest finite bound are counted at that bound.
-The mix is not provisional, and its `about` records the source file, sha256, evaluation time and original counts.
+The mix is not provisional, and its `about` records the source file, sha256, evaluation time, original counts and that its histograms include excluded deliveries.
 
 `schemas/upstream.txt` represents all 291 schema paths in the complete, non-truncated pinned octokit tree.
 Its adjacent source note records the source URL, tree hash, inventory hash and extraction command.
@@ -192,22 +215,27 @@ The locally vendored schemas cover derivations only.
 An unvendored schema, such as `workflow_job/completed.schema.json`, is not reported as absent upstream.
 This inventory does not synthesize payloads: generation still refuses a retained pair without a recorded body or one of the eight derivations.
 
-The builder refuses unsuccessful/non-vector responses and missing action labels on events with actions.
-Actionless GitHub events are `push`, `create`, `delete`, `fork`, `gollum`, `ping`, `public` and `status`.
-`TestTheMixBuilderRefusesAReadWithNoActionLabel` holds that refusal on `testdata/prometheus/no-action-label.json`.
-`TestAMixFileIsBuiltFromAReading` uses `testdata/prometheus/with-action-label.json`.
-Both files are hand-written API-shaped test inputs, **not captured listener traffic**.
-The required session-listener capture and production reading remain pending the listener's action-labelled series.
-The production corpus must be regenerated from that production reading, not relabelled from these test inputs.
+The builder writes no mix and refuses an unsuccessful or non-vector answer, a delivery count without route, event, action or hook, a bucket with any label besides route and le, a value that is no count, and a bound that is no size.
+It also refuses a route that has deliveries but no finite bucket or no `+Inf` count, buckets that fall or exceed `+Inf`, and a read with no retained delivery.
+`TestTheMixBuilderRefusesAReadWithNoActionLabel` holds the refusal of a missing action label on `testdata/prometheus/no-action-label.json`, a hand-written answer of a listener before the action label.
+`TestAMixFileIsBuiltFromAReading` builds from `testdata/prometheus/with-action-label.json`, an answer captured from a fresh session listener that replayed the provisional corpus; its source note names the query, versions and the raw answer's sha256.
+A fresh listener's counters start at 0, so that capture used the cumulative form of the query, which gives the replay's exact counts:
+
+```promql
+sum by (route, event, action, hook) (envoy_webhook_deliveries_total)
+or
+sum by (route, le) (envoy_webhook_body_bytes_bucket)
+```
+
+The production reading remains to be taken, and the production corpus must be regenerated from it, not from these test inputs.
 
 ### The corpus of production's reading
 
-Once production's listener serves its webhook series with `action`, this command builds a corpus from a 7-day production reading.
-Set `PROMETHEUS_URL` to the API base URL and `WEBHOOK_BODY_BYTES_HISTOGRAM` to the histogram's metric basename, without `_bucket`.
-These deployment values do not belong in this public file.
+This command builds a corpus from a 7-day production reading.
+Set `PROMETHEUS_URL` to the API base URL, which does not belong in this public file; the metric names are the listener's public code.
 
 ```bash
-d=$(mktemp -d) && query="sum by (route, event, action, hook, le) (increase(${WEBHOOK_BODY_BYTES_HISTOGRAM:?set the webhook body-size histogram basename}_bucket[7d]))" && curl -fsS -G "${PROMETHEUS_URL:?set the production Prometheus API base URL}/api/v1/query" --data-urlencode "query=$query" > "$d/read.json" && go run ./loadtest/cmd/webhook-corpus mix -read "$d/read.json" -reading "production's listeners; query=$query; 7 days to $(date -u +%FT%TZ)" -out "$d/mix.json" && go run ./loadtest/cmd/webhook-corpus -mix "$d/mix.json" -seed 1 -out "$d/corpus"
+d=$(mktemp -d) && query='sum by (route, event, action, hook) (increase(envoy_webhook_deliveries_total[7d])) or sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[7d]))' && curl -fsS -G "${PROMETHEUS_URL:?set the production Prometheus API base URL}/api/v1/query" --data-urlencode "query=$query" > "$d/read.json" && go run ./loadtest/cmd/webhook-corpus mix -read "$d/read.json" -reading "production's listeners; query=$query; 7 days to $(date -u +%FT%TZ)" -out "$d/mix.json" && go run ./loadtest/cmd/webhook-corpus -mix "$d/mix.json" -seed 1 -out "$d/corpus"
 ```
 
 ## Staging and reading a corpus
@@ -256,9 +284,11 @@ Whole-package suites run in CI, not an issue pod.
 | --- | --- |
 | `TestTheSameMixAndSeedGiveTheSameCorpus` | Exact file inventory and byte-for-byte determinism. |
 | `TestTheCorpusFollowsItsMixFile` | Mixed shares within one percentage point, p50 and p99 within 5%, excluding all supplemental bodies. |
-| `TestAMixFileIsBuiltFromAReading` | Build from the hand-written action-labelled API response and generate its corpus. |
-| `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse missing action labels without writing a mix. |
-| `TestTheMixBuilderExcludesPairsWithoutAnUpstreamSchema` | Original-read exclusion share, retained normalization, histograms without dropped buckets and retention of an unvendored upstream pair. |
+| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, with expectations computed from the read itself, and generate its corpus. |
+| `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse missing action labels without writing a mix, and build the same read with action labels added. |
+| `TestTheMixBuilderExcludesPairsWithoutUsablePayloads` | Original-read shares of other-action, schema-less and Slack-kind exclusions, retained normalization, histograms with every delivery, and refusal of a bucket that carries event. |
+| `TestTheMixBuilderRefusesInvalidReadings` | Refusal of bad answers, labels, values and buckets; fractional counts and zero-valued cells. |
+| `TestTheSlackPayloadUsesTheListenersKind` | The `message` kind's published body, and refusal of a kind with no body, another outer type, an inner `app_mention` and a Slack action. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
 | `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
@@ -269,4 +299,4 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheCorpusHoldsItsLargeBodies` | Actual signed JSON files, source shape, minute templates and the `CI-lane phase` subtest's exact bytes and chunks. |
 | `TestAProvisionalMixIsNamedSoInTheManifest` | Provisional identity, captured check-list ratio and explicit omitted share. |
 
-The generator's local tests do not replace the pending listener capture or staged read-back proof.
+The generator's local tests and the session-listener capture do not replace the production reading or the staged read-back proof.

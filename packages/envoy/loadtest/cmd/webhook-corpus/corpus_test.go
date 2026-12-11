@@ -190,11 +190,10 @@ func TestTheCorpusFollowsItsMixFile(t *testing.T) {
 	requireFollows(t, dir, mix)
 }
 
-// A mix file built from a traffic read whose series carry the action label holds the read's
-// share of each route, event and action and each route's histogram, names the reading and is not
-// provisional, and a corpus made at it follows it: each share within 1 point of the read's, p50
-// and p99 within 5% of its histogram's. The read is not captured (its note); the captured read
-// the corpus's check needs replaces it once a listener serves the label.
+// A mix built from the captured session-listener answer holds the read's mapped pair shares,
+// exclusions and route histograms, names the reading and is not provisional, and a corpus made
+// at it follows it. The expectations come from the read file itself, so another capture can
+// replace it with no change here.
 func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	t.Parallel()
 	mixPath := filepath.Join(t.TempDir(), "read-mix.json")
@@ -209,31 +208,114 @@ func TestAMixFileIsBuiltFromAReading(t *testing.T) {
 	if mix.Provisional || mix.Reading != "the test read with-action-label.json" || !strings.Contains(strings.Join(mix.About, " "), "with-action-label.json") {
 		t.Errorf("the built mix: provisional %v, reading %q, about %q", mix.Provisional, mix.Reading, mix.About)
 	}
-	const total = 4000.0 + 3800 + 700 + 120 + 60 + 80 + 3
-	read := map[pairKey]float64{
-		{"github", "check_run", "completed"}:          4000,
-		{"github", "check_run", "created"}:            3800,
-		{"github", "check_suite", "completed"}:        700,
-		{"github", "workflow_run", "in_progress"}:     120,
-		{"github", "pull_request", "edited"}:          60,
-		{"github", "push", ""}:                        80,
-		{"slack", "event_callback", "reaction_added"}: 3,
+	b, err := os.ReadFile(withActionRead)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(mix.Pairs) != len(read) {
-		t.Errorf("the mix holds %d pairs, the read %d", len(mix.Pairs), len(read))
+	var answer promAnswer
+	if err := json.Unmarshal(b, &answer); err != nil {
+		t.Fatal(err)
+	}
+	counts, excluded := map[pairKey]float64{}, map[pairKey]float64{}
+	reasons := map[pairKey]string{}
+	buckets := map[string]map[float64]float64{}
+	inf, deliveries := map[string]float64{}, map[string]float64{}
+	original, retained := 0.0, 0.0
+	for _, sample := range answer.Data.Result {
+		if len(sample.Value) != 2 {
+			t.Fatalf("series %s has no [time, value] pair", seriesText(sample.Metric))
+		}
+		var value string
+		if err := json.Unmarshal(sample.Value[1], &value); err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := sample.Metric["route"]
+		if le, isBucket := sample.Metric["le"]; isBucket {
+			bound, err := strconv.ParseFloat(le, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.IsInf(bound, 1) {
+				inf[route] += n
+				continue
+			}
+			if buckets[route] == nil {
+				buckets[route] = map[float64]float64{}
+			}
+			buckets[route][bound] += n
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		key := pairKey{route, sample.Metric["event"], sample.Metric["action"]}
+		if key.Action == "none" || route == "slack" {
+			key.Action = ""
+		}
+		reason := ""
+		switch {
+		case route == "github" && key.Action == "other":
+			reason = "listener counted the action as other"
+		case route == "github" && !hasUpstreamSchema(key.Event, key.Action):
+			reason = "no schema at octokit/webhooks " + octokitCommit
+		case route == "slack" && slackBodies[key.Event] == "":
+			reason = "no Slack-published body of kind " + key.Event
+		}
+		original += n
+		deliveries[route] += n
+		if reason != "" {
+			excluded[key] += n
+			reasons[key] = reason
+		} else {
+			counts[key] += n
+			retained += n
+		}
+	}
+	if len(mix.Pairs) != len(counts) {
+		t.Errorf("the mix holds %d pairs, the read %d", len(mix.Pairs), len(counts))
 	}
 	for _, p := range mix.Pairs {
 		key := pairKey{p.Route, p.Event, p.Action}
-		if want := read[key] / total; math.Abs(p.Share-want) > 1e-9 {
-			t.Errorf("%s: share %v, the read's %v", key, p.Share, want)
+		n, ok := counts[key]
+		if want := n / retained; !ok || math.Abs(p.Share-want) > 1e-9 {
+			t.Errorf("%s: share %v, the read's %v (present %v)", key, p.Share, want, ok)
 		}
 	}
-	github := []bucket{{8192, 130.0 / 8760}, {16384, 5670.0 / 8760}, {32768, 8508.0 / 8760}, {65536, 8735.0 / 8760}, {1048576, 1}}
-	for i, want := range github {
-		got := mix.route("github").BodyBytes
-		if i >= len(got) || got[i].LE != want.LE || math.Abs(got[i].Share-want.Share) > 1e-9 {
-			t.Errorf("github's bucket %d: %+v, want %+v (all: %+v)", i, got, want, got)
-			break
+	if len(mix.Excluded) != len(excluded) {
+		t.Errorf("the mix excludes %d pairs, the read %d", len(mix.Excluded), len(excluded))
+	}
+	for _, p := range mix.Excluded {
+		key := pairKey{p.Route, p.Event, p.Action}
+		n, ok := excluded[key]
+		if want := n / original; !ok || math.Abs(p.Share-want) > 1e-9 || p.Reason != reasons[key] {
+			t.Errorf("excluded %+v, want original share %v and reason %q (present %v)", p, want, reasons[key], ok)
+		}
+	}
+	if len(mix.Routes) != len(deliveries) {
+		t.Errorf("the mix holds %d routes, the read %d", len(mix.Routes), len(deliveries))
+	}
+	for _, route := range mix.Routes {
+		var bounds []float64
+		for le := range buckets[route.Route] {
+			bounds = append(bounds, le)
+		}
+		slices.Sort(bounds)
+		if len(route.BodyBytes) != len(bounds) {
+			t.Errorf("%s: %d buckets, the read %d", route.Route, len(route.BodyBytes), len(bounds))
+			continue
+		}
+		for i, le := range bounds {
+			want := buckets[route.Route][le] / inf[route.Route]
+			if i == len(bounds)-1 {
+				want = 1
+			}
+			if got := route.BodyBytes[i]; got.LE != le || math.Abs(got.Share-want) > 1e-9 {
+				t.Errorf("%s bucket %d: %+v, want le %v and share %v", route.Route, i, got, le, want)
+			}
 		}
 	}
 	out := filepath.Join(t.TempDir(), "corpus")

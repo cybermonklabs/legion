@@ -15,12 +15,6 @@ import (
 	"time"
 )
 
-// actionless are the events GitHub and Slack send with no action, whose series carry none.
-var actionless = map[string][]string{
-	"github": {"push", "create", "delete", "fork", "gollum", "ping", "public", "status"},
-	"slack":  {"url_verification"},
-}
-
 // promAnswer is the Prometheus HTTP API's answer to an instant query.
 type promAnswer struct {
 	Status string `json:"status"`
@@ -42,14 +36,19 @@ func seriesText(labels map[string]string) string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-// buildMix makes a mix file from a traffic read: the answer of
+// buildMix makes a mix file from a traffic read: one instant query's answer, a vector, of
 //
-//	sum by (route, event, action, hook, le) (increase(<the webhook body-size histogram>_bucket[<span>]))
+//	sum by (route, event, action, hook) (increase(envoy_webhook_deliveries_total[<span>]))
+//	or
+//	sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[<span>]))
 //
-// over the listener's webhook delivery series. Pairs without an upstream schema are excluded
-// with their share of the original read. Retained pair shares and route histograms are normalized
-// from retained counts alone. Deliveries above a route's largest finite bound are counted at
-// that bound. A series of an event with an action must carry the action label.
+// A sample with an le label is a route's body-size bucket; any other is a delivery count. Hooks
+// are summed, and the action none, a delivery with no action, is the empty action. GitHub pairs
+// the listener counted as other or with no upstream schema, and Slack kinds with no published
+// body, are excluded with their share of the original read; retained shares are normalized over
+// retained deliveries. A route's histogram holds all its deliveries, excluded pairs' included,
+// since its buckets carry no event or action. Deliveries above a route's largest finite bound
+// are counted at that bound.
 func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	var answer promAnswer
 	if err := json.Unmarshal(read, &answer); err != nil {
@@ -64,6 +63,8 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	}
 	counts := map[pairKey]float64{}
 	excluded := map[pairKey]float64{}
+	reasons := map[pairKey]string{}
+	deliveries := map[string]float64{}
 	buckets := map[routeLE]float64{}
 	inf := map[string]float64{}
 	hooks := map[string]bool{}
@@ -71,18 +72,35 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	evaluated := 0.0
 	for _, sample := range answer.Data.Result {
 		labels := sample.Metric
-		route, event, le := labels["route"], labels["event"], labels["le"]
+		route, event := labels["route"], labels["event"]
+		le, isBucket := labels["le"]
 		action, hasAction := labels["action"]
-		switch {
-		case route == "" || event == "" || le == "":
-			problems = append(problems, fmt.Sprintf("series %s: no route, event or le label", seriesText(labels)))
+		if route == "" {
+			problems = append(problems, fmt.Sprintf(`series %s: no "route" label`, seriesText(labels)))
 			continue
-		case !slices.Contains(routes, route):
+		}
+		if !slices.Contains(routes, route) {
 			problems = append(problems, fmt.Sprintf("series %s: the generator makes deliveries of %v alone", seriesText(labels), routes))
 			continue
-		case !hasAction && !slices.Contains(actionless[route], event):
-			problems = append(problems, fmt.Sprintf(`series %s: no "action" label, which every series of an event with an action must carry for the mix's shares by action`, seriesText(labels)))
-			continue
+		}
+		if isBucket {
+			if len(labels) != 2 {
+				problems = append(problems, fmt.Sprintf("series %s: a body-size bucket must carry exactly route and le labels", seriesText(labels)))
+				continue
+			}
+		} else {
+			if event == "" {
+				problems = append(problems, fmt.Sprintf(`series %s: no "event" label`, seriesText(labels)))
+				continue
+			}
+			if _, ok := labels["hook"]; !ok {
+				problems = append(problems, fmt.Sprintf(`series %s: no "hook" label`, seriesText(labels)))
+				continue
+			}
+			if !hasAction {
+				problems = append(problems, fmt.Sprintf(`series %s: no "action" label, which every delivery series must carry for the mix's shares by action`, seriesText(labels)))
+				continue
+			}
 		}
 		if len(sample.Value) != 2 {
 			problems = append(problems, fmt.Sprintf("series %s: its value is no [time, value] pair", seriesText(labels)))
@@ -100,33 +118,51 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			continue
 		}
 		evaluated = max(evaluated, at)
-		hooks[route+" "+labels["hook"]] = true
-		key := pairKey{route, event, action}
-		drop := route == "github" && !hasUpstreamSchema(event, action)
-		if le == "+Inf" {
-			if drop {
-				excluded[key] += v
-			} else {
-				counts[key] += v
+		if isBucket {
+			bound, err := strconv.ParseFloat(le, 64)
+			if err != nil || bound <= 0 || math.IsNaN(bound) {
+				problems = append(problems, fmt.Sprintf("series %s: the bound %q is no size", seriesText(labels), le))
+				continue
+			}
+			if math.IsInf(bound, 1) {
 				inf[route] += v
+			} else {
+				buckets[routeLE{route, bound}] += v
 			}
 			continue
 		}
-		bound, err := strconv.ParseFloat(le, 64)
-		if err != nil || bound <= 0 {
-			problems = append(problems, fmt.Sprintf("series %s: the bound %q is no size", seriesText(labels), le))
+		// The listener serves a zero-valued cell for each action of an event that had a delivery.
+		if v == 0 {
 			continue
 		}
-		if !drop {
-			buckets[routeLE{route, bound}] += v
+		if action == "none" || route == "slack" {
+			action = ""
 		}
+		key := pairKey{route, event, action}
+		reason := ""
+		switch {
+		case route == "github" && action == "other":
+			reason = "listener counted the action as other"
+		case route == "github" && !hasUpstreamSchema(event, action):
+			reason = "no schema at octokit/webhooks " + octokitCommit
+		case route == "slack" && slackBodies[event] == "":
+			reason = "no Slack-published body of kind " + event
+		}
+		if reason != "" {
+			excluded[key] += v
+			reasons[key] = reason
+		} else {
+			counts[key] += v
+		}
+		deliveries[route] += v
+		hooks[route+" "+labels["hook"]] = true
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)
 		return nil, &refusal{slices.Compact(problems)}
 	}
 	total := 0.0
-	for _, n := range inf {
+	for _, n := range counts {
 		total += n
 	}
 	originalTotal := total
@@ -134,28 +170,28 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 		originalTotal += n
 	}
 	if total == 0 {
-		return nil, errors.New("the read counts no retained delivery with an upstream schema")
+		return nil, errors.New("the read counts no retained delivery")
 	}
 
 	mix := &mixFile{
 		Reading: reading,
 		About: []string{
-			fmt.Sprintf("Built by webhook-corpus mix from the traffic read %s (sha256 %s), evaluated at %s: %d series, %.0f deliveries of %d pairs under %d hooks, summed over the hooks.",
-				filepath.Base(readName), sha256Hex(read), time.Unix(int64(evaluated), 0).UTC().Format(time.RFC3339), len(answer.Data.Result), originalTotal, len(counts)+len(excluded), len(hooks)),
-			"A retained pair's share is its count over all retained pairs. A bucket's share uses only retained deliveries on its route; deliveries above its largest finite bound are counted at that bound. Each excluded pair's share is of the original read.",
+			fmt.Sprintf("Built by webhook-corpus mix from the traffic read %s (sha256 %s), evaluated at %s: %d series, %s deliveries of %d pairs under %d hooks, summed over the hooks.",
+				filepath.Base(readName), sha256Hex(read), time.Unix(int64(evaluated), 0).UTC().Format(time.RFC3339), len(answer.Data.Result), strconv.FormatFloat(originalTotal, 'f', -1, 64), len(counts)+len(excluded), len(hooks)),
+			"A retained pair's share is its count over all retained pairs. Each excluded pair's share is of the original read. Each route's histogram includes all its deliveries, including excluded pairs: route-only buckets cannot separate them. Deliveries above its largest finite bound are counted at that bound.",
 		},
 	}
 	for key, n := range excluded {
 		mix.Excluded = append(mix.Excluded, excludedPair{
 			Route: key.Route, Event: key.Event, Action: key.Action, Share: n / originalTotal,
-			Reason: "no schema at octokit/webhooks " + octokitCommit,
+			Reason: reasons[key],
 		})
 	}
 	slices.SortFunc(mix.Excluded, func(a, b excludedPair) int {
 		return comparePairs(pairKey{a.Route, a.Event, a.Action}, pairKey{b.Route, b.Event, b.Action})
 	})
 	for _, route := range routes {
-		if inf[route] == 0 {
+		if deliveries[route] == 0 {
 			continue
 		}
 		var bounds []float64
@@ -163,6 +199,12 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			if k.route == route {
 				bounds = append(bounds, k.le)
 			}
+		}
+		if len(bounds) == 0 {
+			return nil, fmt.Errorf("route %s: the read holds no finite bucket", route)
+		}
+		if inf[route] == 0 {
+			return nil, fmt.Errorf("route %s: the read holds no positive +Inf bucket count", route)
 		}
 		slices.Sort(bounds)
 		r := mixRoute{Route: route}
@@ -174,9 +216,6 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			}
 			r.BodyBytes = append(r.BodyBytes, bucket{LE: le, Share: n / inf[route]})
 			prev = n
-		}
-		if len(r.BodyBytes) == 0 {
-			return nil, fmt.Errorf("route %s: the read holds no finite bucket", route)
 		}
 		r.BodyBytes[len(r.BodyBytes)-1].Share = 1
 		mix.Routes = append(mix.Routes, r)

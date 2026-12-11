@@ -60,6 +60,13 @@ const (
 	ciLaneBody  = 2 << 20
 )
 
+// slackBodies is the published body of each Slack kind the generator makes deliveries of. A kind
+// is the listener's: mention for a body whose inner event is app_mention, otherwise message.
+// Slack's one published body here has the inner event reaction_added, so it is a message.
+var slackBodies = map[string]string{
+	"message": "event_callback.json",
+}
+
 // padFields are the text field of each event that the generator pads to reach a body size.
 var padFields = map[string]string{
 	"check_run":                   "check_run.output.text",
@@ -72,7 +79,7 @@ var padFields = map[string]string{
 	"issues":                      "issue.body",
 	"push":                        "repository.description",
 	"merge_group":                 "merge_group.head_commit.message",
-	"event_callback":              "event_context",
+	"message":                     "event_context",
 }
 
 // padWords are the padding's words: lower-case letters alone, so the padding holds no host, no
@@ -260,7 +267,10 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 			return nil, nil, err
 		}
 	case "slack":
-		name := key.Event + ".json"
+		name, ok := slackBodies[key.Event]
+		if !ok {
+			return nil, nil, fmt.Errorf("%s: no Slack-published body of kind %s", key, key.Event)
+		}
 		b, err := os.ReadFile(filepath.Join(cfg.slack, name))
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: no Slack body: %w", key, err)
@@ -269,8 +279,12 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
 		inner, _ := lookup(doc, "event.type")
-		if got, _ := lookup(doc, "type"); got != key.Event || (key.Action != "" && inner != key.Action) {
-			return nil, nil, fmt.Errorf("%s: a body of type %v and inner event %v, not %s", name, got, inner, key)
+		kind := "message"
+		if inner == "app_mention" {
+			kind = "mention"
+		}
+		if got, _ := lookup(doc, "type"); got != "event_callback" || kind != key.Event || key.Action != "" {
+			return nil, nil, fmt.Errorf("%s: a body of type %v and inner event %v (kind %s), not %s", name, got, inner, kind, key)
 		}
 		p.file, p.sha256, display = name, sha256Hex(b), name
 	default:

@@ -12,9 +12,11 @@
 // The same inputs and seed give the same bytes. Unsafe input strings and invalid derivations
 // are refused.
 //
-// The mix builder reads a Prometheus HTTP API vector of body-size histogram buckets by route,
-// event, action and hook. It refuses missing action labels and reports excluded GitHub pairs
-// with no schema in the pinned upstream inventory, with their original-read shares.
+// The mix builder reads one Prometheus HTTP API vector: delivery counts by route, event, action
+// and hook, and body-size buckets by route and le. It requires action on every delivery series,
+// maps none to an empty action and sums hooks. It reports other-action and schema-less GitHub
+// pairs and Slack kinds without a published body with their original-read shares. Retained
+// shares normalize separately; route-only histograms still include excluded deliveries.
 //
 // Each exits 0 when it wrote what it says, 1 on a refusal or a failure, having written no
 // manifest or mix file, and 2 on a usage error.
@@ -95,7 +97,8 @@ func runMix(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: webhook-corpus mix -read <file> -reading <text> -out <file>")
-		fmt.Fprintln(stderr, "Builds retained shares and histograms, reporting schema-less GitHub pairs with their original-read shares.")
+		fmt.Fprintln(stderr, "Builds shares from delivery counts and route histograms from body-size buckets in one API vector.")
+		fmt.Fprintln(stderr, "Reports excluded pairs with original-read shares; route histograms still include their deliveries.")
 		flags.PrintDefaults()
 	}
 	read := flags.String("read", "", "the traffic read: the Prometheus HTTP API's answer, as a file (required)")

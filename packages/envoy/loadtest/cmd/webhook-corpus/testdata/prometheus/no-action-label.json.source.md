@@ -1,12 +1,36 @@
-Not captured: written by hand in the form of the Prometheus HTTP API's answer to an instant query, since no listener serves the webhook series yet.
-
 # no-action-label.json
 
-- Form: the answer of `GET /api/v1/query` as Prometheus's page "HTTP API" (https://prometheus.io/docs/prometheus/latest/querying/api/, read 2026-12-07) gives it: `status` `success`, and `data` with `resultType` `vector` and `result`, a list of samples, each its `metric` (the series' labels) and its `value` (the evaluation time in seconds and the value as a string).
-- The query it stands for: `sum by (route, event, hook, le) (increase(<the listener's webhook body-size histogram>_bucket[7d]))` over the listener's webhook delivery series, whose labels are route, event and hook, with a body-size histogram, as the spec of the listener's traffic series gives them. That spec names the labels, not the series, and an aggregation drops `__name__` from its answer, so the read names no series.
-- What it holds: the cumulative bucket counts (`le`, `+Inf` last) of three GitHub events (`check_run`, `pull_request`, `push`) and one Slack event (`event_callback`), each under one hook. Every series lacks the `action` label, as a listener whose series carry route, event and hook alone answers. The counts are invented test values; the evaluation time 1796601600 is 2026-12-07T00:00:00Z.
-- The mix builder's test `TestTheMixBuilderRefusesAReadWithNoActionLabel` gives it this read and holds it to its refusal; the same read with an `action` label added to each series, which the test builds, is its control.
+This file is hand-written in the Prometheus HTTP API's instant-query response form, not captured from a listener or a deployment.
+It models a listener before the delivery counter gained its `action` label, while body-size buckets remain per route.
+Its counts and evaluation time are independent of the captured positive fixture beside it.
+
+## Form and model
+
+The response has `status: success`, `data.resultType: vector`, and samples with a `metric` label set and a `[time, "value"]` pair, as documented at https://prometheus.io/docs/prometheus/latest/querying/api/.
+An aggregation drops `__name__` from its answer.
+The modeled query is:
+
+```promql
+sum by (route, event, hook) (increase(envoy_webhook_deliveries_total[7d]))
+or
+sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[7d]))
+```
+
+Delivery samples carry `route`, `event` and `hook`, but no `action`, including `push` and Slack deliveries.
+The two `check_run` hooks count 6,800.5 and 999.5 deliveries; fractional counts model `increase()` extrapolation.
+The remaining GitHub counts are `check_suite` 700, `workflow_run` 120, `pull_request` 60, `push` 80, `issues` 20 and `security_and_analysis` 10.
+Slack counts are `message` 3 and `mention` 7, both with hook `none`.
+GitHub's total is 8,790 and Slack's is 10.
+The route-only histograms use the listener's finite bounds: 1024, 4096, 16384, 65536, 262144, 1048576, 4194304 and 16777216 bytes, followed by `+Inf`.
+GitHub's bounds are written as decimals (`1024.0`) and Slack's as integers (`1024`); the captured read beside this file also holds Prometheus 3's scientific form (`1.048576e+06`).
+The listener's metric definitions and bucket bounds are in `packages/envoy/internal/webhook/series.go` at commit `da67df11d1d53b299ca696c978749a0efdb5b539`.
+The evaluation time 1796601600 is 2026-12-07T00:00:00Z and is an invented test value.
+
+`TestTheMixBuilderRefusesAReadWithNoActionLabel` requires a refusal naming the missing label and a delivery series, with no mix written.
+Its control adds an action label to each delivery sample without changing any bucket: `completed` for checks, `in_progress` for workflow runs, `edited` for pull requests, `other` for issues, and `none` for the remaining events.
+That control excludes `issues/other`, the schema-less `security_and_analysis` pair and Slack `mention`, then checks retained normalization and the unchanged route histogram.
 
 ## Redactions
 
-None: nothing here was read from a deployment. The hook `1000001` is a test value of the scrub's form.
+None: nothing in this file was read from a deployment.
+Hook IDs `1000001` and `1000002` are test values.

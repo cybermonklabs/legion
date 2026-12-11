@@ -5,388 +5,550 @@
     "result": [
       {
         "metric": {
-          "route": "github",
-          "event": "check_run",
           "action": "completed",
+          "event": "check_run",
           "hook": "1000001",
-          "le": "8192"
+          "route": "github"
         },
-        "value": [1796601600, "0"]
+        "value": [1796978781, "4362"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "16384"
-        },
-        "value": [1796601600, "2600"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "32768"
-        },
-        "value": [1796601600, "3900"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "65536"
-        },
-        "value": [1796601600, "3990"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "1048576"
-        },
-        "value": [1796601600, "4000"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "+Inf"
-        },
-        "value": [1796601600, "4000"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_run",
           "action": "created",
-          "hook": "1000001",
-          "le": "8192"
-        },
-        "value": [1796601600, "0"]
-      },
-      {
-        "metric": {
-          "route": "github",
           "event": "check_run",
-          "action": "created",
           "hook": "1000001",
-          "le": "16384"
+          "route": "github"
         },
-        "value": [1796601600, "2400"]
+        "value": [1796978781, "4152"]
+      },
+      {
+        "metric": { "action": "none", "event": "check_run", "hook": "1000001", "route": "github" },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": { "action": "other", "event": "check_run", "hook": "1000001", "route": "github" },
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
+          "action": "requested_action",
           "event": "check_run",
-          "action": "created",
           "hook": "1000001",
-          "le": "32768"
+          "route": "github"
         },
-        "value": [1796601600, "3700"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
+          "action": "rerequested",
           "event": "check_run",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "completed",
+          "event": "check_suite",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "769"]
+      },
+      {
+        "metric": {
+          "action": "none",
+          "event": "check_suite",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "other",
+          "event": "check_suite",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "requested",
+          "event": "check_suite",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "25"]
+      },
+      {
+        "metric": {
+          "action": "rerequested",
+          "event": "check_suite",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
           "action": "created",
+          "event": "issue_comment",
           "hook": "1000001",
-          "le": "65536"
+          "route": "github"
         },
-        "value": [1796601600, "3790"]
+        "value": [1796978781, "24"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "check_run",
+          "action": "deleted",
+          "event": "issue_comment",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "3"]
+      },
+      {
+        "metric": {
+          "action": "edited",
+          "event": "issue_comment",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "1"]
+      },
+      {
+        "metric": {
+          "action": "none",
+          "event": "issue_comment",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "other",
+          "event": "issue_comment",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "checks_requested",
+          "event": "merge_group",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "4"]
+      },
+      {
+        "metric": {
+          "action": "destroyed",
+          "event": "merge_group",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "5"]
+      },
+      {
+        "metric": {
+          "action": "none",
+          "event": "merge_group",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "other",
+          "event": "merge_group",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "assigned",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "auto_merge_disabled",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "auto_merge_enabled",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "closed",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "6"]
+      },
+      {
+        "metric": {
+          "action": "converted_to_draft",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "demilestoned",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "dequeued",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "5"]
+      },
+      {
+        "metric": {
+          "action": "edited",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "61"]
+      },
+      {
+        "metric": {
+          "action": "enqueued",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "3"]
+      },
+      {
+        "metric": {
+          "action": "labeled",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "1"]
+      },
+      {
+        "metric": {
+          "action": "locked",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "milestoned",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "none",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "opened",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "3"]
+      },
+      {
+        "metric": {
+          "action": "other",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "ready_for_review",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "reopened",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "review_request_removed",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "review_requested",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "1"]
+      },
+      {
+        "metric": {
+          "action": "synchronize",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "29"]
+      },
+      {
+        "metric": {
+          "action": "unassigned",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "unlabeled",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "unlocked",
+          "event": "pull_request",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "dismissed",
+          "event": "pull_request_review",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "1"]
+      },
+      {
+        "metric": {
+          "action": "edited",
+          "event": "pull_request_review",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "2"]
+      },
+      {
+        "metric": {
+          "action": "none",
+          "event": "pull_request_review",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "other",
+          "event": "pull_request_review",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": {
+          "action": "submitted",
+          "event": "pull_request_review",
+          "hook": "1000001",
+          "route": "github"
+        },
+        "value": [1796978781, "47"]
+      },
+      {
+        "metric": {
           "action": "created",
+          "event": "pull_request_review_comment",
           "hook": "1000001",
-          "le": "1048576"
+          "route": "github"
         },
-        "value": [1796601600, "3800"]
+        "value": [1796978781, "55"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "check_run",
-          "action": "created",
+          "action": "deleted",
+          "event": "pull_request_review_comment",
           "hook": "1000001",
-          "le": "+Inf"
+          "route": "github"
         },
-        "value": [1796601600, "3800"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "8192"
-        },
-        "value": [1796601600, "100"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "16384"
-        },
-        "value": [1796601600, "600"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "32768"
-        },
-        "value": [1796601600, "690"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "65536"
-        },
-        "value": [1796601600, "700"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "1048576"
-        },
-        "value": [1796601600, "700"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "check_suite",
-          "action": "completed",
-          "hook": "1000001",
-          "le": "+Inf"
-        },
-        "value": [1796601600, "700"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "8192"
-        },
-        "value": [1796601600, "0"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "16384"
-        },
-        "value": [1796601600, "0"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "32768"
-        },
-        "value": [1796601600, "100"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "65536"
-        },
-        "value": [1796601600, "118"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "1048576"
-        },
-        "value": [1796601600, "120"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "workflow_run",
-          "action": "in_progress",
-          "hook": "1000001",
-          "le": "+Inf"
-        },
-        "value": [1796601600, "120"]
-      },
-      {
-        "metric": {
-          "route": "github",
-          "event": "pull_request",
           "action": "edited",
+          "event": "pull_request_review_comment",
           "hook": "1000001",
-          "le": "8192"
+          "route": "github"
         },
-        "value": [1796601600, "0"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "pull_request",
-          "action": "edited",
+          "action": "none",
+          "event": "pull_request_review_comment",
           "hook": "1000001",
-          "le": "16384"
+          "route": "github"
         },
-        "value": [1796601600, "0"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "pull_request",
-          "action": "edited",
+          "action": "other",
+          "event": "pull_request_review_comment",
           "hook": "1000001",
-          "le": "32768"
+          "route": "github"
         },
-        "value": [1796601600, "40"]
+        "value": [1796978781, "0"]
+      },
+      {
+        "metric": { "action": "none", "event": "push", "hook": "1000001", "route": "github" },
+        "value": [1796978781, "79"]
+      },
+      {
+        "metric": { "action": "other", "event": "push", "hook": "1000001", "route": "github" },
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "pull_request",
-          "action": "edited",
+          "action": "completed",
+          "event": "workflow_run",
           "hook": "1000001",
-          "le": "65536"
+          "route": "github"
         },
-        "value": [1796601600, "57"]
+        "value": [1796978781, "119"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "pull_request",
-          "action": "edited",
+          "action": "in_progress",
+          "event": "workflow_run",
           "hook": "1000001",
-          "le": "1048576"
+          "route": "github"
         },
-        "value": [1796601600, "60"]
+        "value": [1796978781, "121"]
       },
       {
         "metric": {
-          "route": "github",
-          "event": "pull_request",
-          "action": "edited",
+          "action": "none",
+          "event": "workflow_run",
           "hook": "1000001",
-          "le": "+Inf"
+          "route": "github"
         },
-        "value": [1796601600, "60"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "8192" },
-        "value": [1796601600, "30"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "16384" },
-        "value": [1796601600, "70"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "32768" },
-        "value": [1796601600, "78"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "65536" },
-        "value": [1796601600, "80"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "1048576" },
-        "value": [1796601600, "80"]
-      },
-      {
-        "metric": { "route": "github", "event": "push", "hook": "1000001", "le": "+Inf" },
-        "value": [1796601600, "80"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "8192"
+          "action": "other",
+          "event": "workflow_run",
+          "hook": "1000001",
+          "route": "github"
         },
-        "value": [1796601600, "1"]
+        "value": [1796978781, "0"]
       },
       {
         "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "16384"
+          "action": "requested",
+          "event": "workflow_run",
+          "hook": "1000001",
+          "route": "github"
         },
-        "value": [1796601600, "3"]
+        "value": [1796978781, "119"]
       },
       {
-        "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "32768"
-        },
-        "value": [1796601600, "3"]
+        "metric": { "action": "none", "event": "message", "hook": "none", "route": "slack" },
+        "value": [1796978781, "3"]
       },
       {
-        "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "65536"
-        },
-        "value": [1796601600, "3"]
+        "metric": { "action": "other", "event": "message", "hook": "none", "route": "slack" },
+        "value": [1796978781, "0"]
       },
-      {
-        "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "1048576"
-        },
-        "value": [1796601600, "3"]
-      },
-      {
-        "metric": {
-          "route": "slack",
-          "event": "event_callback",
-          "action": "reaction_added",
-          "hook": "slack",
-          "le": "+Inf"
-        },
-        "value": [1796601600, "3"]
-      }
+      { "metric": { "le": "1024.0", "route": "github" }, "value": [1796978781, "0"] },
+      { "metric": { "le": "4096.0", "route": "github" }, "value": [1796978781, "0"] },
+      { "metric": { "le": "16384.0", "route": "github" }, "value": [1796978781, "5964"] },
+      { "metric": { "le": "65536.0", "route": "github" }, "value": [1796978781, "9892"] },
+      { "metric": { "le": "262144.0", "route": "github" }, "value": [1796978781, "9990"] },
+      { "metric": { "le": "1.048576e+06", "route": "github" }, "value": [1796978781, "9995"] },
+      { "metric": { "le": "4.194304e+06", "route": "github" }, "value": [1796978781, "9997"] },
+      { "metric": { "le": "1.6777216e+07", "route": "github" }, "value": [1796978781, "9997"] },
+      { "metric": { "le": "+Inf", "route": "github" }, "value": [1796978781, "9997"] },
+      { "metric": { "le": "1024.0", "route": "slack" }, "value": [1796978781, "0"] },
+      { "metric": { "le": "4096.0", "route": "slack" }, "value": [1796978781, "1"] },
+      { "metric": { "le": "16384.0", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "65536.0", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "262144.0", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "1.048576e+06", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "4.194304e+06", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "1.6777216e+07", "route": "slack" }, "value": [1796978781, "3"] },
+      { "metric": { "le": "+Inf", "route": "slack" }, "value": [1796978781, "3"] }
     ]
   }
 }
