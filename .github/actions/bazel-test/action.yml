@@ -22,11 +22,12 @@ description: >-
   file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
-  (--nozip_undeclared_test_outputs), under `testlogs/<configuration>/`. test-results.jsonl records
-  each BEP test result as executed, local reuse or remote reuse. Only executed Go results are
-  converted with `go tool test2json` (.github/scripts/bazel-go-test-events.py, which names each
-  file by its configuration, run, shard and attempt) into `*.jsonl` files under
-  `$RUNNER_TEMP/go-test-events/`, and the leg's
+  (--nozip_undeclared_test_outputs), under `testlogs/<configuration>/`. The BEP file names each
+  test.log by its file:// path on the runner (--nobuild_event_json_file_path_conversion), which the
+  copy and the Go events read. test-results.jsonl records each BEP test result as executed, local
+  reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
+  (.github/scripts/bazel-go-test-events.py, which names each file by its configuration, run, shard
+  and attempt) into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, and the leg's
   `go-test-events/bazel/<job>-<unit>-<leg>/` keeps its targets.txt, its bep.json and an
   executed.jsonl that names each one's file by its BEP result id. Replayed test logs remain in the
   BEP artifact, not in the current run's events.
@@ -125,6 +126,9 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
+        # No OIDC request variable in this step's Bazel commands, its queries among them: Bazel
+        # writes its client's whole environment into the build events the job uploads.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1
@@ -218,8 +222,10 @@ runs:
           : > "$evidence/executed.jsonl"
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
         fi
+        # The steps below read each test.log the BEP file names from the runner's disk. With the
+        # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
         bazel "${startup[@]}" "$COMMAND" --config=ci "${defaults[@]}" "${flags[@]}" "${extra[@]}" \
-          --build_event_json_file="$out/bep.json" \
+          --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$out/targets.txt"
 
     # Keep the BEP-named configuration/run/shard/attempt paths, including undeclared outputs.
