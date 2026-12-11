@@ -255,7 +255,6 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	}
 	held, release := make(chan struct{}), make(chan struct{})
 	releaseR1 := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseR1)
 	var holding atomic.Bool
 	holding.Store(true)
 	client.beforeSubjectsKept = func() {
@@ -264,18 +263,32 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 			<-release
 		}
 	}
+	r1Ctx, cancelR1 := context.WithCancel(testwait.Context(t))
 	r1 := make(chan struct{})
+	t.Cleanup(func() {
+		releaseR1()
+		cancelR1()
+		// Join even after the shared wait's give-up, before the client fixture closes.
+		<-r1
+	})
 	go func() {
 		defer close(r1)
-		client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
+		client.readDeployedSubjects(r1Ctx, conn, streamSubjectsRead)
 	}()
 	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
 
 	addNewerSubject(t, js)
-	if client.AskDeployedSubjects().Uncaptured(context.Background(), topic) {
+	previous := client.deployedSubjects.Load()
+	ask := client.AskDeployedSubjects()
+	if ask.Uncaptured(context.Background(), topic) {
 		t.Fatalf("Uncaptured(%s) = true after the newer build added notifications.x.>", topic)
 	}
 	r2 := client.deployedSubjects.Load()
+	// Uncaptured also answers false when its read fails; require R2's new snapshot.
+	if r2 == nil || r2 == previous || r2.seq <= ask.seq {
+		t.Fatalf("the fresh judgement (R2) kept no new subject snapshot after ask %d: previous %+v, kept %+v",
+			ask.seq, previous, r2)
+	}
 	if !slices.Contains(r2.subjects, newerSubject) {
 		t.Fatalf("the fresh read kept %v, without notifications.x.>", r2.subjects)
 	}
@@ -283,6 +296,9 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	releaseR1()
 	testwait.Receive(t, "the periodic read to end once released", r1)
 	if kept := client.deployedSubjects.Load(); kept != r2 {
+		if kept == nil {
+			t.Fatal("after the periodic read (R1) ended, the client keeps no subject snapshot instead of R2's")
+		}
 		t.Fatalf("after the periodic read that started first ended last, the client keeps %v (read %d), not the fresh read's %v (read %d)",
 			kept.subjects, kept.seq, r2.subjects, r2.seq)
 	}
@@ -304,20 +320,32 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	if conn == nil {
 		t.Fatal("the client is not connected")
 	}
+	previous := client.deployedSubjects.Load()
+	beforeR1 := client.subjectsReadSeq.Load()
 	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
 		t.Fatal("the first read of the stream's subjects was refused")
 	}
 	r1 := client.deployedSubjects.Load()
+	// A true return only rules out a permission refusal; require this read's new snapshot.
+	if r1 == nil || r1 == previous || r1.seq <= beforeR1 {
+		t.Fatalf("the first read (R1) kept no new subject snapshot after read %d: previous %+v, kept %+v",
+			beforeR1, previous, r1)
+	}
 	if slices.Contains(r1.subjects, newerSubject) {
 		t.Fatalf("the first read kept %v before the newer build added notifications.x.>", r1.subjects)
 	}
 
 	addNewerSubject(t, js)
+	beforeR2 := client.subjectsReadSeq.Load()
 	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
 		t.Fatal("the second read of the stream's subjects was refused")
 	}
 	r2 := client.deployedSubjects.Load()
-	if r2 == r1 || !slices.Contains(r2.subjects, newerSubject) {
+	if r2 == nil || r2 == r1 || r2.seq <= beforeR2 {
+		t.Fatalf("the second read (R2) kept no new subject snapshot after read %d: previous %+v, kept %+v",
+			beforeR2, r1, r2)
+	}
+	if !slices.Contains(r2.subjects, newerSubject) {
 		t.Fatalf("the read that started after the kept one (read %d) ended keeps %v (read %d), without notifications.x.>",
 			r1.seq, r2.subjects, r2.seq)
 	}
