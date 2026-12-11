@@ -401,7 +401,6 @@ type overrides struct {
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
 	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
-	// The private hook receives only the pass time, never its context or transaction.
 	// nil, in production, leaves signal admission unwired.
 	admissionSignals func(time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the

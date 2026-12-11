@@ -190,16 +190,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		accepted(t, pool, "send-back-before-prerequisite", intake.BackwardMove{Issue: back, Requester: claim.RoleArchitect,
 			To: phase.Implementing, Reason: "acceptance found more work", By: by, Generation: generation, Entry: entry}, admission.engine)
 		onItsSlot(t, pool, back, claim.RoleImplementer, "the send-back queued the implementer start on its existing slot")
-		implementerStartID := func() int64 {
-			t.Helper()
-			var id int64
-			if err := pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'supervise'
-				and payload->>'op' = 'start' and payload->>'role' = $2`, back, string(claim.RoleImplementer)).Scan(&id); err != nil {
-				t.Fatalf("read the implementer start of %s: %v", back, err)
-			}
-			return id
-		}
-		originalStartID := implementerStartID()
+		originalStartID, _ := keptWorkerStart(t, pool, back, claim.RoleImplementer)
 
 		accepted(t, pool, "add-prerequisite-after-send-back", intake.DispatchIssue{
 			Key: back, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
@@ -228,7 +219,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if blockedStart.role != claim.RoleImplementer || blockedStart.task == "" || blockedStart.claimable || !blockedStart.needsSlot {
 			t.Fatalf("the blocked implementer start = %+v, want its task present but unclaimable while slotless", blockedStart)
 		}
-		if got := implementerStartID(); got != originalStartID {
+		if got, _ := keptWorkerStart(t, pool, back, claim.RoleImplementer); got != originalStartID {
 			t.Fatalf("the blocked implementer start id = %d, want the original start %d", got, originalStartID)
 		}
 
@@ -271,7 +262,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if resumedStart.role != claim.RoleImplementer || resumedStart.task == "" || !resumedStart.claimable || !resumedStart.needsSlot {
 			t.Fatalf("the resumed implementer start = %+v, want its original task claimable on its slot", resumedStart)
 		}
-		if got := implementerStartID(); got != originalStartID {
+		if got, _ := keptWorkerStart(t, pool, back, claim.RoleImplementer); got != originalStartID {
 			t.Fatalf("the resumed implementer start id = %d, want the original start %d", got, originalStartID)
 		}
 		for _, request := range superviseRequests(t, pool, holder) {
