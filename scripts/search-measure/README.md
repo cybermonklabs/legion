@@ -151,6 +151,11 @@ Unknown query IDs and missing tuning answers are still refused.
 Both fresh and stored second-judge samples, agreement, per-query metrics and reports cover only tuning queries.
 No held-out or whole-set metric groups or held-out failure counts are reported as computed in tuning mode.
 
+All runs supplied to one tuning `score` command, including baseline modes, share one comparison pool through `quality_score.score_runs`.
+The pool combines the stored items and every supplied run's top ten after the existing exclusions, using the newest grades for the selected judge.
+`--compare` selects the printed paired difference; it does not limit the tuning pool.
+All-half scoring keeps its existing pools: the `--compare` pair shares a pool, and other labels are scored separately.
+
 `score`, `outcome`, `production`, and `gate` require at least one `--model-under-test`, including with `--no-judge`.
 Repeat `--model-under-test MODEL` for each model under test.
 If the run tests no model, pass `--model-under-test none`.
@@ -333,6 +338,22 @@ The original positions reconstruct fused order without scores or item reads.
 Each receipt retains its measured outcome, observed time, HTTP status, usage and request count, with the applied timeout and outcome under `replay`.
 The result uses the existing saved-run writer and reader.
 A later selection caller must apply this replay before comparing saved tuning outcomes.
+
+`tuning_skipped_classes(query_set, raw_paired)` and `tuning_verdict(query_set, effective_paired, aimed=())` are separate pure calculations over prepared paired `nDCG@10` estimates.
+Their query set must come from the canonical `read_set` validator, or that set's tuning selection.
+Both select tuning rows before reading their stored class labels; neither reclassifies text or reads held-out estimates.
+The caller first applies any timeout replay, then scores the raw candidate against fused answers with the existing `quality_score.score_runs` shared pool and newest grades, and computes `paired_differences`.
+`tuning_skipped_classes` returns only classes with at least 20 part (a) tuning queries and a raw paired interval upper end strictly below 0.
+The minimum uses the canonical class size, not the number of defined metric pairs; other parts and held-out rows do not count.
+Smaller classes, missing estimates, and upper ends equal to or above 0 keep reranking.
+The caller keeps this chosen skip list separately, restores those classes' saved answers to fused order, and rescores the effective setup with `score_runs` and `paired_differences` before asking for its verdict.
+Rescoring must retain the same shared pool and newest grades, including the raw candidate's pool contributions; class estimates cannot be used to invent a corrected aggregate mean.
+Only `tuning_verdict` makes the pass/fail decision, from the effective setup's recomputed estimates.
+It reuses `quality_gate.mode_numbers` for the agent mean at least 0, agent interval lower end strictly above -0.05, no eligible agent-class confident loss, and no confident loss in either people's part.
+It neither chooses nor returns skipped classes, so nonnegative effective class estimates do not erase the caller's chosen skip list.
+Class readings expose `tuning_size`; the held-out gate's default readings and ledger remain unchanged.
+Neither helper runs scoring, judges items, selects a model or timeout, writes a gate record, or establishes a measured quality result.
+Live resource placement and real scoring remain separate prerequisites.
 
 `cost_summary(run, usage_source=..., price=..., volume=...)` uses actual `usage.billed_units` across every measured attempt, including failed, timed-out and replayed calls.
 `usage_source` identifies the saved measurement; `price` supplies `model`, `deployment`, `unit`, `usd`, `units` and `source`.

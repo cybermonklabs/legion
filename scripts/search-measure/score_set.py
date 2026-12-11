@@ -284,8 +284,11 @@ def _score(args):
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
     selected = {label: runs[label] for label in args.compare or ()}
-    groups = [selected] if selected else []
-    groups.extend({label: run} for label, run in runs.items() if label not in selected)
+    if query_set.half == "tuning":
+        groups = [runs]
+    else:
+        groups = [selected] if selected else []
+        groups.extend({label: run} for label, run in runs.items() if label not in selected)
     validate_run_queries(query_set, runs)
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)

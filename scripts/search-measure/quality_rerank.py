@@ -9,7 +9,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from analyze import percentile
+from quality_gate import METRIC, NO_ESTIMATE, confident_class_loss, mode_numbers
 from quality_run import RunRefused, standing_request
+from quality_set import CLASSES, select_half
 
 USAGE_FIELDS = frozenset(("billed_units", "input_tokens", "output_tokens", "total_tokens", "search_units"))
 OUTCOMES = frozenset(("ok", "timeout", "http_error", "transport_error", "candidate_error",
@@ -333,3 +335,20 @@ def capture(transport, *, model, deployment, timeout_ms, clock=time.monotonic):
     elif receipt["outcome"] == "ok":
         receipt.update(outcome="invalid_response", error_class="invalid_response")
     return receipt
+
+
+def tuning_skipped_classes(query_set, raw_paired):
+    """Choose class skips from the raw candidate's timeout-replayed tuning estimates."""
+    tuning = select_half(query_set, "tuning")
+    sizes = Counter(query.query_class for query in tuning.queries if query.part == "a")
+    return [
+        name for name in CLASSES
+        if confident_class_loss(sizes[name], raw_paired.get(("a", name, "tuning"), {}).get(METRIC, NO_ESTIMATE).hi)
+    ]
+
+
+def tuning_verdict(query_set, effective_paired, aimed=()):
+    """Gate rescored tuning estimates after the caller restores skipped classes to fused order."""
+    tuning = select_half(query_set, "tuning")
+    sizes = Counter(query.query_class for query in tuning.queries if query.part == "a")
+    return mode_numbers(effective_paired, aimed, sizes, half="tuning")
