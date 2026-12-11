@@ -11,4 +11,4 @@ body: |-
   is bounded on the listener's clock.
 time: 2026-12-04T20:00:00Z
 custom:
-    Issue: registry-store-bounds
+    Issue: pr8811
