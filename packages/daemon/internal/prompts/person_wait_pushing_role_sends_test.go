@@ -135,7 +135,8 @@ const neverReachedStopWords = "of a merge whose ask never reached it tells it no
 // Each statement a pushing role reads that the wait sends it no merge-forward message names the
 // ones it still sends of a merge asked for before the wait began, and only those its role gets: the
 // worker's statements and the worker skill's, which every role reads, name the hold, the landed
-// message and the withdrawal; the merger's names the hold and the landed message; the implementer's
+// message and the withdrawal; the merger's, in its role part and in the Go daemon's merger part
+// (go/merger.md), name the hold and the landed message; the implementer's
 // names the withdrawal; and the worker's statement that the wait sends a pushing role none of the
 // conflict's messages names the withdrawal a phase entry still makes (workflow's withdrawUnowed reads
 // no wait). The worker's statement of the merges the wait asks of no role (go/worker-common.md) says
@@ -155,5 +156,6 @@ func TestEveryNoMergeForwardStatementOfTheWaitKeepsTheMessagesOfAnEarlierAsk(t *
 	}, personWaitWords, implementerSentBeforeTheWaitWords)
 	assertParagraphsHold(t, []promptRow{
 		roleRow("merger.md", "While the wait lasts the daemon sends you no merge-forward message"),
+		goRow("merger.md", "While your tree waits on a person, the daemon sends you none of these"),
 	}, personWaitWords, mergerSentBeforeTheWaitWords)
 }
