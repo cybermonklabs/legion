@@ -755,6 +755,7 @@
     "snippetText": "function",
     "trimmedLines": "function",
     "typedBlockIdAttribute": "function",
+    "typedBlockOpeners": "function",
     "utf8Bytes": "function",
     "webhooks": "type",
     "whatsappSubject": "function",

@@ -46,6 +46,10 @@ const daemonKeyedOutput = resolve(
   import.meta.dir,
   "../../daemon/internal/dispatch/keyed_generated.go"
 );
+const historicalTreeShapesOutput = resolve(
+  import.meta.dir,
+  "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+);
 // Every file the generator writes.
 const generated = [
   output,
@@ -56,6 +60,7 @@ const generated = [
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   daemonKeyedOutput,
+  historicalTreeShapesOutput,
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");

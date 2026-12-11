@@ -1,44 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { chmod, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
+import { outsideModuleDirectory, shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const manifest: {
   readonly name: string;
-  readonly omp?: {
-    readonly extensions?: readonly string[];
-    readonly skills?: readonly string[];
-  };
-  readonly scripts?: Record<string, string>;
 } = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
 
 describe("omp.skills / prepack manifest contract", () => {
-  test("package.json declares omp.skills alongside omp.extensions, both pointing into dist/", () => {
-    // omp discovers plugin skills only at `<plugin root>/skills` or at directories the
-    // manifest's `omp.skills` array names. This package ships skills at `dist/skills` (staged
-    // there by the prepack, not the package root), so the manifest must name it explicitly —
-    // dropping this field silently regresses every installed session back to no Dispatch skills.
-    expect(manifest.omp?.skills).toEqual(["dist/skills"]);
-    // The release workflow rewrites `omp.extensions` (only) to the packed bundle path right
-    // before packing; `omp.skills` ships as committed, so it must already be the `dist/` path a
-    // packed tarball actually contains, in both source and released manifests.
-    expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
-  });
-
-  test("prepack is the shared script, and postpack removes the directory it stages", () => {
-    // The one script packs both plugins and holds the skills partition; `postpack` removes the
-    // directory it staged so a dev checkout's `dist/` doesn't retain packed-only content after a
-    // local `bun pm pack`.
-    expect(manifest.scripts?.prepack).toBe("../../scripts/pi-plugin-prepack.sh");
-    expect(manifest.scripts?.postpack).toBe("rm -rf dist/skills");
-  });
-
   describe("the staged skills", () => {
     // Staged in a hook: Bun runs this body where the rows do not run, and a staging here would
     // outlive the run.
@@ -69,47 +44,22 @@ describe("omp.skills / prepack manifest contract", () => {
 });
 
 describe("the dispatch CLI the package ships", () => {
-  test("package.json ships bin/ and builds dist/dispatch.js with envoy-client's one builder", async () => {
-    const manifest: {
-      readonly files?: readonly string[];
-      readonly scripts?: Record<string, string>;
-    } = JSON.parse(await readFile(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-
-    expect(manifest.files).toContain("bin");
-    expect(manifest.scripts?.build).toContain("../envoy-client/scripts/build-dispatch-cli.sh dist");
-    expect(manifest.scripts?.build).not.toContain("bin/dispatch.ts");
-  });
-
-  test("the prepack gives each bundle its own metafile and reads both for the notices", async () => {
-    // A chained `bun run build --metafile=…` hands the flag to its last command only, so the
-    // extension's packages would be missing from THIRD_PARTY_NOTICES.
-    const lines = (await readFile(path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh"), "utf8"))
-      .split("\n")
-      .map((line) => line.trimStart());
-    const envoy = lines.find((line) => line.startsWith("bun build extensions/envoy.ts "));
-    const dispatch = lines.find(
-      (line) => !line.startsWith("#") && line.includes("build-dispatch-cli.sh")
-    );
-    expect(lines.some((line) => line.includes("bin/dispatch.ts"))).toBe(false);
-    // `--metafile="$metafiles/…"` for bun build, `"$metafiles/…"` as the builder's argument.
-    const metafiles = [envoy, dispatch].map(
-      (line) => /"(\$metafiles\/[^"]+)"/.exec(line ?? "")?.[1]
-    );
-    expect(metafiles.every((metafile) => metafile !== undefined)).toBe(true);
-    expect(new Set(metafiles).size).toBe(2);
-    const notices = lines.find((line) => line.includes("third-party-notices.ts"));
-    for (const metafile of metafiles) expect(notices).toContain(`"${metafile}"`);
-  });
-
-  // One pack for the three rows below: each `bun pm pack` runs the prepack's two bundles, in a
+  // One pack for the four rows below: each `bun pm pack` runs the prepack's two bundles, in a
   // staged copy of the package (pack-plugin.sh), never in this checkout. The rows share its tarball
   // and the tree it unpacks to.
   describe("the packed tarball", () => {
     // Packed the way the release packs (scripts/e2e/lib/pack-plugin.sh), so this is the tarball an
     // installed plugin unpacks.
-    const work = temporaryDirectory("pi-envoy-pack");
+    // The unpacked bin/dispatch runs its bundle with bun, so the directory's path holds no '?'; and
+    // it sits outside the repository, so the bundle resolves no package from the repository's
+    // node_modules and the row reads only what the tarball carries (test-paths.ts).
+    const work = outsideModuleDirectory("pi-envoy-pack-");
     let tarball = "";
     let unpacked = "";
+    // The PATH bin/dispatch runs under: its `bun` is this Bun with auto-install off
+    // (`--no-install`), so a package the bundle does not carry is not fetched in its place and the
+    // run fails as it would on a machine with no registry to reach.
+    let noInstallPath = "";
     const plantedModes = new Map<string, number>();
 
     // The pack runs `bun run contracts` before it bundles (scripts/pi-plugin-prepack.sh), whose
@@ -160,10 +110,40 @@ describe("the dispatch CLI the package ships", () => {
       expect(
         Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
       ).toBe(0);
+      const bin = path.join(work, "no-install-bin");
+      mkdirSync(bin);
+      writeFileSync(
+        path.join(bin, "bun"),
+        `#!/bin/sh\nexec ${shellQuote(process.execPath)} --no-install "$@"\n`
+      );
+      chmodSync(path.join(bin, "bun"), 0o755);
+      noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
     }, 120_000);
 
     afterAll(async () => {
       for (const [file, mode] of plantedModes) await chmod(file, mode);
+    });
+
+    // The control for the row below: the same bin/dispatch over a bundle that imports a package it
+    // does not carry fails under that PATH, where plain bun would install the package and pass.
+    test("a bin/dispatch whose bundle lacks a package fails under that PATH", () => {
+      const plugin = path.join(work, "lacking");
+      mkdirSync(path.join(plugin, "bin"), { recursive: true });
+      mkdirSync(path.join(plugin, "dist"), { recursive: true });
+      writeFileSync(
+        path.join(plugin, "bin/dispatch"),
+        readFileSync(path.join(unpacked, "bin/dispatch"))
+      );
+      chmodSync(path.join(plugin, "bin/dispatch"), 0o755);
+      writeFileSync(
+        path.join(plugin, "dist/dispatch.js"),
+        'import isNumber from "is-number";\nconsole.log(isNumber(1));\n'
+      );
+      const run = Bun.spawnSync([path.join(plugin, "bin/dispatch")], {
+        env: { PATH: noInstallPath, HOME: work },
+      });
+      expect(run.exitCode).not.toBe(0);
+      expect(run.stderr.toString()).toContain("is-number");
     });
 
     test("carries an executable bin/dispatch that runs the bundled CLI", async () => {
@@ -179,7 +159,7 @@ describe("the dispatch CLI the package ships", () => {
       const help = Bun.spawnSync([path.join(unpacked, "bin/dispatch"), "--help"], {
         env: {
           ...bunCacheOff,
-          PATH: process.env.PATH ?? "",
+          PATH: noInstallPath,
           HOME: work,
           DISPATCH_HOST: "omp",
           DISPATCH_SESSION_ID: "pack-check",

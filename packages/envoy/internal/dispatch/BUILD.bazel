@@ -95,6 +95,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles/sameoutput:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
+        "//packages/envoy/internal/dispatch/platform/routing:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",

@@ -38,6 +38,10 @@ packages/daemon/**/*_test.go
 # would otherwise send, could stand in for that stage's or make its freshness check pass.
 packages/contracts/generated/
 
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+tools/**/*_test.go
+tools/moves/internal/testrepo/
+tools/moves/internal/splittest/
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/

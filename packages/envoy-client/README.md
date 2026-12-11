@@ -54,24 +54,23 @@ the four files whose rows take far longer than the rest once they set no guard o
 (`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
 `dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
-failure that names what it waited for; the command supplies that guard by default.
+failure that names what it waited for, and it cannot infer a row's own timeout argument; the
+command supplies that guard by default.
 For a shared wait in a row that keeps a guard of its own (`test`'s third argument), declare that
 same value with `useRowGuard` (`@legion/test-fixtures/deadline`), so the wait ends before that
 guard instead.
-A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
-otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
-slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
-rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
-bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
-files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
+A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from
+`@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
+read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
+readings each guard was sized on, and names the rows that keep a guard of their own: those of the
+files the envoy-session-stall job runs with a bare `bun test <file>`, the files whose
+`setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
+they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
-Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
-preload that calls `jest.setTimeout` governs the first test file of a run only, and
-`BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4. So a bare `bun test`
-here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's
-script.
+Bun reads the guard from the command line alone.
+`bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
+So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row

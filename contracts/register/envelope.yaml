@@ -10,7 +10,7 @@ steps:
   - id: gen-go-envelope
     kind: generator
     generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
-    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/contracts/generated.go,packages/envoy/listenerwire/envelope_generated.go,packages/daemon/internal/dispatch/keyed_generated.go --out-root {out}"
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/contracts/generated.go,packages/envoy/listenerwire/envelope_generated.go,packages/daemon/internal/dispatch/keyed_generated.go,packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go --out-root {out}"
     list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
     inputs:
       ts_closure: packages/contracts/scripts/gen-go.ts
@@ -42,6 +42,10 @@ steps:
         exception: {child: closed-sets}
         sources:
           - packages/contracts/src/dispatch-api.ts
+      - path: packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go
+        exception: {child: closed-sets}
+        sources:
+          - packages/contracts/src/dispatch-api-history-absent.ts
   - id: envelope-types
     kind: generator
     generator: {kind: npm, package: json-schema-to-typescript, pin: packages/contracts/package.json}
@@ -77,6 +81,9 @@ notes: >-
   names packages/contracts/src/dispatch-api.ts exports): into packages/envoy/internal/contracts/generated.go,
   and into packages/daemon/internal/dispatch/keyed_generated.go for the daemon's own Go module,
   which cannot import envoy's internal packages.
+  The same step writes packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go
+  from packages/contracts/src/dispatch-api-history-absent.ts, the inventory of the issue tree's
+  members at a stored version, which only the api package's tests compile.
 copies:
   - {path: "packages/contracts/src/envelope.ts", symbol: "Envelope", schema: "Envelope", child: "envelope"}
   - {path: "packages/contracts/src/envelope.ts", symbol: "EnvelopeSchema", schema: "Envelope", child: "envelope"}
