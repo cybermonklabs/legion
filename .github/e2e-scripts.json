@@ -343,6 +343,17 @@
       "jj": true
     },
     {
+      "script": "silent-worker-stopped.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "SILENT_WORKER_STOPPED_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, python3 and node, as LEGION_TEST_PG_DSN=... bash scripts/e2e/silent-worker-stopped.sh; CI's service is the PostgreSQL, the idle rig's testnats starts its nats-server with the runner's Docker, the driver builds legion, the launch adapter and the scripted agent every role runs as its Oh My Pi and lays out every pod root under the runner's TMPDIR, which is outside the pod paths the adapter moves, so it needs no Oh My Pi, no bun, no secret, no model route, no cluster and no tmux",
+      "jj": true
+    },
+    {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

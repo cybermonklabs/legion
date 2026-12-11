@@ -97,6 +97,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `SHARED_CLONE_EVIDENCE_DIR`
 
+- `SILENT_WORKER_STOPPED_EVIDENCE_DIR`
+
 - `STEP_RECORDS_EVIDENCE_DIR`
 
 - `SUB_ARCHITECT_EVIDENCE_DIR`

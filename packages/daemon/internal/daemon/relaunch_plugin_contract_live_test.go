@@ -125,8 +125,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,6 +137,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -247,7 +246,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	root := proofCheckoutRoot(t)
 	work := t.TempDir()
 	l := &contractProofLive{t: t, contract: contract, older: contract - 1, links: filepath.Join(work, "pod-images")}
-	l.evidence = contractProofEvidence(t, work)
+	l.evidence = launchAdapterEvidence(t, work)
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
@@ -255,7 +254,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	contractProofNote("Oh My Pi %s at %s; D %d, D-1 %d, floor %d; evidence %s", strings.TrimSpace(string(version)), omp, contract, l.older, floor, l.evidence)
 
 	legion := buildProofLegion(t, root, work)
-	l.adapterTool = buildContractProofAdapter(t, root, work)
+	l.adapterTool = buildLaunchAdapter(t, root, work)
 	contractProofNote("legion %s and the launch adapter %s, both built from %s", legion, l.adapterTool, root)
 	envoyTarball := packContractProofPlugin(t, root, work, "pi-envoy", "")
 	legionTarball := packContractProofPlugin(t, root, work, "pi-legion", "")
@@ -295,6 +294,9 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 // session table Oh My Pi writes, the recorders around the daemon's API and its runtime, the tools
 // every role runs, and the record of each pod root the launch adapter reads.
 func (l *contractProofLive) tune(r *idleWakeRig) {
+	// The stand-in reports each pod Ready during the rig's boot, before newIdleWakeRigWith answers
+	// the rig, and podReady reads the rig's issues.
+	l.rig = r
 	t := l.t
 	r.cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: l.configuredPair.PiLegion, PiEnvoy: l.configuredPair.PiEnvoy}
 	// One acknowledged prompt that starts no turn retires the process, and the retirement keeps the
@@ -343,7 +345,14 @@ func (l *contractProofLive) ompSessionTables(r *idleWakeRig) {
 	if _, err := r.pool.Exec(ctx, "drop table if exists omp_session_files"); err != nil {
 		t.Fatalf("drop the rig's own session table: %v", err)
 	}
-	conn, err := ompsessions.ConnectURL(ctx, r.pool.Config().ConnString())
+	// The pool's DSN carries pgxpool's own keys (pool_max_conns), which a pgx connection sends to the
+	// server as settings the server refuses. The session database is read with no pool, as the
+	// launcher's client and Oh My Pi's read it, so its URL is the same database's with none of them.
+	dsn, err := testdb.DatabaseURL(r.pool.Config().ConnString(), "")
+	if err != nil {
+		t.Fatalf("the session database's URL: %v", err)
+	}
+	conn, err := ompsessions.ConnectURL(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the session database: %v", err)
 	}
@@ -420,56 +429,12 @@ func (l *contractProofLive) pointImage(issue, ref string) error {
 	return os.Rename(next, link)
 }
 
-// noteNATS prints the version of the nats-server the rig's testnats.URL handed it, read from a
-// connection of its own.
+// noteNATS prints the version of the nats-server the rig's testnats.URL handed it.
 func (l *contractProofLive) noteNATS() {
-	conn, err := nats.Connect(l.rig.natsURL)
-	if err != nil {
-		l.t.Fatalf("connect to the rig's nats-server: %v", err)
-	}
-	defer conn.Close()
-	contractProofNote("nats-server %s, the server testnats.URL handed the rig", conn.ConnectedServerVersion())
+	contractProofNote("nats-server %s, the server testnats.URL handed the rig", l.rig.natsVersion())
 }
 
 // ---- the builds ------------------------------------------------------------------------------------
-
-// buildContractProofAdapter builds the launch adapter from this checkout as `legion` in a directory
-// of its own, which the runtime puts first on every role's PATH (the directory of Tools.Legion).
-func buildContractProofAdapter(t *testing.T, root, work string) string {
-	t.Helper()
-	binary := filepath.Join(work, "adapter", "legion")
-	build := exec.Command("go", "build", "-o", binary, "./internal/daemon/testdata/launch-adapter/")
-	build.Dir = filepath.Join(root, "packages", "daemon")
-	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the launch adapter from %s: %v\n%s", build.Dir, err, out)
-	}
-	linkRoleNode(t, filepath.Dir(binary))
-	return binary
-}
-
-// linkRoleNode gives every role the run's node. The start wrapper's plugin check runs `node`, which
-// a role finds on the PATH its pod is told: the directory of Tools.Legion first, then the image's
-// directories (sandbox's podPath), where the worker image keeps its node. A host whose node is in
-// none of the image's directories that a host has (/usr/local/bin, /usr/bin, /bin), as a builds
-// Job's under /opt/node/bin, gets a link to it in dir, the adapter's own directory, which leads
-// that PATH. The link is a file of the driver's, and the adapter rewrites nothing for it.
-func linkRoleNode(t *testing.T, dir string) {
-	t.Helper()
-	for _, image := range []string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"} {
-		if _, err := os.Stat(image); err == nil {
-			return
-		}
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("no node in /usr/local/bin, /usr/bin or /bin, nor on PATH, and the start wrapper's plugin check runs node: %v", err)
-	}
-	if err := os.Symlink(node, filepath.Join(dir, "node")); err != nil {
-		t.Fatalf("link the run's node %s into %s: %v", node, dir, err)
-	}
-	contractProofNote("linked the run's node %s into %s, the directory that leads every role's PATH", node, dir)
-}
 
 // packContractProofPlugin packs pkg with scripts/e2e/lib/pack-plugin.sh into a directory of its own
 // and answers the tarball's path; contract, where it is not empty, is the --daemon-contract the
@@ -601,20 +566,6 @@ func (l *contractProofLive) ompAgent(t *testing.T, work, omp, model string) []st
 	contractProofNote("Oh My Pi home %s, profile %s, overlays %s", home, contractProofProfile, overlays)
 	return []string{env, "HOME=" + home, "OMP_PROFILE=" + contractProofProfile,
 		"PI_CONFIG_FILES=" + strings.Join([]string{operator, role, memory}, ":"), omp}
-}
-
-// contractProofEvidence is the run's evidence directory: the one LEGION_E2E_DAEMON_LOG's file is
-// in, which lib/live-daemon-proof.sh makes, or a directory under work when no script names one.
-func contractProofEvidence(t *testing.T, work string) string {
-	t.Helper()
-	dir := filepath.Join(work, "evidence")
-	if log := os.Getenv(liveDaemonLogEnv); log != "" {
-		dir = filepath.Dir(log)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // keepEvidence writes what the run keeps beyond the adapter's diffs: every registration, with its

@@ -3,11 +3,14 @@ package daemon
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -31,7 +34,7 @@ import (
 // issue's volume is: scratch and go, directories of the run's own, and the workspace the launch
 // names under workspaces, a link to the rig's jj workspace. Its opt/legion/pi-envoy and
 // opt/legion/pi-legion link to the packed plugin builds of the pod's image, and its
-// usr/local/bin/bun to the run's bun.
+// usr/local/bin/bun to the run's bun where the run has one.
 type launchAdapterRig struct {
 	mapping string
 	base    string
@@ -63,7 +66,9 @@ type launchAdapterPod struct {
 // pod yet, naming legion as the real `legion` every launch is handed to and diffs as the directory
 // each launch's diff is written into, and names that mapping in testlaunch.MapVariable for the rest
 // of the test, which the in-process launchers hand every role they start: the test that calls it is
-// not parallel (t.Setenv). bun is the run's bun, which every root links at /usr/local/bin/bun.
+// not parallel (t.Setenv). bun is the run's bun, which every root links at /usr/local/bin/bun, or
+// "" for a run whose launches install no plugin pair, whose start commands name no bun, so its
+// roots link none.
 //
 // The roots' directory comes from testtmp.Dir, told the longest path a role reaches through a root,
 // a generation's session socket under its private directory, since a socket path through a root
@@ -114,13 +119,16 @@ func (a *launchAdapterRig) record(pod launchAdapterPod, role, private string) er
 	}
 	a.next++
 	root := filepath.Join(a.base, "r"+strconv.Itoa(a.next))
-	for path, target := range map[string]string{
+	links := map[string]string{
 		"legion":               volume,
 		"opt/legion/pi-envoy":  filepath.Join(pod.image, "pi-envoy"),
 		"opt/legion/pi-legion": filepath.Join(pod.image, "pi-legion"),
-		"usr/local/bin/bun":    a.bun,
 		testlaunch.PrivateDir:  private,
-	} {
+	}
+	if a.bun != "" {
+		links["usr/local/bin/bun"] = a.bun
+	}
+	for path, target := range links {
 		if err := launchAdapterLink(filepath.Join(root, path), target); err != nil {
 			return fmt.Errorf("make the pod root of issue %s role %s: %w", pod.issue, role, err)
 		}
@@ -167,4 +175,81 @@ func launchAdapterLink(path, target string) error {
 		return err
 	}
 	return os.Symlink(target, path)
+}
+
+// buildLaunchAdapter builds the launch adapter from this checkout as `legion` in a directory of its
+// own under work, which the runtime puts first on every role's PATH (the directory of Tools.Legion),
+// and gives every role the run's node there (linkRoleNode).
+func buildLaunchAdapter(t *testing.T, root, work string) string {
+	t.Helper()
+	binary := buildTestdataMain(t, root, "launch-adapter", filepath.Join(work, "adapter", "legion"))
+	linkRoleNode(t, filepath.Dir(binary))
+	return binary
+}
+
+// linkRoleNode gives every role the run's node, as the worker image gives a pod's: a start wrapper's
+// plugin check runs `node`, which a role finds on the PATH its pod is told, the directory of
+// Tools.Legion first and then the image's directories (sandbox's podPath), where the worker image
+// keeps its node. A host whose node is in none of the image's directories that a host has
+// (/usr/local/bin, /usr/bin, /bin), as a builds Job's under /opt/node/bin, gets a link to it in dir,
+// the adapter's own directory, which leads that PATH. The link is a file of the driver's, and the
+// adapter rewrites nothing for it.
+func linkRoleNode(t *testing.T, dir string) {
+	t.Helper()
+	for _, image := range []string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"} {
+		if _, err := os.Stat(image); err == nil {
+			return
+		}
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("no node in /usr/local/bin, /usr/bin or /bin, nor on PATH, and a role's PATH finds the image's node there: %v", err)
+	}
+	if err := os.Symlink(node, filepath.Join(dir, "node")); err != nil {
+		t.Fatalf("link the run's node %s into %s: %v", node, dir, err)
+	}
+	fmt.Printf("   linked the run's node %s into %s, the directory that leads every role's PATH\n", node, dir)
+}
+
+// buildTestdataMain builds the standalone main under this package's testdata/<dir> from the
+// checkout at root into binary, and answers binary: a program a real-process proof starts in place
+// of a copy of its own test binary, as delivery_rank_base_live_test.go builds its Oh My Pi
+// stand-in.
+func buildTestdataMain(t *testing.T, root, dir, binary string) string {
+	t.Helper()
+	build := exec.Command("go", "build", "-o", binary, "./internal/daemon/testdata/"+dir+"/")
+	build.Dir = filepath.Join(root, "packages", "daemon")
+	build.Env = append(os.Environ(), "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build testdata/%s from %s: %v\n%s", dir, build.Dir, err, out)
+	}
+	return binary
+}
+
+// launchAdapterEvidence is the run's evidence directory, which the adapter's diffs go under
+// (launch-adapter/): the one LEGION_E2E_DAEMON_LOG's file is in, which lib/live-daemon-proof.sh
+// makes, or a directory under work when no script names one.
+func launchAdapterEvidence(t *testing.T, work string) string {
+	t.Helper()
+	dir := filepath.Join(work, "evidence")
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		dir = filepath.Dir(log)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// natsVersion is the version of the nats-server testnats.URL handed the rig, read from a
+// connection of its own: each driver that runs the launch adapter on the rig prints it, since
+// testnats holds the rig's server to its floor and the script's own broker is another server.
+func (r *idleWakeRig) natsVersion() string {
+	r.t.Helper()
+	conn, err := nats.Connect(r.natsURL)
+	if err != nil {
+		r.t.Fatalf("connect to the rig's nats-server: %v", err)
+	}
+	defer conn.Close()
+	return conn.ConnectedServerVersion()
 }
