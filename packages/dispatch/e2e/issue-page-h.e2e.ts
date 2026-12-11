@@ -1251,6 +1251,7 @@ test("Add skips checkVisibility when mutations stay inside Details' history @pho
   });
 });
 
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and a load to read back each write.
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
