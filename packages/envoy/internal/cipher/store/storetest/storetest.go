@@ -464,8 +464,11 @@ func openStore(t testing.TB, databaseURL string) *store.Store {
 
 // BulkFixture loads source rows on a disposable fixture database with no serving processes.
 // Only the four membership maintenance triggers are suspended; the transaction rolls their
-// state and the fixture back together on failure. All anchors are then derived set-wise, and
-// the actual migrate phase must reconcile them and validate its indexes before marking ready.
+// state and the fixture back together on failure. load must insert every touched source key,
+// including deleted keys, into bulk_fixture_affected(record_id), with conflicts ignored.
+// Only those anchors are derived in bounded batches, without rewriting unchanged anchors.
+// Source statistics precede derivation, and anchor statistics precede the actual migrate phase,
+// which must reconcile all anchors and validate its indexes before marking ready.
 func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 	t.Helper()
 	ctx := t.Context()
@@ -476,21 +479,52 @@ func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
 			alter table credential_request_dismissals disable trigger pending_membership_dismissal`); err != nil {
 			return fmt.Errorf("disable fixture membership maintenance: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `create temporary table bulk_fixture_affected(record_id text primary key) on commit drop`); err != nil {
+			return fmt.Errorf("create bulk fixture affected keys: %w", err)
+		}
 		if err := load(tx); err != nil {
 			return fmt.Errorf("load bulk fixture: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `insert into pending_memberships as anchor
-			(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
-			select d.record_id,coalesce(cr.approver,a.approver),coalesce(cr.created_at,a.created_at),
-				d.stored_pending,d.pending,d.expired,d.dismissed,true,1
-			from pending_membership_derive(array(
-				select id from credential_requests union select record_id from pending_memberships)) d
-			left join credential_requests cr on cr.id=d.record_id
-			left join pending_memberships a on a.record_id=d.record_id
-			on conflict(record_id) do update set approver=excluded.approver,created_at=excluded.created_at,
-				stored_pending=excluded.stored_pending,pending=excluded.pending,expired=excluded.expired,
-				dismissed=excluded.dismissed,computed=true,revision=anchor.revision+1`); err != nil {
-			return fmt.Errorf("derive bulk fixture membership: %w", err)
+		if _, err := tx.Exec(ctx, `analyze credential_requests,requests,credential_request_events,credential_request_dismissals`); err != nil {
+			return fmt.Errorf("analyze bulk fixture sources: %w", err)
+		}
+		pageSQL := `select record_id from bulk_fixture_affected order by record_id limit 50000`
+		var pageArgs []any
+		for {
+			rows, err := tx.Query(ctx, pageSQL, pageArgs...)
+			if err != nil {
+				return fmt.Errorf("read bulk fixture affected keys: %w", err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return fmt.Errorf("collect bulk fixture affected keys: %w", err)
+			}
+			if len(ids) == 0 {
+				break
+			}
+			if _, err := tx.Exec(ctx, `insert into pending_memberships as anchor
+				(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
+				select d.record_id,coalesce(cr.approver,a.approver),coalesce(cr.created_at,a.created_at),
+					d.stored_pending,d.pending,d.expired,d.dismissed,true,1
+				from pending_membership_derive($1::text[]) d
+				left join credential_requests cr on cr.id=d.record_id
+				left join pending_memberships a on a.record_id=d.record_id
+				on conflict(record_id) do update set approver=excluded.approver,created_at=excluded.created_at,
+					stored_pending=excluded.stored_pending,pending=excluded.pending,expired=excluded.expired,
+					dismissed=excluded.dismissed,computed=true,revision=anchor.revision+1
+				where (anchor.approver,anchor.created_at,anchor.stored_pending,anchor.pending,anchor.expired,anchor.dismissed)
+					is distinct from (excluded.approver,excluded.created_at,excluded.stored_pending,excluded.pending,excluded.expired,excluded.dismissed)
+					or not anchor.computed`, ids); err != nil {
+				return fmt.Errorf("derive bulk fixture membership: %w", err)
+			}
+			if len(ids) < 50000 {
+				break
+			}
+			pageSQL = `select record_id from bulk_fixture_affected where record_id>$1 order by record_id limit 50000`
+			pageArgs = []any{ids[len(ids)-1]}
+		}
+		if _, err := tx.Exec(ctx, `analyze pending_memberships`); err != nil {
+			return fmt.Errorf("analyze bulk fixture membership: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
 			where generation=pending_membership_version();

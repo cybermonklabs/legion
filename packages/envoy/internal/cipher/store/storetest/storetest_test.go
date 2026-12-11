@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -40,4 +42,116 @@ func TestStoretestLinksNoContainerRuntime(t *testing.T) {
 			t.Errorf("storetest links %s: every broker test binary would run testcontainers' process walk at start", dep)
 		}
 	}
+}
+
+// Existing computed anchors make a missed final batch fail real reconciliation:
+// migrate must not seed or backfill the changed source rows on the fixture's behalf.
+func TestBulkFixtureDerivesEveryAffectedBatchWithoutRewritingUnchangedAnchors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := Open(t)
+	const affectedKeys = 50001
+	const records = affectedKeys + 1
+	BulkFixture(t, st, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into launcher_credentials(id,operator,host,key_thumbprint,public_jwk,expires_at)
+			values ('00000000-0000-0000-0000-0000000000c1','approver@example.com','host','key','{}',now()+interval '1 day');
+			insert into enrollments(id,kind,runtime_id,thumbprint,launcher_credential_id,lease_expires_at)
+			values ('00000000-0000-0000-0000-0000000000e1','session','bulk-fixture','thumbprint',
+				'00000000-0000-0000-0000-0000000000c1',now()+interval '1 day')`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into credential_requests(id,kind,approver,body,expires_at)
+			select 'bulk-'||lpad(n::text,6,'0'),case when n=2 then 'agent_secret' else 'launcher_credential' end,
+				'approver@example.com','{}',now()+interval '1 day'
+			from generate_series(1,$1::integer) n`, records); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into requests(id,enrollment_id,reason,state,rules_version,record_id,pending_expires_at)
+			values (gen_random_uuid(),'00000000-0000-0000-0000-0000000000e1','bulk fixture','pending','v1',
+				'bulk-000002',now()+interval '1 day');
+			insert into bulk_fixture_affected select id from credential_requests on conflict do nothing`)
+		return err
+	})
+	var computedPending int
+	if err := st.Pool.QueryRow(ctx, `select count(*) from pending_memberships
+		where computed and stored_pending @> now() and pending @> now() and not dismissed`).Scan(&computedPending); err != nil {
+		t.Fatal(err)
+	}
+	if computedPending != records {
+		t.Fatalf("initial computed pending anchors=%d, want %d", computedPending, records)
+	}
+	var seeded, backfilled int64
+	if err := st.Pool.QueryRow(ctx, `select seeded_rows,backfilled_rows from pending_membership_generations
+		where generation=pending_membership_version()`).Scan(&seeded, &backfilled); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(id string) string {
+		t.Helper()
+		var row string
+		if err := st.Pool.QueryRow(ctx, `select jsonb_build_array(to_jsonb(a),a.xmin::text,a.ctid::text)::text
+			from pending_memberships a where record_id=$1`, id).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	unchanged := snapshot("bulk-000001")
+	untouched := snapshot("bulk-050002")
+
+	BulkFixture(t, st, func(tx pgx.Tx) error {
+		// Terminal events change already-computed membership, including key 50,001.
+		// Deleting the secret's request leaves its existing anchor with no membership.
+		if _, err := tx.Exec(ctx, `insert into credential_request_events(record_id,event,actor)
+			select id,'expired','broker' from credential_requests
+			where id between 'bulk-000003' and 'bulk-050001';
+			delete from requests where record_id='bulk-000002'`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `insert into bulk_fixture_affected
+			select id from credential_requests where id<='bulk-050001' on conflict do nothing`)
+		if err == nil && tag.RowsAffected() != affectedKeys {
+			return errors.New("bulk fixture did not declare all 50,001 affected keys")
+		}
+		return err
+	})
+	var expired int
+	if err := st.Pool.QueryRow(ctx, `select count(*) from pending_memberships
+		where record_id between 'bulk-000003' and 'bulk-050001' and computed and not dismissed
+			and stored_pending is null and pending is null and expired=tstzrange(null,null,'[)')`).Scan(&expired); err != nil {
+		t.Fatal(err)
+	}
+	if expired != affectedKeys-2 {
+		t.Fatalf("derived expired anchors across the 50,000-key boundary=%d, want %d", expired, affectedKeys-2)
+	}
+	var deletedRequestEmpty bool
+	if err := st.Pool.QueryRow(ctx, `select a.computed and not a.dismissed
+		and a.stored_pending is null and a.pending is null and a.expired is null
+		and a.approver=cr.approver and a.created_at=cr.created_at
+		and not exists(select 1 from requests where record_id=a.record_id)
+		from pending_memberships a join credential_requests cr on cr.id=a.record_id
+		where a.record_id='bulk-000002'`).Scan(&deletedRequestEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if !deletedRequestEmpty {
+		t.Fatal("deleted source request did not retain an empty computed anchor")
+	}
+	for _, check := range []struct{ id, before string }{
+		{"bulk-000001", unchanged},
+		{"bulk-050002", untouched},
+	} {
+		if after := snapshot(check.id); after != check.before {
+			t.Errorf("anchor %s changed revision, physical row or membership:\nbefore %s\nafter  %s", check.id, check.before, after)
+		}
+	}
+	var reconciledWithoutRepair bool
+	if err := st.Pool.QueryRow(ctx, `select ready and reconciled and completed_at is not null and seed_complete
+		and reconciled_anchors=$1 and reconciled_records=$1 and seeded_rows=$2 and backfilled_rows=$3
+		from pending_membership_generations where generation=pending_membership_version()`,
+		records, seeded, backfilled).Scan(&reconciledWithoutRepair); err != nil {
+		t.Fatal(err)
+	}
+	if !reconciledWithoutRepair {
+		t.Fatal("fixture did not reconcile every anchor and source without seeding or backfill repairs")
+	}
+	t.Logf("computed population=%d affected keys=%d derived expired=%d deleted request empty=%t unchanged physical anchors=2",
+		records, affectedKeys, expired, deletedRequestEmpty)
 }

@@ -317,6 +317,8 @@ func (s *service) fixture(ctx context.Context, kind, approver string, boundary i
 	}
 	defer st.Close()
 	completed := s.t.Run("offline-"+kind, func(t *testing.T) {
+		// Each kind registers every record it inserts or updates in bulk_fixture_affected:
+		// BulkFixture derives membership anchors for exactly those records.
 		storetest.BulkFixture(t, st, func(tx pgx.Tx) error {
 			switch kind {
 			case "history":
@@ -324,10 +326,14 @@ func (s *service) fixture(ctx context.Context, kind, approver string, boundary i
 				if err != nil {
 					return errors.New("authoritative history SQL unavailable")
 				}
-				_, err = tx.Exec(ctx, string(raw))
-				return err
+				if _, err := tx.Exec(ctx, string(raw)); err != nil {
+					return err
+				}
+				return storetest.RegisterBulkHistoryKeys(ctx, tx)
 			case "other":
-				_, err := tx.Exec(ctx, `set local session_replication_role=replica; update credential_requests set approver='other@example.com'`)
+				_, err := tx.Exec(ctx, `set local session_replication_role=replica;
+					with changed as (update credential_requests set approver='other@example.com' returning id)
+					insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing`)
 				return err
 			case "ties":
 				if boundary < 3 {
@@ -348,7 +354,8 @@ func (s *service) fixture(ctx context.Context, kind, approver string, boundary i
 				if err := tx.QueryRow(ctx, `select count(*)=5 and count(distinct cr.created_at)=1 from credential_requests cr join boundary_ties t on t.id=cr.id`).Scan(&valid); err != nil || !valid {
 					return errors.New("tie fixture did not update all boundary records")
 				}
-				return nil
+				_, err := tx.Exec(ctx, `insert into bulk_fixture_affected(record_id) select id from boundary_ties on conflict do nothing`)
+				return err
 			default:
 				return errors.New("unsupported offline fixture")
 			}

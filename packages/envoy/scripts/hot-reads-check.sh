@@ -273,7 +273,7 @@ def plans_mode(report, options, capture, env):
     base = Path(options["binaries"])
     if (base / "plans").is_dir():
         base /= "plans"
-    tests = [("requests.test", "TestReuseReadsFewerThanFiftyBlocks"),
+    tests = [("requests.test", "TestReuseReadsWithinTheWholeCallAllowance"),
              ("requests.test", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
              ("requests.test", "TestTheNewQueriesAnswerWhatTodaysAnswer"),
              ("store.test", "TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes")]

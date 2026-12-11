@@ -318,7 +318,8 @@ func (s *pageAccountingSuite) history(t *testing.T, factor int) {
  insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'page decided history','agent_secret',case when i%10=0 then 'alice@example.com'else 'history@example.com'end,enrollment_id,now()-interval '2 days',now()-interval '1 day'from page_history;
  insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','granted','v1',case when i%4=0 then 43200 else 900 end,case when i%4=0 then(select applied_at from broker_schema_migrations where version=13)-interval '1 hour'else now()-interval '1 day'end from page_history;
  insert into request_secrets(request_id,name,decision,source)select request_id,'HISTORY_KEY','automatic','memory'from page_history;
- insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',case when i%2=0 then now()end,case when i%2=0 then 'broker'end from page_history`, pgx.QueryExecModeSimpleProtocol, count*copies)
+ insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',case when i%2=0 then now()end,case when i%2=0 then 'broker'end from page_history;
+ insert into bulk_fixture_affected(record_id)select replace(request_id::text,'-','')||replace(grant_id::text,'-','')from page_history on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, count*copies)
 		if err != nil {
 			return err
 		}
@@ -326,12 +327,15 @@ func (s *pageAccountingSuite) history(t *testing.T, factor int) {
  insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)select h.id,'page dismissed history','agent_secret','alice@example.com',e.id,now()-interval '30 days',now()-interval '1 day'from page_obstructions h cross join(select id from enrollments limit 1)e;
  insert into requests(id,enrollment_id,record_id,reason,state,pending_expires_at,decided_at,rules_version,created_at)select gen_random_uuid(),cr.enrollment_id,cr.id,'historical','expired',now()-interval '2 days',now()-interval '1 day','v1',cr.created_at from page_obstructions h join credential_requests cr on cr.id=h.id;
  insert into credential_request_dismissals(record_id,dismissed_by)select id,'broker'from page_obstructions;
- insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-other-'||$1::text||'-'||i)::bytea),'hex'),'other approver','launcher_credential','other@example.com',now()+i*interval '1 microsecond',now()+interval '1 day'from generate_series(1,$3::int)i`, pgx.QueryExecModeSimpleProtocol, factor, obstructions*copies, 5000*copies)
+ insert into bulk_fixture_affected(record_id)select id from page_obstructions on conflict do nothing;
+ with changed as(insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-other-'||$1::text||'-'||i)::bytea),'hex'),'other approver','launcher_credential','other@example.com',now()+i*interval '1 microsecond',now()+interval '1 day'from generate_series(1,$3::int)i returning id)
+ insert into bulk_fixture_affected(record_id)select id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, obstructions*copies, 5000*copies)
 		if err != nil {
 			return err
 		}
 		if factor == 1 {
-			_, err = tx.Exec(t.Context(), `insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-interleaved-'||i)::bytea),'hex'),'unverifiable interleaved','launcher_credential','sparse-viewer@example.com',now()+i*interval '1 microsecond',now()+case when i%1000=0 then interval '-1 hour'else interval '1 day'end from generate_series(1,5000)i`)
+			_, err = tx.Exec(t.Context(), `with changed as(insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-interleaved-'||i)::bytea),'hex'),'unverifiable interleaved','launcher_credential','sparse-viewer@example.com',now()+i*interval '1 microsecond',now()+case when i%1000=0 then interval '-1 hour'else interval '1 day'end from generate_series(1,5000)i returning id)
+ insert into bulk_fixture_affected(record_id)select id from changed on conflict do nothing`)
 		}
 		return err
 	})

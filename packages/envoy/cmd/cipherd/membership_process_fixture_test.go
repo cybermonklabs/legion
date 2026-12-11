@@ -14,23 +14,29 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -40,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/oauth2"
@@ -427,7 +434,7 @@ func membershipTemplate(t *testing.T, e *membershipEvidence, inputs, admin strin
 	db := membershipConnect(t, dsn)
 	profiles := membershipBodyConfig(t, f)
 	// This compatible release migrates on server boot, not through a subcommand.
-	p := membershipStartBroker(t, f, filepath.Join(inputs, "bin/baseline-broker"), dsn, public.URL, "BROKER_PROFILES_FILE="+profiles)
+	p := membershipStartBroker(t, f, filepath.Join(inputs, "bin/baseline-broker"), dsn, public.URL, "BROKER_PROFILES_FILE="+profiles, "BROKER_LEASE_SECONDS=3600")
 	var present bool
 	if db.QueryRow(t.Context(), `select to_regclass('pending_memberships') is not null`).Scan(&present) != nil || present {
 		t.Fatal("baseline must be an actual pre-membership release")
@@ -455,6 +462,7 @@ func membershipTemplate(t *testing.T, e *membershipEvidence, inputs, admin strin
  insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at) select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'hot-history','granted','v1',case when i%4=0 then 43200 else 900 end,case when i%4=0 then(select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from hot_history;
  insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history;
  insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by) select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`)
+	membershipRenewEnrollment(t, e, public.URL, pods, pod)
 	membershipBodyPopulation(t, e, f, public.URL, pods, pod)
 	// Keep valid signed records in both time-derived families. In particular an
 	// expired-only comparison must never pass merely because both answers are empty.
@@ -676,11 +684,232 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, o
 	return ok
 }
 
+// membershipBodyFailure captures the evidence already on disk when Fatal stops
+// the caller, without failing the smoke test that expects the driver's refusal.
+type membershipBodyFailure struct {
+	testing.TB
+	path     string
+	message  string
+	evidence []byte
+	readErr  error
+}
+
+func (f *membershipBodyFailure) Fatal(args ...any) {
+	f.Fatalf("%s", fmt.Sprint(args...))
+}
+
+func (f *membershipBodyFailure) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	f.evidence, f.readErr = os.ReadFile(f.path)
+	runtime.Goexit()
+}
+
+// membershipEvidenceRow decodes one evidence line, so rows compare by their field set and
+// values, whatever the key order or number spelling of the encoding.
+func membershipEvidenceRow(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatalf("decode evidence row %s: %v", raw, err)
+	}
+	return row
+}
+
+// membershipWantRow is an expected evidence row after the same JSON round trip a written row
+// takes, so its numbers decode as a written row's do.
+func membershipWantRow(t *testing.T, want map[string]any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return membershipEvidenceRow(t, raw)
+}
+
 // TestMembershipDriverSmoke proves the driver's own refusal and comparison
 // seams without starting brokers, building controls, or loading history.
 func TestMembershipDriverSmoke(t *testing.T) {
 	// Not parallel: this smoke has a wall-clock bound and starts restricted psql children.
 	started := time.Now()
+	for _, tc := range []struct {
+		name                       string
+		liveStatus, sampleStatus   int
+		state, recordID, requestID string
+		wantSamples                int64
+	}{
+		{name: "supported_body_lapsed_enrollment", liveStatus: 401},
+		{name: "supported_body_evidence_before_fatal/unauthorized", liveStatus: 200, sampleStatus: 401, wantSamples: 1},
+		{name: "supported_body_evidence_before_fatal/unexpected_status", liveStatus: 200, sampleStatus: 202, state: "pending", recordID: "sample-record", requestID: "sample-request", wantSamples: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "evidence.jsonl")
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var selfCalls, sampleCalls atomic.Int64
+			requestDigest := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" {
+					t.Error("synthetic broker request has no signed enrollment proof")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self":
+					selfCalls.Add(1)
+					raw, err := io.ReadAll(r.Body)
+					if err != nil || len(raw) != 0 {
+						t.Error("enrollment precondition GET must have no body")
+					}
+					w.WriteHeader(tc.liveStatus)
+					_, _ = io.WriteString(w, `{}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/requests":
+					sampleCalls.Add(1)
+					var body struct {
+						Request string `json:"request"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Request == "" {
+						t.Error("body sample must carry its signed request")
+					}
+					select {
+					case requestDigest <- membershipTextDigest(body.Request):
+					default:
+					}
+					w.WriteHeader(tc.sampleStatus)
+					_ = json.NewEncoder(w).Encode(map[string]string{"state": tc.state, "record_id": tc.recordID, "request_id": tc.requestID, "request": "do-not-record-signed-body", "pod_token": "do-not-record-token"})
+				default:
+					t.Errorf("unexpected body population route: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{}`)
+				}
+			}))
+			defer server.Close()
+			key, err := proof.NewKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := podclient.Pod{Key: key, EnrollmentID: "00000000-0000-4000-8000-000000000001"}
+			stopped := &membershipBodyFailure{TB: t, path: path}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				membershipBodyPopulation(stopped, &membershipEvidence{file: file}, approvalFixture{}, server.URL, podclient.Pods{}, pod)
+			}()
+			testwait.Receive(t, "body population refusal", done)
+			if stopped.message == "" || stopped.readErr != nil {
+				t.Fatalf("driver did not capture its pre-fatal evidence: message=%q read_error=%v", stopped.message, stopped.readErr)
+			}
+			if selfCalls.Load() != 1 || sampleCalls.Load() != tc.wantSamples {
+				t.Fatalf("self calls=%d sample calls=%d, want 1 and %d", selfCalls.Load(), sampleCalls.Load(), tc.wantSamples)
+			}
+			lines := bytes.Split(bytes.TrimSpace(stopped.evidence), []byte("\n"))
+			if len(lines) != 1+int(tc.wantSamples) {
+				t.Fatalf("pre-fatal evidence rows=%d, want %d", len(lines), 1+tc.wantSamples)
+			}
+			wantPrecondition := map[string]any{"kind": "supported-body-enrollment-precondition", "status": tc.liveStatus, "live": tc.liveStatus == 200}
+			if got, want := membershipEvidenceRow(t, lines[0]), membershipWantRow(t, wantPrecondition); !reflect.DeepEqual(got, want) {
+				t.Fatalf("enrollment precondition evidence=%v, want %v", got, want)
+			}
+			if tc.wantSamples == 0 {
+				t.Logf("precondition refused status=401 samples=0 evidence_before_fatal=%s", lines[0])
+				return
+			}
+			wantBody := map[string]any{"kind": "supported-body", "index": 0, "class": "four_byte_reason_sweep", "runes": 0, "locations": 0, "request_sha256": testwait.Receive(t, "signed body digest", requestDigest), "status": tc.sampleStatus, "state": tc.state, "record_id": tc.recordID, "request_id": tc.requestID}
+			if got, want := membershipEvidenceRow(t, lines[1]), membershipWantRow(t, wantBody); !reflect.DeepEqual(got, want) {
+				t.Fatalf("supported-body evidence=%v, want %v", got, want)
+			}
+			t.Logf("sample=0 response recorded before fatal: status=%d state=%q record_id=%q request_id=%q; evidence contains only metadata and request_sha256", tc.sampleStatus, tc.state, tc.recordID, tc.requestID)
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "supported_body_enrollment_renewal/ok", status: http.StatusOK},
+		{name: "supported_body_enrollment_renewal/unauthorized", status: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const requestToken = "do-not-record-request-pod-token"
+			const responseToken = "do-not-record-response-pod-token"
+			path := filepath.Join(t.TempDir(), "evidence.jsonl")
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			key, err := proof.NewKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := podclient.Pod{Key: key, EnrollmentID: "00000000-0000-4000-8000-000000000001", RuntimeID: "membership-template"}
+			var renewCalls, tokenCalls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" {
+					t.Error("synthetic renewal request has no signed enrollment proof")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/enrollments/"+pod.EnrollmentID+"/renew" {
+					t.Errorf("unexpected enrollment renewal route: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
+				renewCalls.Add(1)
+				var body struct {
+					PodToken string `json:"pod_token"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PodToken != requestToken {
+					t.Errorf("renewal body pod_token mismatch: err=%v got=%q", err, body.PodToken)
+				}
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"pod_token": responseToken})
+			}))
+			defer server.Close()
+			pods := podclient.Pods{Token: func(account, uid string) string {
+				tokenCalls.Add(1)
+				if account != approvalPodAccount || uid != pod.RuntimeID {
+					t.Errorf("renewal token arguments = (%q, %q), want (%q, %q)", account, uid, approvalPodAccount, pod.RuntimeID)
+				}
+				return requestToken
+			}}
+			var rawEvidence []byte
+			if tc.status == http.StatusOK {
+				membershipRenewEnrollment(t, &membershipEvidence{file: file}, server.URL, pods, pod)
+				rawEvidence, err = os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stopped := &membershipBodyFailure{TB: t, path: path}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					membershipRenewEnrollment(stopped, &membershipEvidence{file: file}, server.URL, pods, pod)
+				}()
+				testwait.Receive(t, "enrollment renewal refusal", done)
+				if stopped.message == "" || stopped.readErr != nil {
+					t.Fatalf("driver did not capture its pre-fatal renewal evidence: message=%q read_error=%v", stopped.message, stopped.readErr)
+				}
+				rawEvidence = stopped.evidence
+			}
+			if tokenCalls.Load() != 1 || renewCalls.Load() != 1 {
+				t.Fatalf("token calls=%d renew calls=%d, want 1 and 1", tokenCalls.Load(), renewCalls.Load())
+			}
+			if bytes.Contains(rawEvidence, []byte(requestToken)) || bytes.Contains(rawEvidence, []byte(responseToken)) {
+				t.Fatalf("renewal evidence leaked pod_token sentinel: %s", rawEvidence)
+			}
+			lines := bytes.Split(bytes.TrimSpace(rawEvidence), []byte("\n"))
+			if len(lines) != 1 {
+				t.Fatalf("renewal evidence rows=%d, want 1", len(lines))
+			}
+			wantRenewal := map[string]any{"kind": "supported-body-enrollment-renewal", "status": tc.status, "renewed": tc.status == http.StatusOK}
+			if got, want := membershipEvidenceRow(t, lines[0]), membershipWantRow(t, wantRenewal); !reflect.DeepEqual(got, want) {
+				t.Fatalf("enrollment renewal evidence=%v, want %v", got, want)
+			}
+			t.Logf("enrollment renewal status=%d evidence=%s", tc.status, lines[0])
+		})
+	}
 	t.Run("mutation_anchors", func(t *testing.T) {
 		module := testcheckout.Dir(t)
 		for {

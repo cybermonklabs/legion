@@ -54,7 +54,9 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 		if err := storetest.SeedBulkHistory(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, expired)
+		_, err := tx.Exec(ctx, `with changed as (
+			update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[]) returning record_id
+		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, expired)
 		return err
 	})
 	initReuseSeedSequence(t, ctx, m.Store.Pool)
@@ -135,7 +137,7 @@ func planBlocks(t testing.TB, label string, plan json.RawMessage) float64 {
 	return nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 }
 
-func TestReuseReadsFewerThanFiftyBlocks(t *testing.T) {
+func TestReuseReadsWithinTheWholeCallAllowance(t *testing.T) {
 	t.Parallel()
 	m, _, _ := hotReadFixture(t)
 	runReusePlanCases(t, m.Store, 10000)

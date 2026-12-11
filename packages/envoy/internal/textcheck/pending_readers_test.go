@@ -283,7 +283,7 @@ var pendingReaderContracts = []callerRow{
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go baseline_generated_test.go`),
 		tests: []namedTest{
-			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsFewerThanFiftyBlocks"),
+			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsWithinTheWholeCallAllowance"),
 			goTest("packages/envoy/internal/cipher/requests", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
 			goTest("packages/envoy/internal/cipher/requests", "TestLogicalReadEnvelopeIncludesEveryStatement"),
 			goTest("packages/envoy/internal/cipher/requests", "TestGeneratedBaselineLoadingFollowsSelectedSource"),
