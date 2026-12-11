@@ -187,6 +187,9 @@ cache_directory() {
 cache_directory BUN_INSTALL_CACHE_DIR "$work/cache/bun"
 cache_directory GOCACHE "$work/cache/go-build"
 cache_directory GOMODCACHE "$work/cache/go-mod"
+# Go makes downloaded modules read-only unless asked otherwise, and a non-root
+# cleanup could not remove a driver-owned cache. Keep any caller GOFLAGS.
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw"
 cache_directory XDG_CACHE_HOME "$work/cache/xdg"
 cache_directory npm_config_cache "$work/cache/npm"
 if [ "$install_browsers" -eq 1 ]; then

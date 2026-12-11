@@ -119,6 +119,8 @@ No database URL or credential is printed by the driver's input summary.
 Explicit `BUN_INSTALL_CACHE_DIR`, `GOCACHE`, `GOMODCACHE`, `XDG_CACHE_HOME` and `npm_config_cache` directories remain caller-owned.
 Relative cache paths resolve from the invoking directory.
 Without those inputs, their caches stay under the driver's scratch directory, never the default home caches.
+The driver appends `-modcacherw` to any inherited `GOFLAGS` before its Go commands.
+Go then writes downloaded modules as writable directories, so a non-root run can remove its own module cache.
 Temporary binaries and tool scratch stay there too.
 Use a short `TMPDIR`: the existing harness refuses PostgreSQL Unix socket paths that exceed the platform limit.
 
@@ -190,7 +192,7 @@ Only `run_end`, immediately after the final browser check, allows a PASS verdict
 A signal-ended run cannot become PASS because the last completed command returned 0.
 Signal statuses remain nonzero, and an early zero exit without the end mark becomes 1.
 
-On success, the driver removes its own scratch directory, including its temporary binary, default caches and downloaded browsers.
+On success, the driver removes its own scratch directory, including its temporary binary, default caches, writable module downloads and downloaded browsers.
 On failure, it retains that directory and prints its path beside the evidence path.
 The harness remains responsible for stopping its services and removing database data on either outcome.
 After inspecting a failure, remove only the exact printed scratch and evidence directories when their processes have stopped.
