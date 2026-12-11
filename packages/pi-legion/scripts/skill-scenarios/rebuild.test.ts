@@ -135,7 +135,7 @@ test("rebuild refuses a case of another repository", async () => {
   expect(fetches).toEqual([]);
 });
 
-test("rebuild reads Dispatch as of the case's time", async () => {
+test("rebuild reads Dispatch as of a tester case's time at the testing moment", async () => {
   const { dir, deps, objects, fetches } = fixture();
   const requests: { method: string; route: string }[] = [];
   const trades: URLSearchParams[] = [];
@@ -194,6 +194,9 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     dispatchReads: [overridePath],
     world: {
       ...kase.world,
+      role: "tester",
+      moment: "testing",
+      steps: ["implementer", "tester", "reviewer", "acceptance:owner"],
       dispatch: [{ path: overridePath, body: overrideBody }],
       evidence: {
         failedCheck: "example-check",

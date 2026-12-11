@@ -23,7 +23,8 @@ No token enters an argument, a file of the checkout or a log: each request reads
 A Job's manifest holds no credential either; the Job reads its tokens from its own pod's metadata server.
 When a token request to the metadata server fails, `collect-final.ts` and `forward-logs.ts` name the metadata server in what they print, not the API the token was for.
 
-The scripts call `bash`, `jq`, `curl`, `sha256sum`, `git`, `tar`, `kubectl`, `bun` and `dispatch`.
+The scripts call `bash`, `jq`, `curl`, `sha256sum`, `git`, `tar`, `kubectl`, `bun`, `dispatch` and `nats-server`.
+The two count controls start `nats-server`.
 `collect-final.ts` uses GNU `tar` and its compression programs `gzip`, `bzip2` and `xz`, all on `PATH`: a pack named `.tar.gz` may contain plain tar, gzip, bzip2, XZ or LZMA data.
 It checks the complete archive, every member's type (the first column of `tar --list --verbose`: a regular file or a directory) and every name before reading file contents to stdout; it extracts nothing onto the filesystem.
 A missing compression program is a pack fault with the decoder's diagnostic, not a malformed-archive diagnosis or a successful partial read.
@@ -97,7 +98,6 @@ The Job itself always uses the public endpoints.
 `collect-final.ts` refuses a batch with any other Job name or store key (exit 2) before any call or write, so no key deletes or fills a directory outside `store/` and no Job's record is written outside `jobs/`.
 `forward-collect.sh` refuses a batch with any other store key (exit 2) before any call or write, so its download deletes no directory outside `store/`, and `run-cell.sh` refuses any other key that `job.sh` prints (exit 2) before the batch file holds it.
 `collect-final.ts` and `forward-logs.ts` exit 1 when Cloud Logging names any other pod, before they write that pod's log, so no log is written outside the logs directory.
-The approved file map names `collect-final.py` and `held-cases.py` in its rows 190-191; `collect-final.ts` and `held-cases.ts` replace them by the architect's decision (dispatch://INFRA-5581/comment/bb60f85e-4957-440f-bf56-970e9f7b4939).
 
 ## Stage and hold the cases
 

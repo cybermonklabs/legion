@@ -1167,6 +1167,38 @@ describe.skipIf(missing)("the scored-runs tooling", () => {
     expect(readdirSync(fx.work).filter((file) => file.startsWith("batch-"))).toEqual([]);
   });
 
+  // Catches: a cell started over a replaced generation, changed bytes at the held generation,
+  // or a latest hold row whose source digest is missing or empty.
+  test.each(["generation", "md5", "missing source.sha256", "empty source.sha256"] as const)(
+    "run-cell.sh refuses a held bundle with %s before any Job or artifact write",
+    async (fault) => {
+      const fx = fixture();
+      cellWorld(fx);
+      const uri = `${HELD}W1/W1-01-A.json`;
+      if (fault === "generation") {
+        service.put(uri, service.at(uri).bytes);
+      } else if (fault === "md5") {
+        service.at(uri).bytes = new TextEncoder().encode("changed held bytes\n");
+      } else {
+        const log = path.join(fx.work, "held.jsonl");
+        const row = JSON.parse(lines(log)[0] ?? "");
+        if (fault === "missing source.sha256") delete row.source.sha256;
+        else row.source.sha256 = "";
+        writeFileSync(log, `${JSON.stringify(row)}\n`, { flag: "a" });
+      }
+      const result = await runCell(fx, COMMIT, "ctl-forward-only");
+      expect(result.code).toBe(2);
+      expect(result.err).toContain(
+        fault === "generation" || fault === "md5"
+          ? "differs from live storage:"
+          : "the hold of W1-01-A was staged from a source file of sha256"
+      );
+      expect(existsSync(path.join(fx.state, "kubectl.jsonl"))).toBe(false);
+      expect(existsSync(path.join(fx.state, "dispatch.log"))).toBe(false);
+      expect(readdirSync(fx.work).filter((file) => file.startsWith("batch-"))).toEqual([]);
+    }
+  );
+
   // ---- forward-collect.sh ----
 
   const RUN = "forward-only-retro-defect-head-1";

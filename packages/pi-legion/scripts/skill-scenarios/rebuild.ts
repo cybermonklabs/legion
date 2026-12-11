@@ -49,13 +49,14 @@ function isJsonText(text: string): boolean {
 /** Text that is one JSON value, as Dispatch's API answers. */
 const JsonText = z.string().refine(isJsonText, { message: "must be JSON text" });
 
-export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
+export const CASE_ROLES = ["implementer", "merger", "architect", "tester", "reviewer"] as const;
 export const CASE_MOMENTS = [
   "retro",
   "merging",
   "notice",
   "accepting",
   "implementing",
+  "testing",
   "reviewing",
   "retro-closed",
   "retro-merged",

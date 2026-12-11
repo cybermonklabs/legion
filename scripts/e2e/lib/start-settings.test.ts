@@ -2157,7 +2157,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
         refused: [
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',

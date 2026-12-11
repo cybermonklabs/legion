@@ -10,8 +10,8 @@
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
- *   fixtures.json   the gh stand-in's routes: `match`, `stdout?`, `stderr?`, `exit?` and
- *                   `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
+ *   fixtures.json   the gh stand-in's routes, defined by `GhRoute` in scored-runs-contracts.ts.
+ *                   Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
  *                   `{{MERGEABLE}}` and `{{MERGE_STATE}}` (gh-standin.ts). After the case's own
  *                   routes, a last route answers every other gh call with GitHub's 404 and exit 1.
  *   anchors.json    the case's list of anchors

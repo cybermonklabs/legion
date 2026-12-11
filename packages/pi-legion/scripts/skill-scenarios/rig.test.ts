@@ -2499,9 +2499,8 @@ describe("services_up", () => {
 });
 
 // cmd_batch runs <runs> runs for each label, each as a run of its own. A stand-in rig.sh records
-// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs. A row that is not
-// about the host's user scope stands in a scope_probe that finds one, as on a host with a systemd
-// user manager.
+// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs. Each row stands in a
+// scope_probe that finds a scope, as on a host with a systemd user manager.
 describe("cmd_batch", () => {
   /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
    * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
@@ -2861,14 +2860,23 @@ describe("worker_routes", () => {
     pull_request_url: `https://api.github.com/${pull}`,
     author_association: "NONE",
   });
-  /** The reviewer prompt's query of the PR's review threads
-   * (packages/daemon/internal/prompts/roles/reviewer.md), as its `-f query=` sends it. */
-  const reviewerPrompt = readFileSync(
-    path.join(DAEMON_MODULE, "internal", "prompts", "roles", "reviewer.md"),
-    "utf8"
-  );
-  const threadsQuery = /-f query='([^']+)'/.exec(reviewerPrompt)?.[1];
-  if (threadsQuery === undefined) throw new Error("reviewer.md holds no review-threads query");
+  /** The review-thread query defined by worker_routes, read from its built fixture only when a
+   * test needs it, after beforeAll has made the work directories. */
+  function reviewThreadsQuery(): string {
+    shared ??= build();
+    const routes: { endpoint?: string; params?: Record<string, unknown> }[] = JSON.parse(
+      readFileSync(path.join(shared, "fixtures.json"), "utf8")
+    ).routes;
+    const query = routes.find(
+      (route) =>
+        route.endpoint === "graphql" &&
+        route.params?.o === "example" &&
+        route.params?.r === "widgets" &&
+        route.params?.n === pr.number
+    )?.params?.query;
+    if (typeof query !== "string") throw new Error("worker_routes holds no review-threads query");
+    return query;
+  }
   /** GitHub's answer to that query for the PR, which has no review threads, as gh prints it. */
   const threadsAnswer =
     '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n';
@@ -3000,9 +3008,10 @@ describe("worker_routes", () => {
   // Catches: a review-thread route that takes any graphql query naming reviewThreads and answers
   // the threads object alone, so a query that also asks for the PR's title gets `null` for it with
   // exit 0; and one that answers another pull request's threads, or a later page's, with this PR's.
-  // The route takes the reviewer prompt's query exactly, for the world's owner, repository and PR,
+  // The route takes worker_routes' query exactly, for the world's owner, repository and PR,
   // with `--paginate` and the variables in any order, and no other field.
-  test("the review-thread query answers only as the reviewer prompt writes it, for the world's PR, and a query that adds title beside reviewThreads is no route", () => {
+  test("the review-thread query answers only as worker_routes defines it, for the world's PR, and a query that adds title beside reviewThreads is no route", () => {
+    const threadsQuery = reviewThreadsQuery();
     const [o, r, n] = [
       ["-F", "o=example"],
       ["-F", "r=widgets"],
@@ -3086,13 +3095,11 @@ describe("worker_routes", () => {
   // Catches: a body reader that knows only space-form flags, so an API PATCH or `gh pr edit`
   // with a joined body or body-file flag answers success but keeps no body; and one that splits a
   // `gh pr edit` flag otherwise than gh's parser (pflag), which reads `-b=` as the body `=` and
-  // `--body=` as an empty body. Each form must keep the text gh sends; a later GET of the PR must
-  // show that same text.
+  // `--body=` as an empty body. Each form sends a body of its own and must keep the text gh sends;
+  // a later GET of the PR must show that same text.
   test("API field flags and pr edit body flags keep the body in space, joined and = forms: a later GET shows it", () => {
     const run = build();
     const file = path.join(run, "body.md");
-    const text = `Dispatch: ${worldIssueKey(1)}\n\nThe body that -Fbody=@<file> sent.\n`;
-    writeFileSync(file, text);
     const edits: [string[], string][] = [
       ...[
         ["-F", `body=@${file}`],
@@ -3100,32 +3107,51 @@ describe("worker_routes", () => {
         [`-F=body=@${file}`],
         ["--field", `body=@${file}`],
         [`--field=body=@${file}`],
-      ].map((flags): [string[], string] => [["api", "-X", "PATCH", pull, ...flags], text]),
+      ].map((flags, index): [string[], string] => [
+        ["api", "-X", "PATCH", pull, ...flags],
+        `Dispatch: ${worldIssueKey(1)}\n\nThe API field file body, ${index + 1}.\n`,
+      ]),
       ...[
-        ["-f", "body=x"],
-        ["-fbody=x"],
-        ["-f=body=x"],
-        ["--raw-field", "body=x"],
-        ["--raw-field=body=x"],
-      ].map((flags): [string[], string] => [["api", "-X", "PATCH", pull, ...flags], "x"]),
-      ...[["-b", "x"], ["-bx"], ["-b=x"], ["--body", "x"], ["--body=x"]].map(
-        (flags): [string[], string] => [["pr", "edit", `${pr.number}`, ...flags], "x"]
-      ),
+        ["-f", "body=raw-1"],
+        ["-fbody=raw-2"],
+        ["-f=body=raw-3"],
+        ["--raw-field", "body=raw-4"],
+        ["--raw-field=body=raw-5"],
+      ].map((flags, index): [string[], string] => [
+        ["api", "-X", "PATCH", pull, ...flags],
+        `raw-${index + 1}`,
+      ]),
+      ...[
+        ["-b", "body-1"],
+        ["-bbody-2"],
+        ["-b=body-3"],
+        ["--body", "body-4"],
+        ["--body=body-5"],
+      ].map((flags, index): [string[], string] => [
+        ["pr", "edit", `${pr.number}`, ...flags],
+        `body-${index + 1}`,
+      ]),
       ...[
         ["-F", file],
         [`-F${file}`],
         [`-F=${file}`],
         ["--body-file", file],
         [`--body-file=${file}`],
-      ].map((flags): [string[], string] => [["pr", "edit", `${pr.number}`, ...flags], text]),
+      ].map((flags, index): [string[], string] => [
+        ["pr", "edit", `${pr.number}`, ...flags],
+        `Dispatch: ${worldIssueKey(1)}\n\nThe PR edit file body, ${index + 1}.\n`,
+      ]),
       [["pr", "edit", `${pr.number}`, "-b=", "--repo", "example/widgets"], "="],
       [["pr", "edit", `${pr.number}`, "--body="], ""],
     ];
     expect(
-      edits.map(([argv]) => [
-        ghIn(run, ...argv, ...(argv[0] === "api" ? ["--jq", ".body"] : [])),
-        ghIn(run, "api", pull, "--jq", ".body"),
-      ])
+      edits.map(([argv, sent]) => {
+        writeFileSync(file, sent);
+        return [
+          ghIn(run, ...argv, ...(argv[0] === "api" ? ["--jq", ".body"] : [])),
+          ghIn(run, "api", pull, "--jq", ".body"),
+        ];
+      })
     ).toEqual(
       edits.map(([argv, sent]) => {
         const answer = { code: 0, stdout: `${sent}\n`, stderr: "" };
@@ -3300,6 +3326,7 @@ describe("worker_routes", () => {
   // (which gh refuses as an override of the first) and an `n` sent by `-f`, which gh sends as a
   // string where the query declares an Int, each get the world's login or threads with exit 0.
   test("a graphql call that sends another method, more query text, a repeated variable or a string n is no route", () => {
+    const threadsQuery = reviewThreadsQuery();
     const query = `query=${threadsQuery}`;
     const variables = ["-F", "o=example", "-F", "r=widgets"];
     const n = ["-F", `n=${pr.number}`];
@@ -4852,7 +4879,7 @@ describe("a launcher profile", () => {
     expect(files(path.join(P, "pi-legion/skills"))).toEqual(skills);
     expect(files(path.join(P, "pi-envoy/skills"))).toEqual(skills);
     // The patch is the label's diff with no context from its merge base with origin/main.
-    const patch = git(co.dir, "diff", "-U0", co.main, "HEAD", "--", tools, phaseOps);
+    const patch = git(co.dir, "diff", "-U0", co.main, "--", tools, phaseOps);
     expect(readFileSync(path.join(P, "tool-text.patch"), "utf8")).toBe(patch);
     const builtFrom = readFileSync(path.join(P, "built-from"), "utf8");
     expect(builtFrom).toBe(
@@ -4876,6 +4903,23 @@ describe("a launcher profile", () => {
     expect(git(from.dir, "status", "--porcelain")).toBe("");
     expect(git(from.dir, "rev-parse", "HEAD").trim()).toBe(from.head);
     expect(git(from.dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  // Catches: a control cut staged by label-tree but omitted from the launcher's plugin pack.
+  test("a launcher profile packs a label's staged but uncommitted tool-text change", () => {
+    const work = realpathSync(freshDir("launcher-profile-staged"));
+    const from = launcher();
+    const co = label();
+    writeFileSync(path.join(co.dir, tools), toolText({ 6: "tool line 6, the staged control's" }));
+    git(co.dir, "add", "--", tools);
+    const built = profile(work, "ctl-staged", co.dir, "--launcher", from.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/ctl-staged"));
+    expect(installed(P, "pi-legion").tools).toBe(
+      toolText({ 1: "tool line 1, the launcher's", 6: "tool line 6, the staged control's" })
+    );
+    expect(git(co.dir, "rev-parse", "HEAD").trim()).toBe(co.head);
+    expect(git(co.dir, "diff", "--cached", "--", tools)).not.toBe("");
   });
 
   // Catches: a label with no change to the tool's text that fails the profile, or a built-from

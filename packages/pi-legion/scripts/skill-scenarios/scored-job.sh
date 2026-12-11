@@ -79,6 +79,9 @@
 # `UNKNOWN: <why>` line and exits 3. It needs no SKILL_SCENARIOS_MODEL and reads no model route;
 # it restores, installs and profiles nothing, starts no service and launches no run. It refuses
 # --cases, --path-check, --path-control, --smoke, --count and the label head.
+# It requires the checkout's packages to be installed: rig.sh label-tree imports
+# scored-runs-contracts.ts. The work directory must not already hold label-trees/<label>:
+# use a fresh SKILL_SCENARIOS_WORK or remove the earlier worktree before running it again.
 # tooling/label-cuts.sh compares each control label's tree with the tree its manifest's recipe
 # builds at another commit.
 #

@@ -289,7 +289,7 @@ It differs from the launcher's commit in two ways:
 - `skills/` is the label checkout's `skills/`, as its working tree holds it.
 
 - The label's own change to the `legion` tool's text is applied.
-  That change is the label checkout's diff with no lines of context from its merge base with `origin/main` to its `HEAD`, limited to `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts`.
+  That change is the label checkout's diff with no lines of context from its merge base with `origin/main` to its working tree, limited to `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts`.
   The rig applies it with `git apply --unidiff-zero`.
   If the change to a file does not apply, the profile build fails and names the file.
 

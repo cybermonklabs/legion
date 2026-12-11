@@ -109,7 +109,11 @@ if [ "$label" = head ]; then
 fi
 
 # The held bundles: exactly the source ids, each the live copy the held list records.
-listed=$("$here/stage-world.sh" list "$wid") || die "the held list of $wid failed"
+held_prefix=$SKILL_TOOL_HELD_PREFIX$wid/
+hbucket=$(gs_bucket "$held_prefix")
+items=$(gcs_items "$hbucket" "$(gs_path "$held_prefix")") || die "the held list of $wid failed"
+listed=$(jq -r --arg b "$hbucket" '"gs://\($b)/\(.name)"' <<<"$items" | LC_ALL=C sort) ||
+  die "the held list of $wid failed"
 held=() held_ids=()
 while IFS= read -r h; do
   [ -n "$h" ] || continue
@@ -131,10 +135,16 @@ hold_log=$work/held.jsonl
 index=$(bun "$here/held-cases.ts" "$hold_log") || die "held-cases.ts refused the held list $hold_log"
 for i in "${!held[@]}"; do
   h=${held[$i]} id=${held_ids[$i]}
-  gen=$(awk -F'\t' -v c="$id" -v u="$h" '$2 == c && $3 == u {print $4}' <<<"$index")
+  row=$(awk -F'\t' -v w="$wid" -v c="$id" -v u="$h" '$1 == w && $2 == c && $3 == u {print $4 "\t" $5}' <<<"$index")
+  IFS=$'\t' read -r gen md5 <<<"$row"
   [ -n "$gen" ] || die "the held list records no live hold of $id at $h: it is stale or of unknown origin"
-  recorded=$(jq -r --arg u "$h" --arg g "$gen" 'select(.held.uri? == $u and ((.held.generation // "") | tostring) == $g) | .source.sha256 // empty' "$hold_log" | tail -n 1)
-  [ -z "$recorded" ] || [ "$recorded" = "${source_sha[$id]}" ] ||
+  meta=$(jq -c --arg n "$(gs_path "$h")" 'select(.name == $n)' <<<"$items")
+  lgen=$(jq -r '.generation // "none"' <<<"$meta" 2>/dev/null || echo none)
+  lmd5=$(jq -r '.md5Hash // "none"' <<<"$meta" 2>/dev/null || echo none)
+  [ "$lgen" = "$gen" ] && [ "$lmd5" = "$md5" ] ||
+    die "the hold of $id at $h differs from live storage: held $gen $md5 live $lgen $lmd5"
+  recorded=$(jq -r --arg u "$h" --arg g "$gen" 'select(.held.uri? == $u and ((.held.generation // "") | tostring) == $g) | .source.sha256 // ""' "$hold_log" | tail -n 1)
+  [ -n "$recorded" ] && [ "$recorded" = "${source_sha[$id]}" ] ||
     die "the hold of $id was staged from a source file of sha256 $recorded, and $cases_dir holds one of ${source_sha[$id]}: it is stale"
 done
 

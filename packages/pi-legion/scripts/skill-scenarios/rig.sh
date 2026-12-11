@@ -947,7 +947,7 @@ checkout_commit() {
 #   - its skills/ replaced whole by the label checkout LABEL's skills/, as LABEL's working tree
 #     holds them, so a control's label tree packs its own;
 #   - LABEL's own change to the `legion` tool's text: LABEL's diff with no lines of context from its
-#     merge base with origin/main to its HEAD, of packages/pi-legion/src/tools.ts and
+#     merge base with origin/main to its working tree, of packages/pi-legion/src/tools.ts and
 #     packages/pi-shared/src/legion-phase-ops.ts alone, written to PATCH and applied with
 #     `git apply --unidiff-zero`. A file whose change does not apply fails the tree, naming the
 #     file, so a scored run never runs on the launcher's text in silence. An empty PATCH is no
@@ -975,7 +975,7 @@ plugin_tree() {
   cp -a "$label/skills" "$dir/skills"
   base=$(git -C "$label" merge-base HEAD origin/main) ||
     fail "the label checkout $label has no merge base with origin/main, where its own change to the legion tool's text starts"
-  git -C "$label" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "$base" HEAD -- "${files[@]}" >"$patch" ||
+  git -C "$label" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "$base" -- "${files[@]}" >"$patch" ||
     fail "cannot read the label checkout's change to the legion tool's text"
   [ -s "$patch" ] || return 0
   for file in "${files[@]}"; do
@@ -2722,11 +2722,11 @@ workspace_on() {
 # file name or a jq filter holds selects nothing, and a call to another host (by `--hostname` or
 # `GH_HOST`), to another repository, to another endpoint or of another method is no route.
 # The graphql routes answer two requests exactly (`params`): `viewer{login}`, with the login
-# `gh api user` answers, and the reviewer prompt's list of the PR's review threads
-# (packages/daemon/internal/prompts/roles/reviewer.md), with none: that query as `-f query=` sends
-# it, with `-F o=`, `-F r=` and `-F n=` naming PR's repository and number, with or without
-# `--paginate`. gh sends both as a POST. Every other graphql call, a query that asks for more than
-# these, another pull request's threads or a mutation such as resolveReviewThread, is no route.
+# `gh api user` answers, and the rig's own route definition of the PR's review-thread query,
+# with no threads: that query as `-f query=` sends it, with `-F o=`, `-F r=` and `-F n=` naming
+# PR's repository and number, with or without `--paginate`. gh sends both as a POST. Every other
+# graphql call, a query that asks for more than these, another pull request's threads or a mutation
+# such as resolveReviewThread, is no route.
 # The writes it answers are three, each as GitHub answers it, and each route names the fields it
 # takes (gh-standin.ts's `fields`), the ones the stand-in acts on, so a write that sends another,
 # which GitHub would act on, is no route:

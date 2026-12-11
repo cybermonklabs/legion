@@ -27,8 +27,10 @@ The path check uses the scripted model instead of scored case bundles and defaul
 
 `--tree-only` builds a forward control label's tree from its committed manifest and prints its tree path and label-tree record.
 It needs no model route, installs or profiles nothing, and launches no run.
+It requires the checkout's packages to be installed because `rig.sh label-tree` imports `scored-runs-contracts.ts`.
+The work directory must not already hold `label-trees/<label>`: use a fresh `SKILL_SCENARIOS_WORK` or remove the earlier worktree before running it again.
 See [Compare the control labels' cuts](../../../packages/pi-legion/scripts/skill-scenarios/tooling/README.md#compare-the-control-labels-cuts) for the comparison with another commit's manifest recipe.
 
 See [Score a rebuilt forward case set](../../../packages/pi-legion/scripts/skill-scenarios/README.md#score-a-rebuilt-forward-case-set) for the canonical setup and evidence procedure.
-Control labels apply manifests in fresh worktrees, as the [controls README](../../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#forward-control-labels) describes.
+Control labels apply manifests in fresh worktrees, as the [controls README](../../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#canonical-forward-controls) describes.
 `scored-job.sh`'s `label_worlds` lists the supported worlds for each label.
