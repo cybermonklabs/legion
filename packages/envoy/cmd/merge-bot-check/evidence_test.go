@@ -34,9 +34,9 @@ func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 		z := zip.NewWriter(w)
 		for _, name := range []string{"main-record.json", "other.json"} {
 			f, _ := z.Create(name)
-			fmt.Fprint(f, `{}`)
+			_, _ = fmt.Fprint(f, `{}`)
 		}
-		z.Close()
+		_ = z.Close()
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
@@ -54,22 +54,22 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 				switch {
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					if sub == "required-set" {
-						fmt.Fprint(w, `{}`)
+						_, _ = fmt.Fprint(w, `{}`)
 					} else {
-						json.NewEncoder(w).Encode(writer.Ruleset)
+						_ = json.NewEncoder(w).Encode(writer.Ruleset)
 					}
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-					fmt.Fprint(w, `{"jobs":[]}`)
+					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
-					json.NewEncoder(w).Encode(fixture.Run)
+					_ = json.NewEncoder(w).Encode(fixture.Run)
 				case r.URL.Path == "/search/issues":
-					fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)
+					_, _ = fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)
 				case r.URL.Path == "/api/v2/merge-bot/journal":
-					fmt.Fprint(w, `{"entries":[]}`)
+					_, _ = fmt.Fprint(w, `{"entries":[]}`)
 				case r.URL.Path == "/api/v2/merge-bot/shadow":
-					fmt.Fprint(w, `{"queue_reads":[]}`)
+					_, _ = fmt.Fprint(w, `{"queue_reads":[]}`)
 				case r.URL.Path == "/graphql":
-					fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`)
+					_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL)
 					http.NotFound(w, r)

@@ -48,11 +48,11 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/runs/101/attempts/1":
-			json.NewEncoder(w).Encode(fixture.Run)
+			_ = json.NewEncoder(w).Encode(fixture.Run)
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
-			json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			json.NewEncoder(w).Encode(map[string]any{"artifacts": []artifact{
+			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": []artifact{
 				{ID: 501, Name: "shard-plan"},
 				{ID: 601, Name: "bazel-results-changes-1"},
 				{ID: 603, Name: "bazel-results-browser-report-1"},
@@ -67,7 +67,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				t.Errorf("configuration read at wrong head: %s", r.URL)
 			}
 			b, _ := json.Marshal(fixture.Configurations)
-			json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)})
+			_ = json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)})
 		default:
 			for _, id := range []string{"1", "3", "6", "7", "8"} {
 				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/60"+id+"/zip" {
@@ -76,7 +76,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				}
 			}
 			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs") {
-				fmt.Fprint(w, cacheReadLine)
+				_, _ = fmt.Fprint(w, cacheReadLine)
 				return
 			}
 			t.Errorf("unexpected request %s", r.URL)
@@ -120,15 +120,15 @@ func TestWriterLiveUsesQueueReadsRatherThanBeforeCommit(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/repos/acme/widgets/rulesets/12331919":
-			json.NewEncoder(w).Encode(fixture.Ruleset)
+			_ = json.NewEncoder(w).Encode(fixture.Ruleset)
 		case "/api/v2/merge-bot/journal":
-			json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
 		case "/api/v2/merge-bot/shadow":
-			json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
+			_ = json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
 		case "/search/issues":
-			fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
+			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
 		case "/graphql":
-			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-09T01:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-09T01:01:00Z","reason":"manual","beforeCommit":{"oid":"9a37e1f1d8f7749a98577071132b136c59617362"}}]}}}}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-09T01:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-09T01:01:00Z","reason":"manual","beforeCommit":{"oid":"9a37e1f1d8f7749a98577071132b136c59617362"}}]}}}}}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -148,9 +148,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/search/issues":
-			fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
+			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
 		case "/repos/acme/widgets/pulls/1":
-			json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
 		case "/api/v2/merge-bot/groups":
 			groups := []groupRecord{}
 			for _, g := range fixture.Groups {
@@ -158,35 +158,35 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					groups = append(groups, g)
 				}
 			}
-			json.NewEncoder(w).Encode(map[string]any{"groups": groups})
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
 		case "/api/v2/merge-bot/staging":
-			json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
+			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
 		case "/api/v2/merge-bot/tree-checks":
 			checks := []treeCheck{}
 			if r.URL.Query().Get("day") == "2026-12-09" {
 				checks = append(checks, fixture.Landed[0].Check)
 			}
-			json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
+			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			json.NewEncoder(w).Encode(map[string]any{"workflow_runs": fixture.Runs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": fixture.Runs})
 		case "/repos/acme/widgets/actions/artifacts":
-			fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
+			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 		case "/repos/acme/widgets/actions/runs/700":
-			fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
+			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
 		case "/repos/acme/widgets/actions/runs/201/attempts/1":
-			json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
+			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
 		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
 			jobs := fixture.Landed[0].Evidence.Jobs
 			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
-			json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 		case "/repos/acme/widgets/actions/runs/201/artifacts":
-			fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
+			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
 		case "/repos/acme/widgets/actions/artifacts/701/zip":
 			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
 		case "/repos/acme/widgets/actions/artifacts/702/zip":
 			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
 		case "/repos/acme/widgets/git/commits/landed-c", "/repos/acme/widgets/git/commits/staged-c":
-			fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
+			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
