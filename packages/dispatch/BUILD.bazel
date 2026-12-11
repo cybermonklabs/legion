@@ -138,6 +138,8 @@ bun_test(
         # tsconfig.json (the comment above says which tests read them).
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
+        # Its Playwright listings load e2e/inline-writer-boundaries.e2e.ts, which reads the inventory.
+        "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
     ],
     git_index = True,
     script = "test:harness",
@@ -248,6 +250,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",
         "//scripts/e2e/lib:held-port.py",
     ],
 )

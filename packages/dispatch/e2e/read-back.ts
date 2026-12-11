@@ -34,6 +34,12 @@ export function engineDocument(markdown: string): DocumentJSON {
   return runEngine(markdown, "document") as DocumentJSON;
 }
 
+/** The Markdown the headless engine's writer (`createHeadlessProof`'s `serializeMarkdown`) writes
+ *  for its own parse of `markdown`, from engine-reading.ts. */
+export function engineWriting(markdown: string): string {
+  return runEngine(markdown, "writing") as string;
+}
+
 /** The headless engine's reading of stored markdown: each table's rows, as their cells' text. */
 export function engineTables(markdown: string): string[][][] {
   return engineReading(markdown).tables;

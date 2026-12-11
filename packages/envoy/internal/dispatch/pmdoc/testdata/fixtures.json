@@ -1211,6 +1211,442 @@
     }
   },
   {
+    "name": "astral-symbol-run-edges",
+    "markdown": "&#x73;&#x65;&#x65;&#x20;&#x61;**&#x1F600;&#x5A;&#x65;&#x64;**&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;**&#x5A;&#x65;&#x64;&#x1F600;**&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;**&#x1D11E;&#x5A;&#x65;&#x64;**&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;**&#x5A;&#x65;&#x64;&#x1D11E;**&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;*&#x1F600;&#x5A;&#x65;&#x64;*&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;*&#x5A;&#x65;&#x64;&#x1F600;*&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;*&#x1D11E;&#x5A;&#x65;&#x64;*&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;*&#x5A;&#x65;&#x64;&#x1D11E;*&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;~~&#x1F600;&#x5A;&#x65;&#x64;~~&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;~~&#x5A;&#x65;&#x64;&#x1F600;~~&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;~~&#x1D11E;&#x5A;&#x65;&#x64;~~&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;~~&#x5A;&#x65;&#x64;&#x1D11E;~~&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "😀Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "𝄞Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "😀Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "𝄞Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "emphasis",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "😀Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "Zed😀"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "𝄞Zed"
+            },
+            {
+              "type": "text",
+              "text": " here"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": "Zed𝄞"
+            },
+            {
+              "type": "text",
+              "text": "a here"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AWABAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFc2VlIGGGAQYGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAEHB/CfmIBaZWSGAQwGc3Ryb25nBG51bGyEAQ0FIGhlcmUoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVBHNlZSCGARkGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAEaB1plZPCfmICGAR8Gc3Ryb25nBG51bGyEASAGYSBoZXJlKAABFAdibG9ja0lkAXcIYi0wMDAwMDKHARQDCXBhcmFncmFwaAcAASgGBAABKQVzZWUgYYYBLgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAS8H8J2EnlplZIYBNAZzdHJvbmcEbnVsbIQBNQUgaGVyZSgAASgHYmxvY2tJZAF3CGItMDAwMDAzhwEoAwlwYXJhZ3JhcGgHAAE8BgQAAT0Ec2VlIIYBQQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAUIHWmVk8J2EnoYBRwZzdHJvbmcEbnVsbIQBSAZhIGhlcmUoAAE8B2Jsb2NrSWQBdwhiLTAwMDAwNIcBPAMJcGFyYWdyYXBoBwABUAYEAAFRBXNlZSBhhgFWCGVtcGhhc2lzDnsibWFya2VyIjoiKiJ9hAFXB/CfmIBaZWSGAVwIZW1waGFzaXMEbnVsbIQBXQUgaGVyZSgAAVAHYmxvY2tJZAF3CGItMDAwMDA1hwFQAwlwYXJhZ3JhcGgHAAFkBgQAAWUEc2VlIIYBaQhlbXBoYXNpcw57Im1hcmtlciI6IioifYQBagdaZWTwn5iAhgFvCGVtcGhhc2lzBG51bGyEAXAGYSBoZXJlKAABZAdibG9ja0lkAXcIYi0wMDAwMDaHAWQDCXBhcmFncmFwaAcAAXgGBAABeQVzZWUgYYYBfghlbXBoYXNpcw57Im1hcmtlciI6IioifYQBfwfwnYSeWmVkhgGEAQhlbXBoYXNpcwRudWxshAGFAQUgaGVyZSgAAXgHYmxvY2tJZAF3CGItMDAwMDA3hwF4AwlwYXJhZ3JhcGgHAAGMAQYEAAGNAQRzZWUghgGRAQhlbXBoYXNpcw57Im1hcmtlciI6IioifYQBkgEHWmVk8J2EnoYBlwEIZW1waGFzaXMEbnVsbIQBmAEGYSBoZXJlKAABjAEHYmxvY2tJZAF3CGItMDAwMDA4hwGMAQMJcGFyYWdyYXBoBwABoAEGBAABoQEFc2VlIGGGAaYBDnN0cmlrZV90aHJvdWdoAnt9hAGnAQfwn5iAWmVkhgGsAQ5zdHJpa2VfdGhyb3VnaARudWxshAGtAQUgaGVyZSgAAaABB2Jsb2NrSWQBdwhiLTAwMDAwOYcBoAEDCXBhcmFncmFwaAcAAbQBBgQAAbUBBHNlZSCGAbkBDnN0cmlrZV90aHJvdWdoAnt9hAG6AQdaZWTwn5iAhgG/AQ5zdHJpa2VfdGhyb3VnaARudWxshAHAAQZhIGhlcmUoAAG0AQdibG9ja0lkAXcIYi0wMDAwMTCHAbQBAwlwYXJhZ3JhcGgHAAHIAQYEAAHJAQVzZWUgYYYBzgEOc3RyaWtlX3Rocm91Z2gCe32EAc8BB/CdhJ5aZWSGAdQBDnN0cmlrZV90aHJvdWdoBG51bGyEAdUBBSBoZXJlKAAByAEHYmxvY2tJZAF3CGItMDAwMDExhwHIAQMJcGFyYWdyYXBoBwAB3AEGBAAB3QEEc2VlIIYB4QEOc3RyaWtlX3Rocm91Z2gCe32EAeIBB1plZPCdhJ6GAecBDnN0cmlrZV90aHJvdWdoBG51bGyEAegBBmEgaGVyZSgAAdwBB2Jsb2NrSWQBdwhiLTAwMDAxMgA=",
+    "rendered_by_milkdown": "see a**😀Zed** here\n\nsee **Zed😀**a here\n\nsee a**𝄞Zed** here\n\nsee **Zed𝄞**a here\n\nsee a*😀Zed* here\n\nsee *Zed😀*a here\n\nsee a*𝄞Zed* here\n\nsee *Zed𝄞*a here\n\nsee a~~😀Zed~~ here\n\nsee ~~Zed😀~~a here\n\nsee a~~𝄞Zed~~ here\n\nsee ~~Zed𝄞~~a here\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [
+            "😀Zed"
+          ],
+          "struck": [],
+          "text": "see a😀Zed here"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "Zed😀"
+          ],
+          "struck": [],
+          "text": "see Zed😀a here"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "𝄞Zed"
+          ],
+          "struck": [],
+          "text": "see a𝄞Zed here"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "Zed𝄞"
+          ],
+          "struck": [],
+          "text": "see Zed𝄞a here"
+        },
+        {
+          "emphasized": [
+            "😀Zed"
+          ],
+          "strong": [],
+          "struck": [],
+          "text": "see a😀Zed here"
+        },
+        {
+          "emphasized": [
+            "Zed😀"
+          ],
+          "strong": [],
+          "struck": [],
+          "text": "see Zed😀a here"
+        },
+        {
+          "emphasized": [
+            "𝄞Zed"
+          ],
+          "strong": [],
+          "struck": [],
+          "text": "see a𝄞Zed here"
+        },
+        {
+          "emphasized": [
+            "Zed𝄞"
+          ],
+          "strong": [],
+          "struck": [],
+          "text": "see Zed𝄞a here"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            "😀Zed"
+          ],
+          "text": "see a😀Zed here"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            "Zed😀"
+          ],
+          "text": "see Zed😀a here"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            "𝄞Zed"
+          ],
+          "text": "see a𝄞Zed here"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            "Zed𝄞"
+          ],
+          "text": "see Zed𝄞a here"
+        }
+      ]
+    }
+  },
+  {
     "name": "bare-address-after-punctuation",
     "markdown": "see www\\.x.test b\n\nsee HTTP\\://x.test b\n\nsee http\\://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n\\(www.x.test b\n\n\"www.a.test/?u=https://b.test\"\n\n\"https://x.test\" b\n\nx;https://x.test/a_ b\n\nx;https://x.test/a<b c\n\nx;https://a.test/*b* c\n\nsee http\\://x.test/a_ b\n\nsee http\\://x.test/a<b c\n\néhttps://x.test b\n\nx—https://x.test b\n\nx;www.x.test b\n\nx]https://x.test b\n\nx|https://x.test b\n\nx!https://x.test b\n\n&amp;https://x.test b\n\nx\"https://x.test\" b\n\n[https://x.test b\n\nx1https://x.test b\n\n`c`;https://x.test b\n\nfoo;\nhttps://x.test b\n\nSee <http://e.test/a\\\\b now.\n\nwww.e.test*b*\n\n`www.e.test_\n\nMail mailto:a@b.test now.\n\nMail xmpp:a@b.test now.\n\nx;a@b.test end\n\nwww.a@b.test\n\nMail a'b@c.test now.\n\nMail a!b@c.test now.\n\nMail a@b.test1 now.\n\n_a@b.test_\n\n\"a@b.test\"\n\na@-b.test\n\na\\@b.test\n\n\\<a@b.test>\n\n\\*a@b.test c\n\néa@b.test c\n\nx&amp;a@b.test c\n\nsee www\\.a@b.test\n\nx;mailto:a@b.test end\n\nx^a@b.test end\n\na~b~x@y.co\n\n~~a c~~x@y.co\n\n| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n",
     "pm_json": {
@@ -68679,6 +69115,130 @@
     }
   },
   {
+    "name": "punctuation-led-strong-after-a-letter",
+    "markdown": "see &#x61;**!Zed** her\n\nsee &#x61;**?Zed** her\n\nsee &#x61;**(Zed** her\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "!Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "?Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "(Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFc2VlIGGGAQYGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAEHBCFaZWSGAQsGc3Ryb25nBG51bGyEAQwEIGhlcigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAESBgQAARMFc2VlIGGGARgGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAEZBD9aZWSGAR0Gc3Ryb25nBG51bGyEAR4EIGhlcigAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwlwYXJhZ3JhcGgHAAEkBgQAASUFc2VlIGGGASoGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAErBChaZWSGAS8Gc3Ryb25nBG51bGyEATAEIGhlcigAASQHYmxvY2tJZAF3CGItMDAwMDAzAA==",
+    "rendered_by_milkdown": "see &#x61;**!Zed** her\n\nsee &#x61;**?Zed** her\n\nsee &#x61;**(Zed** her\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [
+            "!Zed"
+          ],
+          "struck": [],
+          "text": "see a!Zed her"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "?Zed"
+          ],
+          "struck": [],
+          "text": "see a?Zed her"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "(Zed"
+          ],
+          "struck": [],
+          "text": "see a(Zed her"
+        }
+      ]
+    }
+  },
+  {
     "name": "quote-with-lazy-lines",
     "markdown": "> quoted\nlazy 0\nlazy 1\nlazy 2\nlazy 3\nlazy 4\nlazy 5\nlazy 6\nlazy 7\nlazy 8\nlazy 9\nlazy 10\nlazy 11\nlazy 12\nlazy 13\nlazy 14\nlazy 15\nlazy 16\nlazy 17\nlazy 18\nlazy 19\nlazy 20\nlazy 21\nlazy 22\nlazy 23\n\n> second\n> marked\nlazy again\n\nAfter.\n",
     "pm_json": {
@@ -80843,6 +81403,55 @@
     }
   },
   {
+    "name": "strikethrough-on-punctuation-after-a-letter",
+    "markdown": "&#x61;~~.b~~c\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strike_through"
+                }
+              ],
+              "text": ".b"
+            },
+            {
+              "type": "text",
+              "text": "c"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEBYYYBAg5zdHJpa2VfdGhyb3VnaAJ7fYQBAwIuYoYBBQ5zdHJpa2VfdGhyb3VnaARudWxshAEGAWMoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "a~~.b~~c\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [
+            ".b"
+          ],
+          "text": "a.bc"
+        }
+      ]
+    }
+  },
+  {
     "name": "strikethrough-run-lengths",
     "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~a~ text.\n\n~~a ~b~~ c~\n\n~a ~~b~~ c~\n\n~a~~b~\n\n~a~~ ~~b~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| ~a~~ |\n\n# ~a~~\n\n[~a~~](u)\n\n![~a~~](u)\n\n[~\\~~](u)\n\n\\~~a~~\n\na\\~~~b~~\n\n~\\~~~\n\nx ~\\~~ y ~\\~~\n\n\\\\~~a~~\n\n\\\\\\~~a~\n\n\\\\\\~~a~~\n\n\\\\\\\\~~a~~\n\n\\~\\~~a~~\n\n\\~~~a~~ b\n\n| h |\n| --- |\n| ~\\~~ |\n",
     "pm_json": {
@@ -81702,6 +82311,144 @@
             "~"
           ],
           "text": "~"
+        }
+      ]
+    }
+  },
+  {
+    "name": "strong-beside-words",
+    "markdown": "see **Zed** her\n\nsee a**Zed** her\n\nsee a\\*\\*!Zed\\*\\* her\n\n**Bold**Read her\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "see a**!Zed** her"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Bold"
+            },
+            {
+              "type": "text",
+              "text": "Read her"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARsBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEEc2VlIIYBBQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAQYDWmVkhgEJBnN0cm9uZwRudWxshAEKBCBoZXIoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABEAYEAAERBXNlZSBhhgEWBnN0cm9uZw57Im1hcmtlciI6IioifYQBFwNaZWSGARoGc3Ryb25nBG51bGyEARsEIGhlcigAARAHYmxvY2tJZAF3CGItMDAwMDAyhwEQAwlwYXJhZ3JhcGgHAAEhBgQAASIRc2VlIGEqKiFaZWQqKiBoZXIoAAEhB2Jsb2NrSWQBdwhiLTAwMDAwM4cBIQMJcGFyYWdyYXBoBwABNQYGAAE2BnN0cm9uZw57Im1hcmtlciI6IioifYQBNwRCb2xkhgE7BnN0cm9uZwRudWxshAE8CFJlYWQgaGVyKAABNQdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": "see **Zed** her\n\nsee a**Zed** her\n\nsee a\\*\\*!Zed\\*\\* her\n\n**Bold**Read her\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [
+            "Zed"
+          ],
+          "struck": [],
+          "text": "see Zed her"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "Zed"
+          ],
+          "struck": [],
+          "text": "see aZed her"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "see a**!Zed** her"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "Bold"
+          ],
+          "struck": [],
+          "text": "BoldRead her"
         }
       ]
     }
@@ -92591,6 +93338,58 @@
           "strong": [],
           "struck": [],
           "text": "a"
+        }
+      ]
+    }
+  },
+  {
+    "name": "two-spaces-before-strong",
+    "markdown": "&#x20; **Zed** her\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "  "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "Zed"
+            },
+            {
+              "type": "text",
+              "text": " her"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQECICCGAQMGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAEEA1plZIYBBwZzdHJvbmcEbnVsbIQBCAQgaGVyKAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "&#x20; **Zed** her\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [
+            "Zed"
+          ],
+          "struck": [],
+          "text": "Zed her"
         }
       ]
     }
