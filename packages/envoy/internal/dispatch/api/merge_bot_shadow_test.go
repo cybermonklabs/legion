@@ -594,20 +594,26 @@ func TestTheShadowReportDoesNotUseAnOutcomeFromAnEarlierQueueEntry(t *testing.T)
 		name       string
 		conclusion string
 		verdict    string
+		groupSHA   string
 	}{
-		{name: "later success", conclusion: "success", verdict: "lands"},
-		{name: "later member failure", conclusion: "failure", verdict: "leaves"},
+		{name: "later success", conclusion: "success", verdict: "lands", groupSHA: "earlier"},
+		{name: "later member failure", conclusion: "failure", verdict: "leaves", groupSHA: "earlier"},
+		{name: "waiting exit before later success", conclusion: "success", verdict: "lands"},
+		{name: "waiting exit before later member failure", conclusion: "failure", verdict: "leaves"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			earlier := shadowOutcome(1, mergebot.OutcomeLeftOther, shadowAt(1, 20), 99, "")
-			earlier.GroupSHA = "earlier"
+			earlier.GroupSHA = row.groupSHA
+			if row.groupSHA == "" {
+				earlier.Run = 0
+			}
 			records := &shadowRecords{
 				groups: []mergebot.Group{
 					{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "old-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
 					{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 30), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
 				},
 				reads: []mergebot.QueueRead{
-					shadowQueueRead(shadowAt(1, 0), "earlier", 1),
+					shadowQueueRead(shadowAt(1, 0), row.groupSHA, 1),
 					{Repo: shadowRepo, ReadAt: shadowAt(2, 0), Groups: []mergebot.QueueGroup{}},
 					shadowQueueRead(shadowAt(3, 0), "later", 1),
 				},
@@ -628,6 +634,33 @@ func TestTheShadowReportDoesNotUseAnOutcomeFromAnEarlierQueueEntry(t *testing.T)
 			want := mergeBotShadowDifferenceV2{Kind: "unknown", Number: 1, GitHub: "unknown", Bot: row.verdict, Reason: "outcome_not_recorded"}
 			if !slices.Contains(run.Differences, want) || slices.ContainsFunc(run.Differences, func(d mergeBotShadowDifferenceV2) bool { return d.Kind == "outcome" }) {
 				t.Errorf("later run differences = %+v, want an unknown comparison rather than an old entry's verdict", run.Differences)
+			}
+		})
+	}
+}
+
+func TestTheShadowReportAttachesAnUnobservedMergeAtOrAfterItsMembershipRead(t *testing.T) {
+	t.Parallel()
+	for _, offset := range []time.Duration{0, time.Minute} {
+		t.Run(offset.String(), func(t *testing.T) {
+			t.Parallel()
+			readAt := shadowAt(1, 0)
+			landed := shadowOutcome(1, mergebot.OutcomeLanded, readAt.Add(offset), 0, "")
+			records := &shadowRecords{
+				groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}}},
+				reads: []mergebot.QueueRead{
+					shadowQueueRead(readAt, "g", 1),
+				},
+				outcomes: []mergebot.Outcome{landed},
+				bases:    map[string]string{"g": "base"},
+			}
+			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g", created: readAt, conclusion: "success"}}, nil)
+			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+			if run.BotVerdict != "lands" || len(run.Members) != 1 || run.Members[0].Outcome == nil || run.Members[0].Outcome.Kind != mergebot.OutcomeLanded {
+				t.Fatalf("unobserved merge at or after membership was not attached: %+v", run)
+			}
+			if len(run.Differences) != 0 {
+				t.Errorf("known merge acquired a false difference: %+v", run.Differences)
 			}
 		})
 	}

@@ -224,13 +224,15 @@ type DispatchArgs struct {
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
 	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
-	// MergeWindowQueueCaps is each repository's merge queue cap, by its owner/name: the merge
-	// window frees a pull request for entry into that repository's queue only while the queue
-	// holds fewer entries than its cap. Each repository is one of mergeWindowRepos, compared
-	// without case, named once, and each cap is at least 1. The component renders the caps as
-	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the names, joined by
-	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
-	// clusterOnly.
+	// MergeWindowQueueCaps is each repository's configured merge queue cap, by its owner/name.
+	// A cap applies only while the recorded base-branch required checks include the exact name
+	// merge-window; otherwise the effective cap is 0 and the window plans no tail removal.
+	// While a cap applies, the merge window frees a pull request for entry into that repository's
+	// queue only while the queue holds fewer entries than its cap. Each repository is one of
+	// mergeWindowRepos, compared without case, named once, and each cap is at least 1. The component
+	// renders the caps as DISPATCH_MERGE_WINDOW_QUEUE_CAPS, `owner/name=<cap>` in the order of the
+	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
+	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
 	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
 	// Print records groups and queue outcomes without GitHub writes. Stage also builds,

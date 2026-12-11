@@ -25,7 +25,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- migrations").
 create table merge_bot_groups (
     repo text not null,
     id uuid not null,
@@ -33,6 +33,8 @@ create table merge_bot_groups (
     judgement bigint not null,
     base_sha text not null,
     members jsonb not null,
+    -- mergebot.ParseGroupSizes bounds size to the positive math.MaxInt32 configuration domain.
+    -- squawk-ignore prefer-bigint-over-int
     size integer not null,
     left_out jsonb not null,
     mode text not null,

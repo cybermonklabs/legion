@@ -1,28 +1,15 @@
 -- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
--- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7
--- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:be7fdf2438515c476f6224e4f2ab1c27819c9daa254b946b15e250feb55f5c4d
 --
 -- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
 -- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
 -- row-wide time does not prove a mergeability read. Only writeWindowMergeableRead writes this
 -- nullable column, with the query's own database-clock start, in the pair's write statement.
 --
--- The barrier runs only while a configured repository is in print mode. That process captures
--- its start from the database clock once at boot and accepts MERGEABLE only at or after that
--- start. With every repository off, snapshots remain unchanged and no targeted freshness read
--- runs. Normal mergeability reads keep stamping this column in every mode.
+-- A print-enabled process captures its start from the database clock once at boot and accepts
+-- MERGEABLE only from a read begun at or after that time. writeWindowMergeableRead stamps this
+-- column in every mode.
 --
--- The registry records each live print process's cutoff in server_process_mergeable_barriers.
--- The evaluator keeps its own cutoff. The reconcile selects against the greatest of its own
--- cutoff and the newest cutoff whose server_processes heartbeat is live. An earlier reconcile
--- holder therefore repairs evidence for a later evaluator. Each pass reads at most 20 oldest
--- stale candidates first, so C stable candidates need ceil(C/20) successful five-minute passes
--- after the newest live cutoff. The four-minute deadline and earlier refresh wakes are unchanged.
--- GitHub/database errors and event-fenced reads remain unknown, never fresh.
---
--- This is additive rather than a replacement identity for the earlier pair migration: accepting
--- that migration's earlier text would not add this column to a database that already ran it.
--- No default, backfill or constraint: the ALTER rewrites no rows and refuses no existing value.
+-- No default, backfill or constraint: the ALTER rewrites and refuses no rows.
 -- The runner bounds the table-lock wait; the lock lasts through commit. Old builds ignore this
 -- column, and rollback leaves it in place. Keep the separate off-first rollout order.
 alter table pull_request_window_facts add column mergeable_read_at timestamptz;

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,7 +53,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head string) (merg
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
 // answered them: the block id of each before_merge check whose pass does not stand.
-func gateResultsOf(checks []model.CheckBlock) mergebot.IssueResults {
+func gateResultsOf(checks []displaymodel.CheckBlock) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	for _, check := range checks {
 		if check.When == docs.CheckWhenBeforeMerge && check.PassStands.Answer != model.PassStandsYes {

@@ -43,8 +43,8 @@ type windowMergeableTarget struct {
 }
 
 // WithMergeableReadSince enables bounded repair for every live print process. since is this
-// process's cutoff; liveWindow is the existing registry heartbeat window, supplied at boot.
-// The evaluator keeps its own cutoff. Zero since keeps an ordinary reconcile.
+// process's cutoff; liveWindow is the registry heartbeat window, supplied at boot.
+// The evaluator keeps its own cutoff. Zero since uses the live print processes' cutoffs alone.
 func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow time.Duration) *WindowReconcile {
 	r.mergeableReadSince, r.mergeableLiveWindow = since, liveWindow
 	return r
@@ -52,24 +52,30 @@ func (r *WindowReconcile) WithMergeableReadSince(since time.Time, liveWindow tim
 
 func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windowPassCost) error {
 	r.mergeableMore = false
-	if r.mergeableReadSince.IsZero() {
-		return nil
-	}
 	if r.mergeableLiveWindow <= 0 {
 		return errors.New("mergeability refresh needs a positive process liveness window")
 	}
+	var ownCutoff *time.Time
+	if !r.mergeableReadSince.IsZero() {
+		ownCutoff = &r.mergeableReadSince
+	}
 	rows, err := r.pool.Query(ctx, `
+		with cutoff as materialized (
+			select greatest($2::timestamptz, (
+				select max(b.read_since) from server_processes p
+				join server_process_mergeable_barriers b on b.instance = p.instance
+				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
+		)
 		select f.repo, h.number, h.head_sha, h.base_ref
 		from pull_request_heads h
 		join pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
-		where lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
+		cross join cutoff
+		where cutoff.read_since is not null
+			and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
 			and f.head_sha = h.head_sha
-			and (f.mergeable_read_at is null or f.mergeable_read_at < greatest($2, (
-				select max(b.read_since) from server_processes p
-				join server_process_mergeable_barriers b on b.instance = p.instance
-				where p.heartbeat_at > now() - make_interval(secs => $4))))
+			and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
 		order by f.mergeable_read_at nulls first, f.repo, h.number limit $3`,
-		r.repos, r.mergeableReadSince, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
+		r.repos, ownCutoff, windowMergeableReads+1, r.mergeableLiveWindow.Seconds())
 	if err != nil {
 		return err
 	}

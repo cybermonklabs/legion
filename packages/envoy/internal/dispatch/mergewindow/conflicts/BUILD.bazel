@@ -27,6 +27,8 @@ go_test(
     ],
     embed = [":conflicts"],
     deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
