@@ -2426,6 +2426,10 @@ The default Postgres limit of 100 is below the limit for both processes.
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
+When `DISPATCH_TEST_POOL_IDLE` is unset, the server preserves the parsed pgxpool configuration, including any idle timeout and health-check period in `DATABASE_URL`.
+A test process given `DISPATCH_TEST_POOL_IDLE`, which is refused without `DISPATCH_TEST_HOOKS=1`, overrides those values: it sets `MaxConnIdleTime` to that positive Go duration and `HealthCheckPeriod` to `max(idle/5, 1s)` on the shared pool and every separate pool copied from its configuration (`store.WithMaxConnIdleTime`).
+By design it closes live idle connections, but production's pool-size ceilings stay unchanged unless the independent `DISPATCH_TEST_POOL_BUDGET` is set.
+
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
 kube-proxy and the front door spread load per connection, not per request, so while callers reuse their keep-alive connections a process that has just rolled in gets little traffic;
