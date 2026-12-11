@@ -196,20 +196,33 @@ async function pressKey(page: Page, key: string): Promise<void> {
 /** What a row types, a letter a key, while it waits for a change to land between two keys. */
 const LANDING_KEYS = "fghijklmnopqrstuvwxy".repeat(3);
 
-/** Types `LANDING_KEYS` a letter at a time into whatever holds the focus until `landed` answers
- *  true, asking before each letter, and answers the letters it typed. The run goes on while the
- *  page lands the change, so each key still comes within a run's pause of the one before however
- *  long the landing takes, and the change lands between two keys of one typed run. Fails when the
- *  change has not landed after the last letter. */
-async function typeWhileLanding(page: Page, landed: () => Promise<boolean>): Promise<string> {
-  let typed = "";
-  for (const letter of LANDING_KEYS) {
-    if (await landed()) return typed;
-    await page.keyboard.type(letter);
-    typed += letter;
-  }
-  if (await landed()) return typed;
-  throw new Error(`the change had not landed after ${LANDING_KEYS.length} keys`);
+/** Starts `land` and types at most `LANDING_KEYS.length` letters into whatever holds the focus
+ *  while the action and its settled page assertions are pending. Answers the letters typed once
+ *  both have finished; the caller then types its next key after the observed change. The existing
+ *  input recorder and `withinRunPause` still decide whether every input came within RUN_PAUSE.
+ *  Fails if the change is still pending after the last letter, joining both promises on failure
+ *  too, so neither an action nor a key is left running. */
+async function typeWhileLanding(page: Page, land: () => Promise<void>): Promise<string> {
+  let finished = false;
+  const landing = land().finally(() => {
+    finished = true;
+  });
+  const typing = (async () => {
+    let typed = "";
+    for (const letter of LANDING_KEYS) {
+      if (finished) return typed;
+      // Pace real keys so the finite supply covers a server round trip without a typing pause.
+      await page.keyboard.type(letter, { delay: 50 });
+      typed += letter;
+    }
+    if (finished) return typed;
+    throw new Error(`the change had not landed after ${LANDING_KEYS.length} keys`);
+  })();
+  // Observe rejection at once; `finished` stops typing after the current key even on failure.
+  const [changed, typed] = await Promise.allSettled([landing, typing]);
+  if (changed.status === "rejected") throw changed.reason;
+  if (typed.status === "rejected") throw typed.reason;
+  return typed.value;
 }
 
 /** Presses each of `keys` as `pressKey` does, and reads `field` after each. */
@@ -1729,8 +1742,10 @@ async function acrossStatusMove(page: Page): Promise<LandedRun> {
     {
       keys: "d",
       until: async () => {
-        await patchIssue(world.target, { status: "todo" });
-        landing = await typeWhileLanding(page, async () => (await moved.count()) > 0);
+        landing = await typeWhileLanding(page, async () => {
+          await patchIssue(world.target, { status: "todo" });
+          await settled((within) => expect(moved).toBeVisible(within));
+        });
       },
     },
     { keys: "e" },
@@ -1777,8 +1792,10 @@ async function acrossNewMarks(page: Page): Promise<LandedRun> {
     {
       keys: "abc",
       until: async () => {
-        await route.continue();
-        landing = await typeWhileLanding(page, async () => (await marks.count()) === 0);
+        landing = await typeWhileLanding(page, async () => {
+          await route.continue();
+          await settled((within) => expect(marks).toHaveCount(0, within));
+        });
       },
     },
     { keys: "Ze" },
@@ -2329,9 +2346,9 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
 // A read between two keys takes a node out of view with no press of the reader's: a thread's own
 // read mark once it has dwelled, or another of the reader's sessions reading it, folds the node,
 // takes it off the page or moves it past the Agents list's window. Each row types `abc`, End and
-// `Z`, lets the read go, waits until the node is out of view, types `e` and undoes twice: End ends
-// the first typed run, and `Ze` is one more, in a play whose typed runs each came within a run's
-// pause (`withinRunPause`).
+// `Z`, lets the read go and keeps typing while the node leaves view, then types `e` and undoes
+// twice: End ends the first typed run, and the keys after it are one more, in a play whose typed
+// runs each came within a run's pause (`withinRunPause`).
 // ---------------------------------------------------------------------------------------------
 
 /** The page's read mark of one thread (`useMarkThreadRead`). */
@@ -2385,9 +2402,9 @@ interface ReadScene {
   readonly target: Locator;
   /** Lets the read go: the page's held mark, or another session's read through the API. */
   readonly read: () => Promise<unknown>;
-  /** Whether the page shows what it shows once the read has landed, read once with no wait: the
-   *  row asks it between two keys of its second typed run (`typeWhileLanding`). */
-  readonly landed?: () => Promise<boolean>;
+  /** Waits for any further page state that shows the read has taken effect, alongside the node
+   *  leaving view while the row keeps typing (`typeWhileLanding`). */
+  readonly landed?: () => Promise<void>;
 }
 
 /** The typed runs of a read row: `abc`, and `Ze` with the letters typed while the read lands. */
@@ -2422,11 +2439,11 @@ async function typeAcrossRead(
         {
           keys: "Z",
           until: async () => {
-            await scene.read();
-            landing = await typeWhileLanding(
-              page,
-              async () => (await shown.count()) === 0 && (await (scene.landed?.() ?? true))
-            );
+            landing = await typeWhileLanding(page, async () => {
+              await scene.read();
+              await settled((within) => expect(shown).toHaveCount(0, within));
+              await scene.landed?.();
+            });
           },
         },
         { keys: "e" },
@@ -2465,7 +2482,7 @@ async function foldedThreadReply(page: Page): Promise<ReadScene> {
   const earlier = pane.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    landed: () => earlier.isVisible(),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
     target,
   };
@@ -2502,7 +2519,7 @@ async function foldedAskReply(page: Page): Promise<ReadScene> {
   const earlier = thread.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
-    landed: () => earlier.isVisible(),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
     target,
   };
@@ -2578,7 +2595,7 @@ async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   await expect(countOf(waiting)).toHaveText("2");
   return {
     field: itemOf(waiting, { id: kept, kind: "thread" }).getByRole("textbox", { name: "Reply" }),
-    landed: async () => (await countOf(waiting).innerText()).trim() === "1",
+    landed: () => settled((within) => expect(countOf(waiting)).toHaveText("1", within)),
     read: () => markThreadRead(read, readThrough),
     target: itemOf(waiting, { id: read, kind: "thread" }),
   };
@@ -2650,7 +2667,7 @@ async function wideBarRead(page: Page): Promise<ReadScene> {
   const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
   return {
     field: inboxPane(page).getByRole("textbox", { name: "Reply" }),
-    landed: async () => (await unread.count()) === 0,
+    landed: () => settled((within) => expect(unread).toHaveCount(0, within)),
     read: () => route.continue(),
     target: control(controlRow(page), CONTROL.moreMenu),
   };
@@ -2714,12 +2731,15 @@ for (const place of ["past the window", "into a closed group"] as const) {
     await expect(replierRow).toHaveAttribute("data-agent-section", "needs-you");
     if (place === "into a closed group") await toggleAgentGroup(page, "active");
     await keeperRow.getByRole("button", { exact: true, name: "Keeper" }).click();
-    const needsYouOfOne = needsYou.and(page.getByRole("button", { name: /^Needs you \(1[,)]/ }));
     return {
       field: keeperRow.getByRole("textbox", { name: "Comment" }),
       // What decides the row's scope: the moved row is in no part of the page - past the rows the
       // window draws, or in its closed group - once Needs you counts one.
-      landed: async () => (await needsYouOfOne.count()) > 0 && (await replierRow.count()) === 0,
+      landed: () =>
+        settled(async (within) => {
+          await expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/, within);
+          await expect(replierRow).toHaveCount(0, within);
+        }),
       read: () => putAgentState(REPLIER, { read_through: readThrough }),
       target: replierRow,
     };
