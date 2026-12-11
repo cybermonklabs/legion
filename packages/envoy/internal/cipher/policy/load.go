@@ -345,10 +345,10 @@ const (
 
 // tagRefusals names each reason the load gives a refusal of a secret's tags, as Set.TagRefusal
 // reads it: a refusal of its own tags or, for a profile, its source's, which the profile takes
-// them from. A rule over them refuses it, a change of them made it, and only another change of
-// them lifts it. A reason not named here is no tag refusal: its name, its store, its value, the
-// broker's configuration or the profiles file alone gives it, which a read, a new value or a
-// change outside its tags can lift. ReasonProfileSourceMissing is not named either, since the
+// them from. These rules hold tags to policy, including the profiles file's namespaces and kinds.
+// A reason not named here is no tag refusal: its name, its store, its value, the broker's
+// configuration or the profiles file alone gives it, which a read, a new value or a change
+// outside its tags can lift. ReasonProfileSourceMissing is not named either, since the
 // refusal of the profile's source classes it (TagRefusal).
 var tagRefusals = map[string]bool{
 	// The readers of each tag, and the rules over them (TagRules).

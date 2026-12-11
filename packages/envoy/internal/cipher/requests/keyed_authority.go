@@ -264,8 +264,8 @@ var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the
 // own denial (*policyDenial), a target the key's profile refuses (ErrTargetRefused), a lifetime
 // past the key's max-grant (ErrGrantRequiresLifetime), and, for a key the model judge decided
 // (record.JudgeLogin), a name set refuses for a refusal of its tags (policy.Set.TagRefusal), such
-// as an admin tag on a judge-tier key: the judge's decision holds only while the key's tags let
-// the judge decide it, and only another change of them lifts such a refusal. Four causes pause
+// as an admin tag on a judge-tier key: the judge's decision holds only while the key's current
+// policy lets the judge decide it. Four causes pause
 // both instead: a name set does not serve for any other cause (one waiting for its value, refused
 // for its value or its store, or not listed), and any name set does not serve of a key a person
 // decided or the policy gave automatically; a requesters group the broker has not read

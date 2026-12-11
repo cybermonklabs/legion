@@ -2797,10 +2797,10 @@ the judge decided the same way (`admin-tier` for an `admin` tag that leaves the 
 `guidance-required`, `judge-max-grant-required`, or another tag rule): the release that finds the
 key no longer served, and the next request that would reuse the grant, end it for good
 (`GRANT_NOT_LIVE`, `the policy load refuses <key>'s tags (<reason>)`, with its detail where it has
-one), since only another change of its tags would serve the key again. A key the policy stops
-serving for any other cause (one waiting for its value, one refused for its value or its store, one
-the store no longer lists), and any unserved key of a grant a person decided, pauses the grant
-instead: it is refused `GRANT_NOT_LIVE` and
+one). The same ending applies when a namespace or proxy-kind definition changes while the key's
+tags do not. A key the policy stops serving for any other cause (one waiting for its value, one
+refused for its value or its store, or no longer listed), and any unserved key of a grant a person
+decided, pauses the grant instead: it is refused `GRANT_NOT_LIVE` and
 releases again once the key is served. A valid guidance-only edit ends no live grant. What the
 reason says is the judge's to read against the guidance, and no part of the chain check.
 
