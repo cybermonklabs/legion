@@ -26,7 +26,14 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
-import { firstFocusableIn, focusLost, focusOwnStop } from "../../components/focus-place";
+import {
+  armAtRowMarks,
+  armHandOff,
+  firstFocusableIn,
+  focusLost,
+  focusOwnStop,
+  pressMadeIn,
+} from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -1291,9 +1298,21 @@ function InboxBody({
   const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
+  /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
+   *  (`followFocus`): one of the reading strip's (`PHONE_READING_STRIP`), one of the list's own
+   *  bar's (`PhoneInboxBar`), or an item control the selection bar holds in the strip's place
+   *  (`PHONE_ITEM_CONTROLS`). It keeps whether that control stood in the selection bar, the bar or
+   *  strip it stood in (`place`), the row the reading view showed, and which item control it is:
+   *  what the phone's hand-off between its bars (after the column's own, below `paneScroller`)
+   *  reads once the selection bar's coming or going has taken that control away, or hidden it,
+   *  with no focus event. That hand-off moves the focus only where the coming or going is the
+   *  reader's own act - a press or a key of theirs made in this Inbox is still armed
+   *  (`pressMadeIn`) - and leaves the focus on the body after any other, since a refetch or
+   *  another session's change can empty the selection under a reader who pressed nothing. */
   const phoneBarFocus = useRef<{
     element: HTMLElement;
     selected: boolean;
+    place: Element;
     row: string | undefined;
     matchingControl: string | undefined;
   } | null>(null);
@@ -2032,13 +2051,19 @@ function InboxBody({
    *  column's noted focus is told to be in (`paneFocus`). Nothing else writes it, so the record
    *  itself still names a row and nothing more. */
   const shownQuestion = useRef<string | undefined>(undefined);
-  /** The element in the column that holds the focus, and the question the column showed as it
-   *  took it: what the column's own hand-off reads once a commit has taken that element away
-   *  (below `paneScroller`). Noted by the document's `focusin` below, and forgotten wherever the
-   *  focus lands outside a column still drawn, wherever it leaves the column for nothing
-   *  (`forgetPaneReturn`), and at a step of the selection taken with the focus outside the column
-   *  (`move`), so a reader who left the column is owed no hand-off. */
-  const paneFocus = useRef<{ element: Element; question: string | undefined } | null>(null);
+  /** The element in the column that holds the focus, the column's wrapper it is in (`pressMadeIn`
+   *  reads it, since it can go with the element) and the question the column shows, as the
+   *  document's `focusin` below notes them, forgotten where the focus leaves the column
+   *  (`followFocus`, `forgetPaneReturn`, `move`). The column's own hand-off (below `paneScroller`)
+   *  is the one writer of `ownLeave`, its decision at the commit that takes the element away, and
+   *  makes the note anew without it once the column shows another question with the element still
+   *  in the page (`components/focus-place.ts`'s doc has the rule). */
+  const paneFocus = useRef<{
+    element: Element;
+    pane: Element;
+    question: string | undefined;
+    ownLeave?: boolean;
+  } | null>(null);
   /** The list row that held the reader's focus when the Inbox last looked, or null where none
    *  did: what the row hand-off below reads once a commit has taken that row away (below
    *  `paneScroller`). Three places write it: the document's `focusin` below, at every focus move,
@@ -2094,13 +2119,15 @@ function InboxBody({
   // takes nothing it still needs. The same listener notes the element the focus lands on inside
   // the column for the column's own hand-off (`paneFocus`), and forgets it wherever the focus
   // lands outside a column still drawn. While the column is being let go, `paneRef` is already
-  // null: React detaches the wrapper's ref before the cleanups of the refs inside it, and the
-  // card's form hands the focus to the column's stop from its own (`useAnswerFormFocus`'s
-  // `handOffFocus`), a stop that goes with the column. That focus is no reader leaving the
-  // column, so the note stands for the column drawn next to hand the focus to its own stop. A
-  // form that the reader's own Send took away hands off through `useSendFormRef`
-  // (`own-send-landing.ts`): the focus falls to the body, which raises no `focusin`, so the note
-  // stands the same way.
+  // null: React detaches the wrapper's ref before the cleanups of the refs inside it. The card's
+  // form hands the focus to the column's stop only once that commit is done and only while the
+  // column still shows its ask (`useAnswerFormFocus`'s `handOffFocus`), so a column that goes
+  // takes no such focus, and the focus falls to the body, which raises no `focusin`: the note
+  // stands for the column drawn next to hand the focus to its own stop. A form that the reader's
+  // own Send took away hands off through `useSendFormRef` (`own-send-landing.ts`): the focus
+  // falls to the body the same way, so the note stands then too. It also notes a control of the
+  // phone's bars the focus lands on, for their own hand-off (`phoneBarFocus`), and forgets it
+  // wherever else the focus lands.
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
@@ -2118,23 +2145,27 @@ function InboxBody({
       phoneBarFocus.current = null;
       if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
         const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
-        const selected = bulkBarRef.current?.contains(focused) === true;
-        const strip = focused.closest(PHONE_READING_STRIP);
-        if (
-          strip !== null ||
-          focused.closest("[data-inbox-phone-bar]") !== null ||
-          (selected && matchingControl !== undefined)
-        ) {
+        const bar = bulkBarRef.current;
+        const selected = bar?.contains(focused) === true;
+        // The selection bar is noted for an item control alone; the strip and the list's own bar
+        // for any control of theirs.
+        const place =
+          selected && matchingControl !== undefined
+            ? bar
+            : (focused.closest(PHONE_READING_STRIP) ?? focused.closest("[data-inbox-phone-bar]"));
+        if (place !== null) {
           phoneBarFocus.current = {
             element: focused,
             matchingControl,
+            place,
             row: paneRef.current?.dataset.inboxReadingRow,
             selected,
           };
         }
       }
-      if (focused !== null && paneRef.current?.contains(focused) === true) {
-        paneFocus.current = { element: focused, question: shownQuestion.current };
+      const pane = paneRef.current;
+      if (focused !== null && pane?.contains(focused) === true) {
+        paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
       paneReturn.current = null;
@@ -2184,17 +2215,45 @@ function InboxBody({
     const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
     return state !== undefined && state !== "open";
   };
+  /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
+   *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it
+   *  (`PaneFrame`'s `armOnPress`): the commit that key's step or dismissal makes, which takes the
+   *  question away, is then a loss the reader caused (`armHandOff`, `pressMadeIn`). A key from
+   *  anywhere else arms nothing here. */
+  const armPaneKey = () => {
+    const focused = document.activeElement;
+    const pane = paneRef.current;
+    if (focused !== null && pane?.contains(focused) === true) armHandOff(focused, pane);
+  };
+  /** Arms the phone's hand-off between its bars (after the column's own, below `paneScroller`) for
+   *  a key of the reader's that marks or unmarks rows - `x` and Shift+X - with the focus on the
+   *  control that hand-off has noted (`phoneBarFocus`), as `armPaneKey` arms the column's for a key
+   *  in the column: the selection bar's coming or going that key makes is then the reader's own act
+   *  (`armHandOff`, `pressMadeIn`). Armed at the Inbox's region, which stays in the page when the
+   *  bar goes and takes the item control it held with it. A key from anywhere else arms nothing
+   *  here. */
+  const armPhoneBarKey = () => {
+    const held = phoneBarFocus.current;
+    const region = regionRef.current;
+    if (held !== null && region !== null && held.element === document.activeElement) {
+      armHandOff(held.element, region);
+    }
+  };
   /** One step of the reader's, in whichever mode the Inbox is in. Beside the list, focus on the
    *  selected row or in its column moves to the destination before selection swaps the pane.
    *  An undrawn destination uses the window's existing request, owned by a row or the list's
    *  own stop rather than a column that selection may disconnect.
    *
    *  A closed question leaves focus in the column, as it does after the Inbox read removes its
-   *  row. The narrow reading view has no visible list to focus. */
+   *  row. The narrow reading view has no visible list to focus.
+   *
+   *  A step taken with the focus in the column is the reader's own act there, so it arms the
+   *  column's hand-off as a press in the column does (`armPaneKey`). */
   const move = (delta: 1 | -1, event: Event, onFocus?: (id: string) => void) => {
     const inPane = focusInPane();
     const inColumn = mode === "columns" && inPane;
-    if (!inPane) paneFocus.current = null;
+    if (inPane) armPaneKey();
+    else paneFocus.current = null;
     if (!keysOnShownRow) {
       step(delta, onFocus);
       return;
@@ -2285,59 +2344,45 @@ function InboxBody({
     }
     return lost ? stop : null;
   };
-  // The column's own hand-off, for the focus its question took with it. A press in the head that
-  // takes away the question the column shows - its Snooze, Assign to me under the Unassigned
-  // filter, a thread's Dismiss - and a question the server takes away under the reader's focus
-  // both take the selected row off the list: the column goes with it, in a commit that draws
-  // none, and the selection's settling hands the next row the selection on the layout lane, so
-  // the column is drawn again for that row in the same task (`pane-selection.ts`). The focus the
-  // column held has fallen to the body, and what now stands where it was is the next question,
-  // not what the reader pressed for. So the focus goes to the column's own focus stop, with no
-  // scroll, whoever caused the loss, and `j`, `k` and Enter answer from there as they do from the
-  // body. It runs on the layout lane, in the commit that draws the column again. A focus that has
-  // gone somewhere by then is none of this hand-off's. Nor is a focus the column lost while it
-  // still shows the same question - an editor a press opened in place - except while that
-  // question's own Send lets its row leave (`ownSend.leaving`): the hand-off then moves any focus
-  // the column lost, whichever element held it. The form of that Send is one: a Send whose
-  // read-back still lists the question lets its form go with the column still showing it, and
-  // that form hands off nothing itself (`useSendFormRef`). `focusLost`, not the body alone, so an
-  // engine that names a removed element focused until its focus fixup is read the same way. Where
-  // the commit draws no column or view stop, it moves only a loss the reader caused, to the list's
-  // own stop where the list holds no row (`focusEmptyList`).
+  // The column's own hand-off (`paneFocus`): at the commit that takes the noted element away it
+  // decides whether the question's own Send took it (`ownSend.leaving`), and there, or at the
+  // commit that draws the next question's column where that one draws none, it moves the lost
+  // focus to the column's stop for that Send, or for a press or a key of the reader's armed in the
+  // column once it shows another question (`pressMadeIn`), and with no column stop drawn to the
+  // list's own stop as `focusEmptyList` says. A note still in the page once the column shows
+  // another question is made anew for that question (`components/focus-place.ts`'s doc has the
+  // rule).
   useLayoutEffect(() => {
     const noted = paneFocus.current;
-    if (noted === null || noted.element.isConnected) return;
+    if (noted === null) return;
+    const question = noted.question;
+    if (noted.element.isConnected) {
+      const shown = shownQuestion.current;
+      if (question !== shown) {
+        paneFocus.current = { element: noted.element, pane: noted.pane, question: shown };
+      }
+      return;
+    }
+    noted.ownLeave ??= question !== undefined && ownSend.leaving(question);
     const stop = lostFocusStop();
     if (stop === undefined) return;
     paneFocus.current = null;
-    const question = noted.question;
-    const ownLeave = question !== undefined && ownSend.leaving(question);
+    const ownLeave = noted.ownLeave;
     if (stop === null) {
       const readerWrite = ownLeave || (question !== undefined && leftByReader(question));
       focusEmptyList(listScroller.current, noted.element, readerWrite);
-    } else if (paneSelection.id !== question || ownLeave) {
+    } else if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave) {
       stop.focus({ preventScroll: true });
     }
   });
-  // The hand-off of a list row that holds the reader's focus (`rowFocus`) and leaves because its
-  // own Send lets it follow the read (`ownSend.leaving`). Beside the column: at the read itself
-  // while the column shows that row and the Send is out, and at the read the write's answer
-  // brings once it has answered, a row the list kept past a read included. The row takes the
-  // focus with it to the body, and the column's own hand-off above reads no focus in the column,
-  // the focus having been in the list. So the focus goes to the column's own focus stop, with no
-  // scroll (`lostFocusStop`), as the focus an own Send from the column took does, and the
-  // column's hand-off carries it from there to the next question's stop. Below 1280 px, in the
-  // list the reader came back to from the row's reading view, the row goes once its write has
-  // answered and a read has left it out, and the focus goes where the row stood among the rows
-  // before that commit (`rowFocusPlace`): the next row's own stop, else the row before it, else
-  // the list's own stop (`landWhereRowStood`). Either decides once, at the commit that takes the
-  // row away, from what the row's own Send says in that commit. Where that commit draws no
-  // column, it keeps the decision (`rowGone`) for the commit that draws one and reads no own-Send
-  // mark there: the mark can go in between (`afterSelection`), as it does when the motion hold
-  // adopts a read after its read-back settled. A focus the reader has placed somewhere else by
-  // then is left there. Where the commit draws no column or view stop, it moves only a loss the
-  // reader caused, whatever took the row away, to the list's own stop where the list holds no row
-  // (`focusEmptyList`).
+  // The hand-off of a list row that held the reader's focus (`rowFocus`) once a commit has taken
+  // it away: where the row's own Send let it follow the read (`ownSend.leaving` at that commit, or
+  // `rowGone` kept from a commit that drew no column to the next), it moves the focus with no
+  // scroll to the column's stop, from which the column's own hand-off above decides again as the
+  // column goes, or below 1280 px to where the row stood among the rows (`landWhereRowStood`).
+  // Where the commit draws no column or view stop, it moves a loss of the reader's to the list's
+  // own stop where the list holds no row (`focusEmptyList`; `components/focus-place.ts`'s doc has
+  // the rule).
   /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
    *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
    *  focus stop. Null at every other commit. */
@@ -2369,8 +2414,40 @@ function InboxBody({
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
-  // A bar replacement can remove or hide its focused control without a focus event. Remember
-  // the origin before the commit, then land only if no other control took focus in the meantime.
+  // A press on a row's mark arms the phone's hand-off between its bars (below) while that hand-off
+  // has a control of those bars noted (`phoneBarFocus`), as the selection bar arms one while it is
+  // drawn (`SelectionBar`): with no bar drawn yet, nothing else arms for the mark whose tick brings
+  // the bar, and a click that moves no focus, as a script's does, leaves the focus on the list's
+  // own bar, which the bar's coming hides. A press that focuses the mark first has dropped the
+  // note (`followFocus`), so it arms nothing here. Heard on the document (`armAtRowMarks`), before
+  // the row's own handler marks the row. What it accepts reads refs alone, so it binds once on
+  // mount.
+  useEffect(
+    () =>
+      armAtRowMarks(
+        (mark) => phoneBarFocus.current !== null && regionRef.current?.contains(mark) === true
+      ),
+    []
+  );
+  // The phone's hand-off between its bars (`phoneBarFocus`). On a phone the selection bar stands
+  // in the reading strip's place, and in the list's own bar's, while rows are marked: its coming
+  // takes away the strip's control that held the focus, or hides the list bar's, and its going
+  // takes away the item control it held, each with no focus event, so the note made before the
+  // commit is read after it. Where that coming or going is the reader's own act - a press or a key
+  // of theirs made in this Inbox is still armed (`pressMadeIn`, read of the bar or strip the
+  // control stood in, which may have gone with it, and of the Inbox's region) - the focus goes,
+  // with no scroll, to the same item control in the bar or the strip that came, else to the
+  // reading view's own stop (`paneScroller`), else to the bar's first control, and only where no
+  // other control has taken the focus in the meantime. The reader's acts that bring the bar or
+  // take it away arm so: their `x` or Shift+X on the noted control (`armPhoneBarKey`), a press on
+  // a row's mark (above), and Clear selection or a bar action whose write empties the selection,
+  // which arm at the bar's root (`SelectionBar`). Escape from a control of the bar over the
+  // reading view leaves the view (`leave-reading`) and keeps the marks, so it drops the note rather
+  // than taking the bar away. A coming or going the reader did not cause - a refetch, or another
+  // session's change, that takes the marked rows out of the list, with nothing of theirs armed -
+  // leaves the focus where the loss left it, on the body, and nothing scrolls, as
+  // `components/focus-place.ts` answers every such loss. The note is dropped once the page is no
+  // longer the phone's, or the reading view shows another row.
   useLayoutEffect(() => {
     const held = phoneBarFocus.current;
     if (held === null) return;
@@ -2384,6 +2461,11 @@ function InboxBody({
       return;
     }
     if (!stillFocused && !focusLost()) {
+      phoneBarFocus.current = null;
+      return;
+    }
+    const region = regionRef.current;
+    if (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region))) {
       phoneBarFocus.current = null;
       return;
     }
@@ -2769,7 +2851,11 @@ function InboxBody({
       palette: false,
       run: () => {
         const id = markableRow();
-        if (id !== undefined) onMark(id);
+        if (id === undefined) return;
+        // From a control of the phone's bars, the bar's coming or going is the reader's own act
+        // there (`armPhoneBarKey`).
+        armPhoneBarKey();
+        onMark(id);
       },
       when: () => markableRow() !== undefined,
     },
@@ -2783,7 +2869,10 @@ function InboxBody({
       palette: false,
       run: () => {
         const id = markableRow();
-        if (id !== undefined) markRange(id, true);
+        if (id === undefined) return;
+        // As `x` arms from a control of the phone's bars (`armPhoneBarKey`).
+        armPhoneBarKey();
+        markRange(id, true);
       },
       when: () => markableRow() !== undefined,
     },
@@ -2818,7 +2907,10 @@ function InboxBody({
         : `Dismiss the ${acted} thread`,
       run: () => {
         const named = dismissableRow();
-        if (named !== undefined) dismissRows([named]);
+        if (named === undefined) return;
+        // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
+        armPaneKey();
+        dismissRows([named]);
       },
       // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
       // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
@@ -4274,7 +4366,7 @@ function InboxBody({
     // The box the column scrolls in has the browser's own scroll anchoring off, as the project
     // List's box has (`components/DataTable.tsx`): the anchor keeps the reader's row in it, and
     // the anchor gives the box this value back when its hold after a press ends
-    // (`ViewportAnchor`'s `releaseNativeAnchoring`). With it on, WebKit at 1440 px scrolled the
+    // (`AnchoringHold.release`). With it on, WebKit at 1440 px scrolled the
     // box 134 px after the bar's Snooze of two rows above the view, once the hold had ended and
     // the rows left in a commit the anchor did not hold, with no scroll of the page's own. The
     // other layouts keep the browser's anchoring: there the section scrolls nothing, and `none`

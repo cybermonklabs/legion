@@ -1,8 +1,8 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor, within } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -357,6 +357,70 @@ test("the menu offers Ask back only where the main half reads Answer", async () 
     none.unmount();
   }
 });
+// The choice a question-shaped answer offers is the form's, which outlives the body that drew it:
+// an ask closed and reopened elsewhere draws it again. Ask back instead takes the focus for the
+// reader's own submit, once: drawn again after the close took away the reader's control or Ask
+// back instead itself, the focus on the body, it takes none, whether or not the reader acted
+// meanwhile. The module doc of `components/focus-place.ts` states the rule.
+test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
+  "Ask back instead drawn again for the kept choice, %s, takes no focus",
+  async (since) => {
+    const user = userEvent.setup();
+    const draft = "Can we try the smaller batch first?";
+    const open = openAsk({ options: [] });
+    const withdrawn = openAsk({
+      resolution: {
+        actor: { id: "bob", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "withdrawn",
+        reason: "Withdrawn by the close of CORE-1.",
+      },
+      options: [],
+      state: "resolved",
+    });
+    const held: { reopen?: (isOpen: boolean) => void } = {};
+    function Reopened(): ReactNode {
+      const [isOpen, setOpen] = useState(true);
+      held.reopen = setOpen;
+      return (
+        <>
+          {/* The page's own control, which the close takes away, as it takes Edit title. */}
+          {isOpen ? <button type="button">Edit title</button> : null}
+          <Body ask={isOpen ? open : withdrawn} />
+        </>
+      );
+    }
+    const view = draw(<Reopened />);
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste(draft);
+      await user.click(page.getByRole("button", { name: "Answer" }));
+      const offered = await page.findByRole("button", { name: "Ask back instead" });
+      expect(offered, "the reader's own submit gave Ask back instead no focus").toHaveFocus();
+
+      if (since === "after the reader acted elsewhere") {
+        await user.click(page.getByRole("button", { name: "Edit title" }));
+      }
+      act(() => held.reopen?.(false));
+      expect(page.queryByRole("button", { name: "Ask back instead" })).toBe(null);
+      expect(document.activeElement, "the close did not leave the focus on the body").toBe(
+        document.body
+      );
+
+      act(() => held.reopen?.(true));
+      await page.findByRole("button", { name: "Ask back instead" });
+      expect(page.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+        draft
+      );
+      expect(document.activeElement, "Ask back instead drawn again took the focus").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("an approval request draws its mark, its document, Approve and Request changes, and the approval it follows with Show diff", async () => {
   const view = draw(<Body ask={approvalAsk()} kindWords />);

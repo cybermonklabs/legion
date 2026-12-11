@@ -26,6 +26,7 @@ import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
@@ -1552,7 +1553,61 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
-test("a form refusal keeps focus on the answer box when the reader moves there while Answer is pending", async () => {
+// A press whose refusal comes after the reader moved the focus out of the card, to a control a
+// live update then takes away: the focus fell to the body for no act of the press's, and the
+// refusal leaves it there rather than move it to Answer. On both surfaces Answer is held while the
+// answer is out (`RefusableButton`'s `busy`: `aria-disabled`, never `disabled`), so it keeps the
+// focus, and the reader moves on from Answer.
+for (const surface of ["inside", "outside"] as const) {
+  test(`a form refusal of a card ${surface} NoTooltips that comes after a live update took away the control the reader moved to leaves the focus on the body`, async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<Ask>();
+    const input = ask({
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+    });
+    answerAskAnswers().mockReturnValue(refused.promise);
+    const card = (
+      <div data-testid="row" tabIndex={-1}>
+        <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
+      </div>
+    );
+    const page = (elsewhere: boolean) => (
+      <>
+        {surface === "inside" ? <NoTooltips>{card}</NoTooltips> : card}
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </>
+    );
+    const { queryClient, view } = renderCard(page(true));
+
+    try {
+      const shown = view.getByTestId("ask-ask-1");
+      await user.click(await within(shown).findByRole("radio", { name: /^Approve/ }));
+      const answer = within(shown).getByRole("button", { name: "Answer" });
+      await user.click(answer);
+      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeTruthy());
+      expect(document.activeElement).toBe(answer);
+
+      await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>{page(false)}</QueryClientProvider>
+        </MemoryRouter>
+      );
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => refused.reject(specFormRefusal()));
+      expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
+      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeNull());
+      await act(async () => {});
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a form refusal keeps focus on the reason field when the reader moves there while Answer is pending", async () => {
   const user = userEvent.setup();
   const input = ask({
     kind: "approval",
@@ -1653,7 +1708,7 @@ test("a card of the request that the person did not press shows Dispatch's form 
     act(() =>
       setFormRefusal("ask:ask-1", {
         error: specFormRefusal(),
-        press: { at: Number.MAX_SAFE_INTEGER, surface: 0, versions: undefined },
+        press: { at: Number.MAX_SAFE_INTEGER, byReader: true, surface: 0, versions: undefined },
       })
     );
 
