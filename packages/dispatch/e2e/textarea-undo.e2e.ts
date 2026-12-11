@@ -676,8 +676,12 @@ test("comment: a run typed while the page is busy is one undo step, timed by its
   for (const key of "abc") await Promise.all(keys.type(key));
   await expect(field).toHaveValue("abc");
   const busy = busyPage(page, 800);
+  // Time for the page to start its 800 ms hold, so it takes `d` more than a run's pause after
+  // `c`, though `d` is typed within a run's pause of `c`; the scope check below asserts both.
   await sleep(100);
   const d = keys.type("d");
+  // `e` follows `d` by 100 ms, within a run's pause, which the scope check asserts, and is meant
+  // to reach the page while the 800 ms hold still runs.
   await sleep(100);
   const e = keys.type("e");
   await Promise.all([busy, ...d, ...e]);
@@ -709,10 +713,16 @@ test("comment: a pause typed while the page is busy ends the run, timed by its k
   await expect(field).toHaveValue("ab");
   // The page is busy before `c`, so it takes `c`, `d` and `e` together once it is free.
   const busy = busyPage(page, 1000);
+  // Time for the page to start its 1 s hold, so it takes `c` late, together with `d`; the scope
+  // check below asserts the page took `c` and `d` within a run's pause of each other.
   await sleep(50);
   const c = keys.type("c");
+  // A pause longer than a run's, on purpose: it ends the typed run although the busy page takes
+  // `c` and `d` together (R1). The wait is the row's boundary, not a wait for the page.
   await sleep(RUN_PAUSE + 100);
   const d = keys.type("d");
+  // `e` follows `d` by 100 ms, within a run's pause, which the scope check asserts, and is meant
+  // to reach the page while the 1 s hold still runs.
   await sleep(100);
   const e = keys.type("e");
   await Promise.all([busy, ...c, ...d, ...e]);
