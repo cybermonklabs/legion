@@ -228,12 +228,14 @@ test("comment: Tab and Shift+Tab keep a caret inside the words and move one befo
   }
 });
 
-// SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter in the header and body
-// cells of a table inside a list item with an item after it, and in a header cell on an item's
-// marker line where the table starts, at the first level and in a sublist. A table row is no list
-// item line: the keys do what they do in a table outside a list. Tab and Shift+Tab move the focus
-// and change nothing, and Enter is the browser's own new line at the caret.
-test("comment: in a table inside a list item, Tab and Shift+Tab move the focus and Enter adds a new line", async ({
+// SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter in lines of a list item
+// that are not its own paragraph: the header and body cells of a table inside an item with an
+// item after it, a header cell on an item's marker line where the table starts, at the first level
+// and in a sublist, and a heading, a quote and fenced code that start on an item's marker line. A
+// line of a table, a heading, a quote or code is no list item line: the keys do what they do
+// outside a list. Tab and Shift+Tab move the focus and change nothing, and Enter is the browser's
+// own new line at the caret.
+test("comment: in a table, heading, quote or code inside a list item, Tab and Shift+Tab move the focus and Enter adds a new line", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -241,11 +243,17 @@ test("comment: in a table inside a list item, Tab and Shift+Tab move the focus a
   const inItem = "- Alpha\n\n  | a | b |\n  | - | - |\n  | c | d |\n- Bravo";
   const onMarker = "- | a | b |\n  | - | - |\n  | c | d |\n- Bravo";
   const nested = "- Alpha\n  - | a | b |\n    | - | - |\n- Bravo";
+  const heading = "- Alpha\n- # Title more\n- Bravo";
+  const quote = "- Alpha\n- > a b\n- Bravo";
+  const code = "- Alpha\n- ```js\n  code\n  ```\n- Bravo";
   for (const [text, at] of [
     [inItem, inItem.indexOf("a |") + 1],
     [inItem, inItem.indexOf("c |") + 1],
     [onMarker, onMarker.indexOf("a |") + 1],
     [nested, nested.indexOf("a |") + 1],
+    [heading, heading.indexOf(" more")],
+    [quote, quote.indexOf(" b")],
+    [code, code.indexOf("js")],
   ] as const) {
     for (const key of ["Tab", "Shift+Tab"]) {
       await field.fill(text);

@@ -74,6 +74,9 @@ body: |-
   there moves the same way.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
+  In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker
+  line included, is no list line: Tab, Shift+Tab and the newline key act there as outside a
+  list, as the document editor's Tab moves only items whose own paragraphs the caret touches.
   In a writing box, words typed, pasted, dropped or written with an input method right before the
   second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the
   first item's own line, and the second marker moves to a line of its own under them, after a

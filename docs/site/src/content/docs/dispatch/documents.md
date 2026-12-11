@@ -57,7 +57,7 @@ This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its s
 An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
-In a textarea, put the caret on a bullet, numbered or task item's marker line, or on a line that continues its paragraph, to move that item.
+In a textarea, put the caret on a line of a bullet, numbered or task item's own paragraph, its marker line or a line that continues that paragraph, to move that item.
 On a line of two markers, such as `- - Bravo`, a caret past the start of the second marker moves the inner item, as in a document.
 Words typed, pasted, dropped or written with an input method at the start of the first item's words there, right before the second marker, go on the first item's own line, and the second marker moves to a line of its own under them, after a blank line where Markdown would otherwise not read it as an item, as in a document.
 Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, so the items under the line stay where they are; empty lines before pasted or dropped words are left out, as a document leaves them out.
@@ -88,7 +88,7 @@ Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
-In a textarea, a table row is outside a list, also where the table is inside a list item or starts on an item's marker line: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as in a table outside a list.
+In a textarea, a line of a heading, a quote, a table or code is outside a list, also inside a list item or on an item's marker line, such as `- # Title` or `- > Quote`: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as outside a list.
 The existing send and close keys do not change.
 
 ## Versions
