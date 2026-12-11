@@ -1157,6 +1157,19 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  */
 export const SEARCH_KIND_DEPTH = 100;
 
+/**
+ * How many items a search of the present (`GET /api/v1/search`) counts at most. It counts the items
+ * that match the query under every narrowing of the search and the reader's visibility: those that
+ * hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word
+ * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
+ * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
+ * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
+ * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
+ * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
+ * where the server stops its count.
+ */
+export const SEARCH_TOTAL_CAP = 1000;
+
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
@@ -3261,13 +3274,15 @@ export const dispatchToolSpecs = [
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
-      "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
-      "issue, document, ask, comment and message; an issue key searched alone lists that issue first. " +
+      "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
+      "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many results match; offset pages through them, and each kind lists at most its best ${SEARCH_KIND_DEPTH}, ` +
-      "so narrow the query or name a project to reach the rest. Paging is exact only while the " +
+      `The answer names how many items match: those that hold a word the query ranks by and meet its conditions, or, for a query that ranks by no word (the -ferry), those that meet its conditions, counted up to ${SEARCH_TOTAL_CAP}, with the reachable hits that count leaves out added, and a + after it where the count stopped at its cap; offset pages through the best ` +
+      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
@@ -3306,7 +3321,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, and it does not broaden a query that finds nothing. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own: an item matches what Postgres's websearch_to_tsquery matches, so it holds every plain word of the query, and the answer counts every match, with no cap and no +. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held
