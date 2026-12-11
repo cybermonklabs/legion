@@ -15,6 +15,17 @@
  * answers is what reaches `fetch` or `XMLHttpRequest`: the page's own reads of the routes a test
  * did not spy.
  *
+ * One route is answered from the level above: the read of several records
+ * (`GET /api/v1/reference-reads`), each of whose members is a single read that a test answers at
+ * its api-client method (`spyOn(api, "getAsk")`). A member is answered by that method as the
+ * test's mocks stood when the page sent the request, not when MSW runs its handler: this module
+ * wraps the client's `getReferenceReads` (`sendReads`), so the call that sends the read first
+ * calls each member's method, in the same task, and the handler answers with what those calls
+ * answered. MSW runs a handler tens of milliseconds after its request is sent, and a page may send
+ * its read just before its test ends and restores its spies; a member asked for at the handler
+ * would then miss its spy and reach the network. A member whose method no test answers still
+ * makes a request of its own, which is reported as any other.
+ *
  * Both transports are answered. `fetch` carries every request but one; an upload goes through
  * `XMLHttpRequest` for its progress events (`api/client.ts`, `xhrUpload`), and happy-dom's
  * `XMLHttpRequest` does not go through `globalThis.fetch`, so the two are intercepted apart. The
@@ -27,6 +38,13 @@ import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
+// The client is imported statically, and this import loads nothing: the preload (`setup.ts`)
+// imports `../api/client` above its import of this module, so the client's module graph (its
+// build, origins and timing modules) is evaluated before this module's body runs, and every test
+// file that imports this module (`answerRequests`) loads after the preloads. Bound at the top,
+// `api` is reached with no `await`, so `sendReads` calls each member's method in the very task
+// that sends the read.
+import { ApiError, api } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -46,9 +64,9 @@ export function requestsThatReachedNetwork(): string[] {
  * The routes the application shell reads on every rendered page, answered with the API's empty
  * shape so that a page under test renders its loaded-empty state rather than its error state, and
  * the read of several records a page sends its references' single reads in, answered member by
- * member as each single read is answered (`answerSingleRead`). A test that asserts one of these
- * answers spies the `api` method that fetches it, and such a test never reaches a handler. Every
- * other route is answered by the file that needs it (`answerRequests`).
+ * member as each single read was answered when the page sent it (`sendReads`). A test that
+ * asserts one of these answers spies the `api` method that fetches it, and such a test never
+ * reaches a handler. Every other route is answered by the file that needs it (`answerRequests`).
  */
 const shellHandlers: RequestHandler[] = [
   // No identity, which is what a page with no `api.whoami` spy showed before MSW: the read failed
@@ -124,11 +142,15 @@ const shellHandlers: RequestHandler[] = [
   // its links (`features/refs/reference-reads-together.ts`), answered as the server answers it:
   // each member is what that single read answers, here by the api client's own method for that
   // read, so a test that answers a comment's read - by a spy on `api.getComment` or by a handler
-  // of its route - answers it whether the page sends it alone or inside a read of several. A
-  // test about the read of several itself spies `api.getReferenceReads` above this.
+  // of its route - answers it whether the page sends it alone or inside a read of several. The
+  // members of a read sent through `api.getReferenceReads` were asked for as it was sent, of the
+  // mocks that stood then (`sendReads`), and are what this answers; a request no such call sent,
+  // a test's own `fetch`, has its members asked for here. A test about the read of several itself
+  // spies `api.getReferenceReads` above this.
   http.get("/api/v1/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
-    const items = await Promise.all(reads.map((read) => answerSingleRead(read)));
+    const started = takeSentRead(reads);
+    const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
     return Response.json({ items, limit: reads.length, offset: 0, total: reads.length });
   }),
 ];
@@ -179,12 +201,10 @@ function singleReadOf(read: string): SingleRead | undefined {
 /** One member of a read of several records, answered by the api client's method for the single
  *  read `read` names: its body, or the status, the error body and the `Retry-After` (whole
  *  seconds, as `retry_after`) of its refusal. A read the server's route answers none of
- *  (`singleReadOf`) is that member's 400 INVALID_QUERY, as the server answers it. */
+ *  (`singleReadOf`) is that member's 400 INVALID_QUERY, as the server answers it. The method is
+ *  called before this function's first `await`, so a member started as the page sends its read
+ *  (`sendReads`) is answered by the mocks that stood then, whenever its handler runs. */
 async function answerSingleRead(read: string): Promise<ReadMember> {
-  // Imported here rather than at the top: the preload loads this module before any test file,
-  // and the client's module graph (its build, origins and timing modules) must load where a
-  // test's own imports load it, not at the network's enable.
-  const { ApiError, api } = await import("../api/client");
   const named = singleReadOf(read);
   if (named === undefined) {
     return { body: { code: "INVALID_QUERY", error: `no single read ${read}` }, read, status: 400 };
@@ -228,6 +248,71 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   }
 }
 
+/**
+ * The members of each read of several records the page sent through `api.getReferenceReads`
+ * whose request no handler has answered yet, started as it was sent (`sendReads`), by the list of
+ * reads the request names (`JSON.stringify`), in the order sent. Two requests of one list go
+ * through the same chain of MSW's handlers, so they reach the handler in the order they were
+ * sent, and a request's handler takes the oldest of its list.
+ */
+const sentReads = new Map<string, Promise<ReadMember[]>[]>();
+
+/** Forgets `members`, those of a read of `key` the page sent: its request is answered. */
+function forgetSentRead(key: string, members: Promise<ReadMember[]>): void {
+  const sent = sentReads.get(key) ?? [];
+  const at = sent.indexOf(members);
+  if (at === -1) return;
+  sent.splice(at, 1);
+  if (sent.length === 0) sentReads.delete(key);
+}
+
+/** The members started as the page sent the oldest read of `reads` that no handler has answered,
+ *  which this hands over and forgets; undefined where no call of `api.getReferenceReads` sent
+ *  one, as for a test's own `fetch`. */
+function takeSentRead(reads: readonly string[]): Promise<ReadMember[]> | undefined {
+  const key = JSON.stringify(reads);
+  const members = sentReads.get(key)?.[0];
+  if (members !== undefined) forgetSentRead(key, members);
+  return members;
+}
+
+/** The client's own `getReferenceReads`, which `sendReads` sends each read through. */
+const sendReferenceReads = api.getReferenceReads;
+
+/**
+ * Sends a read of several records as the client does, having started each of its members: each
+ * member's api method is called here, before the request leaves, since `answerSingleRead` calls
+ * it before its first `await`. The handler answers the request with those members, so a member is
+ * answered by the mocks that stood as the page sent the read: a spy a test restores before MSW
+ * runs the handler, tens of milliseconds later, answers it all the same. A member whose method
+ * nothing answers still makes its own request here, which is reported as any other.
+ *
+ * The members are kept until the handler takes them or the request is answered another way - by
+ * a test's own handler or `fetch`, or by its failure. So a request still out when its test ends,
+ * whose handler runs after the preload's `afterEach`, is answered with the members its test's
+ * spies answered as it was sent, and none outlives its request.
+ */
+function sendReads(reads: readonly string[]) {
+  const key = JSON.stringify(reads);
+  const members = Promise.all(reads.map((read) => answerSingleRead(read)));
+  // The handler awaits these and sees their rejection; a read answered another way leaves them
+  // unawaited, which is no unhandled rejection.
+  members.catch(() => undefined);
+  const sent = sentReads.get(key);
+  if (sent === undefined) sentReads.set(key, [members]);
+  else sent.push(members);
+  const answer = sendReferenceReads.call(api, reads);
+  const forget = () => forgetSentRead(key, members);
+  answer.then(forget, forget);
+  return answer;
+}
+
+// The one client every page and test shares sends its reads of several records through
+// `sendReads`. A test's `spyOn(api, "getReferenceReads")` goes over it: one that calls through
+// reaches it, one with an implementation of its own sends no request and starts no member, and
+// its `mockRestore` puts `sendReads` back.
+api.getReferenceReads = sendReads;
+
 const network = defineNetwork({
   sources: [
     new InterceptorSource({
@@ -260,7 +345,11 @@ export function answerRequests(...handlers: RequestHandler[]): void {
   network.use(...handlers);
 }
 
-/** Forgets every route a test answered, leaving the shell's: the preload's `afterEach`. */
+/** Forgets every route a test answered, leaving the shell's: the preload's `afterEach`. The
+ *  members a read of several records started as the test sent it are forgotten with its request
+ *  (`sendReads`), not here: MSW runs a handler tens of milliseconds after its request is sent, so
+ *  the handler of a read a page sends as its test ends can run after this, and were they forgotten
+ *  here, its members would be asked for again, of mocks the test had restored. */
 export function forgetTestAnswers(): void {
   network.resetHandlers();
 }
