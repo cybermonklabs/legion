@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -88,7 +89,7 @@ type ciCopyRead struct {
 // readCICopy reads what the copy holds of heads and of their checks named in names, in one
 // statement (delivery.ReadCIHeadCopies) on a hold mark of its own (store.ForConcurrentRead), since
 // it runs beside the reads of GitHub, and chooses the run of each name at each head by the choice
-// the read of GitHub makes (newerCIRun). The copy keys each head by its row's repository,
+// the read of GitHub makes (newerCIRun). The copy keys each head by its canonical repository,
 // lower-cased, and its commit, and stores each run under its canonical name, as a check names it.
 func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) ciCopyRead {
 	reading, err := store.ForConcurrentRead(ctx)
@@ -97,7 +98,7 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 	}
 	keys := make([]delivery.CIHead, len(heads))
 	for index, head := range heads {
-		keys[index] = delivery.CIHeadOf(head.Repo, head.HeadSHA)
+		keys[index] = delivery.CIHeadOf(s.deps.Renames.Canonical(head.Repo), head.HeadSHA)
 	}
 	copies, err := delivery.ReadCIHeadCopies(reading, s.deps.Store.Pool, keys, slices.Sorted(maps.Keys(names)))
 	if err != nil {
@@ -135,6 +136,7 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 // read.
 type ciParity struct {
 	issueKey string
+	renames  refs.Renames
 	copied   ciCopyRead
 	counts   [ciParityOutcomes]int64
 	rows     []delivery.CIParityRow
@@ -179,7 +181,7 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 		c.add(ciParityCopyUnreadable)
 		return
 	}
-	key := delivery.CIHeadOf(head.Repo, head.HeadSHA)
+	key := delivery.CIHeadOf(c.renames.Canonical(head.Repo), head.HeadSHA)
 	copied := c.copied.heads[key]
 	if !copied.Held {
 		// A head whose row the copy holds with no revision is enrolled already: only the retention

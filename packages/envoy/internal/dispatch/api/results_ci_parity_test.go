@@ -151,6 +151,62 @@ func TestEachCaseOfTheParityListIsCompared(t *testing.T) {
 	}
 }
 
+// TestACopiedHeadUsesItsCanonicalRepository: a stored pull request under an old repository
+// name reads the canonical copy, compares it and records mismatches under that key. A copy
+// it lacks is enrolled under the same canonical key. GitHub's answer still names the row's
+// repository, including its case.
+func TestACopiedHeadUsesItsCanonicalRepository(t *testing.T) {
+	t.Parallel()
+	const oldRepo = "acme/old-widgets"
+	database, renames := renamedRepositoryStore(t, "RENAMED", oldRepo, ciParityRepo)
+	rig := newCIParityRigWith(t, func(options *testServerOptions) {
+		options.store, options.renames = database, renames
+	})
+	for index, row := range []struct {
+		name, repo, copied, outcome string
+		fields                      map[string][2]string
+	}{
+		{"a matching canonical copy", oldRepo, "success", "match", nil},
+		{"a differing canonical copy from a mixed-case old name", "Acme/Old-Widgets", "failure", "mismatch",
+			map[string][2]string{
+				"ci.state": {"fail", "pass"}, "ci.case": {"failure", "success"}, "result.verdict": {"fail", "pass"},
+				"result.observed": {ciParityObserved("failure", "", ciRunURL(71)), ciParityObserved("success", "", ciRunURL(71))},
+			}},
+		{"a missing canonical copy", oldRepo, "", "head_absent",
+			map[string][2]string{"head_absent": {"", "71 completed success"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, row.name)
+			sha := fmt.Sprintf("%040x", 0xca110000+index)
+			writeHead(t, database, row.repo, 600+index, sha, "open", issue)
+			rig.github.runs.set(row.repo, sha, completedRun(71, ciParityRunName, "success"))
+			wantRows := [3]int{1, 0, 0}
+			if row.copied != "" {
+				rig.revise(t, ciParityRevision(sha, 1, ciCopiedRun(71, row.copied)))
+				wantRows[1] = 1
+			}
+			response, counted := rig.readAt(t, "/api/v1/issues/"+issue+"/results")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read the renamed head: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if len(counted) != 1 || counted[row.outcome] != 1 {
+				t.Errorf("the read counted %v, want one %s", counted, row.outcome)
+			}
+			check := checkOf(t, decodeBody[issueResults](t, response), "c1")
+			if check.CI == nil || check.CI.State != "pass" || check.CI.Repo != row.repo {
+				t.Errorf("the read answered CI %+v, want GitHub's pass in %s unchanged", check.CI, row.repo)
+			}
+			rig.wantFields(t, row.name, issue, sha, row.fields)
+			if rows := liveHeadRows(t, database, ciParityHead(sha)); rows != wantRows {
+				t.Errorf("the canonical copy holds %v rows, want %v", rows, wantRows)
+			}
+			if rows := liveHeadRows(t, database, delivery.CIHeadOf(row.repo, sha)); rows != [3]int{} {
+				t.Errorf("the old repository holds %v copied rows, want none", rows)
+			}
+		})
+	}
+}
+
 // TestBothResultsRoutesCompare: GET /api/v1/issues/{key}/results and GET
 // /api/v2/issues/{key}/checks each compare the CI answer they serve with the copy, and each records
 // the difference: an issue read on each route alone records its own rows.
