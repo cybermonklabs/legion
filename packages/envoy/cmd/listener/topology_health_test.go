@@ -685,10 +685,11 @@ func TestListenerTopologyReadsOnlyStoresThisBuildUses(t *testing.T) {
 		if !slices.Contains(stores, bus.Stream) || !slices.Contains(stores, "KV_"+bus.LegionAgentBucket) {
 			t.Fatalf("CI enabled %t: topology omits a serving store: %v", ci, stores)
 		}
-		for _, store := range []string{"KV_" + bus.CIStateBucket, topology.CIRevisionsStream} {
-			if got := slices.Contains(stores, store); got != ci {
-				t.Fatalf("CI enabled %t: topology stores %v include %s = %t", ci, stores, store, got)
-			}
+		if got := slices.Contains(stores, "KV_"+bus.CIStateBucket); got != ci {
+			t.Fatalf("CI enabled %t: topology stores %v include %s = %t", ci, stores, "KV_"+bus.CIStateBucket, got)
+		}
+		if slices.Contains(stores, topology.CIRevisionsStream) {
+			t.Fatalf("CI enabled %t: topology reads %s, which no listener opens: %v", ci, topology.CIRevisionsStream, stores)
 		}
 	}
 }

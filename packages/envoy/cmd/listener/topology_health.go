@@ -76,15 +76,13 @@ func newListenerTopology(stores []string) *listenerTopology {
 }
 
 // listenerTopologyStores includes the notification stream and each store this listener opens.
-// Only the GitHub listener needs the CI store and revision stream. No listener of this build
-// opens the Legion task bucket, so its retained compatibility grant adds no topology read.
+// Only the GitHub listener opens the CI state bucket. No listener of this build opens the CI
+// revisions stream, whose info no listener grant lets it read, or the Legion task bucket, whose
+// retained compatibility grant adds no topology read.
 func listenerTopologyStores(ci bool) []string {
 	buckets := append(bus.ListenerBuckets(), bus.CopiedBuckets()...)
 	buckets = append(buckets, topology.DPoPProofBucket, topology.LegionAgentBucket)
 	stores := []string{bus.Stream}
-	if ci {
-		stores = append(stores, topology.CIRevisionsStream)
-	}
 	for _, row := range topology.Declared() {
 		if row.Bucket != nil && slices.Contains(buckets, row.Bucket.Bucket) && (ci || row.Bucket.Bucket != bus.CIStateBucket) {
 			stores = append(stores, row.Name())
