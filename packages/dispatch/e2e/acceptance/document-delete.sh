@@ -32,9 +32,10 @@
 # Inputs: DISPATCH_E2E_PORT (the port of the harness's Dispatch server, which with-harness.sh
 # exports; the run speaks to http://127.0.0.1:<port> and to no other server), DATABASE_URL (that
 # server's own database, which with-harness.sh exports too, on a loopback address: the run writes
-# it directly for what no route writes, a project made private (other-project) and an ask left
-# withdrawn as an earlier build's close would leave it (repair, repair-control), and reads there
-# the versions a document stores, the settlements each document owes and the database's clock),
+# it directly for what no route writes, a project made private and then public again
+# (other-project) and an ask left withdrawn as an earlier build's close would leave it (repair,
+# repair-control), and reads there the versions a document stores, the settlements each document
+# owes and the database's clock),
 # and DOCUMENT_DELETE_CLI_ENTRY (the `dispatch` entry the rows run, by default this checkout's
 # packages/envoy-client/bin/dispatch.ts; a base run names the base's). The bearer is e2e-token, the
 # shared token the harness pins, which acts for nobody and proves no session. DISPATCH_URL,
@@ -1244,10 +1245,19 @@ mint_session() {
   pass "$row" "minted a token of the fake broker naming $2${3:+, of project $3 alone}"
 }
 
+# public_again: $project public again, as other-project leaves it however it ends: while any
+# project is private, GET /api/v1/search/coverage answers 404 to every caller that may not read
+# every project, the shared bearer among them, and the meaning rows after other-project read it.
+public_again() {
+  query "$row" "make $project public again" "update projects set visibility = 'public' where key = '$project' returning key"
+  [[ "$answer" == "$project" ]] || fail "$row" "make $project public again" "updated '$answer'"
+}
+
 # other-project: on a public project, a token of another project deletes and restores a document
 # at both /api/v1 and /api/v2; once the project is private, that same token is refused 403
 # PROJECT_SCOPE by both deletes and both restores and the document stays live, while the same kind
-# of token naming the document's own project deletes it.
+# of token naming the document's own project deletes it. The project is public again when the row
+# ends (public_again).
 row_other_project() {
   tree
   written "issue:$key" design.md
@@ -1260,6 +1270,9 @@ row_other_project() {
   restore_doc v1 broker:other "$doc_id" "design.md on a public project, by a token of $other"
   delete_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
   restore_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
+  # The row runs in a subshell of its own (run_row), so this trap makes the project public again
+  # when a failed check ends the row before its last step does.
+  trap public_again EXIT
   query "$row" "make $project private" "update projects set visibility = 'private' where key = '$project' returning key"
   [[ "$answer" == "$project" ]] || fail "$row" "make $project private" "updated '$answer'"
   pass "$row" "made $project private, as no route does"
@@ -1275,6 +1288,9 @@ row_other_project() {
   [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "artifact_deletions.deleted_at is null reads '$answer'"
   pass "$row" "the refused deletes left design.md live"
   delete_doc v1 broker:own "$doc_id" "design.md, by a token of $project"
+  trap - EXIT
+  public_again
+  pass "$row" "made $project public again"
 }
 
 # include-deleted: both include_deleted=true lists at /api/v1 and /api/v2 list the deleted document

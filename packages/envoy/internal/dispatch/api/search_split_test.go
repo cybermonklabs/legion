@@ -292,31 +292,71 @@ type searchSplitSQL struct{ ranked, rankFree string }
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
 // The document arm's where clause as main wrote it and as the head writes it: the head's arm
-// leaves out a document its delete marked (an anti-join on artifact_deletions), the one clause by
-// which the head's keyword legs differ from main's frozen legs. Each appears once in the legs.
+// leaves out a document its delete marked (an anti-join on artifact_deletions).
 const (
 	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
 	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq"
 )
 
-// searchSplitHeadLegsOfMain is legs, main's, with the head's document clause in place of main's,
-// which holds legs to that one clause appearing once.
+// searchSplitHeadClauses are the clauses by which the head's keyword legs differ from main's
+// frozen legs, each as main wrote it and as the head writes it, with the number of arms that
+// carry it: the document arm's where clause, and each arm's project scope (searchProjectScope.of),
+// beside which the head tests whether the caller may read the row's project - ofReadable in the
+// two issue arms, the document arm and the message arm, and ofOwnedReadable in the comment and
+// ask arms, whose rows can belong to no project. Those tests read q.viewer, which main's
+// statements do not bind.
+var searchSplitHeadClauses = []struct {
+	main, head string
+	arms       int
+}{
+	{searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1},
+	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 3},
+	{searchOneProject.of("p.key"), searchOneProject.ofReadable("p.key"), 1},
+	{searchOneProject.of("coalesce(i.project_key, p.key)"),
+		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2},
+}
+
+// searchSplitHeadLegsOfMain is legs, main's, with each of the head's clauses
+// (searchSplitHeadClauses) in place of main's, which holds legs to carrying each of main's
+// clauses in exactly as many arms as the table names.
 func searchSplitHeadLegsOfMain(t *testing.T, legs string) string {
 	t.Helper()
-	if count := strings.Count(legs, searchSplitMainDocumentWhere); count != 1 {
-		t.Fatalf("main's keyword legs hold the document arm's clause %q %d times; want once", searchSplitMainDocumentWhere, count)
+	for _, clause := range searchSplitHeadClauses {
+		legs = searchSplitSwapClause(t, "main's keyword legs", legs, clause.main, clause.head, clause.arms)
 	}
-	return strings.Replace(legs, searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1)
+	return legs
+}
+
+// searchSplitMainLegsOfHead is legs, the head's, with each of main's clauses
+// (searchSplitHeadClauses) back in place of the head's: searchSplitHeadLegsOfMain undone, which
+// holds legs to carrying each of the head's clauses in exactly as many arms as the table names.
+func searchSplitMainLegsOfHead(t *testing.T, legs string) string {
+	t.Helper()
+	for _, clause := range searchSplitHeadClauses {
+		legs = searchSplitSwapClause(t, "the head's rank-free legs", legs, clause.head, clause.main, clause.arms)
+	}
+	return legs
+}
+
+// searchSplitSwapClause is legs with by in place of every clause, which holds legs to carrying
+// clause exactly arms times; whose names legs in the failure.
+func searchSplitSwapClause(t *testing.T, whose, legs, clause, by string, arms int) string {
+	t.Helper()
+	if count := strings.Count(legs, clause); count != arms {
+		t.Fatalf("%s hold the clause %q %d times; want %d", whose, clause, count, arms)
+	}
+	return strings.ReplaceAll(legs, clause, by)
 }
 
 // searchSplitStatements is every statement the split can run, by side and then by shape. The
 // head's rank-free statements are built from the head's own builders over the rank-free legs.
 // Main's are main's frozen texts with their keyword legs replaced by those same rank-free legs
-// with main's document clause back in place of the head's, which are main's own legs built
-// rank-free once the head's ranked legs are main's but for that one clause: that is held first,
-// against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) with the head's
-// clause in place of main's (searchSplitHeadLegsOfMain), byte for byte, so any other change of
-// the head's legs fails here instead of measuring main with the head's text.
+// with main's clauses back in place of the head's (searchSplitMainLegsOfHead), which are main's
+// own legs built rank-free, binding no q.viewer, once the head's ranked legs are main's but for
+// those clauses: that is held first, against main's frozen legs (mainAt4975SearchKeywordLegs,
+// search_oracle_test.go) with the head's clauses in place of main's (searchSplitHeadLegsOfMain),
+// byte for byte, so any other change of the head's legs fails here instead of measuring main
+// with the head's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
 	if headOfMain := searchSplitHeadLegsOfMain(t, mainAt4975SearchKeywordLegs); searchKeywordLegsSQL != headOfMain {
@@ -325,13 +365,10 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 			at++
 		}
 		excerpt := func(legs string) string { return legs[max(0, at-40):min(len(legs), at+80)] }
-		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs) with the head's document clause, so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
+		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs) with the head's clauses (searchSplitHeadClauses), so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
 			at, excerpt(searchKeywordLegsSQL), excerpt(headOfMain))
 	}
-	if count := strings.Count(searchSplitRankFreeLegs, searchSplitHeadDocumentWhere); count != 1 {
-		t.Fatalf("the head's rank-free legs hold the document arm's clause %q %d times; want once", searchSplitHeadDocumentWhere, count)
-	}
-	mainRankFreeLegs := strings.Replace(searchSplitRankFreeLegs, searchSplitHeadDocumentWhere, searchSplitMainDocumentWhere, 1)
+	mainRankFreeLegs := searchSplitMainLegsOfHead(t, searchSplitRankFreeLegs)
 	mainRankFree := func(statement string) string {
 		if count := strings.Count(statement, mainAt4975SearchKeywordLegs); count != 1 {
 			t.Fatalf("main's statement holds its keyword legs %d times; want once", count)
@@ -359,9 +396,11 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 }
 
 // TestTheSplitHoldsTheHeadsKeywordLegsToMains runs searchSplitStatements' hold of the head's
-// keyword legs to main's frozen legs, which allows the deleted-document clause alone, with no
-// database and no script directory, so a change of the legs is caught in every run and not only
-// where the split's scripts are written (TestSearchReadSplitScript).
+// keyword legs to main's frozen legs, which allows the head's clauses alone
+// (searchSplitHeadClauses): the deleted-document clause, and the test of the caller's access to
+// the row's project beside each arm's project scope. It needs no database and no script
+// directory, so a change of the legs is caught in every run and not only where the split's
+// scripts are written (TestSearchReadSplitScript).
 func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
 	t.Parallel()
 	searchSplitStatements(t)
