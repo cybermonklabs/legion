@@ -118,8 +118,6 @@ export const PAGE_SURFACE_LOOKS: SurfaceLooks = {
     composer: {
       shape: pageComposer.chip,
       control: pageComposerControl,
-      on: pageComposer.chipOn,
-      off: pageComposer.chipOff,
     },
   },
   copyButton: {

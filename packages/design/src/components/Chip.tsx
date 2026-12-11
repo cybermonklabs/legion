@@ -26,9 +26,19 @@ type ChipTone = "neutral" | keyof typeof askBlockPill;
 type ChipSize = ControlSize | "narrow-or-short";
 
 /** A shape from the host's `SurfaceLooks`, used under `SurfaceProvider` instead of `Chip`'s
- *  own: its wrapping pill, or its composer's kind chip. The composer shape is smaller and
- *  takes its resting and pressed colours from the kind the host supplies. */
-type ChipPageShape = "pill" | { readonly composerKind: string };
+ *  own: its wrapping pill, or its composer's kind chip. The composer shape is smaller, and the
+ *  host hands each kind chip its colour strings, already chosen for its kind, so `Chip` looks
+ *  nothing up by a kind's name. */
+type ChipPageShape =
+  | "pill"
+  | {
+      readonly composerColours: {
+        /** The kind chip's classes while not pressed. */
+        readonly off: string;
+        /** The kind chip's classes while pressed (`selected`). */
+        readonly on: string;
+      };
+    };
 
 /** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
  *  else whether it warns or rests. */
@@ -58,8 +68,8 @@ const chipColours: Record<ChipLook, string> = {
   med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
 };
 
-/** The host's pill in the chip look's colours, or its composer chip in the selected kind's
- *  resting or pressed colours. The host supplies the shape, control size and colour strings. */
+/** The host's pill in the chip look's colours, or its composer chip in the resting or pressed
+ *  colours its shape carries. The host's looks supply the shapes and the control size. */
 function pageShapeClass(
   shape: ChipPageShape,
   colours: string,
@@ -67,8 +77,8 @@ function pageShapeClass(
   looks: SurfaceLooks["chip"]
 ): string {
   if (shape === "pill") return `${looks.pillShape} ${colours}`;
-  const kindColours = selected ? looks.composer.on : looks.composer.off;
-  return `${looks.composer.shape} ${looks.composer.control} ${kindColours[shape.composerKind]}`;
+  const kindColours = selected ? shape.composerColours.on : shape.composerColours.off;
+  return `${looks.composer.shape} ${looks.composer.control} ${kindColours}`;
 }
 
 /**
@@ -89,7 +99,8 @@ function pageShapeClass(
  *
  * `SurfaceProvider` supplies the colours, as it does for `SearchBox`, and suppresses titles.
  * `warns` selects the supplied warning colour on the own shape or pill. While selected, those
- * shapes take their tone's colour. A composer chip always takes its kind's colours instead.
+ * shapes take their tone's colour. A composer chip always takes the colours its `pageShape`
+ * carries instead.
  * A chip that opens a
  * panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the
  * panel its button as the anchor (`ref`). `hooks` are the host's own `data-*` attributes, which

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -413,8 +414,30 @@ function descendants(root: string): string[] {
   });
 }
 
-/** These mutators are called only after dispatch-faults.sh creates its isolated checkout. */
+/** Throws, naming both paths, unless `DESIGN_FAULT_CLONE` names `checkout`: dispatch-faults.sh
+ *  sets it to the fresh clone it made, and in any other checkout a planted fault would overwrite
+ *  the files of a tree someone works in. */
+function refuseOutsideFaultClone() {
+  const target = realpathSync(checkout);
+  const clone = process.env.DESIGN_FAULT_CLONE;
+  const named = clone && existsSync(clone) ? realpathSync(clone) : undefined;
+  if (named === target) return;
+  const given = !clone
+    ? "unset"
+    : `"${clone}"${named === undefined ? ", which does not exist" : `, which is ${named}`}`;
+  throw new Error(
+    `--plant-dispatch refused: it writes into ${target}, the checkout holding faults.ts, ` +
+      "and plants only in the fresh clone dispatch-faults.sh makes and names in " +
+      `DESIGN_FAULT_CLONE; DESIGN_FAULT_CLONE is ${given}`
+  );
+}
+
+/** These mutators write into `checkout`, this file's own repository, so they run only in the
+ *  fresh clone dispatch-faults.sh makes: the script passes the clone's path in
+ *  `DESIGN_FAULT_CLONE`, and `refuseOutsideFaultClone` refuses any other checkout before the
+ *  first write. */
 function plantDispatch(name: string) {
+  refuseOutsideFaultClone();
   const appSource = "packages/dispatch/web/src";
   const extension = name === "copied-font" ? "woff2" : name === "copied-control" ? "tsx" : "ts";
   const path = `${appSource}/consumer-${name}-fault.${extension}`;

@@ -136,15 +136,19 @@ The package has no default configuration: before the call, `designConfig()` thro
   The reader's place stays outside folded blocks.
   Without `folds`, nothing is folded.
 
-Dispatch passes its own constants and its reference preview's predicates (`packages/dispatch/web/src/main.tsx`):
+Dispatch keeps its configuration in one object, `DISPATCH_DESIGN_CONFIG` (`packages/dispatch/web/src/design-config.ts`): its own constants, its reference preview's predicates, its selected-words keys and its folds.
 
 ```ts
-configureDesign({
+export const DISPATCH_DESIGN_CONFIG: DesignConfig = {
   actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
   searchMaxLength: SEARCH_QUERY_MAX,
   hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
-});
+  selectionKeys: selectionBarKeys,
+  folds: { anchor: foldAnchor, hiddenAttribute: OUTLINE_HIDDEN_ATTR },
+};
 ```
+
+Its app (`web/src/main.tsx`) and its unit tests' preload (`web/src/__tests__/setup.ts`) each call `configureDesign(DISPATCH_DESIGN_CONFIG)`.
 
 ## Keymap scopes
 
