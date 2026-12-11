@@ -48,12 +48,17 @@ const (
 	padSentinel = "WEBHOOK-CORPUS-PAD-HERE"
 )
 
-// largeBodies are the bodies the harness's runs send beside the mix: one of 2 MiB and one of
-// 25 MiB a minute, GitHub's largest. They are push deliveries, padded to the byte.
-var largeBodies = []struct {
-	event string
-	bytes int64
-}{{"push", 2 << 20}, {"push", 25 << 20}}
+// largeBodies are the two check_run templates replayed once per minute beside the mix.
+var largeBodies = []int64{2 << 20, 25 << 20}
+
+const (
+	ciLanePhaseName = "ci-lane"
+	ciLaneMinutes   = 61
+	ciLaneChunk     = 128 << 10
+	// Ten times the largest hour, scaled to 61 minutes, rounded down to whole bytes.
+	ciLaneBytes = int64(59_469_265) * 10 * ciLaneMinutes / 60
+	ciLaneBody  = 2 << 20
+)
 
 // padFields are the text field of each event that the generator pads to reach a body size.
 var padFields = map[string]string{
@@ -86,6 +91,7 @@ type manifest struct {
 	TestSecret    string            `json:"test_secret"`
 	Deliveries    int               `json:"deliveries"`
 	LargeBodies   []largeBody       `json:"large_bodies"`
+	CILanePhase   manifestPhase     `json:"ci_lane_phase"`
 	Payloads      []manifestPayload `json:"payloads"`
 	Files         []manifestFile    `json:"files"`
 }
@@ -122,6 +128,17 @@ type largeBody struct {
 	Delivery int    `json:"delivery"`
 	Event    string `json:"event"`
 	Bytes    int64  `json:"bytes"`
+	Phase    string `json:"phase"`
+	Template bool   `json:"template,omitempty"`
+}
+
+type manifestPhase struct {
+	Minutes      int    `json:"minutes"`
+	BodyBytes    int64  `json:"body_bytes"`
+	ChunkBytes   int64  `json:"chunk_bytes"`
+	Source       string `json:"source"`
+	SourceSHA256 string `json:"source_sha256"`
+	PaddingField string `json:"padding_field"`
 }
 
 type manifestFile struct {
@@ -138,6 +155,8 @@ type deliveryLine struct {
 	Event    string            `json:"event"`
 	Action   string            `json:"action"`
 	Large    bool              `json:"large,omitempty"`
+	Phase    string            `json:"phase,omitempty"`
+	Template bool              `json:"template,omitempty"`
 	Body     string            `json:"body"`
 	Bytes    int64             `json:"bytes"`
 	Headers  map[string]string `json:"headers"`
@@ -177,12 +196,13 @@ func (p *payload) body(target int64, rng *rand.Rand) []byte {
 }
 
 func appendPad(b []byte, n int, rng *rand.Rand) []byte {
-	start := len(b)
-	for len(b)-start < n {
+	end := len(b) + n
+	for len(b) < end {
 		b = append(b, ' ')
-		b = append(b, padWords[rng.IntN(len(padWords))]...)
+		word := padWords[rng.IntN(len(padWords))]
+		b = append(b, word[:min(len(word), end-len(b))]...)
 	}
-	return b[:start+n]
+	return b
 }
 
 func sha256Hex(b []byte) string {
@@ -311,9 +331,7 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	for _, p := range mix.Pairs {
 		load(pairKey{p.Route, p.Event, p.Action})
 	}
-	for _, l := range largeBodies {
-		load(pairKey{"github", l.event, ""})
-	}
+	load(pairKey{"github", "check_run", "completed"})
 	if len(problems) > 0 {
 		return "", &refusal{problems}
 	}
@@ -360,22 +378,39 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		return "", err
 	}
 	for j, p := range order {
-		if err := w.delivery(j+1, p, p.body(targets[j], rng), false, rng); err != nil {
+		if err := w.delivery(j+1, p, p.body(targets[j], rng), nil, rng); err != nil {
 			return "", err
 		}
 	}
 	var large []largeBody
-	for i, l := range largeBodies {
-		n := len(order) + i + 1
-		p := loaded[pairKey{"github", l.event, ""}]
-		body := p.body(l.bytes, rng)
-		if int64(len(body)) != l.bytes {
-			return "", fmt.Errorf("%s: its payload is larger than %d bytes", p.key, l.bytes)
+	phasePayload := loaded[pairKey{"github", "check_run", "completed"}]
+	writeLarge := func(size int64, template bool) error {
+		n := len(order) + len(large) + 1
+		body := phasePayload.body(size, rng)
+		if int64(len(body)) != size {
+			return fmt.Errorf("%s: its payload is larger than %d bytes", phasePayload.key, size)
 		}
-		if err := w.delivery(n, p, body, true, rng); err != nil {
+		entry := largeBody{
+			Delivery: n, Event: phasePayload.key.Event, Bytes: size,
+			Phase: ciLanePhaseName, Template: template,
+		}
+		if err := w.delivery(n, phasePayload, body, &entry, rng); err != nil {
+			return err
+		}
+		large = append(large, entry)
+		return nil
+	}
+	for _, size := range largeBodies {
+		if err := writeLarge(size, true); err != nil {
 			return "", err
 		}
-		large = append(large, largeBody{Delivery: n, Event: l.event, Bytes: l.bytes})
+	}
+	for remaining := ciLaneBytes; remaining > 0; {
+		size := min(remaining, ciLaneBody)
+		if err := writeLarge(size, false); err != nil {
+			return "", err
+		}
+		remaining -= size
 	}
 	if err := w.closeIndex(); err != nil {
 		return "", err
@@ -406,8 +441,13 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		TestSecret:  testSecret,
 		Deliveries:  len(order),
 		LargeBodies: large,
-		Payloads:    payloads,
-		Files:       w.files,
+		CILanePhase: manifestPhase{
+			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
+			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
+			PaddingField: padFields[phasePayload.key.Event],
+		},
+		Payloads: payloads,
+		Files:    w.files,
 	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -471,7 +511,7 @@ func (w *corpusWriter) closeIndex() error {
 
 // delivery writes delivery n's body and its line, with the headers its route sends, signed
 // with the test secret.
-func (w *corpusWriter) delivery(n int, p *payload, body []byte, large bool, rng *rand.Rand) error {
+func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody, rng *rand.Rand) error {
 	rel := fmt.Sprintf("bodies/%05d.json", n)
 	if err := w.file(rel, body); err != nil {
 		return err
@@ -497,10 +537,14 @@ func (w *corpusWriter) delivery(n int, p *payload, body []byte, large bool, rng 
 			"X-Slack-Signature":         verify.SlackSignature(testSecret, ts, body),
 		}
 	}
-	return w.encoder.Encode(deliveryLine{
-		Delivery: n, Route: p.key.Route, Event: p.key.Event, Action: p.key.Action, Large: large,
+	line := deliveryLine{
+		Delivery: n, Route: p.key.Route, Event: p.key.Event, Action: p.key.Action, Large: large != nil,
 		Body: rel, Bytes: int64(len(body)), Headers: headers,
-	})
+	}
+	if large != nil {
+		line.Phase, line.Template = large.Phase, large.Template
+	}
+	return w.encoder.Encode(line)
 }
 
 // deliveryID is a version 4 UUID of the seed's draws, as GitHub's X-GitHub-Delivery is a UUID.

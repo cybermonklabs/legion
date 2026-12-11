@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Add signed webhook corpus tooling with 10,000 mixed GitHub and Slack deliveries,
+  schema-checked payload derivations and a provisional mix. The mix builder reports
+  pairs without schemas in a pinned upstream inventory and excludes their counts
+  from retained shares and histograms. Supplemental check-run bodies provide 2 MiB
+  and 25 MiB minute templates and exactly 604,604,194 bytes for a 61-minute CI-lane
+  phase, padded only in output.text and signed with the manifest's test secret.
+time: 2026-12-11T08:17:40Z
+custom:
+    Issue: webhook-corpus

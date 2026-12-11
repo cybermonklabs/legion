@@ -46,11 +46,10 @@ func seriesText(labels map[string]string) string {
 //
 //	sum by (route, event, action, hook, le) (increase(<the webhook body-size histogram>_bucket[<span>]))
 //
-// over the listener's webhook delivery series. A pair's share is its +Inf bucket over every
-// pair's, summed over hooks; a route's histogram is its buckets summed over its pairs, each over
-// the route's +Inf. A route's deliveries above its largest finite bound, which a histogram cannot
-// place, are counted at that bound. It refuses a read whose series of an event with an action
-// carry no action label.
+// over the listener's webhook delivery series. Pairs without an upstream schema are excluded
+// with their share of the original read. Retained pair shares and route histograms are normalized
+// from retained counts alone. Deliveries above a route's largest finite bound are counted at
+// that bound. A series of an event with an action must carry the action label.
 func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	var answer promAnswer
 	if err := json.Unmarshal(read, &answer); err != nil {
@@ -64,6 +63,7 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 		le    float64
 	}
 	counts := map[pairKey]float64{}
+	excluded := map[pairKey]float64{}
 	buckets := map[routeLE]float64{}
 	inf := map[string]float64{}
 	hooks := map[string]bool{}
@@ -101,9 +101,15 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 		}
 		evaluated = max(evaluated, at)
 		hooks[route+" "+labels["hook"]] = true
+		key := pairKey{route, event, action}
+		drop := route == "github" && !hasUpstreamSchema(event, action)
 		if le == "+Inf" {
-			counts[pairKey{route, event, action}] += v
-			inf[route] += v
+			if drop {
+				excluded[key] += v
+			} else {
+				counts[key] += v
+				inf[route] += v
+			}
 			continue
 		}
 		bound, err := strconv.ParseFloat(le, 64)
@@ -111,7 +117,9 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			problems = append(problems, fmt.Sprintf("series %s: the bound %q is no size", seriesText(labels), le))
 			continue
 		}
-		buckets[routeLE{route, bound}] += v
+		if !drop {
+			buckets[routeLE{route, bound}] += v
+		}
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)
@@ -121,18 +129,31 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	for _, n := range inf {
 		total += n
 	}
+	originalTotal := total
+	for _, n := range excluded {
+		originalTotal += n
+	}
 	if total == 0 {
-		return nil, errors.New("the read counts no delivery")
+		return nil, errors.New("the read counts no retained delivery with an upstream schema")
 	}
 
 	mix := &mixFile{
 		Reading: reading,
 		About: []string{
 			fmt.Sprintf("Built by webhook-corpus mix from the traffic read %s (sha256 %s), evaluated at %s: %d series, %.0f deliveries of %d pairs under %d hooks, summed over the hooks.",
-				filepath.Base(readName), sha256Hex(read), time.Unix(int64(evaluated), 0).UTC().Format(time.RFC3339), len(answer.Data.Result), total, len(counts), len(hooks)),
-			"A pair's share is its count over every pair's. A bucket's share is the share of its route's deliveries whose body is at most its le bytes; a route's deliveries above its largest finite bound are counted at that bound.",
+				filepath.Base(readName), sha256Hex(read), time.Unix(int64(evaluated), 0).UTC().Format(time.RFC3339), len(answer.Data.Result), originalTotal, len(counts)+len(excluded), len(hooks)),
+			"A retained pair's share is its count over all retained pairs. A bucket's share uses only retained deliveries on its route; deliveries above its largest finite bound are counted at that bound. Each excluded pair's share is of the original read.",
 		},
 	}
+	for key, n := range excluded {
+		mix.Excluded = append(mix.Excluded, excludedPair{
+			Route: key.Route, Event: key.Event, Action: key.Action, Share: n / originalTotal,
+			Reason: "no schema at octokit/webhooks " + octokitCommit,
+		})
+	}
+	slices.SortFunc(mix.Excluded, func(a, b excludedPair) int {
+		return comparePairs(pairKey{a.Route, a.Event, a.Action}, pairKey{b.Route, b.Event, b.Action})
+	})
 	for _, route := range routes {
 		if inf[route] == 0 {
 			continue

@@ -13,64 +13,253 @@
     "Body sizes, Slack. None above 13,262 bytes and a mean of 5,722, taken as body sizes with the headers left in. [inference: the points at 1,024 and 8,192 bytes are chosen so that the histogram's mean is 5,709 bytes; no reading gives them.]",
     "A bucket's share is the share of deliveries whose body is at most its le bytes, as in a Prometheus histogram; within a bucket the sizes spread evenly."
   ],
+  "excluded_pairs": [
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "status_changed",
+      "share": 0.00007696701236321138,
+      "reason": "No schema at octokit/webhooks aa80c24a3f55354465b8b1438d33dd5602956d0d. Original-read share: (12892939 / 12896602) * 0.09 * (2 / 2338). The retained published counts are normalized separately, as described above."
+    }
+  ],
   "routes": [
     {
       "route": "github",
       "body_bytes": [
-        {"le": 4096, "share": 0},
-        {"le": 8192, "share": 0.1},
-        {"le": 12288, "share": 0.35},
-        {"le": 14615, "share": 0.5},
-        {"le": 20480, "share": 0.82},
-        {"le": 32768, "share": 0.96},
-        {"le": 49152, "share": 0.984},
-        {"le": 67015, "share": 0.99},
-        {"le": 131072, "share": 0.997},
-        {"le": 262144, "share": 0.9993},
-        {"le": 524288, "share": 0.99975},
-        {"le": 2097152, "share": 0.99995},
-        {"le": 13976052, "share": 1}
+        { "le": 4096, "share": 0 },
+        { "le": 8192, "share": 0.1 },
+        { "le": 12288, "share": 0.35 },
+        { "le": 14615, "share": 0.5 },
+        { "le": 20480, "share": 0.82 },
+        { "le": 32768, "share": 0.96 },
+        { "le": 49152, "share": 0.984 },
+        { "le": 67015, "share": 0.99 },
+        { "le": 131072, "share": 0.997 },
+        { "le": 262144, "share": 0.9993 },
+        { "le": 524288, "share": 0.99975 },
+        { "le": 2097152, "share": 0.99995 },
+        { "le": 13976052, "share": 1 }
       ]
     },
     {
       "route": "slack",
       "body_bytes": [
-        {"le": 1024, "share": 0},
-        {"le": 8192, "share": 0.82},
-        {"le": 13262, "share": 1}
+        { "le": 1024, "share": 0 },
+        { "le": 8192, "share": 0.82 },
+        { "le": 13262, "share": 1 }
       ]
     }
   ],
   "pairs": [
-    {"route": "github", "event": "check_run", "action": "completed", "share": 0.43618018, "basis": {"published": 545, "ratio": 8386}},
-    {"route": "github", "event": "check_run", "action": "created", "share": 0.41518871, "basis": {"ratio": 8386}},
-    {"route": "github", "event": "check_suite", "action": "completed", "share": 0.07688863, "basis": {"ratio": 1553}},
-    {"route": "github", "event": "workflow_run", "action": "in_progress", "share": 0.01209417, "basis": {"published": 314}},
-    {"route": "github", "event": "workflow_run", "action": "requested", "share": 0.0119401, "basis": {"published": 310}},
-    {"route": "github", "event": "workflow_run", "action": "completed", "share": 0.01186307, "basis": {"published": 308}},
-    {"route": "github", "event": "push", "action": "", "share": 0.00793439, "basis": {"published": 206}},
-    {"route": "github", "event": "pull_request", "action": "edited", "share": 0.0060856, "basis": {"published": 158}},
-    {"route": "github", "event": "pull_request_review_comment", "action": "created", "share": 0.00550785, "basis": {"published": 143}},
-    {"route": "github", "event": "pull_request_review", "action": "submitted", "share": 0.00469901, "basis": {"published": 122}},
-    {"route": "github", "event": "pull_request", "action": "synchronize", "share": 0.00285022, "basis": {"published": 74}},
-    {"route": "github", "event": "check_suite", "action": "requested", "share": 0.00247549, "basis": {"ratio": 50}},
-    {"route": "github", "event": "issue_comment", "action": "created", "share": 0.00238802, "basis": {"published": 62}},
-    {"route": "github", "event": "pull_request", "action": "closed", "share": 0.00061626, "basis": {"published": 16}},
-    {"route": "github", "event": "merge_group", "action": "destroyed", "share": 0.00050071, "basis": {"published": 13}},
-    {"route": "github", "event": "pull_request", "action": "dequeued", "share": 0.0004622, "basis": {"published": 12}},
-    {"route": "github", "event": "merge_group", "action": "checks_requested", "share": 0.00038516, "basis": {"published": 10}},
-    {"route": "github", "event": "issue_comment", "action": "deleted", "share": 0.00030813, "basis": {"published": 8}},
-    {"route": "github", "event": "pull_request", "action": "enqueued", "share": 0.00030813, "basis": {"published": 8}},
-    {"route": "github", "event": "pull_request", "action": "opened", "share": 0.00030813, "basis": {"published": 8}},
-    {"route": "github", "event": "pull_request_review", "action": "edited", "share": 0.00019258, "basis": {"published": 5}},
-    {"route": "github", "event": "issue_comment", "action": "edited", "share": 0.00011555, "basis": {"published": 3}},
-    {"route": "github", "event": "pull_request", "action": "labeled", "share": 0.00011555, "basis": {"published": 3}},
-    {"route": "github", "event": "pull_request", "action": "review_requested", "share": 0.00007703, "basis": {"published": 2}},
-    {"route": "github", "event": "pull_request_review", "action": "dismissed", "share": 0.00007703, "basis": {"published": 2}},
-    {"route": "github", "event": "issues", "action": "closed", "share": 0.00003852, "basis": {"published": 1}},
-    {"route": "github", "event": "issues", "action": "edited", "share": 0.00003852, "basis": {"published": 1}},
-    {"route": "github", "event": "issues", "action": "opened", "share": 0.00003852, "basis": {"published": 1}},
-    {"route": "github", "event": "pull_request", "action": "ready_for_review", "share": 0.00003852, "basis": {"published": 1}},
-    {"route": "slack", "event": "event_callback", "action": "reaction_added", "share": 0.00028403, "basis": {"slack": 3663, "all": 12896602}}
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "completed",
+      "share": 0.43618018,
+      "basis": { "published": 545, "ratio": 8386 }
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "created",
+      "share": 0.41518871,
+      "basis": { "ratio": 8386 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "completed",
+      "share": 0.07688863,
+      "basis": { "ratio": 1553 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "in_progress",
+      "share": 0.01209417,
+      "basis": { "published": 314 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "requested",
+      "share": 0.0119401,
+      "basis": { "published": 310 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "completed",
+      "share": 0.01186307,
+      "basis": { "published": 308 }
+    },
+    {
+      "route": "github",
+      "event": "push",
+      "action": "",
+      "share": 0.00793439,
+      "basis": { "published": 206 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "edited",
+      "share": 0.0060856,
+      "basis": { "published": 158 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review_comment",
+      "action": "created",
+      "share": 0.00550785,
+      "basis": { "published": 143 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "submitted",
+      "share": 0.00469901,
+      "basis": { "published": 122 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "synchronize",
+      "share": 0.00285022,
+      "basis": { "published": 74 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "requested",
+      "share": 0.00247549,
+      "basis": { "ratio": 50 }
+    },
+    {
+      "route": "github",
+      "event": "issue_comment",
+      "action": "created",
+      "share": 0.00238802,
+      "basis": { "published": 62 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "closed",
+      "share": 0.00061626,
+      "basis": { "published": 16 }
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "destroyed",
+      "share": 0.00050071,
+      "basis": { "published": 13 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "dequeued",
+      "share": 0.0004622,
+      "basis": { "published": 12 }
+    },
+    {
+      "route": "github",
+      "event": "merge_group",
+      "action": "checks_requested",
+      "share": 0.00038516,
+      "basis": { "published": 10 }
+    },
+    {
+      "route": "github",
+      "event": "issue_comment",
+      "action": "deleted",
+      "share": 0.00030813,
+      "basis": { "published": 8 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "enqueued",
+      "share": 0.00030813,
+      "basis": { "published": 8 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "opened",
+      "share": 0.00030813,
+      "basis": { "published": 8 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "edited",
+      "share": 0.00019258,
+      "basis": { "published": 5 }
+    },
+    {
+      "route": "github",
+      "event": "issue_comment",
+      "action": "edited",
+      "share": 0.00011555,
+      "basis": { "published": 3 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "labeled",
+      "share": 0.00011555,
+      "basis": { "published": 3 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "review_requested",
+      "share": 0.00007703,
+      "basis": { "published": 2 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request_review",
+      "action": "dismissed",
+      "share": 0.00007703,
+      "basis": { "published": 2 }
+    },
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "closed",
+      "share": 0.00003852,
+      "basis": { "published": 1 }
+    },
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "edited",
+      "share": 0.00003852,
+      "basis": { "published": 1 }
+    },
+    {
+      "route": "github",
+      "event": "issues",
+      "action": "opened",
+      "share": 0.00003852,
+      "basis": { "published": 1 }
+    },
+    {
+      "route": "github",
+      "event": "pull_request",
+      "action": "ready_for_review",
+      "share": 0.00003852,
+      "basis": { "published": 1 }
+    },
+    {
+      "route": "slack",
+      "event": "event_callback",
+      "action": "reaction_added",
+      "share": 0.00028403,
+      "basis": { "slack": 3663, "all": 12896602 }
+    }
   ]
 }

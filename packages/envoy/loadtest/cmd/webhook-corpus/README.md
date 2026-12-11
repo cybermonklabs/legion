@@ -1,10 +1,10 @@
 # The webhook load corpus (`loadtest/cmd/webhook-corpus`)
 
-`webhook-corpus` makes the corpus of GitHub and Slack webhook deliveries that the intake's load
-runs replay, and the load harness's webhook replay too: 10,000 deliveries at a mix file's shares
-and body sizes, and one 2 MiB and one 25 MiB body, made from the scrubbed recorded payloads alone.
-Its second form, the mix builder, makes a mix file from a traffic read of the listener's webhook
-series. It is one command with a subcommand, `mix`, rather than two programs.
+`webhook-corpus` makes signed GitHub and Slack deliveries for webhook replay tests.
+It writes 10,000 deliveries at a mix file's shares and body sizes, plus 291 supplemental `check_run` bodies.
+The supplemental bodies include two minute templates and the failing-CI-lane phase's 604,604,194 bytes.
+Inputs are scrubbed recorded GitHub examples, Slack's published bodies and eight schema-checked derivations.
+The `mix` subcommand builds a mix file from a Prometheus traffic read.
 
 Run both from `packages/envoy`, where their defaults point. Each exits 0 when it wrote what it
 says, 1 on a refusal or a failure, having written no manifest or mix file, and 2 on a usage error.
@@ -24,18 +24,18 @@ go run ./loadtest/cmd/webhook-corpus -mix loadtest/cmd/webhook-corpus/mix/provis
 | `-slack` | `scripts/fixtures/slack` | Slack's published bodies, `<type>.json`. |
 | `-schemas` | `loadtest/cmd/webhook-corpus/schemas` | octokit/webhooks' JSON schemas at that commit that the derived payloads are checked against. |
 
-The same mix file, payloads and seed give the same bytes: two runs into two directories leave
-`diff -r` empty. The run prints the manifest's sha256 on its last line. The corpus of the committed
-provisional mix at seed 1 is 10,012 files and 212 MB, and takes about 5 s on a 2-CPU pod.
+The same mix file, payloads, schemas and seed give the same bytes: two runs into two directories leave `diff -r` empty.
+The run prints the manifest's sha256 on its last line.
+The committed provisional mix produces 10,301 files: 10,291 bodies, eight derived payloads, the index and the manifest.
 
 ### What a corpus holds
 
 | File | What it is |
 | --- | --- |
 | `bodies/<n>.json` | Delivery n's body, the bytes the receiver is sent: the payload as compact JSON, its text field padded to the delivery's size. |
-| `deliveries.jsonl` | One line per delivery, in the order the seed gives: its number, route, event and action, its body's file and size, `large` for the two large bodies, and the headers it is sent with. |
+| `deliveries.jsonl` | One line per delivery: number, route, event, action, body path, bytes and signed sender headers. Supplemental entries have `large: true`, `phase: "ci-lane"` and, for the two minute templates, `template: true`. |
 | `payloads/derived/<event>-<action>.json` | Each derived payload, unpadded (Derived payloads, below). |
-| `manifest.json` | The mix file (its name, sha256, whether it is provisional and the reading it names), the seed, the test secret, the octokit commit, the two large bodies, each pair's payload (recorded or derived, with its deliveries) and every other file with its size and sha256. |
+| `manifest.json` | The mix's identity, seed, test secret, octokit commit, 10,000 mixed deliveries, all 291 `large_bodies`, `ci_lane_phase` metadata, each mixed pair's payload and every other file's size and sha256. |
 
 - A GitHub delivery carries the headers GitHub sends: `X-GitHub-Event`, `X-GitHub-Delivery` (a
   UUID of the seed's draws), `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type` and
@@ -56,9 +56,36 @@ provisional mix at seed 1 is 10,012 files and 212 MB, and takes about 5 s on a 2
   letters, appended to one text field of each event (`padFields` in `generate.go`: a check run's
   `output.text`, a pull request's `body`, a comment's `body`, a push's `repository.description`,
   a Slack event's `event_context`, and so on).
-- The two large bodies, deliveries 10,001 and 10,002, are `push` deliveries of 2,097,152 and
-  26,214,400 bytes, the bodies the harness's runs add each minute; they are outside the mix's
-  shares.
+- Supplemental bodies stay outside the mixed shares and histograms.
+  The manifest's `deliveries` remains 10,000.
+  Every supplemental index line has one entry in `large_bodies`, so the index has `deliveries + len(large_bodies)` lines.
+  Consumers can ignore the extra phase fields without changing that count.
+
+### Replaying the CI-lane phase
+
+All 291 supplemental bodies are `github` / `check_run` / `completed`, from scrubbed `check_run-completed.json`.
+Only `check_run.output.text` is padded.
+`ci_lane_phase` records the source filename and sha256, padding field, 61 minutes, 131,072-byte chunks and 604,604,194 volume bytes.
+The index and `large_bodies` both identify the phase as `ci-lane`.
+
+| Entries | Role | Replay rule |
+| --- | --- | --- |
+| 10,001 and 10,002 | `template: true`, respectively 2,097,152 and 26,214,400 bytes | Replay each template once per minute for 61 minutes: 61 pairs, not 122 copied files. |
+| 10,003 through 10,291 | Phase volume, `template` absent/false | Replay each entry once over the same 61 minutes, beside the minute templates. |
+
+For ordinary mixed traffic, select `large != true`.
+For this phase, select `large == true` and `phase == "ci-lane"`, then separate minute templates from volume entries using `template`.
+Apply the replay rules above, rather than replay every supplemental entry once as mixed traffic.
+The generator provides the inputs and metadata, not a scheduler or a separate corpus mode.
+
+The volume is `floor(59,469,265 * 10 * 61 / 60) = 604,604,194` body bytes.
+It uses 288 bodies of 2 MiB and one remainder of 624,418 bytes, each above 512 KiB.
+These bounded sizes are chunk-packing choices, not a measured traffic distribution.
+`PutBytes` receives 4,612 full 128 KiB chunks and one final partial chunk of 100,130 bytes.
+Only the final volume body's final chunk is partial.
+Both minute templates also contain whole chunks.
+The 61 template pairs add `61 * (2,097,152 + 26,214,400) = 1,727,004,672` bytes.
+The complete phase therefore sends 411 deliveries and 2,331,608,866 bytes, excluding ordinary mixed traffic.
 
 ### What it refuses
 
@@ -78,16 +105,19 @@ field (a jq path) and what it found:
 
 ## Derived payloads
 
-A pair of the mix with no recorded payload, or whose payload the scrub cannot clean, takes a
-derived payload, as the architect decided on 2026-12-07: the scrubbed recorded payload of the
-nearest action of its event, its `action` changed, each field octokit/webhooks' schema of the
-event and action requires added with a test value, a field the schema requires some value of given
-it, and a field of the nearer action's that the schema refuses taken out (`derivations` in
-`derived.go`). The generator checks each against its schema, under `schemas/api.github.com/` as
-octokit lays them out with a note beside each, with `github.com/santhosh-tekuri/jsonschema/v6`,
-which `go.mod` already requires; the schemas' `uri-template` format is left unchecked, since the
-module's check refuses the `{/var}` form every GitHub URL template uses. The manifest names each
-derived payload with the file it came from, the fields added, changed and removed, and its schema.
+A mixed pair without a usable recorded payload takes the nearest recorded action of its event.
+The fixed derivation changes `action`, adds required fields with test values, and removes or changes fields that the target schema rejects.
+`derivations` in `derived.go` defines the eight transformations below.
+The generator validates each result against its vendored schema under `schemas/api.github.com/` with `github.com/santhosh-tekuri/jsonschema/v6`.
+Only the `uri-template` format is unchecked: the dependency rejects GitHub's RFC 6570 `{/var}` URL expansions.
+All other schema constraints and format checks remain enabled.
+The manifest records each derived payload's source, changed fields and schema.
+
+Root `biome.json` excludes `packages/envoy/loadtest/cmd/webhook-corpus/schemas/**` and `packages/envoy/scripts/fixtures/github/recorded/**` from **formatting only**.
+The pinned schemas must retain their upstream bytes and provenance hashes.
+Recorded GitHub bodies must retain the scrub command's exact output bytes and hashes.
+These exclusions do not change file selection, parsing or lint rules.
+Authored mix files and hand-written Prometheus test inputs still use the repository formatter.
 
 | Pair | From | Added | Changed | Removed |
 | --- | --- | --- | --- | --- |
@@ -100,17 +130,24 @@ derived payload with the file it came from, the fields added, changed and remove
 | `pull_request_review` `dismissed` | `pull_request_review-submitted.json` | | `action`, `review.state` | |
 | `issues` `closed` | `issues-edited.json` | | `action`, `issue.state`, `issue.closed_at` | `changes` |
 
-`issues` `status_changed` has no schema at the pinned commit, so it has no derivation, and the
-provisional mix leaves it out. `check_run` `requested_action` is in no mix.
+`issues` `status_changed` has no schema at the pinned commit, so it has no derivation.
+The provisional mix names it under `excluded_pairs` (The mix file, below).
+`check_run` `requested_action` is in no mix.
 
 ## The mix file
 
-A mix file is JSON: `provisional`, `reading` (the reading it was built from), `about` (its own
-text), `routes` (each route's `body_bytes`, a Prometheus histogram's buckets: the share of the
-route's deliveries whose body is at most `le` bytes, rising to 1, the sizes even between two
-bounds) and `pairs` (each route, event and action, `action` empty for an event with none, with its
-`share` of all deliveries and an optional `basis`). The shares add up to 1; the generator gives
-each pair its share of the 10,000 within one delivery.
+A mix file is JSON:
+
+- `provisional`, `reading` and optional `about` describe its source.
+- `routes` gives each route's `body_bytes` histogram.
+  Each bucket's `share` is the cumulative fraction at most `le` bytes, rising to 1.
+  Sizes spread evenly between adjacent bounds.
+- `pairs` gives route, event, action and share of retained deliveries, with an optional `basis`.
+  An actionless event has an empty action.
+  Retained shares add up to 1, and each pair receives its share of 10,000 within one delivery.
+- `excluded_pairs` names each GitHub pair without an upstream schema, its reason and its share of the **original read**, before normalization.
+  The provisional mix explicitly records `issues` / `status_changed` at `(12892939 / 12896602) * 0.09 * (2 / 2338)`.
+  Its existing retained shares and size estimates remain provisional.
 
 `mix/provisional-2026-12-07.json` is provisional, and says so in its `about` and `reading`: it
 stands until the listener's webhook series by route, event, action and hook have a reading in
@@ -126,6 +163,14 @@ is inference. `TestAProvisionalMixIsNamedSoInTheManifest` holds its ratio to tha
 go run ./loadtest/cmd/webhook-corpus mix -read <read.json> -reading '<the query, its source and when>' -out <mix.json>
 ```
 
+All three flags are required and have no default:
+
+| Flag | What it sets |
+| --- | --- |
+| `-read` | The Prometheus HTTP API response file. |
+| `-reading` | The query's source, span and evaluation time, recorded in the mix. |
+| `-out` | The new mix file, which must not exist. |
+
 The read is the Prometheus HTTP API's answer (`GET /api/v1/query`) to this query over the
 listener's webhook delivery series and their body-size histogram:
 
@@ -133,30 +178,36 @@ listener's webhook delivery series and their body-size histogram:
 sum by (route, event, action, hook, le) (increase(<the webhook body-size histogram>_bucket[7d]))
 ```
 
-A pair's share is its `+Inf` bucket over every pair's, summed over the hooks; a route's histogram
-is its buckets summed over its pairs, each over the route's `+Inf`, with any deliveries above the
-largest finite bound counted at that bound. The mix it writes is not provisional, and its `about`
-names the read's file, sha256, evaluation time and counts. It refuses a read whose series of an
-event with an action carry no `action` label (every GitHub event but `push`, `create`, `delete`,
-`fork`, `gollum`, `ping`, `public` and `status`), naming the label and the series, and a read that
-is no successful vector answer. The series carry the `action` label once the listener serves it;
-until then a read of them is refused. `TestTheMixBuilderRefusesAReadWithNoActionLabel` holds the
-refusal on `testdata/prometheus/no-action-label.json`, a read in the API's form with the labels
-the listener's series carry today, and builds from the same read with `action` added.
-`TestAMixFileIsBuiltFromAReading` builds a mix from `testdata/prometheus/with-action-label.json`,
-a read in the API's form whose series carry `action`, holds the mix to the read and a corpus of it
-to the mix. That read is written by hand (its note); a captured read of a listener whose series
-carry `action` replaces it once such a listener exists.
+The builder sums each pair's `+Inf` counts across hooks.
+It excludes GitHub pairs absent from the pinned upstream schema inventory, including their histogram bucket counts.
+Each retained pair's share uses the retained total.
+Each route's histogram uses only retained deliveries on that route.
+Deliveries above the largest finite bound are counted at that bound.
+The mix is not provisional, and its `about` records the source file, sha256, evaluation time and original counts.
+
+`schemas/upstream.txt` represents all 291 schema paths in the complete, non-truncated pinned octokit tree.
+Its adjacent source note records the source URL, tree hash, inventory hash and extraction command.
+The command embeds this compact inventory, so the builder needs no network access.
+The locally vendored schemas cover derivations only.
+An unvendored schema, such as `workflow_job/completed.schema.json`, is not reported as absent upstream.
+This inventory does not synthesize payloads: generation still refuses a retained pair without a recorded body or one of the eight derivations.
+
+The builder refuses unsuccessful/non-vector responses and missing action labels on events with actions.
+Actionless GitHub events are `push`, `create`, `delete`, `fork`, `gollum`, `ping`, `public` and `status`.
+`TestTheMixBuilderRefusesAReadWithNoActionLabel` holds that refusal on `testdata/prometheus/no-action-label.json`.
+`TestAMixFileIsBuiltFromAReading` uses `testdata/prometheus/with-action-label.json`.
+Both files are hand-written API-shaped test inputs, **not captured listener traffic**.
+The required session-listener capture and production reading remain pending the listener's action-labelled series.
+The production corpus must be regenerated from that production reading, not relabelled from these test inputs.
 
 ### The corpus of production's reading
 
-Once production's listener serves its webhook series with `action`, this one command makes the
-corpus again from a 7-day reading, for the harness's check of its replay, with `PROMETHEUS_URL` set
-to the base of the HTTP API of the Prometheus that scrapes production's listeners, which this
-public file does not name:
+Once production's listener serves its webhook series with `action`, this command builds a corpus from a 7-day production reading.
+Set `PROMETHEUS_URL` to the API base URL and `WEBHOOK_BODY_BYTES_HISTOGRAM` to the histogram's metric basename, without `_bucket`.
+These deployment values do not belong in this public file.
 
 ```bash
-d=$(mktemp -d) && curl -fsS -G "$PROMETHEUS_URL/api/v1/query" --data-urlencode 'query=sum by (route, event, action, hook, le) (increase(<the webhook body-size histogram>_bucket[7d]))' > "$d/read.json" && go run ./loadtest/cmd/webhook-corpus mix -read "$d/read.json" -reading "production's listeners, 7 days to $(date -u +%FT%TZ)" -out "$d/mix.json" && go run ./loadtest/cmd/webhook-corpus -mix "$d/mix.json" -seed 1 -out "$d/corpus"
+d=$(mktemp -d) && query="sum by (route, event, action, hook, le) (increase(${WEBHOOK_BODY_BYTES_HISTOGRAM:?set the webhook body-size histogram basename}_bucket[7d]))" && curl -fsS -G "${PROMETHEUS_URL:?set the production Prometheus API base URL}/api/v1/query" --data-urlencode "query=$query" > "$d/read.json" && go run ./loadtest/cmd/webhook-corpus mix -read "$d/read.json" -reading "production's listeners; query=$query; 7 days to $(date -u +%FT%TZ)" -out "$d/mix.json" && go run ./loadtest/cmd/webhook-corpus -mix "$d/mix.json" -seed 1 -out "$d/corpus"
 ```
 
 ## Staging and reading a corpus
@@ -184,20 +235,38 @@ echo "<the row's manifest sha256>  corpus/manifest.json" | sha256sum -c --quiet 
 (cd corpus && jq -r '.files[] | "\(.sha256)  \(.path)"' manifest.json | sha256sum -c --quiet -)
 ```
 
-The staged corpus holds only the committed scrubbed payloads, Slack's published bodies and
-padding, so it holds no secret and no private text.
+The staged corpus contains scrubbed GitHub examples, Slack's published bodies, schema-checked test-value derivations and padding.
+It holds no secret or private text.
 
 ## Tests
 
-`cd packages/envoy && go test ./loadtest/cmd/webhook-corpus`: each test makes its corpus in a
-temporary directory (the shared corpus of the provisional mix at seed 1 once, and one more each
-for the byte-for-byte comparison, a mix that is not provisional and the mix built from a read),
-about 850 MB at most.
-`TestTheSameMixAndSeedGiveTheSameCorpus`, `TestTheCorpusFollowsItsMixFile` (each share within 1
-point, p50 and p99 within 5%), `TestAMixFileIsBuiltFromAReading`,
-`TestTheMixBuilderRefusesAReadWithNoActionLabel`, `TestTheGeneratorRefusesARealHost`,
-`TestTheGeneratorRefusesATokenShapedString`, `TestTheGeneratorRefusesAnUnscrubbedLogin`,
-`TestADerivedPayloadThatFailsItsSchemaIsRefused`, `TestTheManifestNamesEachDerivedPayload`,
-`TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret`, `TestTheCorpusHoldsItsLargeBodies`,
-`TestAProvisionalMixIsNamedSoInTheManifest`, and `TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates`,
-which holds the module's own `uri-template` check to the refusal that leaves that format unchecked.
+Run one named test at a time from `packages/envoy`:
+
+```bash
+GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLargeBodies$' ./loadtest/cmd/webhook-corpus
+GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLargeBodies$/^CI-lane_phase$' ./loadtest/cmd/webhook-corpus
+```
+
+Use the same flags with each name below.
+The tests generate large corpora in temporary directories and remove them through `TestMain`.
+Several tests generate another full corpus, so allow several GB of scratch space.
+Whole-package suites run in CI, not an issue pod.
+
+| Test | Behavior |
+| --- | --- |
+| `TestTheSameMixAndSeedGiveTheSameCorpus` | Exact file inventory and byte-for-byte determinism. |
+| `TestTheCorpusFollowsItsMixFile` | Mixed shares within one percentage point, p50 and p99 within 5%, excluding all supplemental bodies. |
+| `TestAMixFileIsBuiltFromAReading` | Build from the hand-written action-labelled API response and generate its corpus. |
+| `TestTheMixBuilderRefusesAReadWithNoActionLabel` | Refuse missing action labels without writing a mix. |
+| `TestTheMixBuilderExcludesPairsWithoutAnUpstreamSchema` | Original-read exclusion share, retained normalization, histograms without dropped buckets and retention of an unvendored upstream pair. |
+| `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
+| `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
+| `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
+| `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
+| `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |
+| `TestTheManifestNamesEachDerivedPayload` | Source hashes, exact transformations and schema validation for all eight derivations. |
+| `TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret` | Every file's hash, every signature and the 10,000 + 291 manifest/index invariant. |
+| `TestTheCorpusHoldsItsLargeBodies` | Actual signed JSON files, source shape, minute templates and the `CI-lane phase` subtest's exact bytes and chunks. |
+| `TestAProvisionalMixIsNamedSoInTheManifest` | Provisional identity, captured check-list ratio and explicit omitted share. |
+
+The generator's local tests do not replace the pending listener capture or staged read-back proof.

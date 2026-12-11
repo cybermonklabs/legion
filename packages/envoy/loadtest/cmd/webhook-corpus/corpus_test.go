@@ -155,8 +155,8 @@ func TestTheSameMixAndSeedGiveTheSameCorpus(t *testing.T) {
 	if !slices.Equal(a, b) {
 		t.Fatalf("the two runs wrote different files: %d and %d", len(a), len(b))
 	}
-	if len(a) < 10_002+2 {
-		t.Fatalf("a run wrote %d files, want at least the 10,002 bodies, the index and the manifest", len(a))
+	if len(a) != 10_301 {
+		t.Fatalf("a run wrote %d files, want 10,291 bodies, eight derived payloads, the index and the manifest", len(a))
 	}
 	var differ []string
 	for _, rel := range a {
@@ -373,8 +373,9 @@ func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
 			t.Errorf("delivery %d: route %q", line.Delivery, line.Route)
 		}
 	}
-	if len(lines) != corpusDeliveries+2 {
-		t.Errorf("the index holds %d deliveries, want %d and the two large bodies", len(lines), corpusDeliveries)
+	if len(lines) != 10_291 || m.Deliveries != 10_000 || len(m.LargeBodies) != 291 ||
+		len(lines) != m.Deliveries+len(m.LargeBodies) {
+		t.Errorf("index %d lines, manifest %d mixed deliveries and %d large bodies, want 10,000 + 291", len(lines), m.Deliveries, len(m.LargeBodies))
 	}
 	first, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(lines[0].Body)))
 	if err != nil {
@@ -385,41 +386,170 @@ func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
 	}
 }
 
-// The corpus holds one GitHub delivery of a 2 MiB body and one of a 25 MiB body, each a whole
-// JSON body, signed, named in the manifest, and outside the mix's shares.
+// Every supplemental body is a signed check_run, padded only in output.text.
+// The minute templates and the CI-lane volume stay outside the mixed distribution.
 func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 	t.Parallel()
 	dir := sharedCorpus(t)
 	m := readManifest(t, dir)
-	var got []int64
-	for _, line := range readDeliveries(t, dir) {
+	lines := readDeliveries(t, dir)
+	if m.Deliveries != 10_000 || len(m.LargeBodies) != 291 || len(lines) != 10_291 ||
+		len(lines) != m.Deliveries+len(m.LargeBodies) {
+		t.Fatalf("manifest/index counts: %d mixed + %d large, %d lines, want 10,000 + 291", m.Deliveries, len(m.LargeBodies), len(lines))
+	}
+	source, err := os.ReadFile(filepath.Join(recordedDir, "check_run-completed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceDoc, err := decodeJSON(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceShape := compact(sourceDoc)
+	sourceText, ok := lookup(sourceDoc, "check_run.output.text")
+	original, isString := sourceText.(string)
+	if !ok || (sourceText != nil && !isString) {
+		t.Fatal("check_run-completed.json has no string or null output.text field")
+	}
+	files := map[string]manifestFile{}
+	for _, file := range m.Files {
+		files[file.Path] = file
+	}
+	listed := map[int]largeBody{}
+	for _, entry := range m.LargeBodies {
+		if _, duplicate := listed[entry.Delivery]; duplicate {
+			t.Fatalf("large delivery %d is listed twice", entry.Delivery)
+		}
+		listed[entry.Delivery] = entry
+	}
+	var templates, phase []deliveryLine
+	for i, line := range lines {
+		if line.Delivery != i+1 {
+			t.Fatalf("index line %d names delivery %d", i+1, line.Delivery)
+		}
 		if !line.Large {
+			if _, exists := listed[line.Delivery]; exists || line.Phase != "" || line.Template {
+				t.Errorf("mixed delivery %d has supplemental metadata", line.Delivery)
+			}
 			continue
 		}
+		entry, exists := listed[line.Delivery]
+		if !exists || entry.Event != line.Event || entry.Bytes != line.Bytes ||
+			entry.Phase != line.Phase || entry.Template != line.Template {
+			t.Errorf("delivery %d: index and large-body inventory disagree: %+v", line.Delivery, entry)
+		}
+		delete(listed, line.Delivery)
+		if line.Template {
+			templates = append(templates, line)
+		} else {
+			phase = append(phase, line)
+		}
+	}
+	if len(listed) != 0 {
+		t.Fatalf("the manifest lists %d large bodies absent from the index", len(listed))
+	}
+	requireBody := func(t *testing.T, line deliveryLine) int64 {
+		t.Helper()
 		body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(line.Body)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if int64(len(body)) != line.Bytes || !json.Valid(body) || line.Route != "github" {
-			t.Errorf("large delivery %d: %d bytes (index %d), valid JSON %v, route %q", line.Delivery, len(body), line.Bytes, json.Valid(body), line.Route)
+		size := int64(len(body))
+		file, exists := files[line.Body]
+		if !exists || file.Bytes != size || file.SHA256 != sha256Hex(body) || line.Bytes != size {
+			t.Errorf("delivery %d: actual size/hash disagree with index or manifest: %d bytes, %+v", line.Delivery, size, file)
 		}
-		if !verify.Github(m.TestSecret, body, line.Headers["X-Hub-Signature-256"]) {
-			t.Errorf("large delivery %d: its signature does not verify", line.Delivery)
+		if line.Route != "github" || line.Event != "check_run" || line.Action != "completed" || line.Phase != "ci-lane" {
+			t.Errorf("delivery %d: route/event/action/phase = %q/%q/%q/%q", line.Delivery, line.Route, line.Event, line.Action, line.Phase)
 		}
-		got = append(got, int64(len(body)))
+		h := line.Headers
+		for name, want := range map[string]string{
+			"Content-Type": "application/json", "X-GitHub-Event": "check_run",
+			"X-GitHub-Hook-ID": "1000001", "X-GitHub-Hook-Installation-Target-Type": "integration",
+			"X-GitHub-Hook-Installation-Target-ID": "1000002", "User-Agent": "GitHub-Hookshot/webhook-corpus",
+		} {
+			if h[name] != want {
+				t.Errorf("delivery %d: %s = %q, want %q", line.Delivery, name, h[name], want)
+			}
+		}
+		if h["X-GitHub-Delivery"] == "" || h["X-Slack-Signature"] != "" || h["X-Hub-Signature"] != "" {
+			t.Errorf("delivery %d: wrong sender headers", line.Delivery)
+		}
+		if !verify.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) ||
+			verify.Github(m.TestSecret+"-not", body, h["X-Hub-Signature-256"]) {
+			t.Errorf("delivery %d: signature does not verify exclusively with the manifest's secret", line.Delivery)
+		}
+		if size <= 512*1024 {
+			t.Fatalf("delivery %d: %d bytes, want a body above 512 KiB", line.Delivery, size)
+		}
+		doc, err := decodeJSON(body)
+		if err != nil {
+			t.Fatalf("delivery %d: invalid JSON: %v", line.Delivery, err)
+		}
+		text, _ := lookup(doc, "check_run.output.text")
+		padded, ok := text.(string)
+		if !ok || !strings.HasPrefix(padded, original) || len(padded) <= len(original) {
+			t.Fatalf("delivery %d: output.text is not the source text with padding appended", line.Delivery)
+		}
+		for _, c := range padded[len(original):] {
+			if c != ' ' && (c < 'a' || c > 'z') {
+				t.Fatalf("delivery %d: output.text padding contains %q", line.Delivery, c)
+			}
+		}
+		if err := setField(doc, "check_run.output.text", sourceText); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(compact(doc), sourceShape) {
+			t.Errorf("delivery %d changes fields other than check_run.output.text", line.Delivery)
+		}
+		return size
 	}
-	slices.Sort(got)
-	if want := []int64{2 << 20, 25 << 20}; !slices.Equal(got, want) {
-		t.Errorf("large bodies of %v bytes, want %v", got, want)
-	}
-	var named []int64
-	for _, l := range m.LargeBodies {
-		named = append(named, l.Bytes)
-	}
-	slices.Sort(named)
-	if !slices.Equal(named, got) {
-		t.Errorf("the manifest names large bodies of %v bytes, the corpus holds %v", named, got)
-	}
+	t.Run("minute templates", func(t *testing.T) {
+		if len(templates) != 2 {
+			t.Fatalf("got %d minute templates, want two", len(templates))
+		}
+		for i, line := range templates {
+			want := []int64{2_097_152, 26_214_400}[i]
+			if line.Delivery != 10_001+i || requireBody(t, line) != want || line.Bytes%(128*1024) != 0 {
+				t.Errorf("minute template %d: delivery %d, %d bytes, want delivery %d and %d whole-chunk bytes", i, line.Delivery, line.Bytes, 10_001+i, want)
+			}
+		}
+	})
+	t.Run("CI-lane phase", func(t *testing.T) {
+		if len(phase) != 289 {
+			t.Fatalf("got %d phase deliveries, want 288 whole 2 MiB bodies and one remainder", len(phase))
+		}
+		meta := m.CILanePhase
+		if meta.Minutes != 61 || meta.BodyBytes != 604_604_194 || meta.ChunkBytes != 131_072 ||
+			meta.Source != "check_run-completed.json" || meta.SourceSHA256 != sha256Hex(source) ||
+			meta.PaddingField != "check_run.output.text" {
+			t.Errorf("CI-lane manifest metadata: %+v", meta)
+		}
+		var total, fullChunks, partial int64
+		for i, line := range phase {
+			size := requireBody(t, line)
+			want := int64(2_097_152)
+			if i == 288 {
+				want = 624_418
+			}
+			if line.Delivery != 10_003+i || size != want {
+				t.Errorf("phase body %d: delivery %d and %d bytes, want delivery %d and %d bytes", i, line.Delivery, size, 10_003+i, want)
+			}
+			remainder := size % 131_072
+			if (i < 288 && remainder != 0) || (i == 288 && remainder != 100_130) {
+				t.Errorf("phase body %d: final chunk %d bytes, only the last body's final chunk may be partial (100,130 bytes)", i, remainder)
+			}
+			total += size
+			fullChunks += size / 131_072
+			partial += remainder
+		}
+		if total != 604_604_194 || fullChunks != 4_612 || partial != 100_130 {
+			t.Errorf("CI-lane actual bodies: %d bytes, %d full chunks + %d partial bytes, want 604,604,194 = 4,612*131,072 + 100,130", total, fullChunks, partial)
+		}
+		if total != meta.BodyBytes {
+			t.Errorf("CI-lane actual total %d differs from manifest %d", total, meta.BodyBytes)
+		}
+	})
 }
 
 // The manifest of the committed mix names it, its sha256 and that it is provisional, and the
@@ -438,6 +568,15 @@ func TestAProvisionalMixIsNamedSoInTheManifest(t *testing.T) {
 	}
 	if !strings.Contains(mix.Reading, "Provisional") || !strings.Contains(strings.Join(mix.About, " "), "testdata/ratio") {
 		t.Errorf("the mix's own text does not say it is provisional and built from testdata/ratio: %q", mix.Reading)
+	}
+	if len(mix.Excluded) != 1 {
+		t.Fatalf("provisional exclusions: %+v, want issues status_changed", mix.Excluded)
+	}
+	excluded := mix.Excluded[0]
+	wantExcludedShare := (12892939.0 / 12896602) * 0.09 * (2.0 / 2338)
+	if excluded.Route != "github" || excluded.Event != "issues" || excluded.Action != "status_changed" ||
+		math.Abs(excluded.Share-wantExcludedShare) > 1e-15 || !strings.Contains(excluded.Reason, octokitCommit) {
+		t.Errorf("provisional exclusion %+v, want issues status_changed at original share %.17g", excluded, wantExcludedShare)
 	}
 
 	var runs []struct {

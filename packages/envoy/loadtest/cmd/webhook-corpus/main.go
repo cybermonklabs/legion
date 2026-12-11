@@ -4,17 +4,17 @@
 //	webhook-corpus -mix <file> -seed <n> -out <dir> [-payloads <dir>] [-slack <dir>] [-schemas <dir>]
 //	webhook-corpus mix -read <file> -reading <text> -out <file>
 //
-// The first form writes 10,000 deliveries at the mix file's shares and body sizes, and one 2 MiB
-// and one 25 MiB body, from the scrubbed recorded payloads alone: each body a file, each
-// delivery a line of deliveries.jsonl with the headers its sender sends and a signature under the
-// manifest's test secret, and manifest.json with each file's sha256. The same mix file, payloads
-// and seed give the same bytes. It refuses an input that holds a host other than
-// example.invalid, a string shaped as a credential or a login the scrub did not write, and a
-// derived payload that fails its schema.
+// The first form writes 10,000 mixed deliveries, two minute templates (2 MiB and 25 MiB),
+// and 289 CI-lane bodies totaling 604,604,194 bytes. All supplemental bodies are check_run
+// deliveries padded in output.text. Inputs are scrubbed recorded GitHub examples, Slack's
+// published bodies and schema-checked derivations. Each delivery has a body file and a signed
+// deliveries.jsonl entry. manifest.json lists every file's sha256 and the test signing secret.
+// The same inputs and seed give the same bytes. Unsafe input strings and invalid derivations
+// are refused.
 //
-// The second form, the mix builder, makes a mix file from a traffic read: the Prometheus HTTP
-// API's answer to a query over the listener's webhook series by route, event, action and hook,
-// with their body-size histogram. It refuses a read with no action label.
+// The mix builder reads a Prometheus HTTP API vector of body-size histogram buckets by route,
+// event, action and hook. It refuses missing action labels and reports excluded GitHub pairs
+// with no schema in the pinned upstream inventory, with their original-read shares.
 //
 // Each exits 0 when it wrote what it says, 1 on a refusal or a failure, having written no
 // manifest or mix file, and 2 on a usage error.
@@ -57,6 +57,11 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus"
 	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus -mix <file> -seed <n> -out <dir> [flags]")
+		fmt.Fprintln(stderr, "Writes 10,000 mixed deliveries, two check_run minute templates and 289 CI-lane bodies (604,604,194 bytes).")
+		flags.PrintDefaults()
+	}
 	var cfg generateConfig
 	flags.StringVar(&cfg.mixPath, "mix", "", "the mix file (required)")
 	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
@@ -88,6 +93,11 @@ func runMix(args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus mix"
 	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus mix -read <file> -reading <text> -out <file>")
+		fmt.Fprintln(stderr, "Builds retained shares and histograms, reporting schema-less GitHub pairs with their original-read shares.")
+		flags.PrintDefaults()
+	}
 	read := flags.String("read", "", "the traffic read: the Prometheus HTTP API's answer, as a file (required)")
 	reading := flags.String("reading", "", "what the read is, for the mix file's text: its query, its source and when (required)")
 	out := flags.String("out", "", "the mix file to write, which must not exist (required)")

@@ -14,11 +14,12 @@ import (
 // A mix file: the share of deliveries by route, event and action, each route's body-size
 // histogram, and the reading it was built from (README.md, "The mix file").
 type mixFile struct {
-	Provisional bool       `json:"provisional"`
-	Reading     string     `json:"reading"`
-	About       []string   `json:"about,omitempty"`
-	Routes      []mixRoute `json:"routes"`
-	Pairs       []mixPair  `json:"pairs"`
+	Provisional bool           `json:"provisional"`
+	Reading     string         `json:"reading"`
+	About       []string       `json:"about,omitempty"`
+	Excluded    []excludedPair `json:"excluded_pairs,omitempty"`
+	Routes      []mixRoute     `json:"routes"`
+	Pairs       []mixPair      `json:"pairs"`
 }
 
 type mixRoute struct {
@@ -39,6 +40,15 @@ type mixPair struct {
 	Action string         `json:"action"`
 	Share  float64        `json:"share"`
 	Basis  map[string]int `json:"basis,omitempty"`
+}
+
+// An excludedPair's share is of the original read, before retained pairs are normalized.
+type excludedPair struct {
+	Route  string  `json:"route"`
+	Event  string  `json:"event"`
+	Action string  `json:"action"`
+	Share  float64 `json:"share"`
+	Reason string  `json:"reason"`
 }
 
 type pairKey struct{ Route, Event, Action string }

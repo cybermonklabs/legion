@@ -1,93 +1,14 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// The module's own uri-template check, on as draft-07 has it, refuses a URL template GitHub
-// sends: the following_url of a recorded payload's sender, against the property of
-// common/user.schema.json that declares the format. loadSchemas leaves that format unchecked for
-// this reason, and its schemas take the same sender.
-func TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates(t *testing.T) {
-	t.Parallel()
-	b, err := os.ReadFile(filepath.Join(recordedDir, "push.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var push struct {
-		Sender struct {
-			FollowingURL string `json:"following_url"`
-		} `json:"sender"`
-	}
-	if err := json.Unmarshal(b, &push); err != nil {
-		t.Fatal(err)
-	}
-	template := push.Sender.FollowingURL
-	if !strings.HasSuffix(template, "{/other_user}") {
-		t.Fatalf("push.json's sender.following_url is %q, not a {/var} template", template)
-	}
-	userSchema, err := os.ReadFile(filepath.Join(schemasDir, "api.github.com", "common", "user.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var user struct {
-		Schema     string                     `json:"$schema"`
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(userSchema, &user); err != nil {
-		t.Fatal(err)
-	}
-	property, err := jsonschema.UnmarshalJSON(bytes.NewReader(user.Properties["following_url"]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	property.(map[string]any)["$schema"] = user.Schema
-	c := jsonschema.NewCompiler()
-	if err := c.AddResource("octokit:///following_url", property); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := c.Compile("octokit:///following_url")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = schema.Validate(template)
-	t.Logf("the module's check of %q against %s: %v", template, user.Properties["following_url"], err)
-	if err == nil || !strings.Contains(err.Error(), "is not valid uri-template") {
-		t.Errorf("the module's own check accepts %q; turn the format back on in loadSchemas", template)
-	}
-
-	schemas, err := loadSchemas(schemasDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender, err := json.Marshal(map[string]any{"following_url": template})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sender))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lenient, err := schemas.compiler.Compile(schemas.ids["common/user.schema.json"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lenient.Validate(inst); err != nil && strings.Contains(err.Error(), "uri-template") {
-		t.Errorf("loadSchemas's schemas still check the uri-template format: %v", err)
-	}
-}
-
-// derivedPairs are the pairs of the provisional mix that take a derived payload, as the architect
-// decided on 2026-12-07: the eight with no octokit example and pull_request_review dismissed,
-// whose example the scrub cannot clean, less issues status_changed, which has no schema.
+// derivedPairs are the provisional mix's eight pairs without a usable recorded example.
 var derivedPairs = []pairKey{
 	{"github", "workflow_run", "in_progress"},
 	{"github", "pull_request", "edited"},
@@ -192,5 +113,39 @@ func TestTheManifestNamesEachDerivedPayload(t *testing.T) {
 	want := slices.SortedFunc(slices.Values(derivedPairs), comparePairs)
 	if !slices.Equal(derived, want) {
 		t.Errorf("the manifest names %v as derived, want %v", derived, want)
+	}
+}
+
+// A missing local schema is not evidence that the pinned upstream commit lacks it.
+func TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas(t *testing.T) {
+	t.Parallel()
+	if got := sha256Hex([]byte(upstreamInventory)); got != "31289a12332a7b25d28b661cef283d2d2277c36414a7535e79ce2af3de615ccb" {
+		t.Fatalf("inventory sha256 %s differs from the complete pinned-tree extraction", got)
+	}
+	count := 0
+	for _, names := range upstreamSchemas {
+		count += len(names)
+	}
+	if count != 291 || !hasUpstreamSchema("push", "") || !hasUpstreamSchema("workflow_job", "completed") ||
+		hasUpstreamSchema("issues", "status_changed") {
+		t.Fatalf("pinned inventory: %d schemas, push %v, workflow_job completed %v, issues status_changed %v",
+			count, hasUpstreamSchema("push", ""), hasUpstreamSchema("workflow_job", "completed"), hasUpstreamSchema("issues", "status_changed"))
+	}
+	if _, err := os.Stat(filepath.Join(schemasDir, "api.github.com", "workflow_job", "completed.schema.json")); !os.IsNotExist(err) {
+		t.Fatalf("workflow_job completed must exercise an unvendored upstream schema, stat: %v", err)
+	}
+	schemas, err := loadSchemas(schemasDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = schemas.validate("workflow_job", "completed", []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "exists at "+octokitCommit) ||
+		!strings.Contains(err.Error(), "not vendored") || strings.Contains(err.Error(), "holds no schema") {
+		t.Errorf("unvendored workflow_job schema: %v, want exists upstream but not vendored", err)
+	}
+	err = schemas.validate("issues", "status_changed", []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "holds no schema") ||
+		!strings.Contains(err.Error(), "issues/status_changed.schema.json") || !strings.Contains(err.Error(), octokitCommit) {
+		t.Errorf("absent upstream issues schema: %v", err)
 	}
 }
