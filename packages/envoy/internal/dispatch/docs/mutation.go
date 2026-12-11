@@ -1712,11 +1712,17 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // own markdown rather than the live tree: the version parsed as a rendering with a block-id mint of
 // its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
 // (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
+// The parse reads stored with each CR LF and each lone carriage return written as a line feed
+// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line in CommonMark and in
+// the browser editor, while the parser ends one at a line feed alone, and a version an older write
+// stored can hold them, so its typed block's opening line would keep a carriage return the parser
+// refuses. A version with line feeds alone is parsed as stored, with no copy.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
-// one. The mint names the id of every other block from the stored text: its n-th id, n from 0, is
-// the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of stored's hex
-// SHA-256, a line feed and n. So one stored text gives each block the same id on each read, and
-// two different stored texts mint different ids. That is what lets an unchanged version's JSON
+// one. The mint names the id of every other block from the stored text, line endings and all: its
+// n-th id, n from 0, is the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace)
+// of stored's hex SHA-256, a line feed and n. So one stored text gives each block the same id on
+// each read, and two different stored texts mint different ids, a version with CR LF line endings
+// other ids than its copy with line feeds alone. That is what lets an unchanged version's JSON
 // with include=blocks keep the same bytes on each read, which api's conditional-read layer answers
 // 304 (conditional_reads.go); a new random id on each read would move those bytes every time. The
 // mint is the call's own, so reads on other goroutines share nothing, and n grows on each call, so
@@ -1738,7 +1744,7 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 		n++
 		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, mint)
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored), mint)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
