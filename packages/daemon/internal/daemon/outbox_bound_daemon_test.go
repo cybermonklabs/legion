@@ -365,6 +365,16 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("bulk gate observation ended")
 	}
+	g.mu.Lock()
+	unbounded := g.active > int(pool.Config().MaxConns)/2
+	g.mu.Unlock()
+	if unbounded {
+		testwait.Eventually(t, "1,000 unbounded lanes reached their gates", func() bool {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			return g.active >= issues
+		})
+	}
 	g.openBulk()
 	testwait.Eventually(t, "all bulk rows completed", func() bool {
 		var count int
