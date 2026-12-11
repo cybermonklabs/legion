@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The legion-controller skill says when the controller makes work P0 itself: on the project
+  owner's cited words, or for a live production fault that it measured and that no running tree's
+  open pull request can carry. It makes the write with its own Dispatch credential, which Dispatch
+  takes when the deployment sets `controller_p0: true`. On `403 OAUTH_SCOPE_REQUIRED` it tells the
+  owner to set P0 in the browser, and requests no person's token.
+time: 2026-12-03T04:30:00Z
+custom:
+    Issue: INFRA-7563
