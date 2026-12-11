@@ -7,8 +7,8 @@ body: |-
   back with the characters it holds where the attribute syntax allows them: a check's `run="a < b &&
   c > d"` reads back as sent, not as `&lt;`, `&amp;` or `&gt;`, and only an `&` that would start a
   character reference keeps its escape, since every reader decodes one in an attribute. The renderer
-  version rises to 8, so every rendering stored by an earlier version is rendered again on its next
-  read. A `move`'s
+  version rises, so every rendering stored by an earlier renderer version is rendered again on its
+  next read. A `move`'s
   answer names the block it moved: one moved into a typed block, a list item or a quote as `moved
   into <type> <id>`, and one moved out of such a block as moved, not as new. A `replace` whose
   `find` and `with` begin or end with the same space changes nothing beside its match, where a space
