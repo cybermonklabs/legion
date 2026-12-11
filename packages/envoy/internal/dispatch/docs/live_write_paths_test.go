@@ -14,9 +14,13 @@ package docs
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestACommitThatOnlyParksIsCountedAsParked holds the stored-state path's counters to the kind
@@ -145,5 +149,56 @@ func liveWritePathCounts(service *Service) liveWritePaths {
 		unknownCommit:    service.liveWrites.releasedUnknownCommit.Load(),
 		touchedBlock:     service.liveWrites.releasedTouchedBlock.Load(),
 		fragmentChildren: service.liveWrites.releasedFragmentChildren.Load(),
+	}
+}
+
+type countingColdLoadStore struct {
+	VersionedStore
+	room     string
+	loads    atomic.Int64
+	loadDocs atomic.Int64
+}
+
+func (s *countingColdLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room == s.room {
+		s.loads.Add(1)
+	}
+	return s.VersionedStore.Load(ctx, room)
+}
+
+func (s *countingColdLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	if room == s.room {
+		s.loadDocs.Add(1)
+	}
+	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+// TestAColdConditionalTableEditLoadsOnce checks that a cold conditional table
+// edit reuses the state prevalidation decoded instead of loading the document twice.
+func TestAColdConditionalTableEditLoadsOnce(t *testing.T) {
+	t.Parallel()
+	counter := &countingColdLoadStore{}
+	service, artifactID := readPointServiceOnStore(t, readPointTableDoc, func(base VersionedStore) VersionedStore {
+		counter.VersionedStore = base
+		return counter
+	})
+	counter.room = artifactID
+	tableID := readPointBlockOfType(t, service, artifactID, "table")
+	token := readPointStoredToken(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	counter.loads.Store(0)
+	counter.loadDocs.Store(0)
+
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
+			{Op: "delete_row", Block: tableID, Index: []byte("1")},
+		}, readPointAgent, &model.EditPrecondition{Document: token})
+		return err
+	}); err != nil {
+		t.Fatalf("cold conditional delete_row: %v", err)
+	}
+	if got := counter.loads.Load() + counter.loadDocs.Load(); got != 1 {
+		t.Fatalf("cold conditional table edit loaded the stored document %d times (Load=%d, LoadDocument=%d), want 1",
+			got, counter.loads.Load(), counter.loadDocs.Load())
 	}
 }

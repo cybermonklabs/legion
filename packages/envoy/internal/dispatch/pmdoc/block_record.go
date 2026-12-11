@@ -147,11 +147,8 @@ func (s *splicer) carry(old int, markdown string) {
 	if old < len(s.l.blocks) {
 		record := s.l.blocks[old]
 		if (old == 0) != (index == 0) {
-			for _, moved := range s.moved {
-				if moved.index == int(index) {
-					record, stored = measured(record, moved.written, markdown, index == 0, s.footnotes.keys)
-					break
-				}
+			if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == int(index) {
+				record, stored = measured(record, s.moved[s.atMoved].written, markdown, index == 0, s.footnotes.keys)
 			}
 		}
 		s.next.blocks = append(s.next.blocks, record)
@@ -165,10 +162,13 @@ func (s *splicer) carry(old int, markdown string) {
 			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
 		}
 	}
-	for _, elements := range s.l.uncreatable {
-		if elements.block == int32(old) {
-			s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
-		}
+	for s.atElements < len(s.l.uncreatable) && s.l.uncreatable[s.atElements].block < int32(old) {
+		s.atElements++
+	}
+	for s.atElements < len(s.l.uncreatable) && s.l.uncreatable[s.atElements].block == int32(old) {
+		elements := s.l.uncreatable[s.atElements]
+		s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
+		s.atElements++
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))

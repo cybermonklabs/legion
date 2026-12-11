@@ -2387,15 +2387,26 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	if write == nil {
 		return nil, errUnjoined
 	}
-	// A write that has not read the document and finds no room holding it has no state to
-	// speculate on: the check reads the stored document whole, as the base does, and the write
-	// makes its own read of it once the check is done (readFork, which loads it then). A room
-	// opened while this read runs is the one the write reads from.
+	// Keep the decoded state until readFork takes the document lock. If a room
+	// opens before then it wins; otherwise coldFork checks the state's full stamp
+	// and reuses it instead of loading and decoding the same history twice.
 	if !write.opened && len(write.updates) == 0 && s.srv.GetDoc(artifactID) == nil {
-		tree, err := s.storedTree(ctx, artifactID)
+		loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+		if err != nil {
+			if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		}
+		if loaded.Doc == nil {
+			loaded.Doc = newDocumentCopy()
+		}
+		currentBlockWork().loadedState(blockWorkColdLoad)
+		tree, err := treeOf(loaded.Doc)
 		if err != nil {
 			return nil, err
 		}
+		write.prevalidated = &loaded
 		return s.prevalidateOperations(ctx, artifactID, tree, ops)
 	}
 	doc, err := s.operationDocument(ctx, write)

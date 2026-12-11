@@ -74,6 +74,9 @@ type liveWrite struct {
 	// decoded, which no room of this process holds (coldFork, reseatRebuilt). A warm write has
 	// none and speculates on the room's own document (writeDocument).
 	private *crdt.Doc
+	// prevalidated is the cold table check's decoded state, read before the document lock.
+	// coldFork reuses it only while its full stamp still matches under that lock.
+	prevalidated *LoadedDocument
 	// opened says the write has taken its read point, so the room is read once per write and
 	// every later operation runs against the point that read found (readFork, writeDocument).
 	opened bool
@@ -588,6 +591,13 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	// Whether a room of this process held the document at this read, which the write's log line
 	// reports apart from the path it then takes (liveWrite.roomResident).
 	write.roomResident = live != nil
+	// Do not wait for catchUpRoom here while holding the document lock and the
+	// transaction's shared-pool connection. The follower takes instance.catchUp
+	// before acquiring a shared-pool connection in readCatchUp. If the pool is
+	// occupied by this transaction and writers waiting for its owner lock, waiting
+	// for that mutex closes a cycle: transaction -> catchUp -> pool -> transaction.
+	// holdOpen's TryRLock avoids the close-gate/document-lock cycle, but does not
+	// break this pool cycle. The cold load uses the separate document-load pool.
 	if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		return s.warmPoint(write, live)
 	}
@@ -659,6 +669,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 // room's state is the write's (publishedRendering, roomRendering.publishedOn), which the mark
 // leads its proof with.
 func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
+	write.prevalidated = nil
 	seq := write.state.creditSeq.Load()
 	state := s.renderingOf(live)
 	var held *layoutRendering
@@ -704,6 +715,26 @@ func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
 // room holds is a browser edit whose append may not have reached the store this read loaded.
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) error {
+	// A conditional table check already decoded a state before this lock was
+	// taken. Its version alone is insufficient after a prune and re-append:
+	// compare the row identity too, using this transaction's connection.
+	prior := write.prevalidated
+	write.prevalidated = nil
+	if prior != nil {
+		tx, _ := txFromContext(ctx)
+		stamp, err := readDocumentStamp(ctx, tx, write.artifactID)
+		if err != nil {
+			return err
+		}
+		if stamp == prior.Stamp {
+			live := s.srv.GetDoc(write.artifactID)
+			if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+				write.roomResident = true
+				return s.warmPoint(write, live)
+			}
+			return s.takeColdFork(write, prior.Doc, persistence.Version(stamp.Version), live)
+		}
+	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -737,6 +768,14 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) er
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
+	return s.takeColdFork(write, private, loaded.Version, live)
+}
+
+// takeColdFork records the decoded state shared by a cold load and a cold
+// prevalidation whose stamp still matches. A room that opened before readFork
+// took its lock was selected there instead; one opening later meets the usual
+// cold-to-warm registration guards.
+func (s *Service) takeColdFork(write *liveWrite, private *crdt.Doc, version persistence.Version, live *crdt.Doc) error {
 	write.clientID = private.ClientID()
 	// The zero point: no cursor, so no gate. The gate is about a room (gateAppend), and
 	// this write holds none. Its update is a Yjs update, which commutes with whatever its room
@@ -750,7 +789,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) er
 	// room's rendering of it and no room's state went into it: its operations' renderings are
 	// never taken (publishedRendering).
 	write.forkRead = forkReadMark{}
-	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
+	write.forkHold = &roomHold{loaded: int64(version)}
 	// A room resident behind this read - one standing behind the head, which this read forked the
 	// store past, and the room a closed issue's comment mark leaves alone (readFork) - holds none
 	// of the state this write stands on, so its commits count against the write's later
@@ -1276,6 +1315,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	// The write is over, so the room's commits are nobody's to record (liveWriteRegistration).
 	s.endWriteRegistration(write)
 	write.private, write.pointRendering, write.parked = nil, nil, nil
+	write.prevalidated = nil
 	write.storedState, write.touched = nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil

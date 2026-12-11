@@ -25,13 +25,16 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -228,4 +231,79 @@ func (f *editIndexFixture) documentTB(tb testing.TB, markdown string) string {
 		}
 	}
 	return artifactID
+}
+
+type indexIssueReads struct {
+	store.Queryer
+	queries int
+}
+
+func (q *indexIssueReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "select key from issues where key = any") {
+		q.queries++
+	}
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		for _, withLayout := range []bool{false, true} {
+			name := "markdown"
+			if withLayout {
+				name = "layout"
+			}
+			if missing {
+				name += "/missing-key"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := newEditIndexFixture(t)
+				body := "CORE-1 opens the document.\n\nCORE-2 follows in another block.\n\n~~~text\nCORE-1 and CORE-2 in a code fence.\n~~~\n\n`CORE-2` is in a code span.\n"
+				if missing {
+					body += "\nCORE-999 does not exist, but dispatch://CORE-999 is still a reference.\n"
+				}
+				tree, err := pmdoc.Parse(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pmdoc.EnsureBlockIDs(tree)
+				markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				blocks := offsetBlocks(offsets)
+				scan := make([]int, len(blocks))
+				for at := range scan {
+					scan[at] = at
+				}
+				read := scannedBlocks(markdown, blocks, scan)
+				ctx := context.Background()
+				writer := model.Actor{Kind: "user", ID: "alice"}
+				want := refs.NewReader(ctx, f.database.Pool, writer, "artifact", "", f.service.origins).Mentions(markdown)
+				q := &indexIssueReads{Queryer: f.database.Pool}
+				reader := refs.NewReader(ctx, q, writer, "artifact", "", f.service.origins)
+				got, ok := markdownMentions(reader, markdown, read.blocks)
+				if withLayout {
+					q.queries = 0
+					reader = refs.NewReader(ctx, q, writer, "artifact", "", f.service.origins)
+					got, ok = layoutMentions(reader, layout, markdown, f.service.origins, read.blocks)
+				}
+				if !ok || !reflect.DeepEqual(got, want) {
+					t.Fatalf("block scan = %#v, %t; whole scan = %#v", got, ok, want)
+				}
+				if q.queries != 1 {
+					t.Fatalf("the scanned blocks made %d issue reads, want one batched read", q.queries)
+				}
+				inCode, inProse := false, false
+				for _, mention := range got {
+					inCode = inCode || mention.InCode
+					inProse = inProse || !mention.InCode
+				}
+				if !inCode || !inProse {
+					t.Fatal("the fixture did not exercise both code contexts")
+				}
+			})
+		}
+	}
 }

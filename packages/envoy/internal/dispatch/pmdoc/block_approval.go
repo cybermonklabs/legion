@@ -44,7 +44,7 @@ type checkBlockMarks struct {
 // the fleet: this package reads them off a block it records (checkMarked) and docs reads them
 // off the blocks a carry neutralises (its withoutGainedCheckMarks and checkBlockMarked).
 const (
-	askBlockType = "ask"
+	askBlockType   = "ask"
 	checkBlockType = "check"
 )
 
@@ -102,15 +102,21 @@ func (l *Layout) recordApproval(index int, block *Node) {
 // under the index the new document gives the block: a block the change leaves alone holds the
 // nodes it held, so it carries what the render that wrote it recorded.
 func (s *splicer) carryApproval(old, index int) {
-	for _, attributes := range s.l.askAttributes {
-		if attributes.block == int32(old) {
-			s.next.askAttributes = append(s.next.askAttributes, askBlockAttributes{block: int32(index), held: attributes.held})
-		}
+	for s.atAskAttributes < len(s.l.askAttributes) && s.l.askAttributes[s.atAskAttributes].block < int32(old) {
+		s.atAskAttributes++
 	}
-	for _, marks := range s.l.checkMarks {
-		if marks.block == int32(old) {
-			s.next.checkMarks = append(s.next.checkMarks, checkBlockMarks{block: int32(index), ids: marks.ids})
-		}
+	for s.atAskAttributes < len(s.l.askAttributes) && s.l.askAttributes[s.atAskAttributes].block == int32(old) {
+		attributes := s.l.askAttributes[s.atAskAttributes]
+		s.next.askAttributes = append(s.next.askAttributes, askBlockAttributes{block: int32(index), held: attributes.held})
+		s.atAskAttributes++
+	}
+	for s.atCheckMarks < len(s.l.checkMarks) && s.l.checkMarks[s.atCheckMarks].block < int32(old) {
+		s.atCheckMarks++
+	}
+	for s.atCheckMarks < len(s.l.checkMarks) && s.l.checkMarks[s.atCheckMarks].block == int32(old) {
+		marks := s.l.checkMarks[s.atCheckMarks]
+		s.next.checkMarks = append(s.next.checkMarks, checkBlockMarks{block: int32(index), ids: marks.ids})
+		s.atCheckMarks++
 	}
 }
 

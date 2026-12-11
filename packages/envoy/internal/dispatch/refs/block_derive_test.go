@@ -1,0 +1,232 @@
+package refs
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func deriveDocument(parts ...part) blockDoc {
+	markdown, blocks := documentOf(parts)
+	return blockDoc{markdown: markdown, blocks: blocks}
+}
+
+func deriveFixture(t *testing.T, first blockDoc) parentDocument {
+	t.Helper()
+	d := newParentDocument(t, parentDatabase(t), "DERIVE", "derive-md")
+	record := d.writeVersion(t, 1, first.markdown, model.Actor{Kind: "user", ID: "alice"})
+	if won, _ := d.indexVersion(t, 1, first, record); !won {
+		t.Fatal("the initial whole index lost its fence")
+	}
+	return d
+}
+
+func derivePlan(t *testing.T, d parentDocument, tx pgx.Tx, index BlockIndex, number int, doc blockDoc, record versionRecord) BlockIndexing {
+	t.Helper()
+	stored, err := ReadIndexedVersion(context.Background(), tx, d.artifact, number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var now time.Time
+	if err := tx.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanBlocks(context.Background(), tx, index, BlockIndexMarkingRule, now, VersionBlocks{
+		ArtifactID: d.artifact, Record: stored, Number: number, At: record.at,
+		Markdown: doc.markdown, Blocks: doc.blocks,
+	})
+	if err != nil || !plan.Won() {
+		t.Fatalf("plan version %d: won %t, %v", number, plan.Won(), err)
+	}
+	return plan
+}
+
+func deriveComparedPlan(t *testing.T, d parentDocument, tx pgx.Tx, number int, doc blockDoc, record versionRecord, queued BlockIndex) BlockIndexing {
+	t.Helper()
+	ctx := context.Background()
+	derived, err := DeriveBlockIndex(ctx, tx, d.artifact, doc.markdown, doc.blocks, queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := ReadBlockIndexOver(ctx, tx, d.artifact, queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := derivePlan(t, d, tx, derived, number, doc, record)
+	want := derivePlan(t, d, tx, whole, number, doc, record)
+	// A whole pass places all blocks; compare the placements that actually change
+	// the store, not its larger probe of parents already standing correctly.
+	for _, row := range []struct {
+		name      string
+		got, want any
+	}{
+		{"deleted ids", got.deleted, want.deleted},
+		{"written ids", got.ids, want.ids},
+		{"text ids", got.textIDs, want.textIDs},
+		{"text values", got.texts, want.texts},
+		{"text sums", got.sums, want.sums},
+		{"stated nodes", got.Stated().Nodes, want.Stated().Nodes},
+		{"stated tuples", got.Stated().Tuples, want.Stated().Tuples},
+	} {
+		if !reflect.DeepEqual(row.got, row.want) {
+			t.Errorf("%s differ: derived %#v, whole %#v", row.name, row.got, row.want)
+		}
+	}
+	return got
+}
+
+func writeDerivedPlans(t *testing.T, tx pgx.Tx, plans []BlockIndexing, records []versionRecord) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for _, plan := range plans {
+			plan.Queue(batch)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for at, plan := range plans {
+		if err := graphstore.Caused(ctx, tx, plan.Stated(), records[at].event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADerivedIndexRestoresABlockDroppedEarlierInTheTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first := deriveDocument(part{"kept", "paragraph", "Kept."}, part{"restored", "paragraph", "Restored."})
+	without := deriveDocument(part{"kept", "paragraph", "Kept."})
+	d := deriveFixture(t, first)
+	second := d.writeVersion(t, 2, without.markdown, model.Actor{Kind: "user", ID: "alice"})
+	third := d.writeVersion(t, 3, first.markdown, model.Actor{Kind: "user", ID: "alice"})
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	drop := deriveComparedPlan(t, d, tx, 2, without, second, BlockIndex{})
+	if !slices.Contains(drop.deleted, "restored") {
+		t.Fatal("the first plan dropped no restored block")
+	}
+	restore := deriveComparedPlan(t, d, tx, 3, first, third, drop.Held())
+	if !slices.Contains(restore.ids, "restored") {
+		t.Fatal("the later plan did not write the restored row afresh")
+	}
+	writeDerivedPlans(t, tx, []BlockIndexing{drop, restore}, []versionRecord{second, third})
+	var version int
+	if err := d.database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1 and block_id = 'restored'`, d.artifact).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("the restored block stands at version %d: %v; want version 3", version, err)
+	}
+	d.requireParentsProjected(t, "after restoration")
+}
+
+func TestADerivedIndexTakesAQueuedWholeIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first := deriveDocument(part{"kept", "paragraph", "Before."}, part{"dropped", "paragraph", "Dropped."})
+	next := deriveDocument(part{"kept", "paragraph", "After."}, part{"added", "paragraph", "Added."})
+	d := deriveFixture(t, first)
+	second := d.writeVersion(t, 2, next.markdown, model.Actor{Kind: "user", ID: "alice"})
+	third := d.writeVersion(t, 3, next.markdown, model.Actor{Kind: "user", ID: "alice"})
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	index, err := ReadBlockIndex(ctx, tx, d.artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := derivePlan(t, d, tx, index, 2, next, second)
+	later := deriveComparedPlan(t, d, tx, 3, next, third, whole.Held())
+	if len(later.ids) != 0 || len(later.deleted) != 0 {
+		t.Fatalf("the queued whole index was not taken: writes %v, deletes %v", later.ids, later.deleted)
+	}
+	if !later.Held().HasNode("added") || later.Held().HasNode("dropped") {
+		t.Fatal("the queued whole index's node presence was lost")
+	}
+	writeDerivedPlans(t, tx, []BlockIndexing{whole, later}, []versionRecord{second, third})
+	d.requireParentsProjected(t, "after a queued whole index")
+}
+
+func TestADerivedIndexAnswersHasNodeForUntouchedBlocks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first := deriveDocument(part{"changed", "paragraph", "Before."}, part{"untouched", "paragraph", "Untouched."}, part{"nodeless", "paragraph", "Nodeless."})
+	d := deriveFixture(t, first)
+	if _, err := d.database.Pool.Exec(ctx, `update document_blocks set node_kind = null, node_address = null where artifact_id = $1 and block_id = 'nodeless'`, d.artifact); err != nil {
+		t.Fatal(err)
+	}
+	next := deriveDocument(part{"changed", "paragraph", "After."}, part{"untouched", "paragraph", "Untouched."}, part{"nodeless", "paragraph", "Nodeless."}, part{"new", "paragraph", "New."})
+	index, err := DeriveBlockIndex(ctx, d.database.Pool, d.artifact, next.markdown, next.blocks, BlockIndex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, retained := index.blocks["untouched"]; retained {
+		t.Fatal("the derived read retained an untouched row, so the partial-index branch is not tested")
+	}
+	for id, want := range map[string]bool{"untouched": true, "changed": true, "nodeless": false, "new": false, strings.Repeat("x", 3000): false} {
+		if got := index.HasNode(id); got != want {
+			t.Errorf("HasNode(%q) = %t, want %t", id, got, want)
+		}
+	}
+}
+
+type deriveScanCounter struct {
+	store.Queryer
+	scans int
+}
+
+func (q *deriveScanCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == derivedBlocksQuery {
+		q.scans++
+	}
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+func TestADerivedIndexPlacesBlocksFromOneScan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := deriveFixture(t, moverUnderLeft())
+	next := moverUnderRight()
+	record := d.writeVersion(t, 2, next.markdown, model.Actor{Kind: "user", ID: "alice"})
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	q := &deriveScanCounter{Queryer: tx}
+	index, err := DeriveBlockIndex(ctx, q, d.artifact, next.markdown, next.blocks, BlockIndex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.scans != 1 {
+		t.Fatalf("read the document's block rows %d times, want once", q.scans)
+	}
+	if _, moved := index.movedBlocks()["mover"]; !moved {
+		t.Fatal("the one scan did not find the unchanged block's new parent")
+	}
+	if !sameBlocks(index.derived.merged, next.blocks) {
+		t.Fatal("the derived scan did not keep the exact block-list identity")
+	}
+	plan := derivePlan(t, d, tx, index, 2, next, record)
+	writeDerivedPlans(t, tx, []BlockIndexing{plan}, []versionRecord{record})
+	if parent := d.currentParent(t, "mover"); parent.ToID != d.address("right") {
+		t.Fatalf("mover's parent = %q, want right", parent.ToID)
+	}
+	d.requireParentsProjected(t, "after the one-scan move")
+}

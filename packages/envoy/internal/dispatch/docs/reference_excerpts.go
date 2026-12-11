@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,10 +48,8 @@ import (
 // reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
 const deferBlockIndexBlocks = 2000
 
-// wholeCauseOwedIndex is the cause a version write counts its block index with where the
-// document's latest version still owes its index to a pass after the commit: the write hands
-// this version's blocks to that pass rather than writing them over an index no pass has filled
-// (IndexDocumentReferences, dispatch://INFRA-7453's spec v18).
+// wholeCauseOwedIndex records one whole-path entry for each edit whose latest
+// version owes its block index, whether this transaction pays it or defers it.
 const wholeCauseOwedIndex = "owed index"
 
 // indexWholeSite is the site a version's block index counts a whole pass of the document at, the
@@ -153,7 +152,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	blocks := offsetBlocks(rendered.offsets)
+	blocks := indexOffsetBlocks(ctx, tx, rendered.offsets)
 	typedTree, err := s.versionTree(ctx, artifactID, markdown, blocks, rendered.tree, rendered.offsets)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -242,14 +241,43 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), &rendered, owed, settled)
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, indexOffsetBlocks(ctx, tx, rendered.offsets), &rendered, owed, settled)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
 // attributes its render found: a typed block that reached the index with none would read as one
 // that declares none, where GET …/blocks (assembleRenderedBlocks) answers the same block with them.
 func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	blocks := make([]model.ArtifactBlock, len(offsets))
+	return fillOffsetBlocks(make([]model.ArtifactBlock, len(offsets)), offsets)
+}
+
+// indexBlockBuffers reuse the projection only while requests need it. The pool
+// may discard idle buffers, and returned buffers hold no document strings.
+type indexBlockBuffer struct {
+	blocks []model.ArtifactBlock
+}
+
+var indexBlockBuffers = sync.Pool{New: func() any { return new(indexBlockBuffer) }}
+
+// indexOffsetBlocks borrows a projection until the ledger ends. In particular,
+// queued parent writes hold pointers into these entries, so returning it at the
+// end of indexVersion would let a later plan overwrite an earlier plan's parent.
+func indexOffsetBlocks(ctx context.Context, tx pgx.Tx, offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return offsetBlocks(offsets)
+	}
+	buffer := indexBlockBuffers.Get().(*indexBlockBuffer)
+	if cap(buffer.blocks) < len(offsets) {
+		buffer.blocks = make([]model.ArtifactBlock, len(offsets))
+	} else {
+		buffer.blocks = buffer.blocks[:len(offsets)]
+	}
+	ledger.indexBuffers = append(ledger.indexBuffers, buffer)
+	return fillOffsetBlocks(buffer.blocks, offsets)
+}
+
+func fillOffsetBlocks(blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	for index, offset := range offsets {
 		blocks[index] = model.ArtifactBlock{
 			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
@@ -424,7 +452,10 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 // top-level holders of credited blocks that their edit left unread.
 func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, offsets []pmdoc.BlockOffset) (*pmdoc.Node, error) {
 	if tree == nil {
-		if len(blocks) == 0 || !pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks) {
+		// blockPointers reads block[] links straight from blocks when tree is nil
+		// (blockPointersOfBlocks), so a version with no tree parses markdown only
+		// when the typed-node pass has decisions, readings, or asks to walk.
+		if len(blocks) == 0 || !refs.HoldsTypedBlocks(blocks) {
 			return nil, nil
 		}
 		read, err := pmdoc.ParseRendering(markdown)

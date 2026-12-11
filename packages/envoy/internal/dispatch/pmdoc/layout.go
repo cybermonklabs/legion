@@ -1051,9 +1051,17 @@ type splicer struct {
 	keptLabels bool
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
-	atLabels int
-	atStored int
-	atCarry  int
+	atLabels         int
+	atStored         int
+	atCarry          int
+	atCharges        int
+	atMoved          int
+	atElements       int
+	atQuestions      int
+	atCarried        int
+	atAskAttributes  int
+	atCheckMarks     int
+	atRerenderLabels int
 	// scan is what the readers of the document's text carry into the next block the splice
 	// writes (blockCarry): the fence open where it begins and whether the document's front
 	// matter is still open there. The splice keeps what the layout recorded for the blocks it
@@ -1159,7 +1167,7 @@ func (s *splicer) keepRun(from, to int) bool {
 		s.next.ends = append(s.next.ends, uint32(int(s.l.ends[index])+shift))
 		s.next.flags = append(s.next.flags, flags)
 		s.next.since = append(s.next.since, s.l.since[index])
-		if charge := s.l.charge(index); charge > 0 {
+		if charge := s.charge(index); charge > 0 {
 			s.next.charges = append(s.next.charges, blockCharge{block: int32(at), cells: int32(charge)})
 		}
 		s.carry(index, s.markdown[s.l.start(index):s.l.ends[index]])
@@ -1180,24 +1188,22 @@ func (s *splicer) keepRun(from, to int) bool {
 // the layout recorded for it, or the ones read anew where the change made it the document's first
 // or left it no longer first (movedFirstBlock).
 func (s *splicer) keptFlags(old, index int) blockFlags {
-	for _, moved := range s.moved {
-		if moved.index == index {
-			return moved.flags
-		}
+	for s.atMoved < len(s.moved) && s.moved[s.atMoved].index < index {
+		s.atMoved++
+	}
+	if s.atMoved < len(s.moved) && s.moved[s.atMoved].index == index {
+		return s.moved[s.atMoved].flags
 	}
 	return s.l.flags[old]
 }
 
-// charge is the empty cells old block index's tables' spans added, 0 for a block that added none:
-// few blocks add any, and a document with no spanned table none at all (charges).
-func (l *Layout) charge(index int) int {
-	for _, charge := range l.charges {
-		if charge.block > int32(index) {
-			break
-		}
-		if charge.block == int32(index) {
-			return int(charge.cells)
-		}
+// charge reads span charges in old-block order, skipping deleted and replaced entries.
+func (s *splicer) charge(index int) int {
+	for s.atCharges < len(s.l.charges) && s.l.charges[s.atCharges].block < int32(index) {
+		s.atCharges++
+	}
+	if s.atCharges < len(s.l.charges) && s.l.charges[s.atCharges].block == int32(index) {
+		return int(s.l.charges[s.atCharges].cells)
 	}
 	return 0
 }
@@ -1211,7 +1217,8 @@ func (s *splicer) rerender(old int) bool {
 	if err != nil || node == nil {
 		return s.decline(causeBlockRefused)
 	}
-	labels, _ := s.l.labelsFrom(0, old)
+	labels, at := s.l.labelsFrom(s.atRerenderLabels, old)
+	s.atRerenderLabels = at
 	s.rendered = append(s.rendered, index)
 	return s.render(touchedBlock{node: node, written: asWritten(node), labels: labels}, old)
 }
@@ -1244,7 +1251,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	// it writes here what a whole render of the new document writes there (G6).
 	charge := 0
 	if old >= 0 {
-		charge = s.l.charge(old)
+		charge = s.charge(old)
 		r.spanBudget += charge
 	}
 	spans := r.spanBudget

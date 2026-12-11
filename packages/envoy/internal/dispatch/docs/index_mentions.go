@@ -117,13 +117,19 @@ func scannedBlocks(markdown string, blocks []model.ArtifactBlock, scan []int) sc
 // leaves is not the one the layout recorded at the block after it, and what it read then stands
 // for the blocks after it too: the blocks it covered are not read again.
 func layoutMentions(r *refs.Reader, layout *pmdoc.Layout, markdown string, origins text.Origins, read []scannedBlock) ([]text.Located, bool) {
+	return r.CollectMentions(func(resolver text.Resolver) ([]text.Located, bool) {
+		return scanLayoutMentions(resolver, layout, markdown, origins, read)
+	})
+}
+
+func scanLayoutMentions(resolver text.Resolver, layout *pmdoc.Layout, markdown string, origins text.Origins, read []scannedBlock) ([]text.Located, bool) {
 	located := make([]text.Located, 0, len(read))
 	scanned := -1
 	for _, block := range read {
 		if block.ordinal <= scanned {
 			continue
 		}
-		found, last, err := layout.MentionsIn(markdown, block.ordinal, block.ordinal, origins, r)
+		found, last, err := layout.MentionsIn(markdown, block.ordinal, block.ordinal, origins, resolver)
 		if err != nil || last < block.ordinal {
 			return nil, false
 		}
@@ -148,6 +154,12 @@ func markdownMentions(r *refs.Reader, markdown string, read []scannedBlock) ([]t
 		starts[at] = block.from
 	}
 	contexts := text.CodeAtOffsets(markdown, starts)
+	return r.CollectMentions(func(resolver text.Resolver) ([]text.Located, bool) {
+		return scanMarkdownMentions(resolver, markdown, r.Origins(), read, contexts)
+	})
+}
+
+func scanMarkdownMentions(resolver text.Resolver, markdown string, origins text.Origins, read []scannedBlock, contexts []text.CodeAt) ([]text.Located, bool) {
 	located := make([]text.Located, 0, len(read))
 	for at, block := range read {
 		if contexts[at].Indented {
@@ -157,7 +169,11 @@ func markdownMentions(r *refs.Reader, markdown string, read []scannedBlock) ([]t
 		if line := contexts[at].FenceLine(); line != "" {
 			own, prefix = line+"\n"+own, len(line)+len("\n")
 		}
-		for _, mention := range r.Mentions(own) {
+		found, err := text.Mentions(own, origins, resolver)
+		if err != nil {
+			return nil, false
+		}
+		for _, mention := range found {
 			mention.Offset += block.from - prefix
 			located = append(located, mention)
 		}

@@ -286,18 +286,26 @@ func EnsureBlockIDsSparse(doc *Node, census BlockIDCensus) (stamped int, err err
 // and next are that document just before and just after the operation, named is what the operation
 // itself wrote, and the census is the live document's.
 //
-// An id's count in either document is its count in the blocks the edit read, walked as the whole
-// tree is walked, and the census's count for each block it did not read, which holds what that
-// block held when the pass read it and holds it still: nothing writes to a block an operation did
-// not touch.
+// Only ids named by the operation can change this verdict (repeatedBlockID).
+// Count those over both documents, including the census ids of unread blocks,
+// without materializing a map of every untouched id.
 func RepeatedBlockIDSparse(live, next, named *Node, census BlockIDCensus) error {
-	return repeatedBlockID(sparseBlockIDCounts(live, census), sparseBlockIDCounts(next, census), named)
+	ids := map[string]int{}
+	walkBlockIDs(named, func(id string) bool {
+		ids[id] = 0
+		return true
+	})
+	if len(ids) == 0 {
+		return nil
+	}
+	held := sparseBlockIDCounts(live, census, ids)
+	written := sparseBlockIDCounts(next, census, ids)
+	return repeatedBlockID(held, written, named)
 }
 
-// sparseBlockIDCounts is how many blocks of doc, a sparse document, carry each stored block id:
-// the ids of every block the edit read, walked, and the census's ids for every block it did not.
-func sparseBlockIDCounts(doc *Node, census BlockIDCensus) map[string]int {
-	counts := make(map[string]int)
+// sparseBlockIDCounts counts only wanted ids, taking unread blocks' ids from the census.
+func sparseBlockIDCounts(doc *Node, census BlockIDCensus, wanted map[string]int) map[string]int {
+	counts := make(map[string]int, len(wanted))
 	if doc == nil {
 		return counts
 	}
@@ -306,12 +314,17 @@ func sparseBlockIDCounts(doc *Node, census BlockIDCensus) map[string]int {
 			index, _ := child.LiveIndex()
 			start, end := census.blockIDs(index)
 			for at := start; at < end; at++ {
-				counts[census.id(at)]++
+				id := census.id(at)
+				if _, named := wanted[id]; named {
+					counts[id]++
+				}
 			}
 			continue
 		}
 		walkBlockIDs(child, func(id string) bool {
-			counts[id]++
+			if _, named := wanted[id]; named {
+				counts[id]++
+			}
 			return true
 		})
 	}

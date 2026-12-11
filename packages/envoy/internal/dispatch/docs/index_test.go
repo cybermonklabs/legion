@@ -20,6 +20,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func TestAnEditsIndexWritesWhatTheWholeIndexWrites(t *testing.T) {
 type editIndexRow struct {
 	name     string
 	markdown string
+	setup    func(t *testing.T, f *editIndexFixture)
 	// before runs on each copy after its version 1 and before its edit: a browser commit,
 	// another process's version, an index left standing behind.
 	before func(t *testing.T, f *editIndexFixture, artifactID string)
@@ -78,6 +80,9 @@ type editIndexFixture struct {
 func (row editIndexRow) run(t *testing.T) {
 	t.Helper()
 	f := newEditIndexFixture(t)
+	if row.setup != nil {
+		row.setup(t, f)
+	}
 	byTheWrite := f.document(t, row.markdown)
 	byTheWholePass := f.document(t, row.markdown)
 	for _, copy := range []struct {
@@ -420,6 +425,18 @@ func editIndexRows() []editIndexRow {
 			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds rather more of"),
 		},
 		{
+			name: "untouched typed blocks keep serves and needs pointers",
+			setup: func(t *testing.T, f *editIndexFixture) {
+				f.document(t, ":::requirement{#goal}\nThe requirement.\n:::\n\n:::plan_task{#base}\nThe prerequisite.\n:::\n")
+			},
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" +
+				":::plan_task{#task serves=\"dispatch://CORE-1/artifact/index-1#b-goal\" needs=\"dispatch://CORE-1/artifact/index-1#b-base\"}\nThe untouched task.\n:::\n\n" +
+				":::check{#check serves=\"dispatch://CORE-1/artifact/index-1#b-goal\" surface=\"cli\" run=\"check\"}\nThe untouched check.\n:::\n",
+			before: editIndexRequireUntouchedPointers,
+			ops:    editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds rather more words"),
+			after:  editIndexRequireUntouchedPointers,
+		},
+		{
 			// A changed list item inside a top-level block, beside an untouched paragraph.
 			name:     "a list item changed inside its block",
 			markdown: "- one item\n- two items\n\nA paragraph citing dispatch://CORE-2 stands beside the list.\n",
@@ -617,6 +634,112 @@ func editIndexRows() []editIndexRow {
 		},
 	}
 	return append(rows, editIndexMoreRows()...)
+}
+
+func editIndexRequireUntouchedPointers(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	var found []string
+	for _, row := range pointerRowsOf(t, f.database, artifactID) {
+		if row.Kind != "mentions" {
+			found = append(found, row.BlockID+" "+row.Kind+" "+row.ToID)
+		}
+	}
+	slices.Sort(found)
+	want := []string{
+		"check serves CORE-1/index-1#goal",
+		"task needs CORE-1/index-1#base",
+		"task serves CORE-1/index-1#goal",
+	}
+	if !slices.Equal(found, want) {
+		t.Fatalf("untouched typed-block pointers = %v, want %v", found, want)
+	}
+}
+
+func TestAnOwedIndexIsPaidInsideTheEditsTransaction(t *testing.T) {
+	t.Parallel()
+	testOwedIndexEdit(t, false)
+}
+
+func TestAnOwedIndexAboveTheWriteBoundIsReconciled(t *testing.T) {
+	t.Parallel()
+	testOwedIndexEdit(t, true)
+}
+
+func testOwedIndexEdit(t *testing.T, deferred bool) {
+	t.Helper()
+	ctx := context.Background()
+	f := newEditIndexFixture(t)
+	const markdown = "Alpha paragraph holds the words the edit rewrites.\n\n" +
+		"Bravo paragraph cites dispatch://CORE-2 and stands beside it.\n\n" +
+		"Charlie paragraph closes the document.\n"
+	edited := f.document(t, markdown)
+	whole := f.document(t, markdown)
+	// Existing re-index debt, not the null-version trigger fired by this edit.
+	// An unversioned change in an untouched block makes a touched-only payment
+	// observably different from the whole index.
+	for _, id := range []string{edited, whole} {
+		editIndexBrowserEdit(t, f, id, func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[2].Children[0].Text = "Charlie paragraph now closes the document."
+			return tree
+		})
+		if err := oweDocumentIndex(ctx, f.database.Pool, id, refs.BlockIndexMarkingRule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if deferred {
+		f.service.blockIndexBound = 1
+	}
+	_, blocks, err := f.service.TextWithBlocks(ctx, edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deferred && len(blocks) <= f.service.blockIndexBound {
+		t.Fatal("the deferred fixture does not exceed the write's block bound")
+	}
+	if _, err := editCostApply(f.service, edited, []model.EditOp{
+		{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if work, held := readBlockWork(t, f.service); held {
+		count := 0
+		for _, row := range work.Whole {
+			if row.Cause == "owed index" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("the edit recorded %d owed-index whole-path entries, want one: %+v", count, work.Whole)
+		}
+	}
+	var owed bool
+	if err := f.database.Pool.QueryRow(ctx, `
+		select version is null or store_owed_at is not null
+		from document_block_versions where artifact_id = $1
+	`, edited).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != deferred {
+		t.Fatalf("before any settlement or reconciliation: owed = %t, want %t", owed, deferred)
+	}
+	// Capture the in-transaction answer before any reconciliation can repair it.
+	beforePass := editIndexRead(t, f.database, edited)
+	f.service.blockIndexBound = 0
+	if _, err := editCostApply(f.service, whole, []model.EditOp{
+		{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
+	if deferred {
+		editIndexSame(t, f.database, edited, whole)
+	} else if want := editIndexRead(t, f.database, whole); !reflect.DeepEqual(beforePass, want) {
+		t.Fatalf("before reconciliation the paid index differs from a whole index:\npaid: %#v\nwhole: %#v", beforePass, want)
+	}
 }
 
 // editIndexOwedIndexEdit is the owed-index row's own writes: the document left owing its block

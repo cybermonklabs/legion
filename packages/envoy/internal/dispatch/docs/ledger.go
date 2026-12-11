@@ -172,6 +172,9 @@ type Ledger struct {
 	// transaction plans against (planReplaceCounted, planBlockIndex).
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
+	// indexBuffers are temporary render-to-index projections. Queued parent
+	// writes may hold pointers into them, so only Discard returns them for reuse.
+	indexBuffers []*indexBlockBuffer
 	// askParts holds, per ask this transaction has planned the parts of, what its part index
 	// holds once that plan is written: what a later plan of the same ask's parts in this
 	// transaction runs against (planAskPartIndex).
@@ -1547,6 +1550,11 @@ func (l *Ledger) Discard() {
 	// the next transaction takes: it reaches no room (joinRereads took the committed ones).
 	l.rereads = nil
 	l.blockIndexes = nil
+	for _, buffer := range l.indexBuffers {
+		clear(buffer.blocks)
+		indexBlockBuffers.Put(buffer)
+	}
+	l.indexBuffers = nil
 	l.referenced = nil
 	l.askParts = nil
 	l.askBlocks = nil

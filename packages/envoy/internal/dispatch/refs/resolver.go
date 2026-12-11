@@ -160,6 +160,53 @@ func (r *Reader) Mentions(body string) []text.Located {
 	return located
 }
 
+// CollectMentions reads disjoint ranges with one issue lookup for the whole scan.
+// The first scan keeps every bare issue candidate, with its original code context
+// and offset. If all candidates exist, that is already the answer. Otherwise the
+// same ranges are read with the resolved answers cached, so no scan reconstructs
+// offsets or code context from an intermediate reference list.
+func (r *Reader) CollectMentions(scan func(text.Resolver) ([]text.Located, bool)) ([]text.Located, bool) {
+	candidates := &issueCandidates{Reader: r}
+	located, ok := scan(candidates)
+	if !ok || len(candidates.keys) == 0 {
+		return located, ok
+	}
+	keys := make([]string, 0, len(candidates.keys))
+	for key := range candidates.keys {
+		keys = append(keys, key)
+	}
+	found, _ := r.Issues(keys)
+	all := true
+	if r.source.issues == nil {
+		r.source.issues = make(map[string]bool, len(keys))
+	}
+	for _, key := range keys {
+		// Cache a failed lookup as unresolved too: a retry here would send a
+		// second issue read inside an already failed transaction.
+		r.source.issues[key] = found[key]
+		all = all && found[key]
+	}
+	if all {
+		return located, true
+	}
+	return scan(r)
+}
+
+type issueCandidates struct {
+	*Reader
+	keys map[string]bool
+}
+
+func (r *issueCandidates) Issues(keys []string) (map[string]bool, error) {
+	if r.keys == nil {
+		r.keys = make(map[string]bool, len(keys))
+	}
+	for _, key := range keys {
+		r.keys[key] = true
+	}
+	return r.keys, nil
+}
+
 // Issues reports which of keys names an issue that exists, so a bare key is stored as a
 // reference only when it has a target. Mentions asks with the distinct keys of one body, and
 // this reads the ones no reader of the write's source has been asked about yet (sourceReads),

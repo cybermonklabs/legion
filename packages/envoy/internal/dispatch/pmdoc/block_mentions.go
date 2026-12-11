@@ -242,19 +242,38 @@ func (l *Layout) recordCarry(index int, carry blockCarry, own string) blockCarry
 // block the change rendered left another state behind, the block is read again, and so is each
 // block after it until one stands at the state its own render recorded.
 func (s *splicer) carryScan(old, index int, markdown string) {
-	if s.scan == s.l.carriedAt(old) && (old == 0) == (index == 0) {
+	if s.scan == s.carriedAt(old) && (old == 0) == (index == 0) {
 		if s.scan.carries() {
 			s.next.carried = append(s.next.carried, blockCarried{block: int32(index), carry: s.scan})
 		}
-		for _, declared := range s.l.questions {
-			if declared.block == int32(old) {
-				s.next.questions = append(s.next.questions, blockQuestion{block: int32(index), question: declared.question})
-			}
+		for s.atQuestions < len(s.l.questions) && s.l.questions[s.atQuestions].block < int32(old) {
+			s.atQuestions++
 		}
-		s.scan = s.l.carriedAfter(old, markdown)
+		for s.atQuestions < len(s.l.questions) && s.l.questions[s.atQuestions].block == int32(old) {
+			declared := s.l.questions[s.atQuestions]
+			s.next.questions = append(s.next.questions, blockQuestion{block: int32(index), question: declared.question})
+			s.atQuestions++
+		}
+		if old+1 < len(s.l.ends) {
+			s.scan = s.carriedAt(old + 1)
+		} else {
+			s.scan = s.scan.after(markdown, old == 0)
+		}
 		return
 	}
 	s.scan = s.next.recordCarry(index, s.scan, markdown)
+}
+
+// carriedAt walks the sparse records in old-block order, including the next block
+// whose starting state carryScan reads after carrying a kept block.
+func (s *splicer) carriedAt(index int) blockCarry {
+	for s.atCarried < len(s.l.carried) && s.l.carried[s.atCarried].block < int32(index) {
+		s.atCarried++
+	}
+	if s.atCarried < len(s.l.carried) && s.l.carried[s.atCarried].block == int32(index) {
+		return s.l.carried[s.atCarried].carry
+	}
+	return blockCarry{}
 }
 
 // carriedAt is what the scan carries into top-level block index, as the render that wrote the
