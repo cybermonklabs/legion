@@ -800,25 +800,23 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	slices.Sort(failed)
 	var skipped, neutral []string
 	for _, run := range fact.CheckRuns {
-		// A run is classed before the failed and cancelled names are searched: most runs are
-		// neither skipped nor neutral, and need no search.
-		switch {
-		case run.Conclusion != record.RunSkipped && run.GitHubConclusion != string(record.RunSkipped):
-			// Neither skipped nor neutral.
-		case slices.Contains(fact.Failing, run.Name) || slices.Contains(fact.Cancelled, run.Name):
-			// Failed or cancelled, as the settlement names it.
-		case run.GitHubConclusion == neutralWord:
+		inSkippedGroup := run.Conclusion == record.RunSkipped || run.GitHubConclusion == string(record.RunSkipped)
+		if !inSkippedGroup || slices.Contains(fact.Failing, run.Name) || slices.Contains(fact.Cancelled, run.Name) {
+			continue
+		}
+		if run.GitHubConclusion == neutralWord {
 			neutral = append(neutral, run.Name)
-		default:
+		} else {
 			skipped = append(skipped, run.Name)
 		}
 	}
 	quoted := func(names []string) string {
-		slices.Sort(names)
-		for i, name := range names {
-			names[i] = strconv.Quote(name)
+		sorted := slices.Clone(names)
+		slices.Sort(sorted)
+		for i, name := range sorted {
+			sorted[i] = strconv.Quote(name)
 		}
-		return strings.Join(names, ", ")
+		return strings.Join(sorted, ", ")
 	}
 	var detail string
 	switch {

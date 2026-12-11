@@ -38,7 +38,7 @@ const (
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
-const ciRevisionsSubjects = CIRevisionsSubjectPrefix + ">"
+const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
