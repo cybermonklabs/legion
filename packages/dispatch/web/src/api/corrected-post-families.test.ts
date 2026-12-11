@@ -53,11 +53,10 @@ import type {
   ReferenceLink,
 } from "./types";
 
-// R2 and R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:46Z and 07:48Z:
-// a correction writes its own facts into every cached family whose answer holds a comment or an
+// A correction writes its own facts into every cached family whose answer holds a comment or an
 // issue message, or a copy of one's body or marks (`markCorrectedPost`), so a refetch that fails
-// shows no old words. The list of those families was made by hand and missed two (test round
-// 43), so it is derived here: the families the web app's source keys a query under, read as
+// shows no old words. A list of those families made by hand misses some, so it is derived here:
+// the families the web app's source keys a query under, read as
 // census query C-Q1 reads them (class C of the surface census), are each written
 // (`CORRECTED_POST_FAMILIES`) or listed as holding no post with why (`NO_POST_FAMILIES`), and
 // each listed family is still keyed somewhere.
@@ -1577,7 +1576,7 @@ test("an answer a read out at a delete lands with the post's words keeps the del
   }
 });
 
-// Census row C.10 of dispatch://INFRA-1523: the issue's references read (`["issue", key,
+// The issue's references read (`["issue", key,
 // "references"]`, the Artifacts tab's) names a comment on another issue that links to it by the
 // head of the comment's words. The comment's delete is that other issue's event, which names the
 // issue among those whose references it changed (`references_changed`), so the feed sends the

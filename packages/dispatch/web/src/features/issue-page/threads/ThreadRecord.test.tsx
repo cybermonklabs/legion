@@ -1009,8 +1009,7 @@ describe("the link of a record on text to its node (R8)", () => {
     const window = stubWindow(1440);
     answerThreads();
     try {
-      // The comment on the spec's text links to no node: its link is owed until
-      // dispatch://INFRA-1253's node anchor is on the base.
+      // The comment on the spec's text links to no node: the base has no node anchor for it yet.
       for (const id of [REMARK.comment.id, TEXT.comment.id]) {
         const drawn = drawThreads(threadsAt(id));
         try {

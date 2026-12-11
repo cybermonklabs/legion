@@ -105,7 +105,7 @@ export interface CorrectionFeed {
 /**
  * The page's event feed (`useEventFeed`) on a fake live socket, for a row that delivers a post's
  * correction through the feed and reads what a read of the post keeps once the refetch the event
- * sends fails (dispatch://INFRA-1523, R2 and R3). Made before the page renders, since the feed
+ * sends fails. Made before the page renders, since the feed
  * opens its socket on mount. `fakeClock` is for a row on Bun's fake clock, which the delivery
  * moves on by `tick`; every other row moves the system time.
  */

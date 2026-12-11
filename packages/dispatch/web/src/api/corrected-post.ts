@@ -101,7 +101,7 @@ const askThreadWrite = ofKind("comment", (answer, post) =>
 /**
  * Every query family whose answer holds a comment or an issue message, or a copy of one's body or
  * marks, with what a correction writes into it (`markCorrectedPost`). A family is named as census
- * query C-Q1 names it (class C of dispatch://INFRA-1523's surface census): the key's first
+ * query C-Q1 names it (class C of the surface census): the key's first
  * element, and its second where the key writes one as a string, joined by a space
  * (`["references", "to", …]` is `references to`). Every family the web app's source keys a query
  * under is here or in `NO_POST_FAMILIES`, and nothing else is in either
