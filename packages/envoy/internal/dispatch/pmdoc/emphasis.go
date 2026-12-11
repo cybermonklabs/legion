@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -226,6 +228,206 @@ func asIsAround(nodes []*Node, left, right int) bool {
 		return !referenceDecodesBack(edge(nodes[index].Text))
 	}
 	return asIs(left-1, lastRune) || asIs(left, firstRune) || asIs(right, lastRune) || asIs(right+1, firstRune)
+}
+
+// withoutRunsBesideAsIs is nodes, a textblock's inline nodes, with each strong, emphasis or
+// strikethrough mark whose delimiter run cannot open or close beside U+000B or U+0085 taken off
+// the texts it covers, on copies, so the caller's document keeps it; nodes itself where there is
+// none. No reference both readers decode stands for either character, so the writer writes each
+// as it is and its class to each reader is fixed: no writing of such a mark reads back in both
+// readers, and its delimiters, written, read as text or pair with another mark's run, which loses
+// or moves other marks and changes the text. Written as no mark, its text stays and every other
+// mark with it, and texts it leaves under the same marks are one text, as the editor holds them,
+// whose escapes are judged across the joint. Texts side by side under marks of one type are one
+// mark, as the writer writes them (spelledMark); a node that is not text, before which the writer
+// closes every mark, ends it. The marks goldmark cannot open or close (goldmarkHoldsRun) go first,
+// so that the engine's verdict (engineHoldsRun) counts only the runs the writer still writes. Each
+// condition reads a U+000B or U+0085 at the edge of a text, so a textblock with none there is
+// returned as it is after one look at each node (endsAsIs).
+func withoutRunsBesideAsIs(nodes []*Node) []*Node {
+	if !slices.ContainsFunc(nodes, endsAsIs) {
+		return nodes
+	}
+	kept, goldmarkDropped := withoutRunsFailing(nodes, goldmarkHoldsRun)
+	kept, engineDropped := withoutRunsFailing(kept, engineHoldsRun)
+	if !goldmarkDropped && !engineDropped {
+		return nodes
+	}
+	joined := kept[:1]
+	for _, node := range kept[1:] {
+		previous := joined[len(joined)-1]
+		if previous.Type == "text" && node.Type == "text" && (marksEqual(previous.Marks, node.Marks) || sameWrittenMarks(previous.Marks, node.Marks)) {
+			joined[len(joined)-1] = &Node{Type: "text", Attrs: previous.Attrs, Text: previous.Text + node.Text, Marks: previous.Marks, Children: previous.Children}
+			continue
+		}
+		joined = append(joined, node)
+	}
+	return joined
+}
+
+// delimitedMarks are the marks written with a delimiter run.
+var delimitedMarks = []string{"strong", "emphasis", "strike_through"}
+
+// withoutRunsFailing is nodes with each mark of delimitedMarks taken off the texts it covers where
+// holds refuses the run it opens at its first text or the one it closes at its last, the texts
+// beside them being outside it, on copies; nodes itself, and false, where it takes none off.
+func withoutRunsFailing(nodes []*Node, holds func(nodes []*Node, outer, inner int, markType string, opening bool) bool) ([]*Node, bool) {
+	var kept []*Node
+	for _, markType := range delimitedMarks {
+		for first := 0; first < len(nodes); first++ {
+			if !markedText(nodes, first, markType) {
+				continue
+			}
+			last := first
+			for markedText(nodes, last+1, markType) {
+				last++
+			}
+			if !holds(nodes, first-1, first, markType, true) || !holds(nodes, last+1, last, markType, false) {
+				if kept == nil {
+					kept = slices.Clone(nodes)
+				}
+				for index := first; index <= last; index++ {
+					text := *kept[index]
+					text.Marks = withoutMark(slices.Clone(text.Marks), markType)
+					kept[index] = &text
+				}
+			}
+			first = last
+		}
+	}
+	if kept == nil {
+		return nodes, false
+	}
+	return kept, true
+}
+
+// goldmarkHoldsRun reports whether a run of a mark that opens (opening) or closes at the edge of
+// the text nodes[inner] next to nodes[outer] can do so for goldmark as far as U+000B and U+0085
+// decide it: not where the mark's character there is one (whitespaceAsIs), whitespace to goldmark,
+// which opens no run right before whitespace and closes none right after it, unless a link holds
+// both texts and the run opens there: goldmark's read-back then turns the writer to a spelling
+// that opens the mark outside the link (reopening), closing the link and opening it again, so the
+// run stands between the link's syntax, punctuation to both readers. A run of another mark between
+// them does not hold it either: that run then stands beside the character, and its mark goes too.
+func goldmarkHoldsRun(nodes []*Node, outer, inner int, _ string, opening bool) bool {
+	_, insideEdge := runEdges(opening)
+	return !whitespaceAsIs(runSideChar(nodes, inner, insideEdge)) || opening && linked(nodes, outer) && linked(nodes, inner)
+}
+
+// engineHoldsRun reports whether a run of a mark of markType that opens (opening) or closes at the
+// edge of the text nodes[inner] next to nodes[outer] can do so for the browser editor's engine as
+// far as U+0085, a letter to it (apartAsIs), decides it: where U+0085 stands outside the run, by
+// the engine's flanking rules (engineFlanks) with the mark's character inside, so not where that
+// is whitespace or punctuation, but for a run of `*` next to a `*`, `_` or `~` as written: the
+// writer escapes a `*` or `_` there, so a run opening before one stands before the backslash, and
+// one closing after one stands after the character the escape writes. It holds wherever the
+// writer writes something else between the run and U+0085: a link's syntax (linkSyntaxBetween),
+// or the run of a mark written with the other delimiter character that starts or ends at that
+// edge (otherRunAt), which the writer writes outside a run of `~`, and inside a run of `*` as the
+// `~` the engine opens and closes it beside. U+000B outside the run is whitespace to both readers,
+// as a space is, and holds it.
+func engineHoldsRun(nodes []*Node, outer, inner int, markType string, opening bool) bool {
+	delimiter := markDelimiter(Mark{Type: markType})
+	outsideEdge, insideEdge := runEdges(opening)
+	outside, inside := runSideChar(nodes, outer, outsideEdge), runSideChar(nodes, inner, insideEdge)
+	left, right := outer, inner
+	if !opening {
+		left, right = inner, outer
+	}
+	if !apartAsIs(outside) || linkSyntaxBetween(nodes, left, right) || otherRunAt(nodes, outer, inner, delimiter) {
+		return true
+	}
+	if opening {
+		if inside == '*' || inside == '_' {
+			inside = '\\'
+		}
+		canOpen, _ := engineFlanks(delimiter, outside, inside)
+		return canOpen
+	}
+	_, canClose := engineFlanks(delimiter, inside, outside)
+	return canClose
+}
+
+// linkSyntaxBetween reports whether the writer writes a link's syntax between the texts
+// nodes[left] and nodes[right], next to each run there: where a link holds one of them alone, as
+// the writer opens a link outside the marks of the text it starts at and closes it outside those
+// of the text it ends at; and where links hold both and a mark opens at nodes[right] beside
+// U+000B or U+0085, which only a spelling that closes the link and opens it again writes
+// (goldmarkHoldsRun). Elsewhere a link that holds both texts holds every run between them.
+func linkSyntaxBetween(nodes []*Node, left, right int) bool {
+	if linked(nodes, left) != linked(nodes, right) {
+		return true
+	}
+	if !linked(nodes, left) || !whitespaceAsIs(runSideChar(nodes, right, firstRune)) {
+		return false
+	}
+	for _, markType := range delimitedMarks {
+		if markedText(nodes, right, markType) && !markedText(nodes, left, markType) {
+			return true
+		}
+	}
+	return false
+}
+
+// runEdges is how a run that opens (opening) or closes reads the text outside it and the text
+// inside it: the last and the first character for an opening run, the other way round for a
+// closing one.
+func runEdges(opening bool) (outside, inside func(string) rune) {
+	if opening {
+		return lastRune, firstRune
+	}
+	return firstRune, lastRune
+}
+
+// otherRunAt reports whether a mark of delimitedMarks written with a delimiter character other
+// than delimiter starts or ends between nodes[outer] and nodes[inner]: holds a text of one and not
+// of the other.
+func otherRunAt(nodes []*Node, outer, inner int, delimiter byte) bool {
+	for _, markType := range delimitedMarks {
+		if markDelimiter(Mark{Type: markType}) != delimiter && markedText(nodes, outer, markType) != markedText(nodes, inner, markType) {
+			return true
+		}
+	}
+	return false
+}
+
+// runSideChar is the character of nodes[index], read at its edge by edge, that a delimiter run
+// right beside it stands beside: whitespace for a hard break, a line ending, and past either end
+// of the textblock; syntaxEdge, punctuation, for a text under a code mark, which stands in its
+// backticks, and for any other node that is not text, which stands in its syntax.
+func runSideChar(nodes []*Node, index int, edge func(string) rune) rune {
+	switch {
+	case index < 0 || index >= len(nodes) || nodes[index].Type == "hardbreak":
+		return ' '
+	case nodes[index].Type != "text" || HasMark(nodes[index], "inlineCode"):
+		return syntaxEdge
+	}
+	return edge(nodes[index].Text)
+}
+
+// markedText reports whether nodes[index] is a text under a mark of markType; none is past either
+// end.
+func markedText(nodes []*Node, index int, markType string) bool {
+	return index >= 0 && index < len(nodes) && nodes[index].Type == "text" && HasMark(nodes[index], markType)
+}
+
+// linked reports whether nodes[index] is a text under a link mark (markedText).
+func linked(nodes []*Node, index int) bool {
+	return markedText(nodes, index, "link")
+}
+
+// endsAsIs reports whether node is a text whose first or last character is U+000B or U+0085
+// (whitespaceAsIs), read without decoding it, since every Render looks at every inline node so.
+func endsAsIs(node *Node) bool {
+	return node.Type == "text" && (strings.HasPrefix(node.Text, "\v") || strings.HasPrefix(node.Text, "\u0085") ||
+		strings.HasSuffix(node.Text, "\v") || strings.HasSuffix(node.Text, "\u0085"))
+}
+
+// whitespaceAsIs reports whether char is U+000B or U+0085: whitespace to goldmark
+// (util.IsSpaceRune) that the writer writes as it is, since both readers decode its reference as
+// U+FFFD (referenceDecodesBack), and the only such characters.
+func whitespaceAsIs(char rune) bool {
+	return char == '\v' || char == '\u0085'
 }
 
 // engineFlanks is whether a run of delimiter between before and after can open and close for the

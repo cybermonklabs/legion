@@ -85,6 +85,8 @@ import (
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
 // run holds no space it can be cut at, the first writing is kept.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+	// A mark whose delimiter run cannot open or close beside U+000B or U+0085 is written as none.
+	nodes = withoutRunsBesideAsIs(nodes)
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))

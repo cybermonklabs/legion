@@ -37,7 +37,12 @@ import (
 // two that differ only in their marker close and open no run between them (spelledMark). It
 // escapes a `*`, `_` or `~` in text right beside a character the two readers class apart, such as
 // U+1F600, a byte-order mark or U+0085 (besideClassifiedApart), and writes a byte-order mark that
-// opens a line of a paragraph or setext heading as its reference.
+// opens a line of a paragraph or setext heading as its reference. It writes a strong, emphasis or
+// strikethrough mark as no mark where its delimiter run cannot open or close beside U+000B or
+// U+0085, which it writes as they are: where the mark's first or last character is one, which
+// goldmark takes for whitespace, or where U+0085, a letter to the browser editor's engine, stands
+// right outside it beside a character inside it that the engine opens or closes no run beside,
+// with no other mark's run and no link's syntax written between (withoutRunsBesideAsIs).
 //
 // Version 8 writes a carriage return as `&#13;` in a text node outside code, in a link or image
 // title and in an image alt, where earlier versions wrote the character, which a reader that
