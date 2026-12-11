@@ -13,21 +13,21 @@ import (
 const savedStartPullVersion = 20261211171401
 const savedStartPullRelease = "the release that keeps a saved start's pull-request selection"
 
-// Removing the snapshot keys makes this the complete old row, before and after either direction.
+// Removing the snapshot and provenance keys makes this the complete old row in either direction.
 const savedStartRows = `select 'issue ' || (to_jsonb(i) - array['children_wait_pull_known', 'children_wait_pull_repo', 'children_wait_pull_number'])::text
 	from issues i
-	union all select 'task ' || (to_jsonb(t) - array['start_pull_known', 'start_pull_repo', 'start_pull_number'])::text from plan_tasks t
+	union all select 'task ' || (to_jsonb(t) - array['start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first'])::text from plan_tasks t
 	union all select 'run ' || (to_jsonb(r) - array['given_pull_known', 'given_pull_repo', 'given_pull_number'])::text from step_starts r
 	order by 1`
 
 const savedStartColumns = `select count(*)::text from information_schema.columns where table_schema = current_schema()
 	and (table_name = 'issues' and column_name in ('children_wait_pull_known', 'children_wait_pull_repo', 'children_wait_pull_number')
-	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number')
+	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// The additive snapshot migration leaves legacy text unknown, rather than inferring its identity.
-// Its way back discards only selection metadata, not any saved work or other row, and its roll
-// forward restores unknown defaults. The negative control is defaulting old work to known none.
+// The additive snapshot migration leaves legacy text unknown and first-start provenance false,
+// rather than inferring either. Its way back discards only selection and provenance metadata, not
+// saved work or other rows; its roll forward restores unknown/false defaults.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -56,6 +56,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 			t.Fatalf("saved work and other row data = %q, want unchanged %q", got, before)
 		}
 	}
+	wantFirst := false
 	assertSnapshots := func(want record.PullRequestSnapshot) {
 		t.Helper()
 		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -74,6 +75,9 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 			if planned == nil || len(planned.Tasks) != 1 || planned.Tasks[0].StartPull != want {
 				t.Fatalf("the stored waited start = %+v, want snapshot %+v", planned, want)
 			}
+			if planned.Tasks[0].StartFirst != wantFirst {
+				t.Fatalf("the stored first-start marker = %t, want %t", planned.Tasks[0].StartFirst, wantFirst)
+			}
 			run, found, err := records.LatestRun(ctx, tx, "LEGION-804", record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
 			if err != nil {
 				return err
@@ -89,15 +93,19 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	if got := migrateThrough(t, st, savedStartPullVersion); got != 1 {
 		t.Fatalf("the upgrade applied %d migrations, want this one", got)
 	}
+	if got := rowsAsText(t, st, savedStartColumns); !reflect.DeepEqual(got, []string{"10"}) {
+		t.Fatalf("saved-start columns after the upgrade = %v, want ten", got)
+	}
 	assertSnapshots(record.PullRequestSnapshot{})
 	assertRows()
+	wantFirst = true
 	for _, want := range []record.PullRequestSnapshot{{Known: true, Repo: "acme/widgets", Number: 42}, {Known: true}} {
 		if _, err := st.Pool().Exec(t.Context(), `update issues set children_wait_pull_known = $1, children_wait_pull_repo = $2,
 			children_wait_pull_number = $3`, want.Known, want.Repo, want.Number); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Pool().Exec(t.Context(), `update plan_tasks set start_pull_known = $1, start_pull_repo = $2,
-			start_pull_number = $3`, want.Known, want.Repo, want.Number); err != nil {
+			start_pull_number = $3, start_first = true`, want.Known, want.Repo, want.Number); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Pool().Exec(t.Context(), `update step_starts set given_pull_known = $1, given_pull_repo = $2,
@@ -123,6 +131,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	if got := migrateThrough(t, st, savedStartPullVersion); got != 1 {
 		t.Fatalf("the roll forward applied %d migrations, want this one again", got)
 	}
+	wantFirst = false
 	assertSnapshots(record.PullRequestSnapshot{})
 	assertRows()
 }

@@ -293,7 +293,8 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // since the daemon reads no branch head at a start and the first implementation step opens the
 // pull request. A start's pull request decision supplies its head and its run's recorded identity,
 // with no second ranking. At a task's first start, which names none in its text (firstStartPull),
-// the decision reads the task's head here. The run keeps that commit beside its claim.
+// the decision is the task's row read at its actual start (resolvedFirst): the one startWith
+// resolved before it composed the given task, else read here. The run keeps that commit beside its claim.
 // It carries no session: Dispatch keeps the first value it is given of each field and only the end
 // names the model, so the end writes the session and the model as one read's pair (endRun). The
 // start first ends each run of the issue that is over, the run of its own place among them
@@ -312,21 +313,17 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
-	if pull.first {
-		pr, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
-		if err != nil {
-			return err
-		}
-		pull = decidedPull(pr)
-	} else if !pull.legacy {
-		var err error
+	var err error
+	if pull, err = e.resolvedFirst(ctx, tx, *s, pull); err != nil {
+		return err
+	}
+	if !pull.legacy {
 		if pull, err = e.startPull(ctx, tx, *s, pull); err != nil {
 			return err
 		}
 	}
 	head := headOf(pull.row)
 	if pull.legacy {
-		var err error
 		if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
 			return err
 		}

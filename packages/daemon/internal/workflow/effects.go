@@ -623,11 +623,14 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	return e.startWith(ctx, tx, s, role, begun, startMarks{}, pull)
 }
 
-// startWaited sends a persisted start after its join or agent wait. A known selection decides
-// the new run. Unknown work, saved before snapshots or by a task's first start, keeps the
-// existing selection: legacy reports already include their own pull-request field, and neither
-// their text nor their old selection is rebuilt.
+// startWaited sends a persisted start after its join or agent wait. An explicit first-start mark
+// keeps its text free of an own pull request and resolves it at the actual start (resolvedFirst),
+// neither from its origin phase nor from its text. Otherwise a known selection decides the new
+// run, while unknown legacy work keeps its old text and selection.
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	if begun.StartFirst {
+		return e.start(ctx, tx, s, role, begun, firstStartPull)
+	}
 	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
 	if err != nil {
 		return err
@@ -683,8 +686,10 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // standing and the entry read in place of a read of their own: a transition reads its walk once.
 // pull is a decision for this start, the caller's historical read, none named at a task's first
 // start (firstStartPull), or none read. startPull keeps a decision and otherwise chooses the own
-// pull request of the task's branch once. The standing, start commit and new run's identity all
-// use that decision, rather than a read of an ended run at the destination.
+// pull request of the task's branch once. A first start is resolved at its actual start, after any
+// wait and before its task is composed (resolvedFirst), so its text still names none. The given
+// task's snapshot, start commit and new run's identity all use one decision, rather than a read of
+// an ended run at the destination.
 //
 // It is the one place a phase worker's step starts, and an agent does one step at a time: where
 // the step's agent does a step of another task, or a step of another task has waited for it since
@@ -727,11 +732,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if !pull.legacy {
 		begun.StartPull = pull.snapshot()
 	}
+	begun.StartFirst = pull.first
 	if s.walk.Wait == record.StepWaitJoin {
 		return e.waitForJoin(ctx, tx, s, role, begun)
-	}
-	if role == "" {
-		return nil
 	}
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
@@ -748,6 +751,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	}
 	if waits {
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
+	}
+	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
+		return err
 	}
 	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {

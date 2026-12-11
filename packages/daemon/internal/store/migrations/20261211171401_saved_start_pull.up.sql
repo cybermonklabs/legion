@@ -8,21 +8,28 @@
 -- The daemon sends unknown saved work as the preceding release did, without inferring an identity
 -- from its text. A known selection supplies the new run's start commit and recorded identity.
 -- It does not change the identity updates of open runs or the historical identity of ended runs.
+-- plan_tasks.start_first separately marks a newly deferred first start, whose text names no own
+-- pull request. Its actual start resolves the task's pull request before composing given_task and
+-- saves that one selection, or a known absence, in step_starts.given_pull_*. Its false default
+-- leaves legacy work unmarked, even when its origin is admitted. Join and agent waits and carried
+-- runs preserve the mark; a move or stop clears it.
 --
 -- Run the way back with every daemon on the database stopped, in the reverse of its recorded
 -- application order (docs/kubernetes.md, "The ways back a rollback runs"), only where this
 -- migration is recorded and absent from the destination release. It drops only the nine snapshot
--- columns and this migration's version row. Every saved text, run and other row stays as it was.
+-- columns, the first-start marker (ten columns total) and this migration's version row.
+-- Every saved text, run and other row stays as it was.
 -- The preceding release ignores these columns, so the way back needs no work to drain or refuse.
--- A roll forward adds the columns again as unknown, including for work composed before rollback;
--- it cannot recover the discarded selection. This way back precedes the step-run way back where
--- both are removed, before that way back folds the run rows.
+-- A roll forward adds the snapshots again as unknown and the first-start marker as false; it
+-- cannot recover the discarded selection or provenance. This way back precedes the step-run way
+-- back where both are removed, before that way back folds the run rows.
 --
 -- begin;
 -- alter table issues drop column if exists children_wait_pull_known,
 --   drop column if exists children_wait_pull_repo, drop column if exists children_wait_pull_number;
 -- alter table plan_tasks drop column if exists start_pull_known,
---   drop column if exists start_pull_repo, drop column if exists start_pull_number;
+--   drop column if exists start_pull_repo, drop column if exists start_pull_number,
+--   drop column if exists start_first;
 -- alter table step_starts drop column if exists given_pull_known,
 --   drop column if exists given_pull_repo, drop column if exists given_pull_number;
 -- delete from schema_version where version = 20261211171401;
@@ -39,6 +46,7 @@ alter table plan_tasks
   add column start_pull_known boolean not null default false,
   add column start_pull_repo text not null default '',
   add column start_pull_number integer not null default 0,
+  add column start_first boolean not null default false,
   add constraint plan_tasks_start_pull_shape check (
     (start_pull_repo = '' and start_pull_number = 0)
     or (start_pull_known and start_pull_repo <> '' and start_pull_number > 0));
