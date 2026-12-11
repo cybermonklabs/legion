@@ -773,11 +773,11 @@ test("a programmatic edit after a script moved the selection takes back to the s
 });
 
 // The list key carries the reader's selection through its edit, where the browser leaves the
-// caret after the text the edit wrote, at the end of the box: the step ends at the carried
-// selection, which its redo puts back in its direction. The row gives the page the browser's
-// `insertText` command.
-for (const backward of [false, true]) {
-  const direction = backward ? "backward" : "forward";
+// caret after the text the edit wrote, at the end of the box: the carried selection keeps the raw
+// direction the key found, and the step ends at it, which its redo puts back, backward where it
+// was backward. The row gives the page the browser's `insertText` command.
+for (const direction of ["forward", "none", "backward"] as const) {
+  const backward = direction === "backward";
   test(`a list Tab over a ${direction} selection undoes to that selection and redoes to the one it carried, ${direction}`, async () => {
     await withInsertText(async () => {
       const user = userEvent.setup();
@@ -786,9 +786,10 @@ for (const backward of [false, true]) {
       await user.click(field);
       // "two" selected, in the reader's direction.
       field.setSelectionRange(8, 11, direction);
+      expect(directedSelection(field)).toEqual([8, 11, direction]);
       await user.keyboard("{Tab}");
       expect(field.value).toBe("- one\n  - two");
-      expect(selectionBackward(field)).toEqual([10, 13, backward]);
+      expect(directedSelection(field)).toEqual([10, 13, direction]);
 
       await user.keyboard(UNDO);
       expect(field.value).toBe("- one\n- two");
