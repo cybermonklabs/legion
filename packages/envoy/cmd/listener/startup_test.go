@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,9 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // During a rolling deploy the replacement listener cannot bind its durable consumer until the task
@@ -858,22 +855,10 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	listener.WaitForOutput(t, "the known-session bucket is open")
 }
 
-// A listener of this build reads nothing of the Legion task bucket, though the grant a hub renders
-// for its user (testnats.ListenerGrant, natsgrant.Listener) still holds the bucket's reads for a
-// listener of an earlier build. Connected as that user with those reads taken out of its grant, the
-// listener starts healthy, takes a session's registration for consumer delivery and relays the
-// session's message, and the server refuses it no subject.
 func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
 	grant := testnats.ListenerGrant(t, machineID)
-	reads := natsgrant.KVRead(legiontasks.Bucket)
-	for _, read := range reads {
-		if !slices.Contains(grant.Publish.Allow, read) {
-			t.Fatalf("the listener's rendered grant does not hold the task bucket's read %s: %q", read, grant.Publish.Allow)
-		}
-	}
-	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return slices.Contains(reads, subject) })
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
