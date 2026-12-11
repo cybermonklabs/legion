@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Invoke a lens on one visible node under its canonical owning issue: {on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. on is a dispatch:// address or a store address, including result/\u003cuuid\u003e for a recorded result. A child issue and another issue's node use their own issue's key. A result uses its check's issue. The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. No event is appended and no delivery is sent.",
+    "description": "Invoke a lens on one visible node under its canonical owning issue: {on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. on is a dispatch:// address or a store address, including result/\u003cuuid\u003e for a recorded result. A child issue and another issue's node use their own issue's key. A result uses its check's issue. The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. A deleted document, and a node that stands on it or on one of its blocks, are 410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before its delete stays, and its restore brings it back with the document. No event is appended and no delivery is sent.",
     "operationId": "postApiV2IssuesByKeyLenses",
     "parameters": [
       {
@@ -75,6 +75,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "AUTHOR_NAMES_NOBODY": 403,
       "BLOCK_INDEX_OWED": 409,
       "BROKER_TOKEN_KEY_MISMATCH": 401,

@@ -848,6 +848,8 @@ walk_reaching() {
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
   route "POST /api/v1/issues/{key}/lenses on the document" agent POST "/api/v1/issues/$key/lenses" \
     "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
+  route "POST /api/v2/issues/{key}/lenses on the document" agent POST "/api/v2/issues/$key/lenses" \
+    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
   # The lens's address is one percent-encoded path segment of the finding's route.
   route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
     "/api/v1/issues/$key/nodes/$(q "$lens")/findings" \
@@ -934,6 +936,19 @@ same_as_before() {
   pass "$row" "$5 answers as before the delete (HTTP $status)"
 }
 
+# live_lenses MODE REF LENS: the lens invoked before the delete stays readable, with all its data.
+live_lenses() {
+  get "/api/v2/lenses?on=$(q "$2")"
+  want_status 200 "$row" "GET /api/v2/lenses reads the document's retained lens"
+  expect "$row" "GET /api/v2/lenses lists the pre-delete lens on its document" true --arg o "$2" --arg l "$3" \
+    '.on.address == $o and any(.lenses[]; .address == $l and .kind.id == "pre-mortem" and .on == $o and .state == "live")'
+  if [[ "$1" == snapshot ]]; then
+    jq -c . "$work/body" >"$rowdir/lenses.before"
+  else
+    expect "$row" "GET /api/v2/lenses keeps all the pre-delete lens's data" "$(<"$rowdir/lenses.before")" '.'
+  fi
+}
+
 # live_reads MODE ID OWNER KEY: the Live rows of the route table for the document ID of OWNER,
 # MODE `snapshot` before the delete and `compare` after it. The /artifacts/{id} reads of its asks,
 # comments and events are a project document's: an issue document's answer 400 ARTIFACT_LINKED,
@@ -956,6 +971,7 @@ live_reads() {
     )
   fi
   if [[ "$owner" == issue:* ]]; then
+    each live_lenses "$1" "$doc_ref" "$doc_lens"
     reads+=(
       "issue-comments|same|agent|/api/v1/issues/$key/comments"
       "issue-asks|same|agent|/api/v1/issues/$key/asks"

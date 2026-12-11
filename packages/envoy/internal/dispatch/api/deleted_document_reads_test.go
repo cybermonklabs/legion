@@ -526,9 +526,16 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
 	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
+	// A lens invoked before the delete stays readable with all its data.
+	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
+	}, nil),
 	// A new lens on the deleted document, and a finding and a risk under the pre-mortem alice
 	// invoked on it before its delete (refuseDeletedDocumentParents).
 	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"on": s.ref, "kind": "trade-off"}
+	}),
+	"POST /api/v2/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v2", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
@@ -738,7 +745,16 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 		for _, subject := range f.subjects(walk.kinds) {
 			switch deletedDocumentAnswers[route] {
 			case answerLive:
-				before[route+" "+subject.name] = answerOf(walk.send(t, route, f, subject))
+				response := walk.send(t, route, f, subject)
+				before[route+" "+subject.name] = answerOf(response)
+				if route == "GET /api/v2/lenses" {
+					answer := decodeBody[nodeLenses](t, response)
+					if response.Code != http.StatusOK || answer.On.Address != subject.ref ||
+						len(answer.Lenses) != 1 || answer.Lenses[0].Address != subject.lens {
+						t.Fatalf("%s before the delete: status=%d body=%s, want 200 listing the pre-delete lens %s on %s",
+							route, response.Code, response.Body.String(), subject.lens, subject.ref)
+					}
+				}
 			case answerListed:
 				response := walk.send(t, route, f, subject)
 				if listing := deletedListings[route]; listing.before && (response.Code != http.StatusOK || !listing.listed(response.Body.Bytes(), subject)) {
@@ -771,6 +787,9 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 					if !slices.Contains(now.ids, id) {
 						t.Errorf("%s no longer names %s, which it named for the live document: %s", what, id, now.body)
 					}
+				}
+				if route == "GET /api/v2/lenses" && !jsonEqual(t, response.Body.Bytes(), was.body) {
+					t.Errorf("%s changed the retained lens's data:\n  before: %s\n  after: %s", what, was.body, now.body)
 				}
 			case answerListed:
 				if response.Code != http.StatusOK || deletedListings[route].listed(response.Body.Bytes(), subject) {

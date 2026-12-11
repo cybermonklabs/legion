@@ -17,8 +17,8 @@ const (
 	// answer410 is 410 ARTIFACT_DELETED, whose body says who deleted the document and when.
 	answer410 deletedDocumentAnswer = iota + 1
 	// answerLive is the answer the route gives for a live document: the document's events,
-	// comments, asks, reviews and check results, and a reference read whose node of the document
-	// carries the deleted mark.
+	// comments, asks, reviews, check results and retained lenses, and a reference read whose node
+	// of the document carries the deleted mark.
 	answerLive
 	// answerListed is a list, a read that lists the documents of an issue, or a search, which
 	// leaves the deleted document out, and which lists it with its metadata and no text where a
@@ -157,6 +157,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/issues/{key}/asks":                       answerLive,
 	"GET /api/v1/issues/{key}/results":                    answerLive,
 	"GET /api/v2/issues/{key}/checks":                     answerLive,
+	"GET /api/v2/lenses":                                  answerLive,
 	"GET /api/v1/search":                                  answerListed,
 	"GET /api/v1/search/results":                          answerListed,
 	"GET /api/v2/search-results":                          answerListed,
@@ -187,6 +188,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/issues/{key}/asks":                answer410,
 	"POST /api/v2/issues/{key}/asks":                answer410,
 	"POST /api/v1/issues/{key}/lenses":              answer410,
+	"POST /api/v2/issues/{key}/lenses":              answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": answer410,
 	"POST /api/v1/issues/{key}/risks":               answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/state":    answer410,
@@ -200,8 +202,8 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 // decision's state, a reader's mark of a document, the reference reads and a Define, an issue's
 // comment, ask and check lists, the search and related reads, an ask's transitions, its reword
 // and its Rewrite, an issue's comment and ask creates, whose anchor can name a document, the
-// writes of a lens, a finding and a risk, which can stand on one, and the writes of a node's
-// state, its settle and a pointer out of it, which can be the document's own node or stand on it.
+// lens read, the writes of a lens, a finding and a risk, which can stand on one, and the writes of
+// a node's state, its settle and a pointer out of it, which can be the document's own node or stand on it.
 // The walk takes each of them as it takes a route keyedByADocument.
 //
 // GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
@@ -250,6 +252,7 @@ var documentReachingRoutes = []string{
 	"GET /api/v2/issues/{key}/asks",
 	"GET /api/v1/issues/{key}/results",
 	"GET /api/v2/issues/{key}/checks",
+	"GET /api/v2/lenses",
 	"GET /api/v1/search",
 	"GET /api/v1/search/results",
 	"GET /api/v2/search-results",
@@ -269,6 +272,7 @@ var documentReachingRoutes = []string{
 	"POST /api/v1/issues/{key}/asks",
 	"POST /api/v2/issues/{key}/asks",
 	"POST /api/v1/issues/{key}/lenses",
+	"POST /api/v2/issues/{key}/lenses",
 	"POST /api/v1/issues/{key}/nodes/{id}/findings",
 	"POST /api/v1/issues/{key}/risks",
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
