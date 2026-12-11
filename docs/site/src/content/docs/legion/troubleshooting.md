@@ -1622,9 +1622,9 @@ The daemon adopts only for a task that names a phase, and only for the role that
 - the resume task of the phase owner.
   The daemon sends it in these cases:
 
-  - the owner comes back ready with no task;
+  - the owner comes back ready with no task and no matching completed assignment on its session;
 
-  - a boot resumes an owner that the daemon suspended;
+  - a boot resumes an owner that the daemon suspended and that still needs its assignment;
 
   - a tree is re-admitted in the middle of a phase;
 

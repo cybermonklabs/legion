@@ -1552,24 +1552,13 @@ type SuperviseRequest struct {
 	// entry, where the derivation serves it a task (workflow.Engine.StartArchitect), and the
 	// resume of a root a person answered (workflow.Engine.ResumeAwaitedRoot). The
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
-	// and the claim's given entry alone. Three more carry the entry the role's row already names
-	// without raising it: the send of an owed entry (workflow's SendOwedEntry), the sweep's start
-	// of a root architect behind its entry (workflow's SendArchitectStart) and the held phase's
-	// retry, which marks it with ResendEntry below. It is zero for every other
-	// operation, and for every start that hands no entry's work at all. Those starts, in full, so
-	// that no other comment need list them: the promotion's architect start of a root the
-	// derivation serves no task (admit's promotion), a child's own architect's plain start
-	// (workflow's gateOpened, which a child's first phase start runs, and reviveArchitect, which
-	// each phase start of a child runs), the roles admission brings back beside a re-admitted
-	// member's phase worker (admit's startMidPhaseMembers), the boot's resume by rule
-	// (workflow's booted), the boot's one-time start of a merger the `awaiting_merge` cutover left
-	// released (workflow's cutoverMergerRepair), the phase's resume task a ready worker level with
-	// the entry its phases row names is given (workflow's readyWorkerTask), the silence repair's
-	// resume task to a silent worker level with that entry (workflow's workerSilent), a production
-	// check's look (workflow's startLook), the pod wake (workflow's wakeRow), the resume of a
-	// cancelled idle release (the daemon's outbox) and a start queued for news of the approved
-	// design alone (News below, the daemon's design_changes reconcile). Each hands its role work
-	// it was already on, or work no phase entry numbers at all.
+	// and the claim's given entry alone. A start may carry the entry its role's row already names
+	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
+	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
+	// the row's fence and provenance; the delivery itself uses entry zero.
+	// Entry is zero for an operation that hands no numbered entry's work, including a plain
+	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
+	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
@@ -1582,16 +1571,10 @@ type SuperviseRequest struct {
 	// architect start, and is queued on the architect's own issue: the tree root's for its
 	// summary, and the owning architect's for the holder form of a member in accepting.
 	News bool `json:"news,omitempty"`
-	// ResendEntry marks a start that hands the role the work of the entry its phases row already
-	// names rather than a new entry, so the claim's given entry does not decline the task
-	// (supervise.Claim.GivenEntry, the queue's entry test). The held phase's retry, by any route
-	// into it, is that start (workflow.Engine.restart): it raises no entry, and a claim whose
-	// worker confirmed that entry's last task and whose turn then ended holds it as its given one
-	// with no delivery pending, so the entry test alone would drop the retry's own task and
-	// relaunch the worker with no prompt. The outbox row-id guard still holds
-	// (supervise.Claim.DeliveredRows), so a retry of the row itself gives that task no second
-	// time. The phase-entry upgrade stamped it on each owed start whose claim already held an
-	// entry (migrations/20261111225552_phase_entry.up.sql), whoever had queued that start.
+	// ResendEntry marks work of the entry the phases row already names, so the claim's given
+	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
+	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
+	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a
 	// re-admitted tree's promotion gives a mid-phase child: a claim that already holds a task for
@@ -1861,6 +1844,10 @@ type StartAt struct {
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
+
+// LevelResume identifies a resume of an entry the claim has already been given. Its row fences
+// the entry, while the delivery carries entry zero.
+func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
 
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the

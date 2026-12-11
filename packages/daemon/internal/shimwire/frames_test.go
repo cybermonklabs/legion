@@ -106,8 +106,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
 		{
 			// Oh My Pi's own, measured against the pinned binary: it follows the agent_end of the
-			// turn the prompt ran. Its line carries `status` and `sessionSettled` besides, which
-			// the daemon reads nothing of and the decode drops
+			// turn the prompt ran. The decoder preserves `status`; it drops `sessionSettled`
 			// (TestAPromptResultDecodesTheBinarysOwnLineWhole).
 			"prompt_result",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,

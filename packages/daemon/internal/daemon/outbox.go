@@ -4223,11 +4223,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				StartAt: startAt}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
-				(payload.Entry > 0 && !payload.ResumeTask || payload.ResumeTask && payload.ResendEntry)
+				(payload.Entry > 0 || payload.LevelResume())
 			if task.PhaseAssignment {
 				task.PhaseAssignmentEntry = payload.Entry
 			}
-			if payload.ResumeTask && payload.ResendEntry {
+			if payload.LevelResume() {
 				// The row fences the resume to its entry; the existing delivery handshake still sees
 				// a level-entry resume as entry zero.
 				task.Entry = 0
@@ -4420,7 +4420,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
 		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
-		if task != nil && payload.RuleResume && payload.ResumeTask && payload.ResendEntry &&
+		if task != nil && payload.RuleResume && payload.LevelResume() &&
 			!supervise.HoldsWork(held.Pending) &&
 			held.CompletedPhase.Matches(held.Session, payload.Generation, payload.Phase, payload.PlanTask, payload.Entry) {
 			// The process has been restored. Its actual registration will run the ready rule again,
@@ -6395,7 +6395,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
 		return startNews{}, false, err
 	}
-	if !payload.News && payload.Entry == 0 {
+	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {
