@@ -102,7 +102,6 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
-        "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
