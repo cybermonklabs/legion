@@ -1580,6 +1580,7 @@ go_test(
         "routes_query_keys_test.go",
         "routes_shapes_test.go",
         "routes_table_test.go",
+        "routes_test_hooks_test.go",
         "routes_v2_authority_test.go",
         "routes_v2_path_keyed_test.go",
         "routes_v2_raw_query_test.go",
