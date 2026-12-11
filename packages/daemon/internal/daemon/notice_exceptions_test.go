@@ -371,9 +371,9 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 // whose 200 was lost is retried under the same row key, and the listener reports each failed
 // forward with a fresh event id. A report of a copy whose row is still queued and not leased adds
 // nothing, since that row runs again by itself; once the copy's publish has finished, its report
-// queues one more copy. A report that arrives while an ordinary notice's publish is still in flight
-// queues a copy at once, since that row's finish keeps nothing for the report. Reports that cannot
-// be read are refused and change nothing.
+// queues one more copy. A report that arrives while the publish of a notice other than a no-reader
+// notice is still in flight queues a copy at once, since that row's finish keeps nothing for the
+// report. Reports that cannot be read are refused and change nothing.
 func TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("completed_publish", func(t *testing.T) {

@@ -16,7 +16,9 @@ import (
 // The two notices of a pod no path can read each write how they ended on the store's record of
 // that read, since the outbox deletes a row it finishes and the record is what says who was told.
 // The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
-// (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
+// (store.IdleReleaseDecline.NoReader). The architect's row then runs through its executor and finish,
+// with successful delivery recorded beside the row's deletion. The controller's row is deliberately
+// driven through its executor alone, where its own outcome is recorded:
 //
 //   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and
 //     writes delivered, with the moment, on the architect's record alone; the controller's row,

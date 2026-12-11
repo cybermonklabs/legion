@@ -46,10 +46,10 @@ body: |-
   deletion. An early failure keeps the original row on its existing wait instead of queuing a
   second copy beside it; a later successful lease can still record delivery. A failed-forward
   report of any notice whose row waits for its next attempt queues no copy, since that attempt
-  sends the notice again. A report that arrives while the publish of a notice of any other kind is
-  still in flight queues one copy, because the successful HTTP answer finishes that row although
-  the architect did not get the notice. A report after the row finished queues one copy, as
-  before, with no limit on resends.
+  sends the notice again. A report that arrives while the publish of a notice other than one about
+  an unreadable pod is still in flight queues one copy, because the successful HTTP answer finishes
+  that row although the architect did not get the notice. A report after the row finished queues one
+  copy, as before, with no limit on resends.
 
   A waiting row is logged once when its wait starts (`outbox row waits`, at Info), once when it
   has waited 30 minutes, and once when it ends (`outbox row's wait ended`, at Info, with how long it
@@ -65,9 +65,7 @@ body: |-
   A boot no longer fails with `read held catch-ups: context deadline exceeded` after a long orphan
   reconciliation. The boot ran the reconciliation and the restore of the held catch-ups on one
   budget of 30 seconds, and the reconciliation ends without failing the boot when that budget runs
-  out. On 2026-11-27 INFRA's boot spent 28 of its 30 seconds in the reconciliation, which replaced
-  the repository cache pods that the release had drifted, one after another, so the restore after
-  it had no time left. Now the restore runs on a budget of 30 seconds of its own, and the
+  out. Now the restore runs on a budget of 30 seconds of its own, and the
   reconciliation stops at 15 seconds inside the boot's budget. The boot makes and repairs no
   repository cache: the orphan sweep passes over the caches once when it begins, after the boot,
   and after each of its reconciliations, each pass bound to one sweep interval. A pass that its

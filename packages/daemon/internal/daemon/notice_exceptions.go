@@ -483,8 +483,8 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // that row's next attempt is still pending, and a copy beside it would send the notice twice.
 // A leased no-reader notice records the report against that lease, so a later HTTP success cannot
 // finish that failed publish as delivered. The next lease can still succeed under the same dedupe
-// key. An ordinary leased notice has no such fence and can finish after HTTP success, so its report
-// must queue a copy even while the original row is still in the outbox.
+// key. A leased notice other than a no-reader notice has no such fence and can finish after HTTP
+// success, so its report must queue a copy even while the original row is still in the outbox.
 //
 // The notice goes back through the executor as a new row of its issue, counted in its Resends,
 // so it is routed, fenced and held as any notice is, and it is published under the dedupe key of

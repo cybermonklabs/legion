@@ -9643,8 +9643,6 @@ Where the architect's copy ends with no delivery, the `outcome` of its record be
 
 - `the listener's NATS grant denied the forward to its architect`
 
-- `the listener could not forward it (<why>), and it was sent again the most times a notice is`
-
 A listener's report of a failed forward after the publish takes back the record's `delivered`.
 While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
 Where no copy is queued, the record says why the notice was not delivered.
