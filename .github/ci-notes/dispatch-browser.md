@@ -1079,8 +1079,8 @@ figure, in seconds:
   Browser-test dispatch dashboard                    116            111           141
   every other step summed                             74             72            82
 
-The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
-`lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
+The latest is run 48080947203, a pull request's run of ci.yaml's full browser lane, after
+`block-places` and `selection-in-view-cost` joined
 `chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
 run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
 own budget is derived further down this section, from both of its readings.
