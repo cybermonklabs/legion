@@ -159,7 +159,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 
 	text := "FIRST-POD-ENVOY-" + issue
 	for range 2 {
-		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-pod-"+issue); err != nil {
+		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), "POD-CONTROL-WRONG-MESSAGE", nil, "first-pod-"+issue); err != nil {
 			t.Fatal(err)
 		}
 	}
