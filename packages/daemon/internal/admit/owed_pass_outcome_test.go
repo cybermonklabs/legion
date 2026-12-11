@@ -235,6 +235,35 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r.wantCounts(t, "after the owed pass that followed the tick's report", 3, 3)
 }
 
+func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
+	r := newOutcomeRig(t)
+	r.owe(t, r.direct, 2)
+	r.clock.Set(second(1))
+	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
+	recovery := make(chan error, 1)
+	go func() {
+		recovery <- store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+			if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return err
+			}
+			_, err := r.admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+			return err
+		})
+	}()
+	testdb.Met(t, fired)
+	r.clock.Set(second(2))
+	if err := testwait.Receive(t, "recovery with unknown commit", recovery); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		t.Fatalf("recovery returned %v, want unknown commit outcome", err)
+	}
+	applyOwedPass(t, r.shared, r.admission, time.Time{})
+	bound := PassReport{Fact: "admit.Recover", Began: second(1), Ended: second(2)}
+	r.wantPasses(t, "after the owed pass bounds recovery", bound)
+	r.wantCounts(t, "before recovery's outcome is known", 1, 0)
+	r.fault.Refuse(false)
+	r.waitPasses(t, "recovery's late commit report", 2)
+	r.wantCounts(t, "after recovery committed", 1, 1)
+}
+
 // An owed pass whose commit's outcome the store could not say is the pass the next owed pass rests
 // from, whatever its event id: a newer owe makes the next owed pass a fact of its own, which ApplyFact
 // does not answer as a duplicate, and that fact takes the fact lock as the first owed pass's bound

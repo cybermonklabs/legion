@@ -646,6 +646,29 @@ func TestTheOwedPassTimer(t *testing.T) {
 	})
 }
 
+func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
+	r := newOwedPassRig(t, "boot-a")
+	r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			r.clock.Advance(3 * time.Second)
+			return intake.Result{}, fmt.Errorf("rolled back")
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	failed := r.next("the failed pass")
+	r.armedAt("retry after the failure", failed.at.Add(9*time.Second))
+	r.clock.Advance(2 * time.Second)
+	listed := r.passed("admit.Recover", time.Second, 1)
+	r.unarmed("recovery paid the first owe")
+	r.clock.Advance(100 * time.Millisecond)
+	r.owe(2)
+	next := r.appliedAt("the pass after both durations", failed.at.Add(13*time.Second), listed)
+	wantEventID(t, next, "boot-a", 2, listed.Ended)
+}
+
 // The owed pass on the daemon's own handlers, its timer running at the production rest: a Dispatch
 // event of a recorded root owes the pass its records ask for and runs none, and the timer's pass,
 // intake.OwedPass applied through intake.ApplyFact once the rest has passed since the last pass

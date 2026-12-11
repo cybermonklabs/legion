@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -830,11 +831,11 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 			const root = "LEGION-101"
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
+			seedWaiting(t, pool, root, "A")
+			rankBoot(t, pool, admission)
 			var logged bytes.Buffer
 			admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			timer := timed(admission)
-			seedWaiting(t, pool, root, "A")
-			rankBoot(t, pool, admission)
 			applyUnsettled(t, pool, "dispatch", "rename", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "todo", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{}, admission)
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 0 {
@@ -859,6 +860,73 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 			}
 			if applied := settleOwedPasses(t, pool, admission); applied != 0 {
 				t.Fatalf("%d owed passes followed %s, want none", applied, tc.name)
+			}
+		})
+	}
+}
+
+func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
+	for _, boot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("boot=%t", boot), func(t *testing.T) {
+			pool := migratedPool(t)
+			a := quiet(t, 1)
+			timer := timed(a)
+			seedNoRankRoute(t, pool)
+			seedRewritten(t, pool)
+			oweOnePass(t, pool, a)
+			now := fixedNow
+			a.now = func() time.Time { return now }
+			listing := a.Recover
+			if boot {
+				listing = a.Reconcile
+			}
+			rollback := fmt.Errorf("roll back the listing")
+			run := func(abort bool) error {
+				return store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := intake.SerializeFacts(ctx, tx); err != nil {
+						return err
+					}
+					if _, err := listing(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
+						return err
+					}
+					if _, passes := timer.told(); len(passes) != 0 {
+						t.Fatalf("reported a listing pass before commit: %+v", passes)
+					}
+					now = now.Add(3 * time.Second)
+					if abort {
+						return rollback
+					}
+					return nil
+				})
+			}
+			if err := run(true); !errors.Is(err, rollback) {
+				t.Fatalf("rollback: got %v, want %v", err, rollback)
+			}
+			if owed, paid := owedCounts(a); owed != 1 || paid != 0 {
+				t.Fatalf("rolled-back listing left owed=%d paid=%d, want 1, 0", owed, paid)
+			}
+			if _, passes := timer.told(); len(passes) != 0 {
+				t.Fatalf("rolled-back listing reported passes: %+v", passes)
+			}
+			began := now
+			if err := run(false); err != nil {
+				t.Fatalf("commit listing: %v", err)
+			}
+			_, passes := timer.told()
+			if len(passes) != 1 || passes[0].Paid != 1 || !passes[0].Began.Equal(began) || !passes[0].Ended.Equal(now) {
+				t.Fatalf("listing reports %+v, want one pass paying 1 from %s to %s", passes, began, now)
+			}
+			if owed, paid, last := a.OwedPasses(); owed != 1 || paid != 1 || last != passes[0] {
+				t.Fatalf("listing left owed=%d paid=%d last=%+v, want 1, 1 and %+v", owed, paid, last, passes[0])
+			}
+			applyUnsettled(t, pool, "github", "push-after-listing", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "2222222", After: "3333333"},
+				rewriteIssue{rewritten}, a)
+			applyOwedPass(t, pool, a, time.Time{})
+			if owed, paid := owedCounts(a); owed != 2 || paid != 1 {
+				t.Fatalf("stale timed pass left owed=%d paid=%d, want 2, 1", owed, paid)
+			}
+			if _, reports := timer.told(); len(reports) != 1 {
+				t.Fatalf("stale timed pass ran after listing: %+v", reports)
 			}
 		})
 	}

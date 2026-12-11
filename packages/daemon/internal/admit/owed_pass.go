@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// PassReport is one committed admission pass: the pass a fact's Apply ran, the owed pass's or a
-// fact's own (Apply's pass rule). It is also the bound of a pass whose commit's outcome the store
+// PassReport is one committed admission pass: the pass a fact's Apply or a listing ran.
+// It is also the bound of a pass whose commit's outcome the store
 // could not say, which an owed pass that took the fact lock after it reports (bounded): Ended is
 // then the latest that pass can have committed, and Paid is 0.
 type PassReport struct {
@@ -22,7 +22,7 @@ type PassReport struct {
 	Fact string
 	// Owed says the pass ran for intake.OwedPass.
 	Owed bool
-	// Began is when Apply began the pass, inside the fact's transaction and so under the fact lock.
+	// Began is when the fact or listing began, inside its transaction and under the fact lock.
 	Began time.Time
 	// Ended is when the pass's transaction committed.
 	Ended time.Time
@@ -128,12 +128,8 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
-// beginPass begins the pass of the fact Apply runs, once for the fact, and answers it: the pass
-// began when Apply did, under the fact lock, and it pays the owed count and the first owed todo
-// wake standing (owedTodos) it reads now, which every owe committed before the fact took the lock
-// has raised (intake.OnCommitBeforeNextFact), the owe of a fact that wrote a record admission
-// reads among them where the last such owe is above the count paid (owedByWrite). A pass no fact
-// runs (Reconcile's) begins none and answers nil.
+// beginPass begins the pass of the fact or listing being applied, once for that operation. It pays
+// the owed count and first owed todo wake standing when it begins.
 func (a *Admission) beginPass() *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass

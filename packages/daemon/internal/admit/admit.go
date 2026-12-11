@@ -1577,6 +1577,13 @@ func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.D
 
 func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
 	a.last = nil
+	name := "admit.Recover"
+	if boot {
+		name = "admit.Reconcile"
+	}
+	a.fact = factRun{name: name, began: a.now()}
+	defer func() { a.fact = factRun{} }()
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}
@@ -1627,7 +1634,11 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, err
 	}
-	return refused, a.endPass(ctx, tx, released, false, true)
+	if err := a.endPass(ctx, tx, released, false, true); err != nil {
+		return nil, err
+	}
+	a.endFact(ctx)
+	return refused, nil
 }
 
 // parentsFirst orders a Dispatch listing by how many of each issue's ancestors the listing itself

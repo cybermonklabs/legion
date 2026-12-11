@@ -67,6 +67,8 @@ type owedPassTimer struct {
 	// failed (failedApply) alike. sum is their summed duration (rest).
 	cycle []time.Time
 	sum   time.Duration
+	// workEnded is the latest end of work counted in the cycle, including failed applies.
+	workEnded time.Time
 	// moved wakes the loop to read the counts again, one wake waiting at most.
 	moved chan struct{}
 }
@@ -121,10 +123,14 @@ func (o *owedPassTimer) failedApply(began, failed time.Time) {
 func (o *owedPassTimer) count(began, start time.Time, took time.Duration) {
 	switch {
 	case len(o.cycle) > 0 && (began.Before(o.cycle[0]) || slices.Contains(o.cycle, began)):
-	case !start.Before(o.ended.Add(o.rest())):
+		return
+	case !start.Before(o.workEnded.Add(o.rest())):
 		o.cycle, o.sum = append(o.cycle[:0], began), took
 	default:
 		o.cycle, o.sum = append(o.cycle, began), o.sum+took
+	}
+	if end := start.Add(took); end.After(o.workEnded) {
+		o.workEnded = end
 	}
 }
 
