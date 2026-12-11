@@ -572,8 +572,10 @@ Allow at least eighteen seconds of termination grace in the deployment.
 
 `envoy-intake-processor` processes each delivery the receiver stored, apart from the session listener and from the receiver.
 `envoy-infra:gcp:Intake` runs it in namespace `envoy`, one replica by default with `Recreate`, under the service account `envoy-intake-processor` (`infra/README.md`, "gcp:Intake").
-Provision its stores before starting it: `ENVOY_INTAKE_DELIVERIES` with its durables `envoy-intake-github` and `envoy-intake-slack`, `envoy_intake_bodies`, `envoy_intake_held`, `ENVOY_INTAKE_CI_PENDING` with its durable `envoy-intake-ci-pending`, `envoy_intake_ci_pending_bodies`, `envoy_intake_state`, `envoy_webhook_redelivery` and `envoy_ci_state`, and the CI lane's stream `ENVOY_CI_EVENTS`.
-The processor checks its stores and durables at start, refuses to start while one is absent, and creates none.
+Provision its stores before starting it: `ENVOY_INTAKE_DELIVERIES` with its durables `envoy-intake-github` and `envoy-intake-slack`, `envoy_intake_bodies`, `envoy_intake_held`, `ENVOY_INTAKE_CI_PENDING` with its durable `envoy-intake-ci-pending`, `envoy_intake_ci_pending_bodies`, `envoy_intake_state`, `envoy_webhook_redelivery` and `envoy_ci_state`.
+The processor checks these stores and durables at start, refuses to start while one is absent, and creates none.
+Provision the CI lane's stream `ENVOY_CI_EVENTS` too.
+The processor does not check that stream at startup: while it is absent, CI publications fail and the lane uses its pending-copy and probe path.
 It needs the processor's NATS grant, under the NATS service kind `intake-processor`, and its identity at Dispatch and at Cipher is the account `system:serviceaccount:envoy:envoy-intake-processor`.
 The [processor's README](../cmd/intake-processor/README.md) lists all twenty-one settings, its metrics, its log lines and its admin requests.
 

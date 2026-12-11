@@ -5115,8 +5115,8 @@ Its ordered-consumer calls name only `OBJ_envoy_intake_bodies`,
 limits-retention streams.
 NATS scopes consumer creation by stream, not by a configuration's ephemeral or ordered fields;
 the program keeps those restrictions.
-The processor publishes CI revisions and GitHub and Slack envelopes, with no Dispatch, role,
-agent, merge-decision or CI lane.
+The processor publishes CI revisions, GitHub and Slack envelopes, and compact CI observations on
+`notifications.ci.>`, with no Dispatch, role, agent or merge-decision lane.
 It subscribes the coverage ask, `envoy.intake.coverage.ask`, and publishes its answers on
 `envoy.intake.coverage.reply.>`; `DispatchPermissions` holds the ask's other half.
 The two static permission goldens are in `core/testdata/intake-*-permissions.golden.json`.
