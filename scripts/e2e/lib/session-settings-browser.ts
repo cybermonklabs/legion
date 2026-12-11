@@ -5,7 +5,7 @@
 // Playwright is resolved from packages/dispatch, the package that owns the browser suite, and
 // launched on the Chromium the rig names: a pod has no Playwright browser of its own (INFRA-42).
 import { createRequire } from "node:module";
-import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api";
 import { readAgentReplay } from "./agent-replay";
 import { currentNumber, PERSON, type Rig, until } from "./session-settings-common";
 
