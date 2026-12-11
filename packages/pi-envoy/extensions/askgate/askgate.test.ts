@@ -5075,7 +5075,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
         const result = await g.bash(
           "u3-root",
-          `${cd} && dispatch artifact --issue DSP-1 --name brief.md --path ${relative}`
+          `${cd} && dispatch artifact --issue DSP-1 --name brief.md --path ${shellQuote(relative)}`
         );
         expect(result?.block).toBeUndefined();
         expectSourceRead(g, relative, ROOT_SOURCE);
@@ -5089,7 +5089,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       const g = bind({ env: STUB, cwd: session, dryRun: dryRunToGuard, now: clockHeldNow() });
       const result = await g.bash(
         "u3-root-cwd",
-        `cd / && dispatch artifact --issue DSP-1 --name brief.md --path ${relative}`,
+        `cd / && dispatch artifact --issue DSP-1 --name brief.md --path ${shellQuote(relative)}`,
         { cwd: "tool" }
       );
       expect(result?.block).toBeUndefined();
@@ -8909,7 +8909,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       const file = path.join(work, "note.md");
       fs.writeFileSync(file, NOTE);
       const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
-      const command = `dispatch comment --issue DSP-1 --body-file ${file}`;
+      const command = `dispatch comment --issue DSP-1 --body-file ${shellQuote(file)}`;
       expect(await g.bash("absolute", command)).toBeUndefined();
       expect(g.calls.find(isCharter)?.user).toContain(`"body": ${JSON.stringify(NOTE)}`);
       expect(markersIn(g.store)).toMatchObject([
