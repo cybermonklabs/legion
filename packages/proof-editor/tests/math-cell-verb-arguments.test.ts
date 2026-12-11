@@ -173,7 +173,7 @@ test("witnessed cell argument splits allow only the existing whitespace and cont
       expect(
         drawingException(source, canonical, { cell: true, argumentWitness }, before, after, draw)
       ).toEqual(["splits"]);
-      for (const wrong of [`${canonical}z`, canonical.replace("#1{}", "#1{\\relax}")]) {
+      for (const wrong of [`${canonical}{z}`, canonical.replace("#1{}", "#1{\\relax}")]) {
         const wrongDrawing = draw(wrong);
         expect(wrongDrawing).not.toBeNull();
         expect(

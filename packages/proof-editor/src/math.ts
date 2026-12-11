@@ -87,7 +87,7 @@ export function canonicalInlineSource(source: string, cell = false): string {
   return canonical;
 }
 
-let inlineSourceReader: Processor<Root> | undefined;
+let inlineSourceReader: Processor<Root, Root, Root> | undefined;
 
 /**
  * Reads only a fixed paragraph or cell with the same micromark dollar extension and GFM table
@@ -104,6 +104,7 @@ export function readsBackAsItself(source: string, cell: boolean): boolean {
     .use(remarkGfm)
     .use(remarkMath, { enabled: true })
     .freeze();
+  const reader = inlineSourceReader;
   let count = 0;
   let same = false;
   function walk(node: { type: string; value?: string; children?: unknown[] }): void {
@@ -116,7 +117,7 @@ export function readsBackAsItself(source: string, cell: boolean): boolean {
       walk(child as typeof node);
     }
   }
-  walk(inlineSourceReader.parse(markdown));
+  walk(reader.parse(markdown));
   return count === 1 && same;
 }
 

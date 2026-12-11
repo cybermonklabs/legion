@@ -393,10 +393,7 @@ func TestMathCellVerbArgumentsAgreeAreFixedAndReadBackAsOneFormula(t *testing.T)
 				t.Fatalf("%q cell=%t gives %q, want %q", row.Source, row.Cell, got, row.Canonical)
 			}
 			requireCanonicalReadsBack(t, row.Name, row.Canonical, row.Cell)
-			markdown := "Before $X$ after.\n"
-			if row.Cell {
-				markdown = "| h |\n| --- |\n| Before $X$ after. |\n"
-			}
+			markdown := inlineFormulaMarkdown("X", row.Cell)
 			template, err := Parse(markdown)
 			if err != nil {
 				t.Fatal(err)
@@ -769,10 +766,7 @@ func requireCanonicalReadsBack(t *testing.T, name, canonical string, cell bool) 
 	if again := CanonicalInlineSource(canonical, cell); again != canonical {
 		t.Fatalf("%s cell=%t: the canonical form (%d bytes) is not its own: %d bytes", name, cell, len(canonical), len(again))
 	}
-	markdown := "Before $" + canonical + "$ after.\n"
-	if cell {
-		markdown = "| h |\n| --- |\n| Before $" + strings.ReplaceAll(canonical, "|", `\|`) + "$ after. |\n"
-	}
+	markdown := inlineFormulaMarkdown(canonical, cell)
 	tree, err := Parse(markdown)
 	if err != nil {
 		t.Fatal(err)
@@ -950,7 +944,7 @@ type mathBoundaryReading struct {
 // TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
 type mathCanonicalSourceFile struct {
 	Canonical             []mathCanonicalRow        `json:"canonical"`
-	OpenMacroArguments    []mathCanonicalRow        `json:"open_macro_arguments"`
+	DollarMacros          []mathCanonicalRow        `json:"dollar_macros"`
 	Edges                 []mathEdgeRow             `json:"edges"`
 	DollarsBeforeAFormula []mathDollarReading       `json:"dollars_before_a_formula"`
 	Boundaries            []mathBoundaryReading     `json:"boundaries"`
@@ -976,7 +970,7 @@ type mathLargeCanonicalRow struct {
 // each dollar row's inline content as that test reads it (inlineReading).
 func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file := mathCanonicalSourceFile{
-		Canonical: mathCanonicalRows(), OpenMacroArguments: mathDollarMacroRows(),
+		Canonical: mathCanonicalRows(), DollarMacros: mathDollarMacroRows(),
 		TakenDelimiters: mathTakenDelimiterRows(), LineEndings: mathLineEndingRows(),
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
 		FenceEndings: mathFenceEndingRows(),
@@ -1006,7 +1000,7 @@ type mathContainer struct{ name, markdown string }
 
 var (
 	inlineMathContainers = []mathContainer{
-		{"top level", "Before $X$ after.\n"},
+		{"top level", inlineFormulaMarkdown("X", false)},
 		{"tight list item", "- Item $X$ after\n- Next\n"},
 		{"quote", "> Before $X$ after.\n"},
 		{"table cell", "| h |\n| --- |\n| Before $X$ after |\n"},
@@ -1168,10 +1162,7 @@ func TestMathCanonicalInlineSourceKeepsReadableSources(t *testing.T) {
 	}
 	formulas, whole, refused := 0, 0, 0
 	for index, row := range rows {
-		markdown := "Before $" + escapeTablePipes(row.Source, row.Cell) + "$ after.\n"
-		if row.Cell {
-			markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
-		}
+		markdown := inlineFormulaMarkdown(row.Source, row.Cell)
 		var read []string
 		tree, err := ParseRendered(markdown, true)
 		if err != nil {
@@ -1207,10 +1198,7 @@ func TestMathCanonicalInlineSourceKeepsReadableSources(t *testing.T) {
 func TestMathReadableVerbDollarSpellingsAreWrittenUnchanged(t *testing.T) {
 	for _, row := range mathReadBackIdentityRows() {
 		spelling := "$" + escapeTablePipes(row.Source, row.Cell) + "$"
-		markdown := "Before " + spelling + " after.\n"
-		if row.Cell {
-			markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
-		}
+		markdown := inlineFormulaMarkdown(row.Source, row.Cell)
 		if !readsBackAsItself(row.Source, row.Cell) {
 			t.Fatalf("cell=%t: the reader did not hold %q", row.Cell, markdown)
 		}
@@ -1314,8 +1302,8 @@ func mathLineEndingRows() []mathFormulaReading {
 	var rows []mathFormulaReading
 	for _, ending := range []string{"\r", "\r\n", "\n"} {
 		rows = append(rows,
-			mathFormulaReading{"Before $a" + ending + "b$ after.\n", []string{}},
-			mathFormulaReading{"Before $\\text{a" + ending + "b}$ after.\n", []string{}},
+			mathFormulaReading{inlineFormulaMarkdown("a"+ending+"b", false), []string{}},
+			mathFormulaReading{inlineFormulaMarkdown("\\text{a"+ending+"b}", false), []string{}},
 			mathFormulaReading{"$\\text{a" + ending + "$b$}$ after.\n", []string{"b"}},
 			mathFormulaReading{"$\\text{a}x" + ending + "$\\text{$x$}$ after.\n", []string{"\\text{$x$}"}},
 			mathFormulaReading{"$a$" + ending + "$b$\n", []string{"a", "b"}},
@@ -1365,8 +1353,8 @@ func mathNamedTextRows() []mathNamedTextRow {
 		cell := "Before $" + escapeTablePipes(source, true) + "$ after."
 		body := "| " + cell + " |\n"
 		rows = append(rows, mathNamedTextRow{
-			Paragraph:       "Before $" + source + "$ after.\n",
-			Markdown:        "| h |\n| --- |\n" + body,
+			Paragraph:       inlineFormulaMarkdown(source, false),
+			Markdown:        inlineFormulaMarkdown(source, true),
 			BrowserMarkdown: "| h" + strings.Repeat(" ", len(cell)) + "|\n| " + strings.Repeat("-", len(cell)) + " |\n" + body,
 			Formulas:        []string{source},
 		})

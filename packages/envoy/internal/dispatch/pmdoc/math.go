@@ -43,6 +43,7 @@ type mathInlineParser struct{}
 var readMathKey = parser.NewContextKey()
 var keepMathCodeKey = parser.NewContextKey()
 var dollarLineKey = parser.NewContextKey()
+var dollarLinePieceKey = parser.NewContextKey()
 
 // dollarLine shares held-group indexes between the tries of one line, in bytes from from.
 // A try records the ends of groups it skips. If it fails, a later opener inside a skipped group
@@ -54,6 +55,14 @@ type dollarLine struct {
 	from, to int
 	held     map[int]int
 	passed   map[int]struct{}
+}
+
+// dollarLinePiece caches the first CR or physical line end from from. The parent, physical
+// segment stop and piece start identify it: later tries up to end reuse the scan, while a try
+// after that CR starts a new piece.
+type dollarLinePiece struct {
+	parent          ast.Node
+	from, stop, end int
 }
 
 // textGroupOpener lets lines without held-group candidates avoid a copy to string.
@@ -304,9 +313,9 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	// Goldmark ends a paragraph's line only at an LF, so the try's line ends at its first CR too:
 	// neither the closing dollar nor a held text group is read past it, and a try after that CR
 	// reads a line of its own (dollarLineOf).
-	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
-		segment.Stop -= len(line) - cr
-		line = line[:cr]
+	if end := dollarLineEnd(pc, parent, line, segment); end < segment.Stop {
+		line = line[:len(line)-(segment.Stop-end)]
+		segment.Stop = end
 	}
 	// A `$` written as a backslash escape is text, as one written as a character reference is,
 	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
@@ -328,6 +337,24 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	settleCut(pc, parent)
 	reader.Advance(end + 1)
 	return &mathInline{value: string(line[1:end])}
+}
+
+// dollarLineEnd scans for a CR only on a new parent, physical line or piece after a cached CR.
+func dollarLineEnd(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) int {
+	piece, _ := pc.Get(dollarLinePieceKey).(*dollarLinePiece)
+	if piece != nil && piece.parent == parent && piece.stop == segment.Stop &&
+		segment.Start >= piece.from && segment.Start <= piece.end {
+		return piece.end
+	}
+	if piece == nil {
+		piece = &dollarLinePiece{}
+		pc.Set(dollarLinePieceKey, piece)
+	}
+	piece.parent, piece.from, piece.stop, piece.end = parent, segment.Start, segment.Stop, segment.Stop
+	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
+		piece.end -= len(line) - cr
+	}
+	return piece.end
 }
 
 // dollarLineOf reuses the indexes of an earlier try on this line, or builds them from this opener
@@ -489,6 +516,15 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 	return emptyInlineSource(source) && m.nodes["math_inline"]
 }
 
+// inlineFormulaMarkdown spells one inline source in a paragraph, or in a one-column table cell.
+func inlineFormulaMarkdown(source string, cell bool) string {
+	markdown := "Before $" + escapeTablePipes(source, cell) + "$ after.\n"
+	if cell {
+		markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
+	}
+	return markdown
+}
+
 // readsBackAsItself asks the Markdown reader whether the writer's dollar spelling holds exactly
 // this source. Math is enabled independently of the creation gate, as on a creating build. The
 // Goldmark tree is inspected before conversion or writing; this read never canonicalizes a source.
@@ -498,10 +534,7 @@ func readsBackAsItself(source string, cell bool) bool {
 	if strings.ContainsAny(source, "\r\n") {
 		return false
 	}
-	markdown := "Before $" + escapeTablePipes(source, cell) + "$ after.\n"
-	if cell {
-		markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
-	}
+	markdown := inlineFormulaMarkdown(source, cell)
 	root, err := blockReader.withMath(true, true).parse([]byte(nulAsReplacement(markdown)), false, readBackBudget(), fromStart)
 	if err != nil {
 		return false

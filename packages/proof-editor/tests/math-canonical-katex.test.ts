@@ -126,9 +126,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     // KaTeX expands these typed macros before it reads the dollar the canonical form rewrites, so
     // the rewrite can change what such a formula draws, a KaTeX error among them. Their drawing is
     // an open case this comparison leaves out.
-    const dollarMacros = new Set(
-      mathCanonicalData.open_macro_arguments.map(({ source }) => source)
-    );
+    const dollarMacros = new Set(mathCanonicalData.dollar_macros.map(({ source }) => source));
     const explain = (source: string, cell: boolean, name: string) => {
       if (dollarMacros.has(source)) return;
       const key = JSON.stringify([source, cell]);
@@ -200,16 +198,6 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       `KaTeX canonical exceptions by rule: ${JSON.stringify(counts)}, of which large rows split out of a cell: ${outOfCellSplits}`
     );
   });
-});
-
-test("named drawing sources keep their bytes when their dollar spelling reads back", () => {
-  for (const [source] of namedExceptions) {
-    for (const cell of [false, true]) {
-      if (readsBackAsItself(source, cell)) {
-        expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, source]);
-      }
-    }
-  }
 });
 
 // A row whose dollar spelling reads back keeps its bytes, so the same source after a space, which

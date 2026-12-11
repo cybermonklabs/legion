@@ -523,7 +523,8 @@ export function drawingException(
   }
   const drawing = bare.text === canonical ? after : draw(bare.text);
   if (drawing === null) return null;
-  if (splits > 0 && joined !== undefined) {
+  if (joined !== undefined) {
+    if (splitsOnly(expected, drawing, splits)) return [...exceptions];
     const cellArgumentSplits =
       context.cell &&
       joined.splits.every(
@@ -534,7 +535,7 @@ export function drawingException(
               context.argumentWitness.verbIndexes.includes(verbIndex)))
       ) &&
       sameTokensAfterWhitespaceFold(read, joined.text);
-    return splitsOnly(expected, drawing, splits) || cellArgumentSplits ? [...exceptions] : null;
+    return cellArgumentSplits ? [...exceptions] : null;
   }
   return drawing === expected ? [...exceptions] : null;
 }
