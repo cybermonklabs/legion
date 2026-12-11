@@ -1,6 +1,6 @@
 ---
 name: legion-pr-state
-description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when you merge the base into a Legion issue branch, qualify check evidence, or make a tester or reviewer cleanup."
+description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion issue branch, qualify check evidence, or make a tester or reviewer cleanup."
 ---
 
 # A pull request's state
@@ -13,7 +13,7 @@ Read what GitHub says about a pull request, and act on what it means, not on how
 
 ## 1. Read the pull request
 
-Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and the merge queue entry. Then take the row of its merge state.
+Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and the merge queue entry. Pass `-f owner=<owner>` on every `gh api graphql` call, including mutations whose only other input is a node id: Legion's `gh` selects the owner's credential from command arguments or the working repository before `GH_CONFIG_DIR`, never from opaque node ids or query text alone, and GitHub accepts an extra `owner` field. Then take the row of its merge state.
 
 Read a committed file with `git show <commit>:<path>`.
 Use a checkout to run code, not merely read a file.

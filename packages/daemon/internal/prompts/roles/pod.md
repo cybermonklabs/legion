@@ -37,7 +37,7 @@ Issue roles share a pod, memory and `$TMPDIR`. The built-in reviewer has a priva
 - **Commands in the workspace that you mean.** The shell's directory can be another role's. Give jj the workspace with `-R`, and give every other command an absolute path.
 - **Before your turn's first commit,** read `skill://legion-pr-state/references/working-copies.md`. Preserve both issue heads and inherited edits. Use its private-clone exception for reviewer cleanup.
 - **The pod's `git` and `jj` wrappers.** Go around neither. They run the pod's pre-push hook, which checks each push for a leak. A refused push is a finding for your architect.
-- **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`.
+- **An isolated database for each test:** `$LEGION_TEST_PG_DSN`, or a database that you made on its server. For migrations, make your own database, empty or copied with `createdb -T <seeded database>`. The URL in `OMP_SESSION_SQL_DSN_FILE` is the sessions database that every pod shares. Never give it to a test, a migration or a `createdb`.
 - **A test service on ports that no other role of the issue holds.**
 - **A tool that the image lacks** runs pinned to its version, through a runner that the image has. Such runners are `uvx`, `bunx` and `go run`. Keep its install on the issue's volume, on no `PATH` that outlives the command. A tool that no runner reaches is a change to the image: tell the architect.
 - **A clone of its own** for each slice that the plan gives a clone, and for another repository, under `$TMPDIR`.

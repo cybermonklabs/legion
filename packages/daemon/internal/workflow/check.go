@@ -405,10 +405,9 @@ const checkTaskLead = "Production check of "
 // only of a decoded read that lists none. Then the three verdicts: a pass once each of those
 // checks passes, a fail for a requirement observed as not met, which starts the next change of
 // the issue and goes to no controller (fact 11), and a pending for a requirement still unobserved
-// (fact 10), which on the last look closes the check as not run. A missing live deploy can have a
-// failed result while the look remains pending. It says nothing of a closed issue. Each sentence
-// the task writes itself holds at most 25 words and no semicolon: the bound does not hold for what
-// it quotes verbatim, the issue's title, a wake's detail or a failed read's diagnostic.
+// (fact 10), which on the last look closes the check as not run. It says nothing of a closed issue.
+// Each sentence the task writes itself holds at most 25 words and no semicolon: the bound does not
+// hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's diagnostic.
 //
 // target is the merge production must carry and the after_merge result basis; "" keeps the
 // recorded merge. default_branch results still use the recorded merge. The production check's
@@ -472,6 +471,9 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
+		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
+		"It goes there too where that deploy does not hold the merge. " +
+		"Dispatch then reads that check as not known, and your report carries the fail. " +
 		"A fail starts the next change of this issue, so send it to no controller. " +
 		"A defect outside this issue goes as your role prompt says for a defect outside the change. " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
@@ -495,13 +497,10 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	return text.String()
 }
 
-// resultCommit gives the ordinary result placement, and the merge-commit fallback for a live
-// check without a deploy containing the merge. That failed result does not decide the look.
 func resultCommit(block dispatch.CheckBlock, merge string) string {
 	switch block.Subject {
 	case dispatch.CheckSubjectProduction, dispatch.CheckSubjectGraph:
-		return "the current program deploy commit shown by dispatch results. A pass requires that deploy to contain merge commit " + merge +
-			". If no deploy exists or none contains it, record a failed live result at merge commit " + merge + " and state the missing deploy evidence"
+		return "the commit dispatch results names as its program's deploy, which must hold merge commit " + merge
 	default:
 		return "a commit of the merge's branch that holds merge commit " + merge
 	}

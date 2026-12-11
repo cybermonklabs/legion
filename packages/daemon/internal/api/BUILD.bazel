@@ -370,6 +370,9 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":api"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -439,6 +442,9 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    # Its two tests read the contract entries and fixture files and open no database, so it takes
+    # none of api_test's tags, and a pass of it may be reused.
+    tags = [],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 

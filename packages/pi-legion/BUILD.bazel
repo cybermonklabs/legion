@@ -49,9 +49,10 @@ _COMPILED = [
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
 # label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
-# (their test_go_srcs); rig.sh's builds of the listener, the connections reader and the Dispatch
-# server, also built by controller-start-omp.test.ts's real open-records cases
-# (//packages/envoy:pi_legion_go_srcs).
+# (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
+# through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
+# packages/dispatch/e2e/run-server.sh, also built by controller-start-omp.test.ts's real
+# open-records cases (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",

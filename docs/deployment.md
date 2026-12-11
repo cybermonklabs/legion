@@ -1607,6 +1607,12 @@ recorded an operation and before it updated the working copy leaves that working
 jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
 it, as where @ was moved to a commit whose files the clone lacks, which provisioning's jj cannot
 fetch, the clone is made again beside it, with a log line, and replaces it once whole.
+After each fetch the provision walks every ref of the clone once, fetching nothing (`GIT_NO_LAZY_FETCH=1 git rev-list --count --missing=print --all`), and takes the clone's count of commits for the bound from that walk.
+Where a ref reaches a commit the clone lacks, as where the clone holds a branch's tip and its parent without the commit below them and no shallow root stops the walk there, git's walk of that ref fails and jj's import refuses it, so the reviewer could not start.
+The provision then names each such commit and every ref that reaches it (`git for-each-ref`, then `git rev-list --count --missing=print <ref> --` for each ref), and a clone already there is made again beside it, with a log line naming them, and replaces it once whole.
+The new clone holds origin's branches as the shared clone records them (`refs/remotes/origin/*`), each fetched again from the shared clone, and the ref of the head under review, so no ref of the head under review, the default branch or the issue's branch is dropped, and the next launch refreshes it in place; what the reviewer wrote in the old clone, a branch of its own (`refs/heads/*`) among them, goes with it.
+A new clone that lacks such a commit is refused with the same names, and so is a clone made again: a provision makes a clone again at most once, and the clone already there then stays as it was.
+A provision whose context has ended makes no clone again, whatever its refresh failed on.
 The head is the head of the issue's pull request that the daemon records; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of

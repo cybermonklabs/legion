@@ -238,6 +238,18 @@ filegroup(
     ],
 )
 
+# The image's tar patch applier, its added patches and tar-check.sh, which the worker tar test of
+# //scripts/e2e/lib runs (scripts/e2e/lib/worker-tar.test.ts, bun_test_worker_tar).
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "docker/tar/apply-patches.sh",
+        "docker/tar/tar-check.sh",
+    ] + glob(["docker/tar/patches/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
@@ -286,6 +298,7 @@ filegroup(
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
         "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
         "//packages/daemon/internal/leakguard:all_files",
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
@@ -420,6 +433,7 @@ filegroup(
         "//packages/daemon/internal/intake:context_files",
         "//packages/daemon/internal/issuelock:context_files",
         "//packages/daemon/internal/launcher:context_files",
+        "//packages/daemon/internal/launcher/reviewclonereplay:context_files",
         "//packages/daemon/internal/leakguard:context_files",
         "//packages/daemon/internal/leakguard/leakguardtest:context_files",
         "//packages/daemon/internal/lookpath:context_files",

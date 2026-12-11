@@ -38,7 +38,11 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
    A unit test is no result for that surface.
    Record with `dispatch result --issue <issue> --check <id> --commit <head>`. Pass no `--role`: the command does not send it.
    Capture output. A run without it confirms or clears nothing.
-   Use a copy of the checked head for shared-workspace checks. Confirm unchanged inputs before recording.
+   Run checks from one fixed-path clone for your role under `$TMPDIR`, and check out each head there.
+   If the check needs the workspace itself, run it there instead; the reviewer's own clone already isolates it.
+   Without `-trimpath`, Go's build-cache key includes the package's directory, so a new checkout path recompiles it even with a shared `GOCACHE`.
+   Before recording a result, run `git diff --quiet <head> -- <files the check reads>` in the tree that the check used.
+   If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
    Read observations from that head's output, never an external expected list.
    Expected values may come from outside the head.
    The control breaks the proved behaviour: remove its rule/property, or supply input that the rule must refuse.

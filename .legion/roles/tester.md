@@ -16,5 +16,8 @@
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
 
+- **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
+  Read `legion-remote-test.md` beside it, and write no Job runner of your own.
+
 - **No test of a prompt's words.**
   A test that compares the words of a role prompt, a skill or a task agent is a circular test.

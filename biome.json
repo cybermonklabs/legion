@@ -84,6 +84,7 @@
       "!packages/envoy/internal/dispatch/api/testdata/broker-refusals.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
+      "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/internal/explaintest/testdata/**"
     ]
   },
