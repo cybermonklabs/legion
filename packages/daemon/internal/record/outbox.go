@@ -1648,29 +1648,11 @@ type SuperviseRequest struct {
 	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
 	// the store's PodRecords.WaitsForItsSlot's to say.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
-	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
-	// worker's start used to be, before a start became one row that carries its task
-	// (workflow.StartOrOwe); the outbox decodes it now and acts on it nowhere.
-	//
-	// It is kept for one release because the outbox decodes strictly
-	// (DecodeOutboxPayload, DisallowUnknownFields) and a row the previous release wrote may
-	// still be in the table when this one deploys: a payload the decoder refuses is a row that
-	// retries for ever. The validation rule below is kept with it, so such a row still passes
-	// the check the decode makes. The release after this one may delete both.
+	// Relaunch is written by nothing. It marked the task-less half of a phase worker's
+	// former two-row start. The decoder still validates it, but the outbox does not act on it.
 	Relaunch bool `json:"relaunch,omitempty"`
-	// Assignment is written by nothing. It carried the token the release before the phase entry
-	// minted for a start and wrote on the role's phases row, which Entry above replaced
-	// (INFRA-2800); the outbox decodes it now and acts on it nowhere.
-	//
-	// It is kept for one release for the reason Relaunch above is, and for the one the
-	// migration's own header gives (migrations/20261111225552_phase_entry.up.sql): a rollback is
-	// followed by a roll-forward, and the release before this one mints that token again at each
-	// role's next start, so rows carrying assignment are written after any strip of the key has
-	// run and are read again by this release. A decoder that refuses the field leaves such a row
-	// retrying for ever and fails every admission pass of its issue besides, since
-	// record.Postgres.RoleRuns strictly decodes every supervise row of the issues it reads. No
-	// validation rule names it: the start it rides on passes the checks above as it stands. The
-	// release after this one may delete it, and the strip of the key belongs there beside it.
+	// Assignment is written by nothing. It carried the token a start recorded before
+	// phase entries replaced it; the outbox decodes it but does not act on it.
 	Assignment string `json:"assignment,omitempty"`
 	// FreshSession marks a start that must not resume the session its claim recorded: the
 	// operator's `legion claims retry --fresh-session` (api's retryClaim). The runner passes it
