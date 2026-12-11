@@ -39,7 +39,7 @@ for (const { box, controls, instruction, recipients } of [
   });
 }
 
-// SLOW(>=2s): Opens the default comment form and checks the two instruction paragraphs it used to draw.
+// SLOW(>=2s): Opens the default comment form, types a word and reads that it draws no attachment or send-key instruction.
 test("comment: the form carries no attachment or send-key instruction", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "comment");

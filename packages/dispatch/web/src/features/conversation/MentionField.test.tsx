@@ -288,42 +288,60 @@ test("a door opens in a link's address, and a party picked there is its bare add
   }
 });
 
-/** The block spans of `before`, which holds Zed's block (`b1`), a blank line and then a list
- *  (`b2`), mapped through each change the host read (`mapSpans`). */
-function spansAfter(before: string, changes: readonly MentionFieldChange[]): BlockSpans {
-  let spans: BlockSpans = {
-    held: [],
-    live: [
-      { end: "Zed".length, id: "b1", start: 0 },
-      { end: before.length, id: "b2", start: "Zed\n\n".length },
-    ],
-  };
+/** `spans`, the block spans of `before`, mapped through each change the host read (`mapSpans`). */
+function spansThrough(
+  spans: BlockSpans,
+  before: string,
+  changes: readonly MentionFieldChange[]
+): BlockSpans {
+  let mapped = spans;
   let value = before;
   for (const change of changes) {
-    spans = mapSpans(spans, value, change.body, change.range, change.inputType);
+    mapped = mapSpans(mapped, value, change.body, change.range, change.inputType);
     value = change.body;
   }
-  return spans;
+  return mapped;
 }
 
-/** Moves `start`..`end` to `at` of the remaining text, with a drag deletion followed by a drop.
- *  The drop's `beforeinput` leaves the selection at the source; its `input` selects the dropped
- *  words. The prototype value setter bypasses React's tracker so it reads each native edit. */
-function dragWords(field: HTMLTextAreaElement, start: number, end: number, at: number): void {
+/** The block spans of `before`, which holds Zed's block (`b1`), a blank line and then a list
+ *  (`b2`), mapped through each change the host read (`spansThrough`). */
+function spansAfter(before: string, changes: readonly MentionFieldChange[]): BlockSpans {
+  const live = [
+    { end: "Zed".length, id: "b1", start: 0 },
+    { end: before.length, id: "b2", start: "Zed\n\n".length },
+  ];
+  return spansThrough({ held: [], live }, before, changes);
+}
+
+/** The prototype value setter, which bypasses React's tracker so it reads each native edit. */
+function nativeValueSetter(): (this: HTMLTextAreaElement, value: string) => void {
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   if (setValue === undefined) throw new Error("A textarea has no value setter to write with");
+  return setValue;
+}
+
+/** Drops `data` at `at` of the box's text: the drop's `beforeinput`, which leaves the selection
+ *  where it was, then, where no listener cancelled it, `data` written at `at` and selected, and
+ *  the drop's `input`. */
+function dropWords(field: HTMLTextAreaElement, data: string, at: number): void {
+  const dropped = { bubbles: true, data, inputType: "insertFromDrop" };
+  if (!field.dispatchEvent(new InputEvent("beforeinput", { ...dropped, cancelable: true }))) return;
+  nativeValueSetter().call(field, field.value.slice(0, at) + data + field.value.slice(at));
+  field.setSelectionRange(at, at + data.length);
+  field.dispatchEvent(new InputEvent("input", dropped));
+}
+
+/** Moves `start`..`end` to `at` of the remaining text, with a drag deletion followed by a drop
+ *  (`dropWords`), whose `beforeinput` leaves the selection at the source. */
+function dragWords(field: HTMLTextAreaElement, start: number, end: number, at: number): void {
   const data = field.value.slice(start, end);
   const dragged = { bubbles: true, inputType: "deleteByDrag" };
   field.setSelectionRange(start, end);
   if (!field.dispatchEvent(new InputEvent("beforeinput", { ...dragged, cancelable: true }))) return;
-  setValue.call(field, field.value.slice(0, start) + field.value.slice(end));
+  nativeValueSetter().call(field, field.value.slice(0, start) + field.value.slice(end));
   field.setSelectionRange(start, start);
   field.dispatchEvent(new InputEvent("input", dragged));
-  const dropped = { bubbles: true, data, inputType: "insertFromDrop" };
-  if (!field.dispatchEvent(new InputEvent("beforeinput", { ...dropped, cancelable: true }))) return;
-  setValue.call(field, field.value.slice(0, at) + data + field.value.slice(at));
-  field.setSelectionRange(at, at + data.length);
-  field.dispatchEvent(new InputEvent("input", dropped));
+  dropWords(field, data, at);
 }
 
 // A block whose words were cut and are pasted before the inner marker of a line of two markers,
@@ -364,10 +382,10 @@ for (const engine of COMMAND_ENGINES) {
 }
 
 // The list command changes the dropped text before React reads the drop. The drop's input type
-// must survive, and since the range recorded does not explain the change from the text before
-// the drop, span mapping falls back to the text diff. That range is the drop's own selection
-// where the command fires no `beforeinput`, as in Chromium, and the command's where it fires one,
-// as in WebKit.
+// must survive, and span mapping reads the change from the text diff. Where the command fires no
+// `beforeinput`, as in Chromium, the record keeps the drop's own selection, which does not explain
+// the change from the text before the drop. Where it fires one, as in WebKit, the command's range
+// is one of the dropped text, which the host has not read, so the record carries no range.
 for (const engine of COMMAND_ENGINES) {
   test(`a block's words dragged before the inner marker of a line of two markers keep the block in ${engine}`, async () => {
     const before = "Zed\n\n- Alpha\n- - Bravo";
@@ -381,10 +399,7 @@ for (const engine of COMMAND_ENGINES) {
       act(() => dragWords(field, 0, "Zed".length, "\n\n- Alpha\n- ".length));
       expect(field.value).toBe("\n\n- Alpha\n- Zed\n  - Bravo");
       expect(changes.map((change) => change.inputType)).toEqual(["deleteByDrag", "insertFromDrop"]);
-      const command = "\n\n- Alpha\n- Zed".length;
-      expect(changes[1]?.range).toEqual(
-        engine === "WebKit" ? { end: command, start: command } : { end: 0, start: 0 }
-      );
+      expect(changes[1]?.range).toEqual(engine === "WebKit" ? undefined : { end: 0, start: 0 });
       const spans = spansAfter(before, changes);
       expect(spans.held).toEqual([]);
       expect(spans.live).toContainEqual({
@@ -392,6 +407,72 @@ for (const engine of COMMAND_ENGINES) {
         id: "b1",
         start: "\n\n- Alpha\n- ".length,
       });
+    } finally {
+      restoreCommand();
+      restore();
+    }
+  });
+}
+
+// Words dropped at the start of a line of two markers, in a list a block follows, go on the outer
+// item's line by the list's command, which changes the dropped text before React reads the drop.
+// The drop's change names no range in either engine, so span mapping reads it from the text
+// before the drop and the text after the command: the list's block grows over the dropped words
+// and the inner marker's new line, and the block after the list moves with them.
+for (const engine of COMMAND_ENGINES) {
+  test(`words dropped at a line of two markers move the block after the list with them in ${engine}`, async () => {
+    const before = "- One\n- - Bravo\n\nOk";
+    const changes: MentionFieldChange[] = [];
+    const user = userEvent.setup();
+    const { restore } = renderField(undefined, false, { body: before, changes });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const { restore: restoreCommand } = standInExecCommand(field, engine);
+    try {
+      await user.click(field);
+      act(() => dropWords(field, "Hello world!", "- One\n".length));
+      const after = "- One\n- Hello world!\n  - Bravo\n\nOk";
+      expect(field.value).toBe(after);
+      expect(changes.map((change) => change.inputType)).toEqual(["insertFromDrop"]);
+      const live = [
+        { end: "- One\n- - Bravo".length, id: "b1", start: 0 },
+        { end: before.length, id: "b2", start: before.length - "Ok".length },
+      ];
+      expect(spansThrough({ held: [], live }, before, changes)).toEqual({
+        held: [],
+        live: [
+          { end: "- One\n- Hello world!\n  - Bravo".length, id: "b1", start: 0 },
+          { end: after.length, id: "b2", start: after.length - "Ok".length },
+        ],
+      });
+    } finally {
+      restoreCommand();
+      restore();
+    }
+  });
+}
+
+// Blanks pasted alone before the inner marker of a line of two markers add nothing: list typing
+// cancels the paste and makes no edit, so no input follows it. The key after it carries its own
+// input type, the command's in WebKit and none in Chromium, whose command fires no `beforeinput`,
+// and never the paste's, for which span mapping would put a held block back.
+for (const engine of COMMAND_ENGINES) {
+  test(`blanks pasted alone at a line of two markers leave the next key its own input type in ${engine}`, async () => {
+    const changes: MentionFieldChange[] = [];
+    const user = userEvent.setup();
+    const { restore } = renderField(undefined, false, { body: "- Alpha\n- - Bravo", changes });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const { restore: restoreCommand } = standInExecCommand(field, engine);
+    try {
+      await user.click(field);
+      field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
+      await user.paste("  ");
+      expect(field.value).toBe("- Alpha\n- - Bravo");
+      expect(changes).toEqual([]);
+      await user.keyboard("{Tab}");
+      expect(field.value).toBe("- Alpha\n  - - Bravo");
+      expect(changes.map((change) => change.inputType)).toEqual([
+        engine === "WebKit" ? "insertText" : undefined,
+      ]);
     } finally {
       restoreCommand();
       restore();

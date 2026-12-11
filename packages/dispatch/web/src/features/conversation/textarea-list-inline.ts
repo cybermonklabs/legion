@@ -15,7 +15,10 @@ import type { Block, Inline } from "./textarea-list-source";
  *  after its new marker: strong, emphasis, strikethrough, a link written `[words](address)`, a
  *  full reference link `[words][label]`, whose two parts keep the label and so the address, or a
  *  code span, from `start` to `end`. `open` is its source up to its words and `close` its source
- *  after them; a code span's words leave out the space CommonMark strips from each of its ends. */
+ *  after them; a code span's words leave out the space CommonMark strips from each of its ends.
+ *  `flanking` says whether GFM's flanking rules bind its delimiters, as they bind strong's,
+ *  emphasis' and strikethrough's, which open before no Unicode whitespace and close after none;
+ *  a link's brackets and a code span's backticks open and close beside any. */
 interface Mark {
   readonly start: number;
   readonly end: number;
@@ -24,6 +27,7 @@ interface Mark {
   readonly open: string;
   readonly close: string;
   readonly code: boolean;
+  readonly flanking: boolean;
 }
 
 /** Whether CommonMark strips a space from each end of a code span's code `code`: it has a space
@@ -60,6 +64,7 @@ function markOf(text: string, node: Inline): Mark | undefined {
     close: text.slice(wordsEnd, end),
     code: node.type === "inlineCode",
     end,
+    flanking: node.type === "strong" || node.type === "emphasis" || node.type === "delete",
     open: text.slice(start, wordsStart),
     start,
     wordsEnd,

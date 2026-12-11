@@ -368,7 +368,9 @@ for (const [before, at, after, caret, items, typed] of [
 // the key splits there as between any two words, and before the mark the caret ends past its
 // opening delimiters, at the start of the words the new item takes. A mark that goes on past the
 // marker line's end closes at the end of the words on that line and opens again where the new
-// item's words start, on the next line.
+// item's words start, on the next line. A link whose title or destination goes on to the next
+// line ends there, so a caret in its destination stands after it on that line: the link stays
+// whole in the item, and the new item starts after the link, with the words that follow it there.
 for (const [before, at, after, caret, items] of [
   [
     "- **Bold**",
@@ -430,10 +432,166 @@ for (const [before, at, after, caret, items] of [
       [null, []],
     ],
   ],
+  [
+    '- [Docs](https://x.y\n  "Guide")',
+    20,
+    '- [Docs](https://x.y\n  "Guide")\n- ',
+    34,
+    [
+      [null, [["Docs", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Docs](\n  https://x.y)",
+    9,
+    "- [Docs](\n  https://x.y)\n- ",
+    27,
+    [
+      [null, [["Docs", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    '- [Docs](https://x.y\n  "Guide") tail',
+    20,
+    '- [Docs](https://x.y\n  "Guide")\n-  tail',
+    34,
+    [
+      [null, [["Docs", "link https://x.y"]]],
+      [null, [["tail", ""]]],
+    ],
+  ],
+  [
+    '- [Docs](https://x.y\n  "Guide")\n  - Kid',
+    20,
+    '- [Docs](https://x.y\n  "Guide")\n- \n  - Kid',
+    34,
+    [
+      [null, [["Docs", "link https://x.y"]]],
+      [null, []],
+      [null, [["Kid", ""]]],
+    ],
+  ],
+  [
+    '- **x [Docs](https://x.y\n  "Guide") more**',
+    24,
+    '- **x [Docs](https://x.y\n  "Guide")**\n-  **more**',
+    40,
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["Docs", "link https://x.y+strong"],
+        ],
+      ],
+      [null, [["more", "strong"]]],
+    ],
+  ],
 ] as const) {
   test(`the newline key at the edge of markup splits outside it: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(itemRuns(after)).toEqual(items);
+  });
+}
+
+// An unescaped backslash that ends the marked words before the caret would escape the closing
+// delimiter the key puts after it, and GFM would read the mark's delimiters as words. A
+// backslash of the words, one a space follows or one inside the line, gets a second one before
+// the delimiter, as the editor writes it, and an escaped one, a pair, needs none. One right
+// before the line's end is a hard break, whose line break the new marker line's takes the place
+// of: it goes, where the editor's new item starts with the break, which GFM reads as no words,
+// and where it is the mark's only word before the caret, the new item takes the whole mark. `|`
+// marks the caret, before the key and after it.
+for (const [before, after, runs] of [
+  [
+    "- [Bold\\ |\n](https://x.y)",
+    "- [Bold\\\\](https://x.y)\n- |",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Bold\\ |\n][r]\n\n[r]: https://x.y",
+    "- [Bold\\\\][r]\n- |\n\n[r]: https://x.y",
+    [
+      [null, [["Bold\\", "linkReference"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Bold\\|\n](https://x.y)",
+    "- [Bold](https://x.y)\n- |",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Bold\\|\n][r]\n\n[r]: https://x.y",
+    "- [Bold][r]\n- |\n\n[r]: https://x.y",
+    [
+      [null, [["Bold", "linkReference"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- [Bold\\ |\nmore](https://x.y)",
+    "- [Bold\\\\](https://x.y) \n- |\n  [more](https://x.y)",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\\|\nmore](https://x.y)",
+    "- [Bold](https://x.y)\n- |\n  [more](https://x.y)",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [\\|\nBold](https://x.y)",
+    "- \n- [|\\\nBold](https://x.y)",
+    [
+      [null, []],
+      [null, [["Bold", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- [Bold\\|more](https://x.y)",
+    "- [Bold\\\\](https://x.y)\n- [|more](https://x.y)",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, [["more", "link https://x.y"]]],
+    ],
+  ],
+  [
+    "- **Bold\\ |\nmore**",
+    "- **Bold\\\\** \n- |\n  **more**",
+    [
+      [null, [["Bold\\", "strong"]]],
+      [null, [["more", "strong"]]],
+    ],
+  ],
+  [
+    "- [Bold\\\\ |\n](https://x.y)",
+    "- [Bold\\\\](https://x.y)\n- |",
+    [
+      [null, [["Bold\\", "link https://x.y"]]],
+      [null, []],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps a backslash from escaping the closing delimiter it puts after the words: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+    expect(itemRuns(after.replace("|", ""))).toEqual(runs);
   });
 }
 

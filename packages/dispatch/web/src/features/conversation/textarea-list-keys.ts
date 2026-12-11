@@ -50,10 +50,9 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
 /** Whether the list's own native command runs now (`listCommand`). Chromium and Firefox fire only
  *  `input` for `execCommand`, but WebKit also fires a cancelable `beforeinput` for it, with the
  *  command's input type and words, which fails WPT's `input-events/input-events-exec-command.html`
- *  (https://wpt.fyi/results/input-events/input-events-exec-command.html), and the W3C Editing WG
- *  resolved at TPAC 2026 that every engine should fire it, Chromium and Firefox to change
- *  (https://github.com/w3c/editing/issues/200). That input is the list's own edit, never typing
- *  to take in its place (`typeWords`), which would run the command again inside itself. */
+ *  (https://wpt.fyi/results/input-events/input-events-exec-command.html). That input is the
+ *  list's own edit, never typing to take in its place (`typeWords`), which would run the command
+ *  again inside itself. */
 let listCommandRuns = false;
 
 /** Whether the list's own native command runs now, for a host that records each edit's input

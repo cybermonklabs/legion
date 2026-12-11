@@ -264,10 +264,11 @@ export function MentionField({
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
-   *  replaces, which a host following block spans maps them through (`followEdit`). */
-  const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
-    undefined
-  );
+   *  replaces, which a host following block spans maps them through (`followEdit`), or no range
+   *  where the edit's own range is not one of the text the host holds. */
+  const pendingTextEdit = useRef<
+    { inputType: string; range: TextEditRange | undefined } | undefined
+  >(undefined);
   const listboxId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
@@ -358,10 +359,15 @@ export function MentionField({
   // not fire for deletions. List typing reads the event after this listener, and may write a
   // paste's or a drop's words with its own native command. Chromium and Firefox fire only `input`
   // for that command, so the paste's or the drop's record stays pending until `changed` consumes
-  // it. WebKit also fires `beforeinput` for it, as every engine is to (`listEditRuns`): while the
-  // command runs, its record keeps the pending paste's or drop's input type, with the command's
-  // range. Where the range recorded does not explain the change, `mapSpans` reads it from the
-  // texts before and after (`editRange`), still with the paste's or the drop's input type.
+  // it, and `editRange` keeps its range only where the text outside it is unchanged, else reads
+  // the range from the texts before and after. WebKit also fires `beforeinput` for the command
+  // (`listEditRuns`), and while it runs the record keeps the pending paste's or drop's input type.
+  // A paste's own `beforeinput` was cancelled, so the command's range is one of the text the host
+  // holds, and the record takes it. A drop's words are already in the box, so the command's range
+  // is one of the dropped text, which the host has not read: the record takes no range, and
+  // `editRange` reads it from the texts before and after. A `beforeinput` cancelled with no edit,
+  // as list typing cancels blanks put in before an inner marker, fires no `input`, so a listener
+  // after list typing's drops its record, and the next edit carries its own input type.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -372,21 +378,32 @@ export function MentionField({
         start = Math.max(0, start - 1);
       if (start === end && input.inputType === "deleteContentForward")
         end = Math.min(node.value.length, end + 1);
-      const recorded = pendingTextEdit.current?.inputType;
+      // A pending paste's or drop's type is kept only while the list's command runs in its place,
+      // and a drop's record then takes no range.
+      const pending = listEditRuns() ? pendingTextEdit.current?.inputType : undefined;
       const inputType =
-        listEditRuns() && (recorded === "insertFromPaste" || recorded === "insertFromDrop")
-          ? recorded
-          : input.inputType;
-      pendingTextEdit.current = { inputType, range: { end, start } };
+        pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
+      pendingTextEdit.current = {
+        inputType,
+        range: pending === "insertFromDrop" ? undefined : { end, start },
+      };
+    };
+    // Listeners of one node run in the order they were added, so this one reads what list typing
+    // did with the event. Where list typing made its own command in place of the input, that
+    // command's `input` has already run `changed`, which took the record.
+    const forgetCancelledEdit = (input: InputEvent) => {
+      if (input.defaultPrevented) pendingTextEdit.current = undefined;
     };
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);
     const stopListTyping = listenListTyping(node);
+    node.addEventListener("beforeinput", forgetCancelledEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
       cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
       stopListTyping();
+      node.removeEventListener("beforeinput", forgetCancelledEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
     };

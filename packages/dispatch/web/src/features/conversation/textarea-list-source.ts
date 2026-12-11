@@ -149,9 +149,7 @@ export function markerLine(
   start: number,
   quotes = Number.POSITIVE_INFINITY
 ): ListMarker | undefined {
-  const newline = text.indexOf("\n", start);
-  let end = newline === -1 ? text.length : newline;
-  if (text[end - 1] === "\r") end--;
+  const end = lineEndAt(text, start);
   const line = text.slice(start, end);
   const indent = indentation(line, quotes);
   const match = /^([-+*]|\d{1,9}[.)])([ \t]*)(.*)$/.exec(line.slice(indent.indentEnd));
@@ -171,6 +169,14 @@ export function markerLine(
  *  reads a negative start as 0, so it would find a line break that opens `text`. */
 export function lineStart(text: string, offset: number): number {
   return offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+}
+
+/** Where the line that holds `offset` ends: before its line break, the CR of a CR LF with it, or
+ *  at the end of `text`. */
+export function lineEndAt(text: string, offset: number): number {
+  const newline = text.indexOf("\n", offset);
+  const end = newline === -1 ? text.length : newline;
+  return text[end - 1] === "\r" ? end - 1 : end;
 }
 
 /** Reads an offset of the source as the same offset of `text`, when the two are one string. */
