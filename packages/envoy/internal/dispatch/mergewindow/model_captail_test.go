@@ -23,9 +23,10 @@ const capTailScenarios = "packages/envoy/internal/dispatch/mergewindow/testdata/
 
 type capTailState struct {
 	sequenceState
-	queue, exit []int
-	groups      []capTailGroup
-	result      string
+	queue, exit             []int
+	groups                  []capTailGroup
+	result                  string
+	tailPending, capStarted bool
 }
 
 type capTailGroup struct {
@@ -34,15 +35,16 @@ type capTailGroup struct {
 }
 
 type capTailCount struct {
-	traces, states, steps, caps, plans, removed, gaveWay, recovered int
-	noCap, building, full, waits, atBound, neverRead                int
-	waitsAfterTail                                                  int
-	actions                                                         map[string]int
+	traces, states, steps, caps, plans, removed, gaveWay, recovered         int
+	noCap, building, full, waits, atBound, neverRead                        int
+	waitsAfterTail                                                          int
+	optionalFull, optionalFree, optionalHeld, laterEnforced, recoveryNoTrim int
+	actions                                                                 map[string]int
 }
 
 // TestWindowCapTailAndNeverReadAgreeWithTheModel binds the model's cap, tail and read-gap
 // actions to the real store, evaluator, reconcile, GitHub mutations and posted check runs.
-// These fixtures use distinct ranks and no conflicts: no rank-control allowance applies.
+// These fixtures use distinct ranks ordered alike by both rank rules; no rank-control allowance applies.
 // Group results drive GitHub's queue-entry state, not a model-synthesized evaluator snapshot.
 // Merge/eject effects and merge-group check verdicts are not bound by this replay.
 func TestWindowCapTailAndNeverReadAgreeWithTheModel(t *testing.T) {
@@ -65,6 +67,10 @@ func TestWindowCapTailAndNeverReadAgreeWithTheModel(t *testing.T) {
 		}},
 		{"capTailNeverRead", 6, "a never-read repository giving way, then recovering after its first complete read", func(a, b capTailCount) bool {
 			return b.neverRead > a.neverRead && b.gaveWay > a.gaveWay && b.recovered > a.recovered
+		}},
+		{"capTailOptionalGate", 20, "a configured full optional queue, preserved conflict hold, later enforcement, tail-first dequeues and recovery without a second trim", func(a, b capTailCount) bool {
+			return b.optionalFull > a.optionalFull && b.optionalFree > a.optionalFree && b.optionalHeld > a.optionalHeld &&
+				b.laterEnforced > a.laterEnforced && b.removed >= a.removed+2 && b.recoveryNoTrim > a.recoveryNoTrim
 		}},
 	} {
 		t.Run(scenario.module, func(t *testing.T) {
@@ -90,6 +96,8 @@ func (c *capTailCount) require(t *testing.T) {
 	t.Helper()
 	t.Logf("cap-tail coverage: traces=%d states=%d steps=%d caps-applied=%d nonempty-tail-plans=%d tail-entries-removed=%d gave-way-posts=%d never-read-starts-recovered=%d no-cap-plans=%d building-protected=%d full-cap-states=%d waits-for-cap-posts=%d at-read-bound=%d never-read-starts=%d waits-after-tail=%d actions=%v",
 		c.traces, c.states, c.steps, c.caps, c.plans, c.removed, c.gaveWay, c.recovered, c.noCap, c.building, c.full, c.waits, c.atBound, c.neverRead, c.waitsAfterTail, c.actions)
+	t.Logf("cap gate coverage: optional-full=%d optional-free=%d optional-held=%d later-enforced=%d recovery-without-second-trim=%d",
+		c.optionalFull, c.optionalFree, c.optionalHeld, c.laterEnforced, c.recoveryNoTrim)
 	for _, observation := range []struct {
 		name string
 		n    int
@@ -99,12 +107,15 @@ func (c *capTailCount) require(t *testing.T) {
 		{"queue protected without a cap", c.noCap}, {"building entry protected", c.building},
 		{"full cap", c.full}, {"waits-for-cap post", c.waits}, {"read age at the bound", c.atBound},
 		{"waits-for-cap post after tail removal", c.waitsAfterTail},
+		{"configured full optional queue", c.optionalFull}, {"free optional head at a full queue", c.optionalFree},
+		{"non-cap hold preserved while optional", c.optionalHeld}, {"later first enforcement", c.laterEnforced},
+		{"recovery with an available plan but no second trim", c.recoveryNoTrim},
 	} {
 		if observation.n == 0 {
 			t.Errorf("unreached state: %s (coverage count 0)", observation.name)
 		}
 	}
-	for _, action := range []string{"configureCap", "readGap", "removeTail", "build", "groupResult", "approve", "checks", "enter", "evaluate", "reconcile", "idle"} {
+	for _, action := range []string{"configureCap", "changeWindowRequired", "readGap", "removeTail", "build", "groupResult", "approve", "checks", "enter", "evaluate", "reconcile", "idle"} {
 		if c.actions[action] == 0 {
 			t.Errorf("unreached action: %s (coverage count 0)", action)
 		}
@@ -125,6 +136,8 @@ func decodeCapTailState(s modelreplay.State, vars sequenceVars) (capTailState, e
 			failed: d.flag(taken["failed"], "taken.failed"), delivered: d.flag(taken["delivered"], "taken.delivered")},
 	}, result: d.text(taken["result"], "taken.result")}
 	out.queue = d.intList(r["queue"], "state.queue")
+	out.tailPending = d.flag(r["tailPending"], "state.tailPending")
+	out.capStarted = d.flag(r["capStarted"], "state.capStarted")
 	groups, ok := r["groups"].(modelreplay.List)
 	if !ok {
 		d.failf("state.groups: want a list, got %T", r["groups"])
@@ -157,8 +170,9 @@ func newCapTailDriver(t *testing.T, origin *mergewindowtest.Origin, start capTai
 		t.Fatal(err)
 	}
 	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
-	// These traces exercise a cap in force; the repository's rules must require the window.
-	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
+	if start.facts.windowRequired {
+		h.SetRequiredChecksForRead(modelRequired, mergewindow.CheckRunName)
+	}
 	h.Clock = clocktest.New(time.Now().UTC())
 	h.Evaluator.Clock = h.Clock
 	d := &windowDriver{t: t, h: h, base: h.Origin.SHA("main"), conflicts: start.recorded.conflicts,
@@ -252,6 +266,20 @@ func replayCapTail(t *testing.T, origin *mergewindowtest.Origin, trace modelrepl
 			if neverRead && next.facts.everRead && !prev.facts.everRead {
 				count.recovered++
 			}
+			if !prev.capStarted && next.capStarted && next.taken.kind == "changeWindowRequired" {
+				count.laterEnforced++
+			}
+			if next.taken.kind == "reconcile" && prev.facts.readAge > modelReadGap && next.capStarted && !next.tailPending {
+				plan, err := capTailPlan(d)
+				if err != nil {
+					return err
+				}
+				// The production planner is stateless. The one-time caller must not execute it again.
+				// Compare the actual unchanged queue and dequeue history below, even though it offers work.
+				if len(plan.Remove) > 0 && slices.Equal(prev.queue, next.queue) {
+					count.recoveryNoTrim++
+				}
+			}
 			count.steps++
 			count.actions[next.taken.kind]++
 		}
@@ -274,7 +302,17 @@ func stepCapTail(d *windowDriver, prev, next capTailState, count *capTailCount) 
 	switch taken.kind {
 	case "configureCap":
 		h.ConfigureQueueCap(taken.n)
-		count.caps++
+		if next.recorded.enforcedCap() > 0 {
+			count.caps++
+		}
+	case "changeWindowRequired":
+		required := []string{modelRequired}
+		if next.facts.windowRequired {
+			required = append(required, mergewindow.CheckRunName)
+		}
+		h.SetRequiredChecksForRead(required...)
+		h.Reconcile()
+		capTailClock(d.t, h, next.facts)
 	case "readGap":
 		capTailClock(d.t, h, next.facts)
 	case "reconcile":
@@ -371,6 +409,9 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 	if (read != nil) != next.recorded.everRead {
 		differences = append(differences, fmt.Errorf("repository complete read %v, model everRead=%t", read, next.recorded.everRead))
 	}
+	if next.recorded.everRead && slices.Contains(snapshot.RequiredChecks, mergewindow.CheckRunName) != next.recorded.windowRequired {
+		differences = append(differences, fmt.Errorf("recorded required checks %v, model windowRequired=%t", snapshot.RequiredChecks, next.recorded.windowRequired))
+	}
 	if next.recorded.everRead && snapshot.BaseSHA != d.base {
 		differences = append(differences, fmt.Errorf("stored base %s, want %s", snapshot.BaseSHA, d.base))
 	}
@@ -391,7 +432,11 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 	if err != nil {
 		differences = append(differences, err)
 	} else if next.facts.readAge == 0 && next.facts.everRead {
-		if next.facts.queueCap == 0 {
+		if plan.QueueCap != next.recorded.enforcedCap() {
+			differences = append(differences, fmt.Errorf("tail plan cap %d, model enforced cap %d (configured %d, required %t)",
+				plan.QueueCap, next.recorded.enforcedCap(), next.recorded.queueCap, next.recorded.windowRequired))
+		}
+		if next.recorded.enforcedCap() == 0 {
 			if len(next.queue) > 0 {
 				count.noCap++
 			}
@@ -399,12 +444,27 @@ func compareCapTail(d *windowDriver, next capTailState, dequeues []int, count *c
 				differences = append(differences, modelreplay.Disagree(fmt.Errorf("tail plan removes %v without a model cap", plan.Remove), "tail-without-cap"))
 			}
 		}
-		if next.facts.queueCap > 0 && len(next.groups) > 0 && len(plan.Building) > 0 {
+		if next.recorded.enforcedCap() > 0 && len(next.groups) > 0 && len(plan.Building) > 0 {
 			count.building++
 		}
 	}
-	if next.facts.queueCap > 0 && len(next.queue) >= next.facts.queueCap {
+	if next.recorded.enforcedCap() > 0 && len(next.queue) >= next.recorded.enforcedCap() {
 		count.full++
+	}
+	if next.recorded.queueCap > 0 && !next.recorded.windowRequired && len(next.queue) >= next.recorded.queueCap {
+		count.optionalFull++
+		for _, post := range next.posts {
+			if post.facts.windowRequired || !reflect.DeepEqual(post.facts, next.recorded) {
+				continue
+			}
+			check := capTailModelCheck(post)
+			if check.kind == "free" && check.passes {
+				count.optionalFree++
+			}
+			if check.kind == "held" && !check.passes {
+				count.optionalHeld++
+			}
+		}
 	}
 	if next.facts.readAge == modelReadGap {
 		count.atBound++

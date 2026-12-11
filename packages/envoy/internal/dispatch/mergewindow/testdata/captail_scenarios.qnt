@@ -49,3 +49,30 @@ module capTailSampled {
   action init = A::init
   action step = A::sampled
 }
+
+module capTailOptionalGate {
+  import capTailActions(SCRIPT = [
+    { kind: "enter", n: 1, failed: false, delivered: true, result: "" },
+    { kind: "enter", n: 2, failed: false, delivered: true, result: "" },
+    { kind: "configureCap", n: 1, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "changeWindowRequired", n: 1, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "removeTail", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "enter", n: 1, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "readGap", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "readGap", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "idle", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "changeWindowRequired", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, result: "" },
+    { kind: "idle", n: 0, failed: false, delivered: true, result: "" }
+  ]) as A from "./captail_actions"
+  action init = A::initAt(A::optional)
+  action step = A::scripted
+}

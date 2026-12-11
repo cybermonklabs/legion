@@ -513,6 +513,9 @@ func newCarryDriver(t *testing.T, origin *mergewindowtest.Origin, graph *carryGr
 		t.Fatalf("the replay cannot start the window where the trace starts: %v", err)
 	}
 	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
+	if start.facts.windowRequired {
+		h.SetRequiredChecksForRead(modelRequired, mergewindow.CheckRunName)
+	}
 	d := &carryDriver{
 		windowDriver: &windowDriver{t: t, h: h, base: graph.main, issues: map[string]string{}, numbers: map[string]int{}, heads: map[int]int{}, ranks: map[int]modelRank{}},
 		graph:        graph, commits: map[int]string{}, labels: map[string]int{},
@@ -875,6 +878,9 @@ func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts
 	}
 	if s.BaseSHA != d.base {
 		return fmt.Errorf("the base is %s, and the model's base 0 is the replay's main, %s", s.BaseSHA, d.base)
+	}
+	if slices.Contains(s.RequiredChecks, mergewindow.CheckRunName) != recorded.windowRequired {
+		return fmt.Errorf("required checks %v, model windowRequired=%t", s.RequiredChecks, recorded.windowRequired)
 	}
 	code := map[int]mergewindow.PullRequest{}
 	for _, p := range s.PullRequests {

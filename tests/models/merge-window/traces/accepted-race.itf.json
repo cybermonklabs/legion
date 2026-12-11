@@ -26,10 +26,12 @@
       "merge_window_full::W::state": {
         "badEntry": false,
         "badWindowExit": false,
+        "capStarted": false,
         "counts": {
           "#map": [
             ["approve", { "#bigint": "0" }],
             ["base-conflict", { "#bigint": "0" }],
+            ["window-required", { "#bigint": "0" }],
             ["blocking", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
@@ -198,6 +200,7 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
@@ -362,6 +365,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -542,6 +546,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -722,6 +727,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -902,6 +908,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -1082,6 +1089,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -1241,6 +1249,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -1400,6 +1409,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -1559,6 +1569,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -1719,6 +1730,7 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
@@ -1742,6 +1754,7 @@
           "#map": [
             ["approve", { "#bigint": "0" }],
             ["base-conflict", { "#bigint": "0" }],
+            ["window-required", { "#bigint": "0" }],
             ["blocking", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
@@ -1910,6 +1923,7 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
@@ -2074,6 +2088,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -2254,6 +2269,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -2434,6 +2450,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -2614,6 +2631,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -2794,6 +2812,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -2953,6 +2972,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -3112,6 +3132,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -3271,6 +3292,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -3431,11 +3453,13 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "stackLanded": false,
         "tailPending": false,
+        "capStarted": false,
         "wasHeld": { "#set": [] }
       },
       "transitions": { "#bigint": "1" }
@@ -3454,6 +3478,7 @@
           "#map": [
             ["approve", { "#bigint": "0" }],
             ["base-conflict", { "#bigint": "0" }],
+            ["window-required", { "#bigint": "0" }],
             ["blocking", { "#bigint": "0" }],
             ["cap", { "#bigint": "0" }],
             ["checks", { "#bigint": "0" }],
@@ -3622,6 +3647,7 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
@@ -3786,6 +3812,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -3966,6 +3993,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4146,6 +4174,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4326,6 +4355,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4506,6 +4536,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4665,6 +4696,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4824,6 +4856,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -4983,6 +5016,7 @@
                     ]
                   },
                   "queueCap": { "#bigint": "0" },
+                  "windowRequired": true,
                   "readAge": { "#bigint": "0" },
                   "unreadConflicts": { "#set": [] }
                 },
@@ -5143,11 +5177,13 @@
             ]
           },
           "queueCap": { "#bigint": "0" },
+          "windowRequired": true,
           "readAge": { "#bigint": "0" },
           "unreadConflicts": { "#set": [] }
         },
         "stackLanded": false,
         "tailPending": false,
+        "capStarted": false,
         "wasHeld": { "#set": [] }
       },
       "transitions": { "#bigint": "2" }

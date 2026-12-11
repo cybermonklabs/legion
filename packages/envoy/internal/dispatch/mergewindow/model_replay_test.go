@@ -185,11 +185,11 @@ var modelScenarios = []modelScenario{
 				p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{2})
 		}},
 		{"#4 giving way past the complete-read boundary despite a queue cap", func(p modelPost) bool {
-			return p.head == 4 && p.facts.everRead && p.facts.readAge == modelReadGap+1 && p.facts.queueCap == 1 &&
+			return p.head == 4 && p.facts.everRead && p.facts.readAge == modelReadGap+1 && p.facts.enforcedCap() == 1 &&
 				p.passes && p.members[4].kind == "gives-way" && slices.Equal(p.members[4].unread, []string{"repository"})
 		}},
 		{"#4 held by #2 again after the complete read is renewed under the cap", func(p modelPost) bool {
-			return p.head == 4 && p.facts.everRead && p.facts.readAge == 0 && p.facts.queueCap == 1 && !p.passes &&
+			return p.head == 4 && p.facts.everRead && p.facts.readAge == 0 && p.facts.enforcedCap() == 1 && !p.passes &&
 				p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{2})
 		}},
 	}},
@@ -212,13 +212,26 @@ var modelScenarios = []modelScenario{
 	}},
 	{"capLayerWait", 1, []modelReach{
 		{"#2 waiting for its unapproved lower layer #1 under the queue cap", func(p modelPost) bool {
-			return p.head == 2 && p.facts.queueCap == 1 && p.facts.readAge == 0 && p.facts.everRead &&
+			return p.head == 2 && p.facts.enforcedCap() == 1 && p.facts.readAge == 0 && p.facts.everRead &&
 				p.facts.prs[2].baseRef == "p1" && len(p.facts.prs[1].approvals) == 0 && !p.passes &&
 				p.members[2].kind == "waits-for-layer" && p.members[2].lowerLayer == 1
 		}},
 		{"#3 taking the queue cap's place while #2 waits for its lower layer", func(p modelPost) bool {
-			return p.head == 3 && p.facts.queueCap == 1 && p.facts.prs[2].baseRef == "p1" &&
+			return p.head == 3 && p.facts.enforcedCap() == 1 && p.facts.prs[2].baseRef == "p1" &&
 				len(p.facts.prs[1].approvals) == 0 && p.passes && p.members[3].kind == "free"
+		}},
+	}},
+	{"optionalCapThenRequired", 5, []modelReach{
+		{"#3 free outside a configured full optional queue", func(p modelPost) bool {
+			return p.head == 3 && p.facts.queueCap == 1 && !p.facts.windowRequired &&
+				p.facts.prs[1].queued && p.facts.prs[2].queued && p.passes && p.members[3].kind == "free"
+		}},
+		{"#4 still held by the queued #1 while the cap is optional", func(p modelPost) bool {
+			return p.head == 4 && p.facts.queueCap == 1 && !p.facts.windowRequired && !p.passes &&
+				p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{1})
+		}},
+		{"#3 waiting for the cap after the base requires merge-window", func(p modelPost) bool {
+			return p.head == 3 && p.facts.enforcedCap() == 1 && !p.passes && p.members[3].kind == "waits-for-cap"
 		}},
 	}},
 	{"baseConflictHolderCleared", 5, []modelReach{
@@ -1031,7 +1044,7 @@ func modelAdmissions(f modelFacts, head int, members map[int]modelMember) admiss
 		}
 		return want
 	}
-	judged, rankOnly := true, f.queueCap > 0
+	judged, rankOnly := true, f.enforcedCap() > 0
 	for _, m := range members {
 		judged = judged && (m.kind == "free" || m.kind == "waits-for-cap" || m.kind == "waits-for-layer")
 		rankOnly = rankOnly && m.kind == "not-judged" && len(m.holders) == 0 && len(m.unread) > 0 &&
@@ -1611,7 +1624,7 @@ var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "c
 // of IssueFacts holds a creation time (writeOwnRank): a base with the old comparator holds none, so its
 // CompareRank ranks two issues at one board place equal, a known failure of the rank.
 //
-// The queue cap is the repository's setting (QueueCaps.Apply), none where the model's is 0. The model's
+// The configured cap is projected through QueueCaps.Apply with the model's recorded required-window gate. The model's
 // read age counts read gaps since the repository's last complete read (merge_window.qnt, readAge and
 // READ_GAP): that read began readAge gaps of GitHubReadBound / READ_GAP before modelNow, so `now - ReadAt
 // > GitHubReadBound` holds exactly past READ_GAP. It read the merge queue too (QueueReadAt), whose entries
@@ -1626,6 +1639,9 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 	in := mergewindow.SnapshotInput{
 		Repo: "acme/widgets", DefaultBranch: modelTrunk, BaseSHA: "model-base-" + strconv.Itoa(f.base),
 		RequiredChecks: []string{modelRequired}, Issues: map[string]mergewindow.IssueFacts{},
+	}
+	if f.windowRequired {
+		in.RequiredChecks = append(in.RequiredChecks, mergewindow.CheckRunName)
 	}
 	if f.everRead {
 		in.ReadAt, in.QueueReadAt = &read, &read
@@ -1833,7 +1849,7 @@ func (c *modelReplayCount) member(v modelMember, f modelFacts) {
 
 // on counts a head verdict compared on facts f by the facts of the queue cap, the read gap and the base conflict.
 func (c *modelReplayCount) on(f modelFacts) {
-	if f.queueCap > 0 {
+	if f.enforcedCap() > 0 {
 		c.capped++
 	}
 	if f.readAge > modelReadGap {
@@ -1996,6 +2012,7 @@ type (
 		unreadConflicts map[[2]int]bool
 		base            int
 		queueCap        int
+		windowRequired  bool
 		readAge         int
 		everRead        bool
 	}
@@ -2049,7 +2066,7 @@ func (c *modelControl) at(p modelPost) (controlVerdicts, bool) {
 
 // The fields of each record the replay reads, every field merge_window.qnt declares: a record with
 // another field fails the replay, so a fact the model adds cannot pass unread. The fields of the
-// queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
+// queue cap and the read gap (facts' queueCap, windowRequired, readAge and everRead; a verdict's wait and
 // lowerLayer) are read, the facts into the code's inputs (modelSnapshot) and the verdict's into the
 // code's verdict (modelWaitFields), and compared. The base-conflict, conflict-resolving-merge, check-result
 // and blocked_by fields are strict too: modelSnapshot maps the readiness inputs, and the rank control keeps
@@ -2059,7 +2076,7 @@ var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
 	modelVerdictFields = []string{"members", "passes"}
 	modelMemberFields  = []string{"number", "kind", "holders", "unread", "wait", "lowerLayer"}
-	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "queueCap", "readAge", "everRead"}
+	modelFactsFields   = []string{"prs", "conflicts", "unreadConflicts", "base", "queueCap", "windowRequired", "readAge", "everRead"}
 	modelPullFields    = []string{"number", "head", "factsHead", "headRef", "baseRef", "draft", "queued", "status", "baseConflict", "approvals", "carriedFrom", "resolvedFrom", "checkResults", "checksHead", "stack", "stackKnown", "rank", "unread"}
 	modelRankFields    = []string{"known", "unread", "hasIssue", "issueKey", "project", "priority", "boardRank", "blocks", "finished"}
 	modelControlFields = []string{"present", "facts", "code", "oneOrder", "ownBoard", "ownRank"}
@@ -2166,7 +2183,8 @@ func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 	f := modelFacts{prs: map[int]modelPull{}, conflicts: d.pairs(r["conflicts"], path+".conflicts"),
 		unreadConflicts: d.pairs(r["unreadConflicts"], path+".unreadConflicts"), base: d.integer(r["base"], path+".base"),
 		queueCap: d.integer(r["queueCap"], path+".queueCap"), readAge: d.integer(r["readAge"], path+".readAge"),
-		everRead: d.flag(r["everRead"], path+".everRead")}
+		windowRequired: d.flag(r["windowRequired"], path+".windowRequired"),
+		everRead:       d.flag(r["everRead"], path+".everRead")}
 	if f.queueCap < 0 {
 		d.failf("%s.queueCap is %d, which is no cap: the model's are 0, for none, and a number of places", path, f.queueCap)
 	}
@@ -2178,6 +2196,13 @@ func (d *modelDecoder) facts(v modelreplay.Value, path string) modelFacts {
 		f.prs[n] = d.pull(e.Value, path+".prs["+strconv.Itoa(n)+"]")
 	}
 	return f
+}
+
+func (f modelFacts) enforcedCap() int {
+	if f.windowRequired {
+		return f.queueCap
+	}
+	return 0
 }
 
 func (d *modelDecoder) pull(v modelreplay.Value, path string) modelPull {

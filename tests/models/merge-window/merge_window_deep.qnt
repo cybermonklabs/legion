@@ -84,6 +84,7 @@ module merge_window_deep {
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val capRespected = W::capRespected
   val capByRank = W::capByRank
+  val capApplicability = W::capApplicability
   val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
@@ -173,7 +174,8 @@ module merge_window_deep {
   pure def bookkeepingTyped(s: W::State, t: int): bool = and {
     s.counts.keys() == W::EVENTS,
     W::EVENTS.forall(e => s.counts.get(e) >= 0 and s.counts.get(e) <=
-      (if (e == "gap") W::READ_GAP + 1 else if (e == "base-conflict") W::BASE_CONFLICT_CHANGES else 1)),
+      (if (e == "gap") W::READ_GAP + 1 else if (e == "base-conflict") W::BASE_CONFLICT_CHANGES
+        else if (e == "window-required") W::WINDOW_REQUIRED_CHANGES else 1)),
     s.pending == W::PRS or s.pending == Set(), s.ownPush.subseteq(W::PRS), s.wasHeld.subseteq(W::PRS),
     s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
@@ -247,7 +249,7 @@ module merge_window_deep {
       blocks: (int, int) -> Set[str], finished: (int, int) -> bool,
       unread: (int, int) -> Set[str], baseRef: (int, int) -> str, stack: (int, int) -> int,
       stackKnown: (int, int) -> bool, conflicts: int -> Set[(int, int)], unreadConflicts: int -> Set[(int, int)],
-      base: int -> int, queueCap: int -> int, readAge: int -> int, everRead: int -> bool): W::Facts = {
+      base: int -> int, queueCap: int -> int, windowRequired: int -> bool, readAge: int -> int, everRead: int -> bool): W::Facts = {
     prs: W::PRS.mapBy(n => { ...W::initialPR(n),
       head: heads.get((k, n)), factsHead: factsHead.get((k, n)), queued: queued.get((k, n)), status: status.get((k, n)),
       approvals: approvals.get((k, n)), carriedFrom: carried.get((k, n)), checkResults: results.get((k, n)),
@@ -260,7 +262,7 @@ module merge_window_deep {
       unread: unread.get((k, n)),
     }),
     conflicts: conflicts.get(k), unreadConflicts: unreadConflicts.get(k), base: base.get(k),
-    queueCap: queueCap.get(k), readAge: readAge.get(k),
+    queueCap: queueCap.get(k), windowRequired: windowRequired.get(k), readAge: readAge.get(k),
     everRead: everRead.get(k),
   }
   pure val QUEUES = Set(List()).union(W::PRS.map(a => List(a)))
@@ -294,6 +296,7 @@ module merge_window_deep {
     nondet unreadConflicts = COPIES.setOfMaps(PAIRS.powerset()).oneOf()
     nondet base = COPIES.setOfMaps(Int).oneOf()
     nondet queueCap = COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
+    nondet windowRequired = COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet readAge = COPIES.setOfMaps(W::READ_AGES).oneOf()
     nondet everRead = COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet queue = QUEUES.oneOf()
@@ -309,22 +312,23 @@ module merge_window_deep {
     nondet raceEntry = Set(true, false).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
     nondet tailPending = Set(true, false).oneOf()
+    nondet capStarted = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, results, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, blocks, finished, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, queueCap, windowRequired, readAge, everRead)
     val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, results, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, blocks, finished, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, queueCap, windowRequired, readAge, everRead)
     val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, resolved, baseConflict, results, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, blocks, finished, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, queueCap, readAge, everRead)
+      conflicts, unreadConflicts, base, queueCap, windowRequired, readAge, everRead)
     val s: W::State = {
       facts: f0, recorded: f1, posted: W::postAll(f2), queue: queue, groups: List(),
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: false, raceEntry: raceEntry, badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending,
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending, capStarted: capStarted,
     }
     // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
     // typed facts, so with the same `typedState` and `earlyPrefix` this start is exactly the states of the inductive
@@ -373,6 +377,7 @@ module merge_window_deep {
     nondet unreadConflicts = ALL_COPIES.setOfMaps(PAIRS.powerset()).oneOf()
     nondet base = ALL_COPIES.setOfMaps(Int).oneOf()
     nondet queueCap = ALL_COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
+    nondet windowRequired = ALL_COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet readAge = ALL_COPIES.setOfMaps(W::READ_AGES).oneOf()
     nondet everRead = ALL_COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet present = W::HEADS.setOfMaps(Set(true, false)).oneOf()
@@ -395,11 +400,12 @@ module merge_window_deep {
     nondet entryFlags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
     nondet tailPending = Set(true, false).oneOf()
+    nondet capStarted = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
       factsHead, queued, status, approvals, carried, resolved, baseConflict, results, checksHead, known, rankUnread, hasIssue, issueKey,
       project, priority, board, blocks, finished, unread, baseRef, stack, stackKnown, conflicts, unreadConflicts, base,
-      queueCap, readAge, everRead))
+      queueCap, windowRequired, readAge, everRead))
     val posted = W::HEADS.mapBy(h => if (present.get(h)) {
       present: true, head: h, facts: facts.get(h),
       verdict: {
@@ -416,7 +422,7 @@ module merge_window_deep {
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: entryFlags.get(true), raceEntry: entryFlags.get(false), badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending,
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending, capStarted: capStarted,
     }
     all { holdersSound(s, t), W::state' = s, transitions' = t }
   }

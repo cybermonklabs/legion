@@ -1,6 +1,6 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -906,3 +906,3 @@
+@@ -974,3 +974,3 @@
    // Only this call site is changed by planted faults. The properties never read its altered input.
 -  action evaluate = evaluateWith(SOUND)
 +  action evaluate = evaluateWith({ ...SOUND, noCap: true })

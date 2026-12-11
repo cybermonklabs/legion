@@ -106,4 +106,28 @@ module merge_window_deep_test {
     assert(D::strengthened(raced, 2)),
     assert(D::strengthened(raced, 3)),
   }
+
+  run candidatesKeepOptionalConfiguredCapTest = {
+    val f = { ...W::initialFacts, queueCap: 1, windowRequired: false }
+    val s = W::startState(f, List())
+    all {
+      assert(D::factsTyped(f)),
+      assert(D::strengthened(s, 3) and D::holdersSound(s, 3)),
+      assert(not(s.capStarted) and not(s.tailPending)),
+      assert(W::enforcedCap(f) == 0),
+    }
+  }
+  run candidatesKeepEnforcedInitialCapTest = {
+    val f = { ...W::initialFacts, queueCap: 1 }
+    val s = W::startState(f, List())
+    all {
+      assert(D::strengthened(s, 3) and D::holdersSound(s, 3)),
+      assert(s.capStarted and not(s.tailPending)),
+      assert(W::enforcedCap(f) == 1),
+    }
+  }
+  run requiredWindowBudgetTest = all {
+    assert(D::bookkeepingTyped({ ...start, counts: start.counts.set("window-required", W::WINDOW_REQUIRED_CHANGES) }, 3)),
+    assert(not(D::bookkeepingTyped({ ...start, counts: start.counts.set("window-required", W::WINDOW_REQUIRED_CHANGES + 1) }, 3))),
+  }
 }

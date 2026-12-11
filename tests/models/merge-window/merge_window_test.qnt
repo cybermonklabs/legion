@@ -1863,6 +1863,92 @@ module merge_window_test {
     .then(reconcile)
     .then(inspect(and { state.queue == List(1, 2, 3, 4), not(tailRemovalAllowed(state)) }))
 
+  run optionalCapKeepsOtherHoldsTest = {
+    val full = { ...capFacts(1, true), windowRequired: false }
+    val conflict = { ...full, conflicts: Set((4, 1)) }
+    val unread = { ...full, prs: full.prs.setBy(4, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }
+    all {
+      assert(enforcedCap(full) == 0 and queueLength(full) == full.queueCap),
+      assert(evaluateHead(full, 3).passes and evaluateHead(full, 4).passes),
+      assert(evaluateHead(conflict, 4).members.get(4) == verdict(4, "held", Set(1), Set())),
+      assert(evaluateHead(unread, 4).members.get(4).kind == "not-judged"),
+      assert(evaluateHead({ ...initialFacts, queueCap: 1, windowRequired: false }, 4).members.get(4).holders == Set(2)),
+    }
+  }
+  action optionalCapInit = all { state' = startState({ ...capFacts(1, true), windowRequired: false }, List(1)) }
+  run optionalCapApplicabilityTest = optionalCapInit
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.posted.get(4).verdict.passes, capApplicability, capRespected, capByRank }))
+  run capWhileOptionalFaultTest = optionalCapInit
+    .then(evaluateWith({ ...SOUND, capWhileOptional: true }))
+    .then(inspect(and { current(state, 4), postsKind(state, 4, "waits-for-cap"), not(capApplicability) }))
+  // The property observes a forged optional cap verdict and queue effect without enabling a fault.
+  run capApplicabilityReadsPostsTest = optionalCapInit
+    .then(all { state' = { ...state, posted: state.posted.set(4,
+      postAt(state.facts, 4, { members: Map(4 -> capWaits(4, 1, 1, 0)), passes: false })) } })
+    .then(inspect(not(capApplicability)))
+  run capApplicabilityReadsQueueEffectsTest = optionalCapInit
+    .then(all {
+      val pre = { ...state, tailPending: true, capStarted: true }
+      state' = watched(pre, { ...pre, queue: List() }, true),
+    })
+    .then(inspect(not(capApplicability)))
+  action optionalTailInit = all {
+    state' = { ...startState({ ...tailFacts, windowRequired: false }, List(1, 2, 3)),
+      groups: List({ members: List(1), result: "building" }) },
+  }
+  run optionalTailRemovalRefusedTest = {
+    val pre = { ...startState({ ...tailFacts, queueCap: 1, windowRequired: false }, List(1, 2, 3)),
+      groups: List({ members: List(1), result: "building" }), tailPending: true, capStarted: true }
+    all {
+      assert(not(tailRemovalAllowed(pre))),
+      assert(not(windowExitAllowed(pre, { ...pre, queue: List(1) }, true))),
+    }
+  }
+  run firstEnforcementOpensTailTest = optionalTailInit
+    .then(configureCap(1))
+    .then(evaluate)
+    .then(inspect(and { not(state.capStarted), not(state.tailPending), not(tailRemovalAllowed(state)),
+      state.queue == List(1, 2, 3), state.posted.get(4).verdict.passes, capApplicability }))
+    .then(changeWindowRequired(true))
+    .then(evaluate)
+    .then(inspect(and { state.capStarted, state.tailPending, tailRemovalAllowed(state),
+      postsKind(state, 4, "waits-for-cap"), capRespected, capByRank }))
+    .then(removeTail)
+    .then(changeWindowRequired(false))
+    .then(evaluate)
+    .then(inspect(and { state.queue == List(1), not(tailRemovalAllowed(state)), state.posted.get(4).verdict.passes, capApplicability }))
+  run optionalEntryBeforeEnforcementTest = optionalTailInit
+    .then(configureCap(1))
+    .then(enter(4, true))
+    .then(inspect(and { not(state.capStarted), not(state.tailPending) }))
+    .then(changeWindowRequired(true))
+    .then(inspect(and { state.capStarted, tailRemovalAllowed(state), state.queue == List(1, 2, 3, 4) }))
+  run firstEnforcementEntryClosesTailTest = optionalTailInit
+    .then(configureCap(1))
+    .then(changeWindowRequired(true))
+    .then(enter(4, true))
+    .then(inspect(and { state.capStarted, not(state.tailPending), not(tailRemovalAllowed(state)) }))
+  run firstEnforcementGiveWayClosesTailTest = optionalTailInit
+    .then(configureCap(1))
+    .then(changeWindowRequired(true))
+    .then(readGap)
+    .then(readGap)
+    .then(reconcile)
+    .then(inspect(and { state.capStarted, not(state.tailPending), not(tailRemovalAllowed(state)), state.queue == List(1, 2, 3) }))
+  run firstEnforcementDuringGiveWayNeverTrimsTest = optionalTailInit
+    .then(configureCap(1))
+    .then(readGap)
+    .then(readGap)
+    .then(changeWindowRequired(true))
+    .then(inspect(and { state.capStarted, not(state.tailPending), not(tailRemovalAllowed(state)) }))
+  run reenableCapNeverOpensSecondTailTest = tailInit
+    .then(configureCap(1))
+    .then(removeTail)
+    .then(changeWindowRequired(false))
+    .then(changeWindowRequired(true))
+    .then(inspect(and { state.capStarted, not(state.tailPending), not(tailRemovalAllowed(state)), state.queue == List(1) }))
+
   // ## The read gap (R8)
   //
   // After READ_GAP read gaps with no complete read, the window gives way: every head it would otherwise hold gets a

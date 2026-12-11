@@ -577,6 +577,15 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
+// SetRequiredChecksForRead changes only GitHub's rules answer. A real reconcile must read it
+// before Dispatch's recorded required checks change.
+func (h *Harness) SetRequiredChecksForRead(names ...string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.requiredChecks = append([]string{}, names...)
+	h.GitHub.mu.Unlock()
+}
+
 // Issue writes issue key of project at priority (none for a negative one) and board rank, as a
 // new issue or over the one there. A new issue is created now, as Dispatch creates one.
 func (h *Harness) Issue(key, project string, priority int, rank string) {

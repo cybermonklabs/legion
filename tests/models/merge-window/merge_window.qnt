@@ -13,8 +13,9 @@ module merge_window {
   // and BASE_CONFLICT_CHANGES base-conflict changes (enough to set and clear it). A passed group result
   // is not counted: a group passes at most once, and groups are built again only after a queue change,
   // of which a behavior has finitely many. "cap" is Dispatch's queue-cap setting, "gap" a read gap, and "blocking" a
-  // change of an issue's blocked_by facts (R19).
-  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "blocking", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "cap", "gap", "base-conflict")
+  // change of an issue's blocked_by facts (R19). Two "window-required" reads allow optional then required again.
+  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "blocking", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "cap", "gap", "base-conflict", "window-required")
+  pure val WINDOW_REQUIRED_CHANGES = 2
   // Two changes let one behavior both set and clear a head's conflict with the base.
   pure val BASE_CONFLICT_CHANGES = 2
   // The window's spec, R26: the queue caps a repository's setting can name in this instance. 0 is no cap, the rule
@@ -62,12 +63,12 @@ module merge_window {
   }
   // conflicts: the conflict worker's answers at base, for every pair (change head, protected head).
   // unreadConflicts: the pairs whose answer failed in the evaluator's pass.
-  // R26 and R8, Dispatch's own records: queueCap is the repository's queue cap (0 for none); readAge counts the read
-  // gaps since its last complete read (READ_AGES); everRead is false for a repository the window never read
-  // completely, whose age counts from when the window began to watch it.
+  // R26 and R8: queueCap is the configured cap (0 for none); windowRequired records whether the base requires
+  // merge-window, independently of REQUIRED (the readiness checks). Only their conjunction enforces the cap.
+  // readAge counts gaps since the last complete read; everRead is false before the first complete read.
   type Facts = {
     prs: int -> PullRequest, conflicts: Set[(int, int)], unreadConflicts: Set[(int, int)], base: int,
-    queueCap: int, readAge: int, everRead: bool,
+    queueCap: int, windowRequired: bool, readAge: int, everRead: bool,
   }
   // A pull request's landing run: the layers its merge lands, bottom first; every layer the walk
   // reached, a broken walk's included; and whether the walk broke.
@@ -97,13 +98,13 @@ module merge_window {
   // and failed reads.
   // recorded: the facts Dispatch holds and the evaluator reads. A lost GitHub event is missing from them
   // until the reconcile reads GitHub. The properties compare posted verdicts with facts.
-  // tailPending: the cap has just applied to a repository that had none (R26), and no entry, no give-way and no tail
-  // removal has come since, so the one removal of the queue's tail (R4, R26) may still run.
+  // capStarted remembers the first enforcement, even after give-way or a change back to optional.
+  // tailPending lasts from that enforcement until an entry, a give-way or the one tail operation.
   type State = {
     facts: Facts, recorded: Facts, posted: int -> Posted, queue: List[int], groups: List[Group],
     pending: Set[int], ownPush: Set[int], counts: str -> int,
     entered: bool, wasHeld: Set[int], freed: bool, landed: Set[int], stackLanded: bool,
-    badEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit, tailPending: bool,
+    badEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit, tailPending: bool, capStarted: bool,
   }
   var state: State
 
@@ -274,7 +275,7 @@ module merge_window {
   // No queue cap at the start, and the repository read completely just now.
   pure val initialFacts: Facts = {
     prs: PRS.mapBy(initialPR), conflicts: Set((2, 1), (4, 1), (4, 2), (3, 2)), unreadConflicts: Set(), base: 0,
-    queueCap: 0, readAge: 0, everRead: true,
+    queueCap: 0, windowRequired: true, readAge: 0, everRead: true,
   }
   // The conflict worker's possible answers at a new base: the initial edges, none, or every pair of distinct heads.
   // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
@@ -285,14 +286,14 @@ module merge_window {
   type Faults = {
     ownPushOnly: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool, noQueueHold: bool,
     perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
-    noCap: bool, capLowestFirst: bool, earlyGiveWay: bool,
+    noCap: bool, capLowestFirst: bool, earlyGiveWay: bool, capWhileOptional: bool,
     baseConflictReady: bool,
     reconcileDequeue: bool, lowerRankHolds: bool, neverReleaseHolder: bool, loseEntry: bool, approveAndEnter: bool,
   }
   pure val SOUND: Faults = {
     ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false, noQueueHold: false,
     perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
-    noCap: false, capLowestFirst: false, earlyGiveWay: false,
+    noCap: false, capLowestFirst: false, earlyGiveWay: false, capWhileOptional: false,
     baseConflictReady: false,
     reconcileDequeue: false, lowerRankHolds: false, neverReleaseHolder: false, loseEntry: false, approveAndEnter: false,
   }
@@ -522,6 +523,7 @@ module merge_window {
   // and `LowerLayer`); the rule is the spec's (README, "The queue cap and the read gap").
   // The queue's length: every entry counts, one a client put in against the window's verdict too.
   pure def queueLength(f: Facts): int = PRS.filter(n => f.prs.get(n).queued).size()
+  pure def enforcedCap(f: Facts): int = if (f.windowRequired) f.queueCap else 0
   // A request at head h is queued, so h's check stays a success for that stay (R4).
   pure def queuedAt(f: Facts, h: int): bool = openAt(f, h).exists(m => f.prs.get(m).queued)
   // A head the cap judges, given the head verdicts v of every other rule: no request at it is queued, and every other
@@ -625,9 +627,10 @@ module merge_window {
   // cap, naming the queue's length, its cap and how many wait above it. A run that takes more places than the cap
   // takes them when it is first and the queue is empty. A head freed with an earlier run takes no place again.
   pure def capIn(f: Facts, cx: Ctx, v: int -> HeadVerdict, faults: Faults): int -> HeadVerdict = {
+    val cap = enforcedCap(f)
     val qlen = queueLength(f)
     val taken = PRS.filter(n => and { subject(f.prs.get(n)), not(f.prs.get(n).queued), queuedAt(f, f.prs.get(n).head) }).size()
-    val free0 = f.queueCap - qlen - taken
+    val free0 = cap - qlen - taken
     val cands = HEADS.filter(h => capCandidate(f, v, h))
     val below = cands.mapBy(h => capBelow(f, cx, h))
     val needs = cands.mapBy(h => Set(h).union(below.get(h).map(x => f.prs.get(x).head).filter(x => not(queuedAt(f, x)))))
@@ -648,9 +651,9 @@ module merge_window {
           else {
             val runHeads = runOf.get(h).exclude(acc.settled)
             val n = capPlaces(f, runHeads)
-            if (not(acc.stopped) and (n <= acc.free or acc.free == f.queueCap))
+            if (not(acc.stopped) and (n <= acc.free or acc.free == cap))
               { ...acc, free: acc.free - n, settled: acc.settled.union(runHeads) }
-            else { ...acc, stopped: true, waits: acc.waits.put(h, { length: qlen, cap: f.queueCap, above: acc.above }),
+            else { ...acc, stopped: true, waits: acc.waits.put(h, { length: qlen, cap: cap, above: acc.above }),
               above: acc.above + subjectsAt(f, h).size() }
           })
     v.keys().mapBy(h =>
@@ -668,7 +671,7 @@ module merge_window {
   pure def verdictsIn(f: Facts, cx: Ctx, faults: Faults): int -> HeadVerdict = {
     val judged = judgedIn(f, cx, faults)
     val heads = HEADS.mapBy(h => evaluateHeadFrom(f, cx, h, faults, judged))
-    if (f.queueCap == 0 or faults.noCap or wholeRepoKind(f, faults) != "") heads else capIn(f, cx, heads, faults)
+    if (enforcedCap(f) == 0 or faults.noCap or wholeRepoKind(f, faults) != "") heads else capIn(f, cx, heads, faults)
   }
   pure def verdictsOf(f: Facts): int -> HeadVerdict = { val cx = ctxOf(f) verdictsIn(f, cx, SOUND) }
   // The facts as a rank rule that reads no blocked_by fact reads them: a rank left unread only by a failed read of its
@@ -763,7 +766,7 @@ module merge_window {
     facts: f, recorded: f, posted: postAll(f), queue: queue, groups: List(),
     pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0),
     entered: false, wasHeld: Set(), freed: false, landed: Set(), stackLanded: false,
-    badEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit, tailPending: false,
+    badEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit, tailPending: false, capStarted: enforcedCap(f) > 0,
   }
   // The model's start.
   action init = all { state' = startState(initialFacts, List()) }
@@ -903,15 +906,26 @@ module merge_window {
     val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => { ...p, baseRef: base, stack: stack, stackKnown: true }) }
     state' = record(touched(state, "stack"), f, r, delivered),
   }
-  // R26: a repository named to the window gets a queue cap, a setting changed without a code change. It is Dispatch's
-  // own record, so no transport loses it, and it wakes the evaluator. The model sets a cap once, on a repository with
-  // none; a change or a removal of a cap is a gap (README, "The queue cap and the read gap"). The cap first applies
-  // now, so the one tail removal may run until an entry, a give-way or the removal itself (tailPending); during a
-  // give-way the cap does not apply, and when the reads come back the window removes no queued entry (R8).
+  // A configured cap opens no tail window while optional. Its first enforcement consumes the opportunity even
+  // during give-way, so recovering or requiring the check again never opens a second window.
+  pure def firstEnforcement(s: State, f: Facts): State = {
+    val first = not(s.capStarted) and enforcedCap(f) > 0
+    { ...s, capStarted: s.capStarted or first,
+      tailPending: (s.tailPending or first) and not(givesWay(f)) }
+  }
   action configureCap(c: int): bool = all {
     budget("cap"), state.facts.queueCap == 0, CAPS.contains(c),
-    state' = { ...record(touched(state, "cap"), { ...state.facts, queueCap: c }, { ...state.recorded, queueCap: c }, true),
-      tailPending: not(givesWay(state.facts)) },
+    val f = { ...state.facts, queueCap: c }
+    val r = { ...state.recorded, queueCap: c }
+    state' = firstEnforcement(record(touched(state, "cap"), f, r, true), r),
+  }
+  // A successful complete reconcile observes changed base rules, including readRules. This is not a lost
+  // webhook or a default for missing rules. Two changes exercise both directions without changing old budgets.
+  action changeWindowRequired(required: bool): bool = all {
+    state.counts.get("window-required") < WINDOW_REQUIRED_CHANGES, state.facts.windowRequired != required,
+    val f = readGitHub({ ...state.facts, windowRequired: required })
+    val s = record(touched(state, "window-required"), f, f, true)
+    state' = firstEnforcement(s, { ...f, readAge: state.facts.readAge }),
   }
   // R8: a read gap passes with no complete read of the repository's queue and approvals. Dispatch's own clock ages its
   // records and GitHub's facts alike, and its periodic pass wakes the evaluator. A behavior passes at most READ_GAP + 1
@@ -962,6 +976,7 @@ module merge_window {
     state.pending.size() > 0, not(faults.ownPushOnly) or state.ownPush.size() > 0,
     val f = evaluationFacts(state)
     val input = { ...f,
+      windowRequired: f.windowRequired or faults.capWhileOptional,
       prs: PRS.mapBy(n => {
         val p = f.prs.get(n)
         { ...p,
@@ -1185,13 +1200,13 @@ module merge_window {
   // every merge group GitHub is building leave the queue, tail first, and wait outside by rank; the groups GitHub
   // builds stay, since the removal restarts no build. An entry is built from when GitHub builds a group with it, so
   // the built entries are the first `groups.length()`; with no group, every entry leaves (tail.go, TailRemovals).
-  // It runs only while the cap first applies (tailPending): from the cap's setting until an entry, a give-way or the
-  // removal itself, so no entry admitted under the cap leaves by it, and nothing leaves when the reads come back after
-  // a give-way (R8). Nothing leaves while the repository gives way or was never read completely, as the code's plan
+  // It runs only while first enforcement is pending, and only while the base requires merge-window. Setting a cap
+  // while optional does not start it. Entry, give-way or the operation closes it; recovery opens no second window.
+  // Nothing leaves while the repository gives way or was never read completely, as the code's plan
   // lists nothing while the repository's facts are not read. The model takes the plan from GitHub's queue itself; the
   // code's plan reads Dispatch's last read of the queue, which it refuses while that read is old or torn (a gap).
   pure def tailRemovalAllowed(s: State): bool =
-    and { s.recorded.queueCap > 0, s.tailPending, s.recorded.everRead, not(givesWay(s.recorded)) }
+    and { enforcedCap(s.recorded) > 0, s.tailPending, s.recorded.everRead, not(givesWay(s.recorded)) }
   pure def tailBehindBuilds(s: State): Set[int] =
     PRS.filter(n => s.queue.indices().exists(i => i >= s.groups.length() and s.queue.nth(i) == n))
   // The queue entries of pre that post no longer holds.
@@ -1240,6 +1255,7 @@ module merge_window {
       { nondet n = PRS.oneOf() nondet conflicted = Set(true, false).oneOf() changeBaseConflict(n, conflicted, delivered) },
       mainMoves(delivered),
       { nondet c = CAPS.oneOf() configureCap(c) },
+      { nondet required = Set(true, false).oneOf() changeWindowRequired(required) },
       readGap,
     }
   }
@@ -1368,11 +1384,20 @@ module merge_window {
   // entry. The property reads the head's one check, which lets every request at it in, not a member's kind: a head the
   // cap does not judge can show a Free member and still fail on another.
   val capRespected = HEADS.forall(h => and {
-      holdChecked(state, h), state.facts.queueCap > 0, not(queuedAt(state.facts, h)), state.posted.get(h).verdict.passes,
-    } implies queueLength(state.facts) < state.facts.queueCap)
+      holdChecked(state, h), enforcedCap(state.facts) > 0, not(queuedAt(state.facts, h)), state.posted.get(h).verdict.passes,
+    } implies queueLength(state.facts) < enforcedCap(state.facts))
   // A head's request of kind k on its post.
   pure def postsKind(s: State, h: int, k: str): bool =
     s.posted.get(h).verdict.members.keys().exists(n => s.posted.get(h).verdict.members.get(n).kind == k)
+  // Independent observation: with the check optional, every current post equals the other rules' verdict,
+  // computed without the cap walk. The existing transition monitor also forbids optional tail dequeues.
+  val capApplicability = windowNeverDequeues and {
+    val f = state.facts
+    val cx = ctxOf(f)
+    val judged = judgedIn(f, cx, SOUND)
+    HEADS.forall(h => (not(f.windowRequired) and current(state, h)) implies
+      state.posted.get(h).verdict == evaluateHeadFrom(f, cx, h, SOUND, judged))
+  }
   // The heads among cands whose runs can land: every layer below a request at it, at another head and not queued, is
   // at a head where a request is queued or at a head of cands whose run can land too. Under R26,
   // a layer whose run waits for a lower layer that is not freed is not freed by every other rule,
@@ -1427,7 +1452,7 @@ module merge_window {
   // land (capLands, (a)). A head's entry is the one it takes places at (capEntryOf: R6's top ready request, R7's run).
   // Two requests freed for two places enter in either order, since no one waits. The property reads the posted
   // verdicts and the definitions of every other rule; it does not run the cap's walk (capIn).
-  val capByRank = state.facts.queueCap == 0 or givesWay(state.facts) or {
+  val capByRank = enforcedCap(state.facts) == 0 or givesWay(state.facts) or {
     val cx = ctxOf(state.facts)
     val judged = judgedIn(state.facts, cx, SOUND)
     val others = HEADS.mapBy(x => evaluateHeadFrom(state.facts, cx, x, SOUND, judged))
@@ -1450,7 +1475,7 @@ module merge_window {
   })
   val safety = and { entryRespectsCurrent, holdersReady, holdersHigher, holdersConflict, highestNeverHeld,
     windowNeverDequeues, stackNeverHoldsItself, queuedConflictNeverFree }
-  val capSafety = and { capRespected, capByRank, giveWayOnlyPastReadGap }
+  val capSafety = and { capRespected, capByRank, capApplicability, giveWayOnlyPastReadGap }
   val noRace = not(state.raceEntry)
   // Witnesses: each step must be reached, as an observation.
   val someEntered = state.entered

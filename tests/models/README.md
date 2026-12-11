@@ -10,7 +10,7 @@ No model keeps a private checker script or a second runner.
 | --- | --- | --- | --- | --- |
 | fixture | Quint | `tests/models/fixture` | `model-fixture` | `fixture-simulate`, `fixture-tlc` |
 | airlock | Lean | `packages/envoy/internal/cipher/proxyrules/lean` | `model-airlock` | `airlock-fuzz` |
-| merge-window | Quint | `tests/models/merge-window` | `model-merge-window`, 43 independent five-minute matrix legs | GitHub legs and scheduled per-row build Jobs |
+| merge-window | Quint | `tests/models/merge-window` | `model-merge-window`, 44 independent five-minute matrix legs | GitHub legs and scheduled per-row build Jobs |
 
 ## Run a model
 

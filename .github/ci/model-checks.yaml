@@ -98,6 +98,11 @@ jobs:
       java: false
       postgres: false
       model: merge-window
+    - part: merge-window-ci-cap-applicability-at-ci-id957d10ab
+      go: false
+      java: false
+      postgres: false
+      model: merge-window
     - part: merge-window-ci-cap-by-rank-at-ci-idbc22f755
       go: false
       java: false
@@ -650,6 +655,28 @@ jobs:
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/no-cap.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
         violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed
         6540 capRespectedAtCi'
+    - id: check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-cap-applicability-at-ci-id957d10ab' }}
+      name: capApplicabilityAtCi
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci.json
+        MODEL_ROW: merge-window-ci-cap-applicability-at-ci-id957d10ab
+      run: bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples
+        2000 --steps 15 --timeout 600 --seed 6540 capApplicabilityAtCi
+    - id: check-merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-cap-applicability-at-ci-id957d10ab' }}
+      name: fault-cap-while-optional-at-ci
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-cap-applicability-at-ci-id957d10ab-fault-cap-while-optional-at-ci.json
+        MODEL_ROW: merge-window-ci-cap-applicability-at-ci-id957d10ab
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-cap-applicability-at-ci-id957d10ab-cap-applicability-at-ci.json"]'
+        MODEL_FAULT: cap-while-optional-at-ci
+        MODEL_PATCH: tests/models/merge-window/faults/cap-while-optional.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/cap-while-optional.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
+        violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_checks --init init --step step --samples 2000 --steps 15 --timeout 600 --seed
+        6540 capApplicabilityAtCi'
     - id: check-merge-window-ci-cap-by-rank-at-ci-idbc22f755-cap-by-rank-at-ci
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-cap-by-rank-at-ci-idbc22f755' }}
       name: capByRankAtCi
@@ -1165,6 +1192,20 @@ jobs:
       java: false
       postgres: false
     - part: merge-window-deep-cap-respected-fault-no-cap-id48e263ac
+      model: merge-window
+      route: github
+      minutes: 350
+      go: false
+      java: false
+      postgres: false
+    - part: merge-window-deep-cap-applicability-id43f893a1
+      model: merge-window
+      route: github
+      minutes: 350
+      go: false
+      java: false
+      postgres: false
+    - part: merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf
       model: merge-window
       route: github
       minutes: 350
@@ -2306,6 +2347,36 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/no-cap.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/no-cap.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
         violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 capRespected'
+    - id: check-merge-window-deep-cap-applicability-id43f893a1-cap-applicability
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-cap-applicability-id43f893a1' }}
+      name: capApplicability
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-cap-applicability-id43f893a1-cap-applicability
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-cap-applicability-id43f893a1-cap-applicability.json
+        MODEL_ROW: merge-window-deep-cap-applicability-id43f893a1
+      run: bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000
+        --steps 30 --timeout 6300 capApplicability
+    - id: check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf' }}
+      name: baseline-capApplicability
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability.json
+        MODEL_ROW: merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf
+      run: bash .github/scripts/quint-check.sh hold tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000
+        --steps 30 --timeout 6300 capApplicability
+    - id: check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf' }}
+      name: fault-cap-while-optional
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-fault-cap-while-optional.json
+        MODEL_ROW: merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-deep-cap-applicability-fault-cap-while-optional-id8ab027cf-baseline-cap-applicability.json"]'
+        MODEL_FAULT: cap-while-optional
+        MODEL_PATCH: tests/models/merge-window/faults/cap-while-optional.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/cap-while-optional.patch -- bash -e -o pipefail -c 'bash .github/scripts/quint-check.sh
+        violate tests/models/merge-window/merge_window_checks.qnt --main merge_window_full --init init --step step --samples 50000 --steps 30 --timeout 6300 capApplicability'
     - id: check-merge-window-deep-cap-by-rank-ide3a61923-cap-by-rank
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-cap-by-rank-ide3a61923' }}
       name: capByRank
