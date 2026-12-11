@@ -7,6 +7,20 @@ import { compareCapturedReport } from "../ci-target-results-compare";
 
 const temporary = temporaryDirectories("ci-target-comparator-");
 
+// Runs the comparator's CLI and collects its exit status and output.
+async function runComparator(args: string[]) {
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "../ci-target-results-compare.ts"), ...args],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
 test("compares target provenance and detects a flipped status", async () => {
   requireHostTools("python3");
   const directory = temporary();
@@ -42,8 +56,6 @@ test("compares target provenance and detects a flipped status", async () => {
     })
   );
   const args = [
-    process.execPath,
-    join(import.meta.dir, "../ci-target-results-compare.ts"),
     "--actual",
     actual,
     "--records",
@@ -57,12 +69,7 @@ test("compares target provenance and detects a flipped status", async () => {
     "--test-case",
     testCase,
   ];
-  const positive = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
-  const [code, stdout, stderr] = await Promise.all([
-    positive.exited,
-    new Response(positive.stdout).text(),
-    new Response(positive.stderr).text(),
-  ]);
+  const { code, stdout, stderr } = await runComparator(args);
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
   expect(stdout).toContain(`agreement: ${target} at ${head}; status/verdict pass`);
   const path = join(records, "envoy-client/test-results.jsonl");
@@ -71,18 +78,645 @@ test("compares target provenance and detects a flipped status", async () => {
   expect(index).toBeGreaterThanOrEqual(0);
   lines[index] = lines[index].replace('"status":"PASSED"', '"status":"FAILED"');
   writeFileSync(path, lines.join("\n"));
-  const negative = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
-  const [negativeCode, negativeOut, negativeError] = await Promise.all([
-    negative.exited,
-    new Response(negative.stdout).text(),
-    new Response(negative.stderr).text(),
-  ]);
-  expect(negativeCode).toBe(1);
-  expect(negativeOut).toBe("");
-  expect(negativeError).toContain(`${target} status mismatch`);
-  expect(negativeError).toContain("FAILED");
-  expect(negativeError).toContain("PASSED");
+  const negative = await runComparator(args);
+  expect(negative.code).toBe(1);
+  expect(negative.stdout).toBe("");
+  expect(negative.stderr).toContain(`${target} status mismatch`);
+  expect(negative.stderr).toContain("FAILED");
+  expect(negative.stderr).toContain("PASSED");
 });
+
+const oracleHead = "1".repeat(40);
+const oracleBaseA = "a".repeat(40);
+const oracleBaseB = "b".repeat(40);
+const oracleTarget = "//proof:target";
+const oracleCase = "chromium / suite / TestA";
+
+interface OracleResult {
+  configuration?: string;
+  run?: number;
+  shard?: number;
+  attempt?: number;
+  status?: string;
+  execution?: string;
+  // What test-results.jsonl copies of the result: by default its own status and kind. A copied
+  // execution of null leaves the key out, as an older capture's copy may.
+  copiedStatus?: string;
+  copiedExecution?: string | null;
+  cases?: ("passed" | "failed" | "skipped" | "interrupted")[];
+}
+
+interface OracleInvocation {
+  commit?: string;
+  // null leaves check_run_id out of the manifest entry.
+  check_run_id?: number | null;
+  // A key the manifest does not declare: written only for a row that gives it, and never read.
+  run_attempt?: number;
+  job?: string;
+  unit?: string;
+  configuration?: string;
+  label?: string;
+  records?: OracleResult[];
+  runs?: number;
+  shards?: number;
+  summaryStatus?: string;
+  summaryConfigurations?: string[];
+  summaryTotal?: number;
+}
+
+interface OracleSelection {
+  check_run_id: number;
+  producerCheckRunID?: number;
+  base: string;
+  configuration?: string;
+  selected?: boolean;
+  tags?: string[];
+  label?: string;
+}
+
+async function compareOracleInputs(options: {
+  invocations: OracleInvocation[];
+  selections?: OracleSelection[];
+  state: "pass" | "fail" | "no_result";
+  configuration?: string;
+  base?: string;
+  source?: string;
+  execution?: string[];
+  expectedError?: string;
+}): Promise<void> {
+  const directory = temporary();
+  const invocations = options.invocations.map((entry, index) => {
+    const relative = `runs/${index}`;
+    const invocation = join(directory, relative);
+    mkdirSync(join(invocation, "testlogs"), { recursive: true });
+    const label = entry.label ?? oracleTarget;
+    const records = (entry.records ?? [{}]).map((row) => {
+      const status = row.status ?? "PASSED";
+      const execution = row.execution ?? "executed";
+      return {
+        id: {
+          label,
+          configuration: { id: row.configuration ?? "opaque" },
+          run: row.run ?? 1,
+          shard: row.shard ?? 1,
+          attempt: row.attempt ?? 1,
+        },
+        status,
+        execution,
+        copied: {
+          status: row.copiedStatus ?? status,
+          execution: row.copiedExecution === null ? undefined : (row.copiedExecution ?? execution),
+        },
+        cases: row.cases ?? ["passed"],
+      };
+    });
+    const summaries = (
+      entry.summaryConfigurations ?? [...new Set(records.map((row) => row.id.configuration.id))]
+    ).map((configuration) => ({
+      label,
+      configuration,
+      status: entry.summaryStatus ?? records[0].status,
+      runs: entry.runs ?? 1,
+      shards: entry.shards ?? 1,
+      total:
+        entry.summaryTotal ??
+        records.filter((row) => row.id.configuration.id === configuration).length,
+    }));
+    const events: unknown[] = [
+      { id: { targetConfigured: { label } }, configured: { targetKind: "sh_test rule" } },
+      ...summaries.map((summary) => ({
+        id: { testSummary: { label, configuration: { id: summary.configuration } } },
+        testSummary: {
+          overallStatus: summary.status,
+          runCount: summary.runs,
+          shardCount: summary.shards,
+          totalRunCount: summary.total,
+        },
+      })),
+    ];
+    for (const [resultIndex, row] of records.entries()) {
+      const output = `result-${resultIndex}.json`;
+      writeFileSync(
+        join(invocation, "testlogs", output),
+        JSON.stringify({
+          suites: [
+            {
+              title: "suite",
+              specs: row.cases.map((status) => ({
+                title: "TestA",
+                tests: [
+                  {
+                    projectName: "chromium",
+                    expectedStatus: "passed",
+                    results: [{ retry: 0, status }],
+                  },
+                ],
+              })),
+            },
+          ],
+        })
+      );
+      events.push({
+        id: { testResult: row.id },
+        testResult: {
+          status: row.status,
+          cachedLocally: row.execution === "reused-local",
+          executionInfo: { cachedRemotely: row.execution === "reused-remote" },
+          testActionOutput: [
+            {
+              name: "test.outputs/playwright-report.json",
+              uri: `file:///captured/testlogs/${output}`,
+            },
+          ],
+        },
+      });
+    }
+    writeFileSync(
+      join(invocation, "configs.json"),
+      JSON.stringify(entry.configuration ? entry.configuration.split(" ") : [])
+    );
+    writeFileSync(
+      join(invocation, "test-results.jsonl"),
+      records.map(({ id, copied }) => JSON.stringify({ id, ...copied })).join("\n")
+    );
+    writeFileSync(
+      join(invocation, "bep.json"),
+      events.map((event) => JSON.stringify(event)).join("\n")
+    );
+    return {
+      commit: entry.commit ?? oracleHead,
+      directory: relative,
+      job: entry.job ?? "proof",
+      unit: entry.unit ?? "test",
+      run_attempt: entry.run_attempt,
+      check_run_id: entry.check_run_id === null ? undefined : (entry.check_run_id ?? 399),
+    };
+  });
+  const selections = (options.selections ?? []).map((entry, index) => {
+    const path = `selection-${index}.json`;
+    const label = entry.label ?? oracleTarget;
+    writeFileSync(
+      join(directory, path),
+      JSON.stringify([
+        {
+          commit: oracleHead,
+          base: entry.base,
+          configuration: entry.configuration ?? "",
+          universe: [{ label, tags: entry.tags ?? [] }],
+          reached: entry.selected ? [label] : [],
+          not_selected: entry.selected ? [] : [label],
+          producer: {
+            job: "changes",
+            check_run_id: entry.producerCheckRunID ?? 900,
+            run_id: 1,
+            run_attempt: 1,
+          },
+        },
+      ])
+    );
+    return { path, check_run_id: entry.check_run_id };
+  });
+  writeFileSync(join(directory, "evidence.json"), JSON.stringify({ invocations, selections }));
+  const actual = join(directory, "actual.json");
+  writeFileSync(
+    actual,
+    JSON.stringify({
+      checks: [
+        {
+          block_id: "target",
+          ci_config: options.configuration,
+          ci: {
+            commit: oracleHead,
+            target: oracleTarget,
+            test: oracleCase,
+            state: options.state,
+            execution: options.execution ?? ["executed"],
+            selection_base: options.base,
+            source_commit: options.source ?? oracleHead,
+          },
+        },
+      ],
+    })
+  );
+  const { code, stdout, stderr } = await runComparator([
+    "--actual",
+    actual,
+    "--records",
+    directory,
+    "--check",
+    "target",
+    "--target",
+    oracleTarget,
+    "--head",
+    oracleHead,
+    "--test-case",
+    oracleCase,
+  ]);
+  if (options.expectedError !== undefined) {
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain(options.expectedError);
+    return;
+  }
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+  expect(stdout).toContain(
+    `agreement: ${oracleTarget} at ${oracleHead}; status/verdict ${options.state}`
+  );
+}
+
+// An order case runs in both manifest orders, so no row wins by its place in the manifest.
+function bothOrders<T>(rows: T[]): T[][] {
+  return [rows, [...rows].reverse()];
+}
+
+// The manifest declares no run attempt, so the newer attempt that these rows' run_attempt keys
+// name cannot outrank the newer check run.
+test("newest target report uses check-run ID despite reversed run attempts", async () => {
+  const invocations: OracleInvocation[] = [
+    { check_run_id: 302, run_attempt: 2 },
+    { check_run_id: 399, run_attempt: 1, records: [{ status: "FAILED", cases: ["failed"] }] },
+  ];
+  for (const order of bothOrders(invocations))
+    await compareOracleInputs({ invocations: order, state: "fail" });
+});
+
+test("newer unrelated invocation retains the requested target's older evidence", async () => {
+  await compareOracleInputs({
+    invocations: [
+      { check_run_id: 302 },
+      { check_run_id: 399, label: "//proof:other", records: [{ status: "FAILED" }] },
+    ],
+    state: "pass",
+  });
+});
+
+test("an invocation with job and unit but no check_run_id is refused", async () => {
+  await compareOracleInputs({
+    invocations: [{ check_run_id: null }],
+    state: "pass",
+    expectedError: "an invocation that gives job and unit needs check_run_id",
+  });
+});
+
+test("equal newest target check-run IDs retain failing inputs", async () => {
+  const invocations: OracleInvocation[] = [
+    { check_run_id: 399, run_attempt: 2 },
+    { check_run_id: 399, run_attempt: 1, records: [{ status: "FAILED" }] },
+  ];
+  for (const order of bothOrders(invocations))
+    await compareOracleInputs({ invocations: order, state: "fail" });
+});
+
+test("newest selection relay chooses base B despite older base A and producer IDs", async () => {
+  const selections: OracleSelection[] = [
+    { check_run_id: 302, producerCheckRunID: 999, base: oracleBaseA },
+    { check_run_id: 399, producerCheckRunID: 1, base: oracleBaseB },
+  ];
+  for (const order of bothOrders(selections))
+    await compareOracleInputs({
+      invocations: [{ commit: oracleBaseB }],
+      selections: order,
+      state: "pass",
+      base: oracleBaseB,
+      source: oracleBaseB,
+    });
+});
+
+test("equal newest selection relay IDs retain conflicting bases", async () => {
+  const selections: OracleSelection[] = [
+    { check_run_id: 399, base: oracleBaseA },
+    { check_run_id: 399, base: oracleBaseB },
+  ];
+  // Each base holds a pass, so following either tied base alone would report a pass.
+  for (const order of bothOrders(selections))
+    await compareOracleInputs({
+      invocations: [{ commit: oracleBaseA }, { commit: oracleBaseB }],
+      selections: order,
+      state: "no_result",
+    });
+});
+
+test("newer snapshot without the target keeps its older explicit base", async () => {
+  await compareOracleInputs({
+    invocations: [{ commit: oracleBaseB }],
+    selections: [
+      { check_run_id: 302, base: oracleBaseB },
+      { check_run_id: 399, base: oracleBaseA, label: "//proof:other" },
+    ],
+    state: "pass",
+    base: oracleBaseB,
+    source: oracleBaseB,
+  });
+});
+
+test("selection recency is independent per declared configuration", async () => {
+  await compareOracleInputs({
+    invocations: [{ commit: oracleBaseB }],
+    selections: [
+      { check_run_id: 302, base: oracleBaseA },
+      { check_run_id: 399, base: oracleBaseB, configuration: "race" },
+    ],
+    state: "no_result",
+  });
+});
+
+test("newest nonselection replaces a stale selected snapshot", async () => {
+  const selections: OracleSelection[] = [
+    { check_run_id: 302, base: oracleBaseA, selected: true },
+    { check_run_id: 399, base: oracleBaseB },
+  ];
+  for (const order of bothOrders(selections))
+    await compareOracleInputs({
+      invocations: [{ commit: oracleBaseB }],
+      selections: order,
+      state: "pass",
+      base: oracleBaseB,
+      source: oracleBaseB,
+    });
+});
+
+test("stale selection tags cannot mark a reused target external", async () => {
+  const selections: OracleSelection[] = [
+    { check_run_id: 302, base: oracleBaseA, tags: ["external"] },
+    { check_run_id: 399, base: oracleBaseB },
+  ];
+  for (const order of bothOrders(selections))
+    await compareOracleInputs({
+      invocations: [{ records: [{ execution: "reused-local" }] }],
+      selections: order,
+      state: "pass",
+      execution: ["reused-local"],
+    });
+});
+
+test("newest selection tags from other configurations still forbid external reuse", async () => {
+  await compareOracleInputs({
+    invocations: [{ configuration: "race", records: [{ execution: "reused-remote" }] }],
+    selections: [
+      { check_run_id: 302, base: oracleBaseA, tags: ["external"] },
+      { check_run_id: 399, base: oracleBaseB, configuration: "race" },
+    ],
+    configuration: "race",
+    state: "no_result",
+  });
+});
+
+test("target failure in another configuration still dominates an eligible pass", async () => {
+  await compareOracleInputs({
+    invocations: [{ configuration: "race" }, { records: [{ cases: ["failed"] }] }],
+    configuration: "race",
+    state: "fail",
+  });
+});
+
+test("summary-only failure in another configuration fails at the head", async () => {
+  await compareOracleInputs({
+    invocations: [
+      { configuration: "race" },
+      { records: [], summaryConfigurations: ["opaque"], summaryStatus: "FAILED" },
+    ],
+    configuration: "race",
+    state: "fail",
+  });
+});
+
+test("failed summary fails despite passing result rows", async () => {
+  await compareOracleInputs({ invocations: [{ summaryStatus: "FAILED" }], state: "fail" });
+});
+
+test("summary-only failure at a base gives no result", async () => {
+  await compareOracleInputs({
+    invocations: [
+      { commit: oracleBaseB },
+      {
+        commit: oracleBaseB,
+        configuration: "race",
+        records: [],
+        summaryConfigurations: ["race-opaque"],
+        summaryStatus: "FAILED",
+      },
+    ],
+    selections: [{ check_run_id: 399, base: oracleBaseB }],
+    state: "no_result",
+  });
+});
+
+test("summary-only passing report gives no pass and follows no base", async () => {
+  await compareOracleInputs({
+    invocations: [
+      { records: [], summaryConfigurations: ["opaque"], summaryStatus: "PASSED" },
+      { commit: oracleBaseB },
+    ],
+    selections: [{ check_run_id: 399, base: oracleBaseB }],
+    state: "no_result",
+  });
+});
+
+test("same-group incomplete invocation blocks its passing invocation", async () => {
+  await compareOracleInputs({
+    invocations: [{}, { records: [{ cases: [] }] }],
+    state: "no_result",
+  });
+});
+
+test("distinct complete group still passes beside an incomplete group", async () => {
+  await compareOracleInputs({
+    invocations: [
+      { job: "independent", records: [{ execution: "reused-remote" }] },
+      {},
+      { records: [{ cases: [] }] },
+    ],
+    state: "pass",
+    execution: ["reused-remote"],
+  });
+});
+
+test("passing group unions execution kinds across independent invocations", async () => {
+  await compareOracleInputs({
+    invocations: [{}, { records: [{ execution: "reused-local" }] }],
+    state: "pass",
+    execution: ["executed", "reused-local"],
+  });
+});
+
+test("newest passing group supplies execution regardless of manifest order", async () => {
+  const invocations: OracleInvocation[] = [
+    { check_run_id: 399, records: [{ execution: "reused-local" }] },
+    { check_run_id: 302, unit: "independent" },
+  ];
+  for (const order of bothOrders(invocations))
+    await compareOracleInputs({
+      invocations: order,
+      state: "pass",
+      execution: ["reused-local"],
+    });
+});
+
+test("equal-newest passing groups retain either deciding group's execution", async () => {
+  const invocations: OracleInvocation[] = [
+    { records: [{ execution: "reused-local" }] },
+    { unit: "independent" },
+  ];
+  for (const order of bothOrders(invocations))
+    for (const execution of [["reused-local"], ["executed"]])
+      await compareOracleInputs({ invocations: order, state: "pass", execution });
+});
+
+test("execution kinds are not unioned across distinct passing groups", async () => {
+  await compareOracleInputs({
+    invocations: [{}, { unit: "independent", records: [{ execution: "reused-local" }] }],
+    state: "pass",
+    execution: ["executed", "reused-local"],
+    expectedError: `${oracleTarget} execution provenance mismatch`,
+  });
+});
+
+test("complete final grid with a missing raw retry establishes no result", async () => {
+  await compareOracleInputs({
+    invocations: [{ summaryTotal: 2 }],
+    state: "no_result",
+  });
+});
+
+// ci-report reads each result's execution kind from BEP alone, and so does the comparator: a
+// copied hint that is stale or missing changes no kind, so an answer that repeats the copy's
+// kinds disagrees, while a copied status unlike BEP's still refuses the capture.
+test("execution kinds come from BEP alone, whatever test-results.jsonl copies", async () => {
+  const records: OracleResult[] = [
+    { shard: 1, execution: "reused-local", copiedExecution: "executed" },
+    { shard: 2, execution: "reused-remote", copiedExecution: null, cases: [] },
+    { shard: 3, copiedExecution: "reused-local", cases: [] },
+  ];
+  const fromBEP = ["executed", "reused-local", "reused-remote"];
+  await compareOracleInputs({
+    invocations: [{ shards: 3, records }],
+    state: "pass",
+    execution: fromBEP,
+  });
+  await compareOracleInputs({
+    invocations: [{ shards: 3, records }],
+    state: "pass",
+    execution: ["executed", "reused-local"],
+    expectedError: `${oracleTarget} execution provenance mismatch`,
+  });
+  await compareOracleInputs({
+    invocations: [
+      {
+        shards: 3,
+        records: records.map((row) => (row.shard === 2 ? { ...row, copiedStatus: "FAILED" } : row)),
+      },
+    ],
+    state: "pass",
+    execution: fromBEP,
+    expectedError: `${oracleTarget} status mismatch: actual "FAILED", expected "PASSED"`,
+  });
+});
+
+const namedCaseRows: {
+  name: string;
+  invocation: OracleInvocation;
+  state: "pass" | "fail" | "no_result";
+}[] = [
+  {
+    name: "named case passes once across two shards",
+    invocation: { shards: 2, records: [{ shard: 1 }, { shard: 2, cases: [] }] },
+    state: "pass",
+  },
+  {
+    name: "named case in both shards establishes no result",
+    invocation: { shards: 2, records: [{ shard: 1 }, { shard: 2 }] },
+    state: "no_result",
+  },
+  {
+    name: "named case passes once in every configured run",
+    invocation: {
+      runs: 2,
+      shards: 2,
+      records: [
+        { run: 1, shard: 1 },
+        { run: 1, shard: 2, cases: [] },
+        { run: 2, shard: 1, cases: [] },
+        { run: 2, shard: 2 },
+      ],
+    },
+    state: "pass",
+  },
+  {
+    name: "named case cannot borrow another configured run's copies",
+    invocation: {
+      runs: 2,
+      shards: 2,
+      records: [
+        { run: 1, shard: 1 },
+        { run: 1, shard: 2 },
+        { run: 2, shard: 1, cases: [] },
+        { run: 2, shard: 2, cases: [] },
+      ],
+    },
+    state: "no_result",
+  },
+  {
+    name: "named case passes once per opaque Bazel configuration",
+    invocation: { records: [{ configuration: "first" }, { configuration: "second" }] },
+    state: "pass",
+  },
+  {
+    name: "named case cannot borrow another Bazel configuration's copies",
+    invocation: {
+      shards: 2,
+      records: [
+        { configuration: "first", shard: 1 },
+        { configuration: "first", shard: 2 },
+        { configuration: "second", shard: 1, cases: [] },
+        { configuration: "second", shard: 2, cases: [] },
+      ],
+    },
+    state: "no_result",
+  },
+  {
+    name: "duplicate named cases within one shard establish no result",
+    invocation: { records: [{ cases: ["passed", "passed"] }] },
+    state: "no_result",
+  },
+  {
+    name: "any failing named-case copy fails",
+    invocation: { shards: 2, records: [{ shard: 1 }, { shard: 2, cases: ["failed"] }] },
+    state: "fail",
+  },
+  {
+    name: "skipped named-case copy is not a terminal pass",
+    invocation: { records: [{ cases: ["skipped"] }] },
+    state: "no_result",
+  },
+  {
+    name: "named case requires a complete configured shard grid",
+    invocation: { shards: 2, records: [{ shard: 1 }] },
+    state: "no_result",
+  },
+  {
+    name: "named case rejects an out-of-range shard in a full-sized grid",
+    invocation: { shards: 2, records: [{ shard: 1 }, { shard: 3, cases: [] }] },
+    state: "no_result",
+  },
+  {
+    name: "named case folds retries within its shard",
+    invocation: {
+      shards: 2,
+      summaryStatus: "FLAKY",
+      records: [
+        { shard: 1, attempt: 1, status: "FAILED", cases: ["failed"] },
+        { shard: 1, attempt: 2 },
+        { shard: 2, cases: [] },
+      ],
+    },
+    state: "pass",
+  },
+];
+
+for (const { name, invocation, state } of namedCaseRows)
+  test(name, async () => {
+    await compareOracleInputs({ invocations: [invocation], state });
+  });
 
 test("unfinished Playwright cases are not passes unless expected to skip", () => {
   requireHostTools("python3");
@@ -375,7 +1009,17 @@ test("selection replay rejects a graph interpretation that drops a captured unse
         capture,
         output,
       ],
-      { cwd: root, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } }
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          GITHUB_JOB: "changes",
+          CHECK_RUN_ID: "97420001",
+          GITHUB_RUN_ID: "964201",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      }
     );
   const positiveDirectory = join(directory, "positive");
   const positive = replay(positiveDirectory);

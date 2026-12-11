@@ -210,9 +210,9 @@ jobs:
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
       # the job envoy-go-race-api-database-skips below counts the database skips in them.
       - name: Race-test the Dispatch API
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
@@ -236,6 +236,19 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the legs unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: legs
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks

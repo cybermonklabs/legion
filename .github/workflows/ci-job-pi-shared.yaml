@@ -58,12 +58,25 @@ jobs:
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
       - name: Run the reached pi-shared targets with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: pi-shared
           changes: ${{ inputs.ci-ok-changes }}
+          unit: pi-shared
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the pi-shared unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
           unit: pi-shared
 
       - name: Report ci-ok when this job decides a merge-group run

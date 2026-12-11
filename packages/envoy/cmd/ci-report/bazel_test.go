@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -113,6 +115,192 @@ func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 	if !slices.Contains(records["//packages/envoy-client:bun_test"].Cases, citarget.Case{Name: "test/relay-socket-stand-in.test.ts / a relay socket / the stand-in asks a test's own routes first, and the trade and 404 take what they leave", Status: "pass"}) {
 		t.Fatal("the captured nested Bun identity was not preserved")
 	}
+}
+
+// The execution kind of each reported result is BEP's alone. The shared capture copies a kind
+// into test-results.jsonl, and the reporter never reads that copy: a copy that says a reused
+// result executed, or the reverse, or says nothing, changes no reported kind, while a status that
+// disagrees with BEP still refuses the capture. The genuine captured invocation keeps its BEP
+// kind when a scratch copy of its records says otherwise.
+func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		label, copied, want string
+		local, remote       bool
+	}{
+		{label: "//example:executed_test", copied: "reused-local", want: "executed"},
+		{label: "//example:local_test", copied: "executed", want: "reused-local", local: true},
+		{label: "//example:remote_test", want: "reused-remote", remote: true},
+	}
+	capture := func(t *testing.T, failed string) string {
+		t.Helper()
+		directory := t.TempDir()
+		writeFile(t, filepath.Join(directory, "configs.json"), "[]")
+		var bep, records bytes.Buffer
+		for _, row := range rows {
+			fmt.Fprintf(&bep, `{"id":{"targetConfigured":{"label":%q}},"configured":{"targetKind":"sh_test rule"}}`+"\n", row.label)
+			id := citarget.ResultID{Label: row.label, Configuration: citarget.ConfigurationID{ID: "cfg"}, Run: 1, Shard: 1, Attempt: 1}
+			var event bazelEvent
+			event.ID.Result, event.Result.Status = &id, "PASSED"
+			event.Result.Local, event.Result.Execution.Remote = row.local, row.remote
+			copied := map[string]any{"id": id, "status": "PASSED"}
+			if row.label == failed {
+				copied["status"] = "FAILED"
+			}
+			if row.copied != "" {
+				copied["execution"] = row.copied
+			}
+			if err := json.NewEncoder(&bep).Encode(event); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.NewEncoder(&records).Encode(copied); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
+		writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
+		return directory
+	}
+	t.Run("each kind is its build event's, whatever the copy says", func(t *testing.T) {
+		batches, err := readBazelResults(capture(t, ""), "checks", otherSHA)
+		if err != nil || len(batches) != 1 || len(batches[0].Records) != len(rows) {
+			t.Fatalf("the capture gave %+v, %v", batches, err)
+		}
+		for _, row := range rows {
+			index := slices.IndexFunc(batches[0].Records, func(record citarget.Record) bool { return record.ID.Label == row.label })
+			if index < 0 || batches[0].Records[index].Execution != row.want {
+				t.Errorf("%s (copied kind %q) reports %+v, want BEP's kind %q", row.label, row.copied, batches[0].Records, row.want)
+			}
+		}
+	})
+	t.Run("a status that disagrees with its build event still refuses the capture", func(t *testing.T) {
+		if batches, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || batches != nil {
+			t.Fatalf("a copied status unlike BEP's gave %+v, %v", batches, err)
+		}
+	})
+	t.Run("the captured invocation keeps its build events' kind", func(t *testing.T) {
+		fixture, err := filepath.Abs("testdata/recorded-run/envoy-client")
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory := t.TempDir()
+		for _, name := range []string{"bep.json", "configs.json", "testlogs"} {
+			if err := os.Symlink(filepath.Join(fixture, name), filepath.Join(directory, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		captured, err := os.ReadFile(filepath.Join(fixture, "test-results.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rewritten bytes.Buffer
+		for line := range strings.Lines(string(captured)) {
+			var record map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatal(err)
+			}
+			if string(record["execution"]) != `"executed"` {
+				t.Fatalf("the captured record holds no copied executed kind: %s", line)
+			}
+			record["execution"] = json.RawMessage(`"reused-remote"`)
+			if err := json.NewEncoder(&rewritten).Encode(record); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, filepath.Join(directory, "test-results.jsonl"), rewritten.String())
+		batches, err := readBazelResults(directory, "envoy-client", otherSHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reported := 0
+		for _, batch := range batches {
+			for _, record := range batch.Records {
+				reported++
+				if record.Execution != "executed" {
+					t.Errorf("%s reports %q from a rewritten copy, want BEP's executed", record.ID.Label, record.Execution)
+				}
+			}
+		}
+		if reported != 7 {
+			t.Fatalf("the captured invocation reported %d results, want all seven", reported)
+		}
+	})
+}
+
+// The reporter's total deadline (--deadline), which the action sets below the whole report
+// step's timeout-minutes, ends a Bazel report run with the reporter's own lines rather than the
+// runner's cut. The built reporter sends the three snapshots of the configured selection to the
+// stub: a deadline already passed sends none, and each line names the deadline and that nothing
+// of it was written; a call still out at the deadline (the stub's hang) is ended then, well
+// before callBound, its line naming the deadline and an unknown outcome and never a stored
+// report, and the two later snapshots are not sent; a deadline that does not come changes
+// nothing; and a deadline that is no RFC 3339 time makes no call. Each unfinished report exits 1.
+func TestTheReportersTotalDeadlineNamesEachReportItDidNotFinish(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	selection, err := filepath.Abs("testdata/configured-selection.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := []string{`Bazel selection configuration ""`, `Bazel selection configuration "race"`, `Bazel selection configuration "natslive race"`}
+	run := func(t *testing.T, mode, deadline string) (result, stub, time.Duration) {
+		t.Helper()
+		s := newStub(t)
+		started := time.Now()
+		got := runReporter(t, binary, t.TempDir(), s.env(mode), "--bazel-selection", selection, "--commit", otherSHA, "--project", "ACME", "--dispatch-cli", s.path, "--deadline", deadline)
+		return got, s, time.Since(started)
+	}
+	notSent := func(deadline string) string {
+		return "not sent: the reporter's total deadline, " + deadline + " (--deadline), passed before this report's call, so nothing of it was written"
+	}
+	t.Run("a deadline already passed sends nothing and names each report", func(t *testing.T) {
+		t.Parallel()
+		deadline := time.Now().Add(-time.Second).UTC().Format(time.RFC3339)
+		got, s, _ := run(t, "store", deadline)
+		var want []line
+		for _, check := range checks {
+			want = append(want, line{Check: check, Outcome: "failed", Why: notSent(deadline)})
+		}
+		expectLines(t, got.stdout, want)
+		if calls := s.calls(t); got.code != 1 || len(calls) != 0 || !strings.Contains(got.stderr, "passed: 3 of 3 Bazel reports were not sent") {
+			t.Errorf("exit %d after %d calls, stderr %q; want exit 1, no call and the deadline named", got.code, len(calls), got.stderr)
+		}
+	})
+	t.Run("a call still out at the deadline is ended, and the later reports are not sent", func(t *testing.T) {
+		t.Parallel()
+		// Whole seconds, as RFC 3339 writes them; 6 s is many times what the stub takes to start.
+		deadline := time.Now().Add(6 * time.Second).Truncate(time.Second).UTC().Format(time.RFC3339)
+		got, s, took := run(t, "hang", deadline)
+		ended := "the reporter's total deadline, " + deadline + " (--deadline), passed while the dispatch command ran, so the reporter ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result. The dispatch command printed: the write went out"
+		expectLines(t, got.stdout, []line{
+			{Check: checks[0], Outcome: "failed", Exit: new(-1), Why: ended},
+			{Check: checks[1], Outcome: "failed", Why: notSent(deadline)},
+			{Check: checks[2], Outcome: "failed", Why: notSent(deadline)},
+		})
+		if calls := s.calls(t); got.code != 1 || len(calls) != 1 || took >= callBound/2 {
+			t.Errorf("exit %d after %d calls in %s; want exit 1 after one call, ended by the deadline and not by callBound (%s)", got.code, len(calls), took, callBound)
+		}
+	})
+	t.Run("a deadline that does not come keeps every call", func(t *testing.T) {
+		t.Parallel()
+		got, s, _ := run(t, "store", time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		lines := parseLines(t, got.stdout)
+		if calls := s.calls(t); got.code != 0 || len(calls) != 3 || len(lines) != 3 {
+			t.Fatalf("exit %d after %d calls, %d lines: %s", got.code, len(calls), len(lines), got.stderr)
+		}
+		for index, l := range lines {
+			if l.Check != checks[index] || l.Outcome != "reported" || l.ResultID == "" {
+				t.Errorf("snapshot %d was not stored as before: %+v", index, l)
+			}
+		}
+	})
+	t.Run("a deadline that is no RFC 3339 time makes no call", func(t *testing.T) {
+		t.Parallel()
+		got, s, _ := run(t, "store", "tomorrow")
+		if calls := s.calls(t); got.code != 2 || got.stdout != "" || len(calls) != 0 || !strings.Contains(got.stderr, `--deadline is an RFC 3339 time, such as 2026-12-10T15:04:05Z, not "tomorrow"`) {
+			t.Errorf("exit %d after %d calls, stdout %q, stderr %q; want exit 2 with no call", got.code, len(calls), got.stdout, got.stderr)
+		}
+	})
 }
 
 func TestGoCasesKeepTheirOwnNestedTerminalEvents(t *testing.T) {
@@ -374,6 +562,12 @@ func TestBazelSelectionReportsEachDeclaredConfiguration(t *testing.T) {
 		if string(sent["configuration"]) != fmt.Sprintf("%q", want[index]) {
 			t.Fatalf("snapshot %d sent another or absent configuration: %s", index, call.stdin)
 		}
+		// The relay sends the changes job's snapshot unchanged: its producer, which Dispatch reads the
+		// check run of, goes as the snapshot named it.
+		var producer map[string]any
+		if err := json.Unmarshal(sent["producer"], &producer); err != nil || !maps.Equal(producer, map[string]any{"job": "changes", "check_run_id": 146500009991.0, "run_id": 47761148249.0, "run_attempt": 1.0}) {
+			t.Fatalf("snapshot %d sent another or absent producer (%v): %s", index, err, call.stdin)
+		}
 		if lines[index].Check != fmt.Sprintf("Bazel selection configuration %q", want[index]) || lines[index].Outcome != "reported" {
 			t.Fatalf("snapshot %d outcome does not name its configuration: %+v", index, lines[index])
 		}
@@ -391,6 +585,19 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := string(raw[0])
+	// withFirst is the file of the first snapshot alone, with change made to its decoded members.
+	withFirst := func(change func(map[string]any)) string {
+		var snapshot map[string]any
+		if err := json.Unmarshal(raw[0], &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		change(snapshot)
+		encoded, err := json.Marshal([]any{snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
 	for _, row := range []struct {
 		name, content, want string
 		missing             bool
@@ -413,6 +620,8 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 		{name: "absent complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": null`, 1) + "]", want: "explicit universe"},
 		{name: "overlapping complement", content: "[" + strings.Replace(first, `"not_selected": []`, `"not_selected": ["//example:checks_test"]`, 1) + "]", want: "overlap"},
 		{name: "incomplete complement", content: "[" + strings.Replace(first, `"reached": ["//example:checks_test"]`, `"reached": []`, 1) + "]", want: "complete complement"},
+		{name: "null producer", content: withFirst(func(snapshot map[string]any) { snapshot["producer"] = nil }), want: "names no producer check run"},
+		{name: "producer with no check run", content: withFirst(func(snapshot map[string]any) { delete(snapshot["producer"].(map[string]any), "check_run_id") }), want: "names no producer check run"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

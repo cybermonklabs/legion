@@ -155,7 +155,7 @@ jobs:
         timeout-minutes: 30
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
@@ -329,9 +329,9 @@ jobs:
       # Runs the 17 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -358,6 +358,19 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the alone unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: alone
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -495,12 +508,12 @@ jobs:
       # DISPATCH_TEST_DATABASE_URL.
       # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
       - name: Test what the race build cannot run at all or at full size
+        id: bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
         # 8 minutes testing (--test_timeout=480) + about 4 minutes compilation = 12 minutes.
         timeout-minutes: 12
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -528,6 +541,19 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the race-impossible unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: race-impossible
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -651,9 +677,9 @@ jobs:
       # harness, dispatch-route-adopt, the modellive/moto vets and the vets of each build that
       # leaves an identity provider out (-tags cipher_no_<kind>).
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -714,6 +740,19 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the skips unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: skips
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -863,10 +902,10 @@ jobs:
       # Run the tests that need a real NATS image, as selected by the natslive tag.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-natslive-step-runs
       - name: Test the container-backed NATS matrix (natslive)
+        id: natslive
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -874,12 +913,12 @@ jobs:
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Integration test envoy and prove the hub behind the NATS auth service
+        id: natslive-plain
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
         env:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
@@ -906,6 +945,30 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the natslive unit's target observations
+        if: ${{ !cancelled() && steps.natslive.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.natslive.outputs.results }}
+          unit: natslive
+      - name: Report the natslive-plain unit's target observations
+        if: ${{ !cancelled() && steps.natslive-plain.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.natslive-plain.outputs.results }}
+          unit: natslive-plain
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks

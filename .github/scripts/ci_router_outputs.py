@@ -38,16 +38,19 @@ bazel/bazel-select.sh event-fields, says whether the run selects as a pull reque
 labels by the script's own reading of that payload. The steps that read
 the repository, Bazel or the network it models instead of running (MODELLED_STEPS): the `select`
 step's outputs are the answer given; the `base` step's `sha` is the --base given, since that step
-fetches main's history to find it; and the `plan` step and the Bazel steps after it write nothing
-(--step-outputs gives what one wrote, the plan's `query` among them). Each step's
-`outcome` is `success` where it ran and `skipped` where it did not. One reader, runs(), decides
+fetches main's history to find it; and the `plan` step, the Bazel steps after it, the
+`selection` step, which reads the files those wrote (bazel/bazel-select.sh report-selection),
+and the `snapshot` upload write nothing (--step-outputs gives what one wrote, including the
+plan's `query` and the upload's `artifact-id`).
+Each step's `outcome` is `success` where it ran and `skipped` where it did not. One reader, runs(), decides
 whether each job and step runs, here and under --steps, --jobs and --ci-jobs. It evaluates the
 subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
 `github.sha`, `github.run_id`, `github.run_attempt`, `github.event.pull_request.number`,
 `github.event.pull_request.draft` (false), `github.event.pull_request.base.sha`,
 `github.event.merge_group.base_sha`, `runner.temp` (the runner's temporary directory,
-/home/runner/work/_temp), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
+/home/runner/work/_temp), `job.check_run_id` (the changes job's own check run, which its selection
+capture writes into the snapshot), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
 under --steps and --jobs an input of the called workflow), `vars.<name>` (a repository variable,
 read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
 and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-event
@@ -69,7 +72,7 @@ not write is empty, as GitHub reads one, and so is an output a needed job did no
 not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --event <name> [--ref <ref>] [--sha <sha>]
-  [--run-id <id>] [--run-attempt <n>] [--base <sha>] [--pull-base <sha>] [--group-base <sha>]
+  [--run-id <id>] [--run-attempt <n>] [--check-run-id <id>] [--base <sha>] [--pull-base <sha>] [--group-base <sha>]
   [--input <name>=<value>]... [--label <name>]...
   [--verdict <output>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--concurrency | --step-env <step name> | --steps <job> [--changes-result <result>]
@@ -83,7 +86,8 @@ steps.select.outputs.<name>. --verdicts sets the tool's answer for every job and
 `{}` and `false`). --ref defaults to a pull request's merge ref (on pull_request and
 pull_request_review, whose payload carries the pull request as well), the queue's branch, or
 refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's `github.run_id`, to
-eleven 1s; --run-attempt, its `github.run_attempt`, to 1. --base is the commit the run is measured
+eleven 1s; --run-attempt, its `github.run_attempt`, to 1; --check-run-id, the changes job's
+`job.check_run_id`, to eleven 2s. --base is the commit the run is measured
 against, forty 3s by default: the commit the
 `base` step finds - the first parent of a pull request's merge commit, the merge base with main
 on a merge group and on a dispatch. --pull-base is the pull request event's own base.sha,
@@ -176,7 +180,8 @@ def known(value):
 
 # The contexts an expression may read, whole: the event's name, the run's ref, commit, id, attempt
 # and repository, the pull request's number, draft, base commit and head repository full_name, the
-# merge group's base commit, the runner's temporary directory, an input, a repository variable, and
+# merge group's base commit, the runner's temporary directory, the job's own check run, an input, a
+# repository variable, and
 # a step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
@@ -191,7 +196,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.merge_group\.base_sha"
-                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
+                      r"|runner\.temp|job\.check_run_id|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # The one read of the labels a run selects with: the event step's output, which
@@ -686,8 +691,11 @@ def evaluated_env(step, evaluator):
 
 # The steps of the changes job this reader models rather than runs: each reads the repository,
 # Bazel or the network. `select` writes the tool's answer (the --verdict values), `base` the --base
-# given, and `plan` and the Bazel steps nothing that an output reads.
-MODELLED_STEPS = ("select", "base", "plan", "setup", "affected")
+# given, and `plan`, the Bazel steps and `selection`, whose report-selection reads the plan, the
+# answer, the base's comparison and the tested graph those steps leave in RUNNER_TEMP, nothing
+# that an output reads. The `snapshot` upload's artifact-id comes only from --step-outputs.
+# Each is still started or skipped by its own `if:`.
+MODELLED_STEPS = ("select", "base", "plan", "setup", "affected", "selection", "snapshot")
 
 
 def run_steps(job, context, answer, base, given):
@@ -861,6 +869,7 @@ def main():
     parser.add_argument("--sha", default="1" * 40)
     parser.add_argument("--run-id", default="1" * 11)
     parser.add_argument("--run-attempt", default="1")
+    parser.add_argument("--check-run-id", default="2" * 11)
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--group-base")
@@ -936,6 +945,7 @@ def main():
     try:
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
+            "job": {"check_run_id": args.check_run_id},
             "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
                        "run_attempt": args.run_attempt,
                        "event": {"pull_request": {"number": 1 if pull_request else None,

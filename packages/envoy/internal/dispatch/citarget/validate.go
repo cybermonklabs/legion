@@ -2,7 +2,6 @@ package citarget
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 )
 
@@ -20,7 +19,7 @@ func ValidateReport(records []Record, summaries []Summary) error {
 	}
 	held := map[ResultID]Record{}
 	for _, record := range records {
-		record.ID.Label = NormalizeLabel(record.ID.Label)
+		record = record.Canonical()
 		if !ValidLabel(record.ID.Label) || record.ID.Configuration.ID == "" || record.ID.Run < 1 || record.ID.Shard < 1 || record.ID.Attempt < 1 {
 			return fmt.Errorf("each result names an absolute target, configuration, and positive run, shard and Bazel attempt")
 		}
@@ -30,7 +29,7 @@ func ValidateReport(records []Record, summaries []Summary) error {
 		if !knownExecution(record.Execution) {
 			return fmt.Errorf("target %s has an unknown execution kind %q", record.ID.Label, record.Execution)
 		}
-		if earlier, ok := held[record.ID]; ok && !reflect.DeepEqual(earlier, record) {
+		if earlier, ok := held[record.ID]; ok && !sameRecord(earlier, record) {
 			return fmt.Errorf("target %s has contradictory duplicates of one immutable result identity", record.ID.Label)
 		}
 		held[record.ID] = record
@@ -50,7 +49,7 @@ func ValidateReport(records []Record, summaries []Summary) error {
 	type key struct{ label, configuration string }
 	seen := map[key]Summary{}
 	for _, summary := range summaries {
-		summary.Label = NormalizeLabel(summary.Label)
+		summary = summary.Canonical()
 		if !ValidLabel(summary.Label) || summary.Configuration == "" || summary.Status == "" || summary.Runs < 0 || summary.Shards < 0 || summary.Total < 0 {
 			return fmt.Errorf("each target summary names a target, configuration and status with nonnegative counts")
 		}

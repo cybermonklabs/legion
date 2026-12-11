@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,10 +15,15 @@ import (
 )
 
 type inventoryStep struct {
-	ID   string            `yaml:"id"`
-	Uses string            `yaml:"uses"`
-	Run  string            `yaml:"run"`
-	With map[string]string `yaml:"with"`
+	ID              string            `yaml:"id"`
+	Name            string            `yaml:"name"`
+	If              string            `yaml:"if"`
+	Uses            string            `yaml:"uses"`
+	Run             string            `yaml:"run"`
+	With            map[string]string `yaml:"with"`
+	Env             map[string]string `yaml:"env"`
+	ContinueOnError string            `yaml:"continue-on-error"`
+	TimeoutMinutes  string            `yaml:"timeout-minutes"`
 }
 
 type inventoryWorkflow struct {
@@ -29,10 +35,21 @@ type inventoryWorkflow struct {
 }
 
 type inventoryAction struct {
+	Outputs map[string]struct {
+		Value string `yaml:"value"`
+	} `yaml:"outputs"`
 	Runs struct {
 		Steps []inventoryStep `yaml:"steps"`
 	} `yaml:"runs"`
 }
+
+// The report action every Bazel test invocation is reported through, the common action that runs
+// a unit's leg, and the script of a direct invocation.
+const (
+	reportAction  = "./.github/actions/dispatch-results"
+	commonAction  = "./.github/actions/bazel-test"
+	directCapture = ".github/scripts/bazel-test-direct.sh"
+)
 
 func readInventoryYAML(t *testing.T, root, path string, into any) {
 	t.Helper()
@@ -50,8 +67,8 @@ func readInventoryYAML(t *testing.T, root, path string, into any) {
 //ci:reads .github/scripts/ci_router_outputs.py TestEveryBazelTestInvocationReportsTargets imports the selector's workflow expression evaluator
 //ci:reads .github/scripts/ci_ok_classes.py TestEveryBazelTestInvocationReportsTargets imports the evaluator's CI class reader
 //ci:reads .github/scripts/ci-ok-classes.jq TestEveryBazelTestInvocationReportsTargets declares the class reader's data
-//ci:reads .github/workflows/** TestEveryBazelTestInvocationReportsTargets reads every workflow's invocations and entry events
-//ci:reads .github/actions/bazel-test/action.yml TestEveryBazelTestInvocationReportsTargets reads the shared target-report adapter
+//ci:reads .github/workflows/** TestEveryBazelTestInvocationReportsTargets reads every workflow's invocations, their report steps and entry events
+//ci:reads .github/actions/bazel-test/action.yml TestEveryBazelTestInvocationReportsTargets reads the common action's steps and its invoked and results outputs
 //ci:reads .github/actions/dispatch-results/action.yml TestEveryBazelTestInvocationReportsTargets executes the report planner's event admission
 
 func (workflow inventoryWorkflow) events() []string {
@@ -75,6 +92,22 @@ func (workflow inventoryWorkflow) events() []string {
 	}
 }
 
+// TestEveryBazelTestInvocationReportsTargets is the producer census. Each execution the
+// selector's model holds (`bazel-select.sh units`: each test step of a workflow job that runs a
+// unit) is a step of the common action, and each direct call of bazel-test-direct.sh is an
+// invocation of a unit of its job; each such producer has an id, and exactly one step of its
+// job reports that producer's results output with its unit and the job's DISPATCH_RESULTS
+// configuration. That directory is the producer's own capture, so the report's Bazel
+// configuration is the producer's own (configs.json). The report runs after the producer, in a
+// step of its own: `!cancelled()` and the producer's `invoked`, so a failed test still reports
+// and a skipped producer reports nothing, `continue-on-error`, and a whole-step timeout-minutes
+// that STEP_TIMEOUT_MINUTES repeats for the reporter's total deadline, which each report step of
+// the action with bazel-selection carries too. Producers that never both run, each pair's if:
+// contradicting on one expression, may share one report: its if: covers each one's `invoked`,
+// and its bazel-results (sharedResults) joins their results outputs with ||, which gives the one
+// that ran. A build or list-only step runs no test, and no report reads it. Each producer's entry
+// workflows and events are run through the report action's real planner, which sends from
+// ci.yaml and large-pr-lanes.yaml alone.
 func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs("../../../..")
@@ -100,14 +133,17 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 	if err := json.Unmarshal(output, &units); err != nil {
 		t.Fatal(err)
 	}
+	// The common action reports nothing itself, which would send each invocation a second time
+	// beside its job's report step: it hands the job the leg's start and captured directory.
 	var adapter inventoryAction
 	readInventoryYAML(t, root, ".github/actions/bazel-test/action.yml", &adapter)
-	commonReports := false
 	for _, step := range adapter.Runs.Steps {
-		if step.Uses == "./.github/actions/dispatch-results" && step.With["unit"] == "${{ inputs.unit }}" &&
-			step.With["bazel-results"] == "${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}" {
-			commonReports = true
+		if step.Uses == reportAction {
+			t.Errorf("the common Bazel action reports in its step %q, so its job's report step would report each invocation again", step.Name)
 		}
+	}
+	if adapter.Outputs["invoked"].Value != "${{ steps.run.outputs.invoked }}" || adapter.Outputs["results"].Value != "${{ steps.run.outputs.results }}" {
+		t.Errorf("the common Bazel action hands its job no invoked and results of its run step: %+v", adapter.Outputs)
 	}
 	workflows := map[string]inventoryWorkflow{}
 	entries, err := os.ReadDir(filepath.Join(root, ".github/workflows"))
@@ -143,12 +179,7 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 		}
 		checked[key] = true
 		workflow := "cybermonklabs/legion/" + entry + "@refs/heads/main"
-		command := exec.Command("bash", "-c", plan)
-		command.Dir = root
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
-			"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=not-readable", "BAZEL_SELECTION=", "UNIT=checks", "CONFIG=",
-			"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + event, "GITHUB_WORKFLOW_REF=" + workflow}
-		output, err := command.CombinedOutput()
+		output, err := runPlanner(t, root, plan, "not-readable", "checks", event, workflow)
 		if admitted {
 			if err == nil || !strings.Contains(string(output), "::error") || strings.Contains(string(output), "::notice") {
 				t.Errorf("%s should reach report validation, not be silently unsent: %v %s", key, err, output)
@@ -202,62 +233,247 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 		}
 		return answer
 	}
-	invocations := 0
+	// The model's executions: for each workflow job and unit, how many of its steps run a test.
+	modeled := map[string]int{}
 	for job, own := range units {
-		for unit, modeled := range own {
-			for _, run := range modeled.Runs {
+		for unit, model := range own {
+			for _, run := range model.Runs {
+				tests := 0
 				for _, step := range run.Steps {
-					if step.Command != "test" {
-						continue
+					if step.Command == "test" {
+						tests++
 					}
-					invocations++
-					if !commonReports {
-						t.Errorf("%s/%s (%s job %s, %d legs) has no target report associated with its captured invocation", job, unit, run.Workflow, run.Job, modeled.Legs)
-					}
-					t.Logf("common %s/%s (%s:%s; %d legs): %v", job, unit, run.Workflow, run.Job, modeled.Legs, producerEvents(run.Workflow))
 				}
+				key := run.Workflow + ":" + run.Job + ":" + unit
+				if tests > 0 && modeled[key] == 0 {
+					t.Logf("modeled %s/%s (%s job %s; %d legs): %d test step(s)", job, unit, run.Workflow, run.Job, model.Legs, tests)
+				}
+				modeled[key] = max(modeled[key], tests)
 			}
 		}
 	}
-	direct := 0
+	census := map[string]int{}
+	common, direct := 0, 0
 	rawTest := regexp.MustCompile(`(?:^|[[:space:];|&])(?:bazel|bazelisk)[[:space:]]+test(?:[[:space:]]|$)`)
 	for path, workflow := range workflows {
 		for job, body := range workflow.Jobs {
-			for index, step := range body.Steps {
-				tests := step.With["command"] == "" || step.With["command"] == "test"
-				if step.Uses == "./.github/actions/bazel-test" && tests && step.With["list-only"] != "true" && strings.TrimSpace(step.With["dispatch-results"]) == "" {
-					t.Errorf("%s:%s step %d (%s/%s) passes no dispatch-results configuration", path, job, index+1, step.With["job"], step.With["unit"])
-				}
+			type producer struct {
+				index      int
+				unit, kind string
 			}
-			for _, step := range body.Steps {
+			producers := map[string]producer{}
+			untested := map[string]bool{}
+			for index, step := range body.Steps {
 				if rawTest.MatchString(step.Run) {
 					t.Errorf("%s:%s has an unreported direct Bazel test invocation (step %q)", path, job, step.ID)
 				}
-				if !strings.Contains(step.Run, ".github/scripts/bazel-test-direct.sh ") {
+				var unit, kind string
+				switch {
+				case step.Uses == commonAction:
+					if command := step.With["command"]; command != "" && command != "test" || step.With["list-only"] == "true" {
+						if step.ID != "" {
+							untested[step.ID] = true
+						}
+						continue
+					}
+					unit, kind = step.With["unit"], "common"
+					census[path+":"+job+":"+unit]++
+					common++
+				case strings.Contains(step.Run, directCapture+" "):
+					words := strings.Fields(step.Run[strings.Index(step.Run, directCapture)+len(directCapture):])
+					if len(words) < 3 {
+						t.Errorf("%s:%s step %d calls %s with no job, unit and invocation", path, job, index+1, directCapture)
+						continue
+					}
+					unit, kind = strings.Trim(words[1], `"'`), "direct"
+					direct++
+					if modeled[path+":"+job+":"+unit] == 0 {
+						t.Errorf("%s:%s direct invocation %q runs unit %q, of which the selector's model gives this job no test step", path, job, step.ID, unit)
+					}
+				default:
 					continue
 				}
-				direct++
 				if step.ID == "" {
-					t.Errorf("%s:%s direct invocation has no identity for its report", path, job)
+					t.Errorf("%s:%s %s invocation of unit %s (step %d) has no id, so no report can read its results", path, job, kind, unit, index+1)
 					continue
 				}
-				matches := 0
-				for _, report := range body.Steps {
-					if report.Uses == "./.github/actions/dispatch-results" && report.With["bazel-results"] == "${{ steps."+step.ID+".outputs.results }}" && report.With["unit"] != "" {
-						matches++
+				producers[step.ID] = producer{index: index, unit: unit, kind: kind}
+			}
+			// Each report step's members: the producers whose results output it reads, in the order
+			// its bazel-results first names them.
+			members := map[int][]string{}
+			for at, report := range body.Steps {
+				if report.Uses != reportAction {
+					continue
+				}
+				if report.With["bazel-selection"] != "" && unbounded(report) {
+					t.Errorf("%s:%s selection report %q has timeout-minutes %q and STEP_TIMEOUT_MINUTES %q: the whole step needs its bound, and the reporter its total deadline below it", path, job, report.Name, report.TimeoutMinutes, report.Env["STEP_TIMEOUT_MINUTES"])
+				}
+				if report.With["bazel-results"] == "" {
+					continue
+				}
+				for _, read := range readsResults.FindAllStringSubmatch(report.With["bazel-results"], -1) {
+					if !slices.Contains(members[at], read[1]) {
+						members[at] = append(members[at], read[1])
 					}
 				}
-				if matches != 1 {
-					t.Errorf("%s:%s direct invocation %s has %d associated reports, want one", path, job, step.ID, matches)
+				for _, member := range members[at] {
+					if untested[member] {
+						t.Errorf("%s:%s report %q reads %s, a build or list-only step that runs no test", path, job, report.Name, member)
+					} else if _, known := producers[member]; !known {
+						t.Errorf("%s:%s report %q reads %s, which is no test invocation of this job", path, job, report.Name, member)
+					}
 				}
-				t.Logf("direct %s:%s:%s: %v", path, job, step.ID, producerEvents(path))
+				if len(members[at]) == 0 {
+					continue
+				}
+				if want := sharedResults(members[at]); report.With["bazel-results"] != want {
+					t.Errorf("%s:%s report %q reads bazel-results %q, not %q, its producers' results joined by ||", path, job, report.Name, report.With["bazel-results"], want)
+				}
+				if want := coveringIf(members[at]); report.If != want {
+					t.Errorf("%s:%s report %q runs on %q, not %q: after each start of its producers, whatever their tests did", path, job, report.Name, report.If, want)
+				}
+				// Producers that share one report never both run: each pair's if: conditions
+				// contradict on one expression.
+				var exclusive []string
+				for i, first := range members[at] {
+					for _, second := range members[at][i+1:] {
+						a, b := producers[first], producers[second]
+						expression, ok := exclusiveOn(body.Steps[a.index].If, body.Steps[b.index].If)
+						if !ok {
+							t.Errorf("%s:%s report %q is shared by %s (if: %q) and %s (if: %q), whose conditions contradict on no one expression", path, job, report.Name, first, body.Steps[a.index].If, second, body.Steps[b.index].If)
+							continue
+						}
+						exclusive = append(exclusive, fmt.Sprintf("%s/%s on %s", first, second, expression))
+					}
+				}
+				if len(exclusive) > 0 {
+					t.Logf("shared report %s:%s %q: %s", path, job, report.Name, strings.Join(exclusive, "; "))
+				}
+			}
+			for id, made := range producers {
+				var reports []int
+				for at, read := range members {
+					if slices.Contains(read, id) {
+						reports = append(reports, at)
+					}
+				}
+				if len(reports) != 1 {
+					t.Errorf("%s:%s %s invocation %s has %d associated reports, want one", path, job, made.kind, id, len(reports))
+					continue
+				}
+				report := body.Steps[reports[0]]
+				switch {
+				case reports[0] < made.index:
+					t.Errorf("%s:%s report %q runs before its producer %s", path, job, report.Name, id)
+				case report.With["unit"] != made.unit:
+					t.Errorf("%s:%s report %q names unit %q, and its producer %s runs unit %q", path, job, report.Name, report.With["unit"], id, made.unit)
+				case strings.TrimSpace(report.With["config"]) == "":
+					t.Errorf("%s:%s report %q passes no DISPATCH_RESULTS configuration", path, job, report.Name)
+				case report.ContinueOnError != "true":
+					t.Errorf("%s:%s report %q can fail its job", path, job, report.Name)
+				case unbounded(report):
+					t.Errorf("%s:%s report %q has timeout-minutes %q and STEP_TIMEOUT_MINUTES %q: the whole step needs its bound, and the reporter its total deadline below it", path, job, report.Name, report.TimeoutMinutes, report.Env["STEP_TIMEOUT_MINUTES"])
+				}
+				t.Logf("%s %s:%s:%s (unit %s) -> %q: %v", made.kind, path, job, id, made.unit, report.Name, producerEvents(path))
 			}
 		}
 	}
-	if invocations == 0 || direct == 0 {
-		t.Fatalf("incomplete inventory: %d common invocations and %d direct invocations", invocations, direct)
+	for key, got := range census {
+		if modeled[key] == 0 {
+			t.Errorf("the workflow holds %d producer(s) of %s, of which the selector's model gives no test step", got, key)
+		}
 	}
-	t.Logf("inventory retained %d common execution shapes and %d direct invocations", invocations, direct)
+	for key, want := range modeled {
+		if census[key] != want {
+			t.Errorf("the selector's model gives %s %d test step(s), and the workflow holds %d producer(s) of it", key, want, census[key])
+		}
+	}
+	if common == 0 || direct == 0 {
+		t.Fatalf("incomplete inventory: %d common invocations and %d direct invocations", common, direct)
+	}
+	t.Logf("inventory associated %d common and %d direct invocations with one report each", common, direct)
+}
+
+// runPlanner runs the report action's plan step through bash in root, with the planner's
+// environment for a bazel-results report of results and unit on event from the workflow ref
+// workflow, and answers its combined output.
+func runPlanner(t *testing.T, root, plan, results, unit, event, workflow string) ([]byte, error) {
+	t.Helper()
+	command := exec.Command("bash", "-c", plan)
+	command.Dir = root
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
+		"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=" + results, "BAZEL_SELECTION=", "UNIT=" + unit, "CONFIG=", "STEP_TIMEOUT_MINUTES=5",
+		"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + event, "GITHUB_WORKFLOW_REF=" + workflow}
+	return command.CombinedOutput()
+}
+
+// readsResults finds each producer whose results output a report's bazel-results reads.
+var readsResults = regexp.MustCompile(`steps\.([A-Za-z0-9_-]+)\.outputs\.results`)
+
+// sharedResults is the bazel-results of a report of members, producers that never both run: their
+// results outputs joined by ||, which gives the results of the one member that ran.
+func sharedResults(members []string) string {
+	results := make([]string, 0, len(members))
+	for _, member := range members {
+		results = append(results, "steps."+member+".outputs.results")
+	}
+	return "${{ " + strings.Join(results, " || ") + " }}"
+}
+
+// unbounded says whether a report step in a Bazel mode lacks a whole-step timeout-minutes that its
+// STEP_TIMEOUT_MINUTES repeats, from which the action sets the reporter's total deadline.
+func unbounded(report inventoryStep) bool {
+	return report.TimeoutMinutes == "" || report.Env["STEP_TIMEOUT_MINUTES"] != report.TimeoutMinutes
+}
+
+// coveringIf is the if: of a report of members: after any cancellation-free end of the steps
+// before it, wherever one of its members started Bazel.
+func coveringIf(members []string) string {
+	var started []string
+	for _, member := range members {
+		started = append(started, "steps."+member+".outputs.invoked == 'true'")
+	}
+	if len(started) == 1 {
+		return "${{ !cancelled() && " + started[0] + " }}"
+	}
+	return "${{ !cancelled() && (" + strings.Join(started, " || ") + ") }}"
+}
+
+// comparison is one term of a step's if: `<expression> == '<literal>'` or `!= '<literal>'`.
+var comparison = regexp.MustCompile(`^(.+?)\s*(==|!=)\s*'([^']*)'$`)
+
+// exclusiveOn answers the expression on which two if: conditions contradict, each a plain &&
+// of comparisons with literals: one says the expression is a literal that the other says it is
+// not, or each names another literal. A condition of another form contradicts nothing.
+func exclusiveOn(first, second string) (string, bool) {
+	terms := func(condition string) [][]string {
+		condition = strings.TrimSpace(condition)
+		if inner, wrapped := strings.CutPrefix(condition, "${{"); wrapped {
+			condition = strings.TrimSpace(strings.TrimSuffix(inner, "}}"))
+		}
+		if condition == "" || strings.Contains(condition, "||") || strings.Contains(condition, "(") {
+			return nil
+		}
+		var parsed [][]string
+		for _, term := range strings.Split(condition, "&&") {
+			match := comparison.FindStringSubmatch(strings.TrimSpace(term))
+			if match == nil {
+				return nil
+			}
+			parsed = append(parsed, match[1:])
+		}
+		return parsed
+	}
+	firstTerms, secondTerms := terms(first), terms(second)
+	for _, a := range firstTerms {
+		for _, b := range secondTerms {
+			if a[0] == b[0] && (a[1] != b[1] && a[2] == b[2] || a[1] == "==" && b[1] == "==" && a[2] != b[2]) {
+				return a[0], true
+			}
+		}
+	}
+	return "", false
 }
 
 //ci:reads .github/actions/dispatch-results/action.yml TestUnadmittedTargetProducersSendNothingAndNameTheirIdentity executes the report planner
@@ -284,11 +500,7 @@ func TestUnadmittedTargetProducersSendNothingAndNameTheirIdentity(t *testing.T) 
 	} {
 		t.Run(row.event+":"+row.entry, func(t *testing.T) {
 			workflow := "cybermonklabs/legion/" + row.entry + "@refs/heads/main"
-			command := exec.Command("bash", "-c", plan)
-			command.Dir = root
-			command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "REPORT=", "OUTCOMES=", "BAZEL_RESULTS=not-readable", "BAZEL_SELECTION=", "UNIT=checks", "CONFIG=",
-				"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + row.event, "GITHUB_WORKFLOW_REF=" + workflow}
-			output, err := command.CombinedOutput()
+			output, err := runPlanner(t, root, plan, "not-readable", "checks", row.event, workflow)
 			if err != nil {
 				t.Fatalf("unadmitted producer failed instead of making no report: %v %s", err, output)
 			}

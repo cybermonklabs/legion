@@ -1033,7 +1033,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 // an ordinary check, whatever its ci_check says.
 func validCICheck(check model.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes).Rule == "" && !holdsRecordedResult
 }
 
 // refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409

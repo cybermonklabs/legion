@@ -16,6 +16,10 @@ import { z } from "zod";
 //   - GET /repos/{owner}/{repo}, the repository's default branch;
 //   - GET /repos/{owner}/{repo}/compare/{base}...{head}, with the requested comparison order;
 //   - GET /repos/{owner}/{repo}/check-runs/{id}, the one check run Dispatch reads by its id;
+//   - GET /repos/{owner}/{repo}/actions/jobs/{id}, the job of a check run Dispatch reads by the
+//     check run's id (githubapp.Client.ActionsJobOfCheckRun): the run, attempt, name and commit
+//     of the run that check run was added for, and a check_run_url naming that check run, which
+//     is GitHub's own answer for every job whose id is its check run's;
 //   - GET /repos/{owner}/{repo}/git/trees/{sha}:{dir} and GET .../git/blobs/{sha}, the reads of
 //     githubapp.Client.Dir and DirFiles;
 //   - GET /repos/{owner}/{repo}/contents/{path}?ref={sha}, the read of githubapp.Client.File, by
@@ -87,6 +91,20 @@ function checkRunRecord(run: ActionsRun, listed: boolean): Record<string, unknow
     record.output = { title: null, summary: null };
   }
   return record;
+}
+
+/** The job GitHub answers for run's check run, read by that check run's id. */
+function jobRecord(run: ActionsRun, base: string): Record<string, unknown> {
+  return {
+    id: run.checkRunId,
+    run_id: run.runId,
+    run_attempt: run.runAttempt,
+    name: run.checkRunName,
+    head_sha: run.headSha ?? run.sha,
+    status: run.conclusion === undefined ? "in_progress" : "completed",
+    conclusion: run.conclusion ?? null,
+    check_run_url: `${base}/repos/${run.repository}/check-runs/${run.checkRunId}`,
+  };
 }
 
 /** The two variables a runner sets in a job granted `id-token: write`. */
@@ -582,6 +600,13 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           const run = checkRuns.get(`${repository}#${checkRun[1]}`);
           if (run === undefined) return notFound(`check run ${checkRun[1]}`);
           return Response.json(checkRunRecord(run, false));
+        }
+
+        const job = rest.match(/^actions\/jobs\/(\d+)$/);
+        if (job !== null) {
+          const run = checkRuns.get(`${repository}#${job[1]}`);
+          if (run === undefined) return notFound(`job ${job[1]}`);
+          return Response.json(jobRecord(run, base));
         }
 
         // `git/trees/{sha}:{dir}`, the ":" kept and the "/" of the directory percent-encoded, as

@@ -125,7 +125,8 @@ func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 type workflowJobs checkrunjob.Jobs
 
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
-// changes: a check run's name and commit, by repository and id, what the spec files hold, by
+// changes: a check run's name and commit, by repository and id, the job of a check run, by
+// repository and the check run's id, what the spec files hold, by
 // repository and commit, what a workflow file says of its jobs, and of its job that calls ci.yaml,
 // by repository, commit and path, and a commit's parents, by repository and commit. A
 // repository's default branch can change, since its owner can rename it or name another, so it
@@ -144,6 +145,7 @@ type Reads struct {
 	parents         *bytelru.Cache[string, []byte]
 	mergeBases      *bytelru.Cache[string, []byte]
 	runContexts     *bytelru.Cache[string, []byte]
+	actionsJobs     *bytelru.Cache[string, []byte]
 }
 
 // The cache bounds: a check run is a hundred bytes, a commit's checks a few hundred
@@ -154,7 +156,8 @@ type Reads struct {
 // among them until newer ones push them out; a commit's parents are a commit's name or two, so
 // the parents' cache holds some ten thousand commits' parents.
 // Merge bases are one commit each; run contexts hold only the immutable entry,
-// event and head of an exact run attempt, not its changing status or conclusion.
+// event and head of an exact run attempt, not its changing status or conclusion, and a check
+// run's job only its run, attempt, name and commit, a hundred bytes.
 const (
 	specCheckRunCacheBytes      = 1 << 20
 	specChecksCacheBytes        = 16 << 20
@@ -163,6 +166,7 @@ const (
 	specParentCacheBytes        = 1 << 20
 	specMergeBaseCacheBytes     = 1 << 20
 	specRunContextCacheBytes    = 1 << 20
+	specActionsJobCacheBytes    = 1 << 20
 )
 
 // defaultBranchWindow is how long DefaultBranch holds what GitHub named a repository's default
@@ -179,6 +183,7 @@ func (c *Reads) init() {
 		c.parents = bytelru.New[string, []byte](specParentCacheBytes)
 		c.mergeBases = bytelru.New[string, []byte](specMergeBaseCacheBytes)
 		c.runContexts = bytelru.New[string, []byte](specRunContextCacheBytes)
+		c.actionsJobs = bytelru.New[string, []byte](specActionsJobCacheBytes)
 	})
 }
 
@@ -241,6 +246,22 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 			return githubapp.CheckRun{}, err
 		}
 		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
+	})
+}
+
+// ActionsJob is the job of check run id of reader's repository, as GitHub records it
+// (githubapp.Client.ActionsJobOfCheckRun, which addresses the job by the check run's id and
+// refuses a job whose check_run_url names another): the process's cached answer, or GitHub's. A
+// job's run, attempt, name and commit never change, so a read is kept for the life of the process;
+// a refused read is kept not at all.
+func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, id int64) (githubapp.ActionsJob, error) {
+	c.init()
+	return readCached(c.actionsJobs, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.ActionsJob, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return githubapp.ActionsJob{}, err
+		}
+		return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, id)
 	})
 }
 

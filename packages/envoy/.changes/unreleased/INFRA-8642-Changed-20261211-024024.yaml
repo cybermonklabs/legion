@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Bazel target and selection report calls require an acknowledgement of a stored write.
+  An unserved report route, resource or credential refusal, proxy failure or unknown write outcome
+  fails the reporting step instead of continuing as a missing-route compatibility skip.
+  The reporter keeps its per-call and total deadlines, and spec-file result reporting is unchanged.
+time: 2026-12-11T02:40:24Z
+custom:
+  Issue: INFRA-8642

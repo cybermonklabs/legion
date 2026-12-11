@@ -228,6 +228,7 @@ const CASES: readonly WriteRowCase[] = [
         universe: [],
         reached: [],
         not_selected: [],
+        producer: { job: "changes", check_run_id: 97, run_id: 73, run_attempt: 1 },
       }),
   },
   {
@@ -778,7 +779,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
     const least = instance(first.schema, "least");
-    // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route
+    // Dispatch's keyed layer names the key back on every answer it gives a keyed write
     // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
     // request_keys_test.go), so its own least answer naming no key back came from something in its
     // place: it is no answer of the call's, whatever it holds, and the client compares none of it

@@ -124,6 +124,22 @@ The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
+## Report steps
+
+Each job that runs a browser target reports what it ran in report steps of its own at its end, after its uploads, as .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own says for every Bazel test leg: the report spends none of the browser step's bound, and a slow report delays no blob upload the merge job reads.
+Producers that never both run share one report step, so this file stays within check-workflow-files.sh's 64,000 bytes:
+
+- the shard job's full-lane step `full`, pull-request-lane step `pull-request` and direct step `direct-bazel`: `direct-bazel` runs where `inputs.ci-ok-changes` is empty and the other two where it is not, and `full` and `pull-request` part on `inputs.lane` (`!= 'pull-request'` and `== 'pull-request'`);
+
+- each of the alone, multiprocess, embedder and visual jobs' `bazel` and `direct-bazel` steps, which part on `inputs.ci-ok-changes` (`!= ''` and `== ''`).
+
+The shard job's reference rows, `references`, have a report of their own.
+A shared report's `if:` covers each member's `invoked`, and its `bazel-results` is each member's results joined by `||`, which gives the one member's results that exist: no two members both run, so no two produce results.
+`TestEveryBazelTestInvocationReportsTargets` holds each producer to exactly one report, each shared report to that expression, and each pair of its members to `if:` conditions that contradict on one expression.
+
+Each report step's `timeout-minutes: 5`, which its `STEP_TIMEOUT_MINUTES` repeats, is a preparation bound, not a measurement: the budget rule above needs the report step's measured maximum, which hosted runs give only once the reporting reaches `main`.
+Until then the table above and each job's head comment leave the report steps out of the job sums; those figures replace the preparation bound, and where one would carry a job further over its ceiling, a step of that job is made faster by at least the difference.
+
 
 ## Bazel units
 
@@ -335,7 +351,8 @@ the thirteen reads took 0–3 seconds each. That run does not measure the rate o
 If the first read fails, the job has two minutes to read the same caller's artifact from the
 same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
 outside the served directory: a process that outlives its timeout cannot alter the fallback's
-files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+files. The job moves only the successful attempt's directory into `web/dist`, through
+.github/scripts/dispatch-browser-place-artifact.sh. Its budget
 allows one second for the move, using the shard census's binary placement as a reference.
 No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
 
@@ -672,6 +689,8 @@ size and digest from it.
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+The copy is the binaries arm of .github/scripts/dispatch-browser-place-artifact.sh, given the
+first read's outcome; the dashboard steps run its dashboard arm.
 
 ## Shard executable bits
 
@@ -720,8 +739,8 @@ through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
 (.github/docker/browser.Dockerfile) and started here, in the background, on the same
-127.0.0.1:18333. Its data directory and its log go under $RUNNER_TEMP, which the run
-keeps and the checkout never sees.
+127.0.0.1:18333, by .github/scripts/dispatch-browser-start-store.sh. Its data directory and its
+log go under $RUNNER_TEMP, which the run keeps and the checkout never sees.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -1224,15 +1243,18 @@ median 428 s over the legs its budget was read from.
 ## Alone binaries
 
 What the binaries job built, in place of this job's own actions/setup-go
-and go-envoy cache restore, which are gone: the shard job's step of this name says why,
-and this job runs the same two scripts from the same directory.
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
+select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
+(packages/dispatch/e2e/harness-real-broker.ts).
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
 ## Alone executable bits
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -1501,7 +1523,8 @@ Where each holds a lazily loaded file the other does not hold with the same byte
 way, it builds nothing and its last line is empty. Otherwise it builds the release tags newest
 first, below B's own release, with build-dispatch-build.sh into $RUNNER_TEMP/dispatch-retention,
 and takes the first whose web dist holds witnesses both ways with A; its last line is then that
-build's directory. The step prints the tool's report and hands its last line to the two-builds
+build's directory. The step, through .github/scripts/dispatch-browser-retention-pair.sh, prints the
+tool's report and hands its last line to the two-builds
 step as DISPATCH_E2E_RETENTION_BUILD, so that step's retention rows roll over the build this step
 took and build nothing inside the browser step's budget, and where the line is empty they skip
 with the pair's verdict as their reason. A walk the tool cannot finish - a candidate whose build
@@ -1995,18 +2018,18 @@ setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
 One step carries a budget of its own: "Reading one, the rows", which calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds that wait rather than measuring it - three attempts, each bounded by
-`timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
-The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
-exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
-takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
-has a measured maximum of 4 s; it now also runs
-packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
-full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
-six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
-three runs;
-counted at a whole second, (4 + 1) x 1.15 = 5.75 s, and 210 + 5.75 = 215.75 s, at the next
-whole minute above, is the 4 min that step carries. The rule's two-minute floor does not bind.
+ladder bounds transient failures rather than measuring them: up to three attempts, each bounded
+by `timeout 30`, with waits of 10 s and 20 s between them. A bound takes no 15 per cent.
+The paginated read supplies no selected response for a rate-limit decision. An unclassified
+attempt that exits 1 still reads GitHub's rate_limit route, bounded by its own `timeout 30`.
+Separately, the failed trace's validated final response supplies permanent-answer evidence.
+A known permanent refusal stops before a budget probe, ladder pause or restart.
+The helper returns 77, which this reader converts to its existing status 1 and one contextual
+error, without an output file. A headerless secondary limit still retains the transient ladder.
+Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
+The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists.
+Its configured budget remains four minutes, above the transient ladder bound.
+The rule's two-minute floor does not bind.
 
 A spent API budget is not in that bound: when the rate_limit route shows the core budget this
 read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that falls at least

@@ -26,6 +26,7 @@ func targetReportBody(commit string) map[string]any {
 
 func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 	t.Parallel()
+	targetCapacityRows(t)
 	t.Run("anonymous target and selection reports require authentication", func(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		for _, report := range []struct {
@@ -80,6 +81,9 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 		{name: "A2 merge group cannot report a member head", changes: []func(map[string]any){queueRun}, commit: actionsPullHead, want: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "A3 and A4 scheduled whole-unit run stores its actual targets and infers no selection", changes: []func(map[string]any){scheduledRun}, commit: actionsScheduleCommit, tree: actionsScheduleCommit, event: "schedule", job: "go-checks", want: http.StatusCreated},
 		{name: "A5 review entry retains called job identity", base: actionsProbeReviewClaims, commit: actionsReviewHead, tree: actionsReviewMerge, event: "pull_request_review", job: "probe / probe", want: http.StatusCreated},
+		{name: "A5 review entered through another workflow than large-pr-lanes.yaml", base: actionsProbeReviewClaims, changes: []func(map[string]any){func(claims map[string]any) {
+			claims["workflow_ref"] = actionsRepository + "/" + actionsCIWorkflowPath + "@refs/pull/7753/merge"
+		}}, commit: actionsReviewHead, want: http.StatusForbidden, code: "WORKFLOW_NOT_LARGE_PR_LANES"},
 		{name: "A6 admitted reusable invocation", changes: []func(map[string]any){workflowRefs(actionsCalledWorkflowPath), func(claims map[string]any) { claims["check_run_id"] = fmt.Sprint(actionsCalledCheckRun) }}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "envoy-go / envoy-go", want: http.StatusCreated},
 		{name: "A6 admitted docs invocation keeps its own job", changes: []func(map[string]any){workflowRefs(".github/workflows/docs-site.yaml")}, commit: actionsPullHead, tree: actionsMergeCommit, event: "pull_request", job: "docs / build-share", want: http.StatusCreated, setup: func(rig *actionsResultsRig) {
 			rig.github.workflows[actionsMergeCommit][actionsCIWorkflowPath] += "  docs:\n    uses: ./.github/workflows/docs-site.yaml\n"
@@ -176,12 +180,14 @@ func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 	t.Parallel()
 	selectionRecordedComparisonRows(t)
 	selectionAtomicComplementRows(t)
+	selectionCapacityRows(t)
 	rig := newActionsResultsRig(t)
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
 	body := map[string]any{
 		"commit": actionsPullHead, "base": actionsOtherCommit, "configuration": "ci", "tested_tree": actionsMergeCommit,
 		"universe": []any{map[string]any{"label": "//example:checks_test", "tags": []string{}}},
 		"reached":  []string{"//example:checks_test"}, "not_selected": []string{"//example:checks_test"},
+		"producer": relayProducer(targetChangesCheckRun),
 	}
 	response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
 	if response.Code != http.StatusBadRequest {
@@ -227,7 +233,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 			rig := newActionsResultsRig(t)
 			rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 			rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-			token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+			token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 			body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 			row.change(body)
 			response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
@@ -250,7 +256,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 		body["reached"], body["not_selected"] = []string{"//example:checks_test"}, []string{}
 		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)
@@ -270,7 +276,7 @@ func selectionAtomicComplementRows(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 		rig.github.compares["main..."+actionsScheduleCommit] = "behind"
-		token := targetChangesToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
+		token := targetRelayToken(t, rig, "pull_request", "refs/pull/7706/merge", actionsMergeCommit, actionsPullHead)
 		body := selectionBody(actionsPullHead, actionsMergeCommit, actionsScheduleCommit, "")
 		body["universe"], body["reached"], body["not_selected"] = []any{}, []string{}, []string{}
 		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/"+actionsProject+"/ci-selections", body, token)

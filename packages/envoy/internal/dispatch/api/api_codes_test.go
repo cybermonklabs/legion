@@ -38,9 +38,6 @@ var v1CodeExceptions = map[string]string{
 	// The marked status write's refusal of a write_id an event already carries (POST
 	// /api/v2/issues/{key}/status-writes).
 	"WRITE_ID_TAKEN 409": bothVersionRowCode,
-	// The v1 CI target and selection report routes answer an unknown project with this code,
-	// apart from the router's own NOT_FOUND for a route it does not serve.
-	"CI_REPORT_PROJECT_NOT_FOUND 404": "new v1-only CI target/selection report resource refusal",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

@@ -2,14 +2,28 @@ kind: Added
 body: |-
   A Verification check can name a Bazel target, an exact test case and a declared configuration
   set with ci_target, ci_test and ci_config. These attributes are readable now at schema 16 and
-  creatable in the next release at schema 17. CI jobs report target results and the selection
-  through the existing reporter, and Dispatch derives the check's result from those records.
+  creatable in the next release at schema 17. CI jobs report target results through the existing
+  reporter, and ci.yaml's selection-report relay sends unchanged the snapshot changes uploaded.
+  The changes job references no secret, so secret masking cannot suppress its bazel_units output.
+  Dispatch accepts selection reports only from the relay, and only when GitHub records the
+  snapshot's producing check run as changes of the same run and attempt at the verified head.
+  A report from another job, including changes itself, or a snapshot of another run, attempt or
+  job is refused with its cause and stores nothing; the snapshot's own words never prove its job.
+  Dispatch derives the check's result from the stored records.
   Reports are append-only, and a binary rollback leaves their tables and rows in place.
   A selection report names its universe, reached and not-selected targets as arrays, an empty
   array where a set is empty: Dispatch refuses one that leaves a set out or sends null, and
   stores nothing of it.
   When an older server's router refuses a report POST with 404 NOT_FOUND, the reporter names
   its actual project route and status and continues as not_reported, never as stored.
+  Within one job, unit, configuration and target at a commit, the report of the highest check
+  run is the newest, across workflow runs and reruns; at a head, the newest selection report
+  decides selection and base, and an older one decides nothing. Dispatch stores at most 64
+  target rows for one target at one commit and 128 selection reports at one commit: a report
+  past either bound is refused whole with 400 CAP_EXCEEDED, naming the bound, and leaves a
+  permanent mark under which that commit gives no pass. A stored newest failure at a marked
+  requested head still fails that head; one at a marked base only denies the borrowed pass and
+  never fails the requested head.
 
   Apply `legion-envoy-v35.152.0`, the first release that holds migration
   `20261209083726_primary_version_issue_lock_order`, before this release. While the question-map

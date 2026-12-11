@@ -77,11 +77,14 @@ go_test(
     ],
 )
 
-# The genuine captured run that ci-target-results-compare.test.ts of //scripts/e2e/lib copies and
-# compares, flipping one target's status in its copy.
+# The comparator tests of //scripts/e2e/lib copy the genuine target and selection captures, and
+# the direct Go capture's log for its named-case evidence check.
 # keep
 filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = glob(["testdata/recorded-run/**"]),
+    srcs = glob([
+        "testdata/recorded-run/**",
+        "testdata/recorded-selection/**",
+    ]) + ["testdata/capture-go-pipeline/testlogs/capture-go/test.log"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

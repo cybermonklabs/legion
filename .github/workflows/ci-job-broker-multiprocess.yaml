@@ -99,14 +99,27 @@ jobs:
           filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-process tests of the secrets broker
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-multiprocess
           flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the broker-multiprocess unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: broker-multiprocess
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks

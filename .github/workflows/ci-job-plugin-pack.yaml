@@ -151,14 +151,27 @@ jobs:
       # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
       # Bun's caches where the test reads them.
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: plugin-pack
           changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
           flags: --test_timeout=900 --test_env=HOME
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the plugin-pack unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: plugin-pack
 
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
@@ -327,12 +340,12 @@ jobs:
       # The e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
+        id: bazel
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
@@ -353,6 +366,19 @@ jobs:
           name: step-models-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the step-models-chain unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: step-models-chain
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

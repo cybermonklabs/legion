@@ -34,10 +34,12 @@ description: >-
   result whose test.log is not on disk prints a warning and gets no file.
   .github/actions/go-test-events-upload uploads the execution events.
   Go result associations (go-cases.jsonl) and their case streams (cases/) are kept in the
-  invocation directory too. After test execution, the action reports those target observations
-  through dispatch-results, even when tests fail; reporting is best effort and needs the
-  calling job's id-token: write and the dispatch-results configuration input. The upload
-  includes the reporter's dispatch-results.jsonl.
+  invocation directory too. The action reports nothing itself: a test leg that started Bazel
+  outputs `invoked` and `results`, its invocation directory, and the job reports that
+  directory's targets in a step of its own after this one and after its uploads, through
+  .github/actions/dispatch-results (README.md beside it says how), so the report spends no time
+  of this step's limit. That report is written after the upload, so the upload holds no
+  dispatch-results.jsonl; the report step's log holds its lines.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -107,16 +109,23 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
-  dispatch-results:
-    description: The caller's DISPATCH_RESULTS configuration for .github/actions/dispatch-results.
-    required: false
-    default: ""
 outputs:
   labels:
     description: >-
       With `list-only`, the labels the leg runs, as a JSON array of strings (`[]` for a leg that
       takes none); empty otherwise.
     value: ${{ steps.run.outputs.labels }}
+  invoked:
+    description: >-
+      'true' once the leg starts Bazel, before its tests run, so a test that fails still leaves
+      it; empty for a list-only step, a leg that takes no target and a leg that fails before.
+    value: ${{ steps.run.outputs.invoked }}
+  results:
+    description: >-
+      With command `test`, the invocation directory of a leg that started Bazel, which the job's
+      .github/actions/dispatch-results step takes as `bazel-results`; empty otherwise, a build's
+      among them, since a build runs no test.
+    value: ${{ steps.run.outputs.results }}
 runs:
   using: composite
   steps:
@@ -236,6 +245,7 @@ runs:
           cp "$out/targets.txt" "$evidence/targets.txt"
           : > "$evidence/executed.jsonl"
           jq -nc --arg name "$JOB-$UNIT-$LEG" '{name: $name}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
+          echo "results=$out" >> "$GITHUB_OUTPUT"
         fi
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
@@ -269,19 +279,9 @@ runs:
         read -r -a flags <<<"$FLAGS"
         .github/scripts/bazel-target-capture.sh "$OUT" "${flags[@]}"
 
-    # The report runs after failed tests too; a result comes from Bazel, not this step's outcome.
-    - name: Report this invocation's target observations
-      if: ${{ !cancelled() && inputs.command == 'test' && steps.run.outputs.invoked == 'true' }}
-      continue-on-error: true
-      uses: ./.github/actions/dispatch-results
-      with:
-        config: ${{ inputs.dispatch-results }}
-        bazel-results: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
-        unit: ${{ inputs.unit }}
-
     # include-hidden-files keeps testlogs/.github/ for targets under .github. The upload holds
-    # BEP, target lists, configs.json, test-results.jsonl, referenced testlogs, go-cases.jsonl,
-    # cases/ and the reporter's dispatch-results.jsonl.
+    # BEP, target lists, configs.json, test-results.jsonl, referenced testlogs, go-cases.jsonl
+    # and cases/.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

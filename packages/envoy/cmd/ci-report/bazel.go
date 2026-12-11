@@ -16,9 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
-// bazelEvent reads attribution, output references and completed summaries from
-// BEP. Per-result status/execution observations come from test-results.jsonl,
-// produced by bazel-test, and are checked against their own BEP identities.
+// bazelEvent reads attribution, output references, completed summaries and each
+// result's execution kind from BEP. test-results.jsonl, which the shared capture
+// writes, gives each result's identity and status, which must match BEP's; the
+// execution hint it copies is never read, so a stale copy cannot change a kind.
 type bazelEvent struct {
 	ID struct {
 		Result     *citarget.ResultID `json:"testResult"`
@@ -114,27 +115,32 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 	cases := bazelCases{directory: directory}
 	defer cases.close()
 	for {
-		var record citarget.Record
-		err := recordsDecoder.Decode(&record)
+		// Only identity and status are read: BEP alone gives the execution kind.
+		var captured struct {
+			ID     citarget.ResultID `json:"id"`
+			Status string            `json:"status"`
+		}
+		err := recordsDecoder.Decode(&captured)
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("malformed per-result record: %w", err)
 		}
+		record := citarget.Record{ID: captured.ID, Status: captured.Status}
 		record.ID.Label = citarget.NormalizeLabel(record.ID.Label)
 		event, present := results[record.ID]
 		if !present || seen[record.ID] {
 			return nil, fmt.Errorf("per-result identity %+v is absent from BEP or repeated", record.ID)
 		}
 		seen[record.ID] = true
-		kind := "executed"
+		record.Execution = "executed"
 		if event.Result.Local {
-			kind = "reused-local"
+			record.Execution = "reused-local"
 		} else if event.Result.Execution.Remote {
-			kind = "reused-remote"
+			record.Execution = "reused-remote"
 		}
-		if record.Status != event.Result.Status || record.Execution != kind {
+		if record.Status != event.Result.Status {
 			return nil, fmt.Errorf("per-result record disagrees with Bazel for %s", record.ID.Label)
 		}
 		graph, present := configured[record.ID.Label]
@@ -566,7 +572,9 @@ func playwrightCases(data []byte) ([]citarget.Case, error) {
 }
 
 // readSelectionFile accepts only a nonempty array of complete snapshots, one
-// per declared configuration set. An unreadable file authorizes no base reuse.
+// per declared configuration set, each naming the job that wrote it by its check run
+// (citarget.SelectionProducer), which it sends unchanged. An unreadable file authorizes no base
+// reuse.
 func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -611,6 +619,9 @@ func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, er
 		}
 		if input.Universe == nil || input.Reached == nil || input.NotSelected == nil {
 			return nil, fmt.Errorf("selection snapshot %d needs explicit universe, reached and not_selected arrays", index+1)
+		}
+		if input.Producer == nil || input.Producer.CheckRunID <= 0 {
+			return nil, fmt.Errorf("selection snapshot %d names no producer check run: the changes job writes its own as producer.check_run_id", index+1)
 		}
 		if err := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); err != nil {
 			return nil, fmt.Errorf("selection snapshot %d: %w", index+1, err)

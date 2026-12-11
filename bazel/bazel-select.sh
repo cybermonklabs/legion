@@ -106,9 +106,15 @@
 #   report-selection
 #       Observes answer.json and the tested graph without selecting again. Writes selection.json,
 #       a complete snapshot array per declared configuration set: tested tree, compared base,
-#       universe with tags, reached targets and explicit complement. Reads comparison.json's
-#       comparison_head, recorded by edited-migrations-base.sh; a missing observation refuses
-#       only this best-effort report. Outputs selection_report with the JSON file's path.
+#       universe with tags, reached targets, explicit complement and producer, the job that wrote
+#       it. Reads comparison.json's comparison_head, recorded by edited-migrations-base.sh; a
+#       missing observation refuses only this best-effort report. Outputs selection_report with
+#       the JSON file's path.
+#       Env: CHECK_RUN_ID, the job's own check run (`${{ job.check_run_id }}`), beside the
+#       runner's GITHUB_JOB, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT: the producer. ci.yaml's
+#       selection-report job sends the snapshot unchanged, and Dispatch reads the check run alone
+#       and takes the job, run and attempt from GitHub's record of it
+#       (.github/ci-notes/ci.md#the-selection-report-relay).
 #
 #   leg <file> <legs> <leg> <command>
 #       The targets one leg of a unit runs, one a line: the file's labels as the first job wrote
@@ -817,8 +823,26 @@ def captured_universe(producers, path):
     return tags
 
 
+def selection_producer():
+    """The job writing the snapshot, as it names itself: GITHUB_JOB, its own check run
+    (CHECK_RUN_ID), and the run and attempt it runs in (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT). A
+    snapshot that cannot name its check run is no report Dispatch takes, so this refuses it."""
+    job = os.environ.get("GITHUB_JOB", "")
+    if not job:
+        raise Failed("GITHUB_JOB names no job that writes the snapshot")
+    numbers = {}
+    for name in ("CHECK_RUN_ID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        value = os.environ.get(name, "")
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            raise Failed(f"{name} is {value!r}, not the positive number of the job that writes the snapshot")
+        numbers[name] = int(value)
+    return {"job": job, "check_run_id": numbers["CHECK_RUN_ID"], "run_id": numbers["GITHUB_RUN_ID"],
+            "run_attempt": numbers["GITHUB_RUN_ATTEMPT"]}
+
+
 def report_selection():
     """Observe the selector answer and head graph per --config set; never select affectedness again."""
+    producer = selection_producer()
     try:
         plan_record = json.loads((SELECT_DIR / "plan.json").read_text())
         answer_record = json.loads((SELECT_DIR / "answer.json").read_text())
@@ -858,7 +882,8 @@ def report_selection():
         snapshots.append({"commit": "", "tested_tree": plan_record["head"], "base": plan_record["base"],
                           "comparison_head": compared.get("comparison_head", ""), "configuration": configuration,
                           "universe": [{"label": label, "tags": tags[label]} for label in sorted(tags)],
-                          "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached)})
+                          "reached": sorted(reached), "not_selected": sorted(tags.keys() - reached),
+                          "producer": producer})
     destination = SELECT_DIR / "selection.json"
     destination.write_text(json.dumps(snapshots, separators=(",", ":"), sort_keys=True) + "\n")
     output([("selection_report", str(destination))])

@@ -72,7 +72,7 @@ Each item below names an input and its default, then what it means.
   The route probe always runs.
   The driver prints the filter and says that a filtered run is not the full positive proof.
   Leave it unset for acceptance; a filtered run cannot establish that the original cases still pass.
-  `^(p1-|target-row-|configuration-)` runs the process target/configuration portion alone.
+  `^(p1-|target-row-|configuration-|relay-row-)` runs the process target/configuration/relay portion alone.
   Filtering for `target-row-9-missing-named-case` or `target-row-11-legacy-job-only` also runs `p1-genuine-target-report`, whose job/evidence those rows use.
   `configuration-row-12-reader-before-create-refusals` seeds its own reader fixture and can run alone.
   A filter that matches no requested case fails setup; the always-run route probe alone does not make that filter pass.
@@ -307,6 +307,9 @@ The `changes` invocation replays run `48383605490`'s captured reached files and 
 Its oracle reads base/tree from original event metadata and independently evaluates unit patterns over the full captured graph.
 It also checks that the unit-pattern union equals the captured CI-test graph, before comparing stored snapshot identity, tags, reached sets and complements.
 The run retained no `plan.json`, `answer.json` or `selection.json`; those replay files are not claimed as original artifacts.
+The replay also runs the current observation code with the `changes` job's own check run, run and attempt.
+It checks the producer in each snapshot, then sends the file unchanged as the `selection-report` relay.
+The replay's workflow fixture appends that relay job to the captured ci.yaml, which predates it; the captured graph and reached-target records remain unchanged.
 An inventoried `docs-site.yaml` / `pull_request` invocation is unadmitted: its actual action stops before token acquisition or reporting, names the event and workflow, and creates neither a report nor a target result.
 
 The remaining rows use deliberate semantic inputs, not genuine-run captures.
@@ -316,6 +319,16 @@ External local and remote reuse are each refused.
 The configuration producer comparison uses the existing declared-flags reader for plain, race and natslive race, and checks the exact stored target and selection sets.
 All twelve configuration rows run: exact race pass, plain-only head, cross-configuration failure dominance, superset refusal, race base pass, plain first base, plain first link, two race links, plain terminal base, plain second link, no selector and reader-before-create refusals.
 Their logs name every row as `ok` or `FAIL`.
+
+Four `relay-row-` cases hold the second part of `v-ci-relay` through the same real reporter, action transport and HTTP Dispatch.
+The GitHub fixture answers `/actions/jobs/{id}` from its registered check-run records, not from the request's words.
+Row 1 stores the snapshot of `changes` in the relay's own run and attempt, and the target it names not selected derives a pass from the base.
+Row 2 refuses reports from `changes` and `lint`, two jobs of ci.yaml other than the relay.
+Row 3 refuses a producer from another run and another attempt of the same run.
+Row 4 refuses a snapshot naming `lint`, and one whose words say `changes` while GitHub's record of its named check run is `lint`.
+Each refusal checks its code and cause in the action's report log, stores no selection rows, and leaves the target without a result.
+Admitting every ci.yaml job, skipping the run/attempt comparison or trusting the snapshot's job words makes the corresponding row fail.
+The first part of `v-ci-relay` still needs a hosted run: the job body references no secret, `changes` keeps `bazel_units` without a `Skip output` line, a routed job runs, and the relay downloads and sends that attempt's snapshot.
 
 Only this proof's database temporarily sets `creatable_since=16` on the three attribute rows `check/ci_target`, `check/ci_test` and `check/ci_config`.
 The driver waits until `GET /api/v1/schema/blocks` serves the override.
@@ -335,9 +348,25 @@ bun test scripts/e2e/lib/ci-target-results-compare.test.ts \
 
 `--actual` is the saved JSON answer of `dispatch api --path '/api/v1/issues/<issue>/results?at=<sha>'`.
 The comparator reads raw result records, BEP identities and summaries, the tested graph and the referenced runner logs/XML directly.
+It takes each result's identity and status from `test-results.jsonl`, and refuses a status unlike BEP's.
+It takes each result's execution kind from BEP alone, as `ci-report` does: `cachedLocally` is `reused-local`, else `executionInfo.cachedRemotely` is `reused-remote`, else `executed`.
+It never reads the execution hint that the capture copies into `test-results.jsonl`, so a stale or missing copy changes no kind.
 It imports no reporter or server outcome builder.
 It checks target, head, verdict, exact case, execution kinds, immediate base, terminal pass and the external-target rule.
 The named test runs this CLI, then flips only the target's raw status in a disposable copy and requires a nonzero status mismatch naming the target and both statuses.
+The highest reporter `check_run_id` wins within each job/unit/declared-configuration group that reports the requested target; a run attempt is not an ordering key, and the manifest has no field for one.
+A newer invocation with no evidence for that target cannot replace its older evidence.
+Equal-newest report inputs are all retained, so a failing input is not silently discarded.
+Within one newest job/unit/declared-configuration group, any failing invocation fails the group, and any incomplete invocation blocks that group's pass.
+An independent complete group may still supply a pass; incomplete groups do not veto other groups.
+A passing group's execution kinds are the union across all its invocations.
+The newest passing group supplies execution provenance.
+Where distinct passing groups tie on check-run ID, the server's report IDs choose the explanation; those IDs are absent from this raw-input manifest, so either tied group's computed execution set is accepted, not a union across groups.
+A failing completed Bazel summary fails even without result rows or with passing result rows, including when its declared configuration does not match the pass selector.
+A summary-only passing report establishes no pass and cannot authorize traversal to a base.
+Failure at the head means `fail`; failure encountered at a base means `no_result`.
+For a named case, each Bazel configuration and configured run must have exactly one terminal passing copy across its complete shard grid.
+The other shards may lack the case; duplicate copies establish no pass, and any failing copy still fails.
 
 A single committed `recorded-run` layout needs no extra manifest.
 For production captures with more than one invocation or a base chain, put `evidence.json` in `--records`:
@@ -351,16 +380,30 @@ For production captures with more than one invocation or a base chain, put `evid
       "graph": "graphs/<tested-tree>.jsonl",
       "job": "<verified-job>",
       "unit": "<declared-unit>",
-      "run_attempt": 1,
       "check_run_id": 42
     }
   ],
-  "selections": ["selections/<head>.json", "selections/<base>.json"]
+  "selections": [
+    {"path": "selections/<head>.json", "check_run_id": 43},
+    {"path": "selections/<base>.json", "check_run_id": 44}
+  ]
 }
 ```
 
 Paths are relative to the manifest, and each invocation has its own raw inputs and declared `configs.json`.
+An invocation that gives `job` and `unit` requires `check_run_id`, the positive check-run ID of the job that reported it, and the comparator refuses an invocation without one rather than read it as 0.
+An invocation that lacks `job` or `unit` is keyed by its directory alone and needs no ID; the default manifest of a single `recorded-run` layout is one such invocation.
 Each selection file is the raw snapshot array, with its commit, base, configuration, universe/tags, reached and not_selected sets.
+Keep those snapshot bytes unchanged.
+The manifest's `check_run_id` is the verified reporting relay's check run, not the snapshot's `producer.check_run_id`, which identifies `changes`.
+Collect it from the relay job's `check_run_url` in `GET /repos/<owner>/<repo>/actions/jobs/<relay-job-id>` for the same workflow run and attempt:
+the final URL component is the check-run ID.
+Retain that job response beside the capture so the reporter identity can be checked.
+Each selection entry requires this ID; a filename, array order or producer ID is no substitute.
+At each commit, only snapshots whose universe names the requested target compete for the newest reporting check-run ID within each configuration.
+Those newest target-containing rows decide selection, bases and graph tags; a newer unrelated snapshot cannot discard the target's older explicit base.
+Equal-newest rows are retained, and conflicting bases establish no pass.
+The newest rows of all configurations can mark the target external even when `ci_config` narrows pass eligibility; stale rows cannot supply tags.
 Include every effective unit/configuration, and the terminal base's evidence.
 The manifest supplies provenance and file locations, never expected verdicts.
 

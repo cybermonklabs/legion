@@ -98,6 +98,8 @@ outputs_of() {
   "$script_dir/ci_router_outputs.py" "$workflow" "$@" | sort
 }
 outputs() { outputs_of "$repo/.github/workflows/ci.yaml" "$@"; }
+# Complete-value readers need the producer's record order, before scalar comparisons sort it.
+raw_outputs() { "$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" "$@"; }
 # value <outputs text> <name>: one output's value.
 value() { sed -n "s/^$2=//p" <<<"$1"; }
 # others_equal <outputs> <baseline> <name>...: true when every output but those named reads as
@@ -558,9 +560,11 @@ check "names envoy_smoke and the read" \
 
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
-# every output but bazel_units and selector_failed, the select step's own machinery, ref_is_main,
-# and pull_request and base, which say how the run selects and against what.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base)=' || true; }
+# every output but bazel_units and selector_failed, the select step's own machinery,
+# selection_uploaded, the snapshot's artifact ID that starts the selection-report relay alone,
+# outside ci-ok's accounting, ref_is_main, and pull_request and
+# base, which say how the run selects and against what.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|selection_uploaded|ref_is_main|pull_request|base)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
@@ -683,6 +687,44 @@ broken=$(copy_with "$work/bazel-step-no-scope" ci.yaml \
         if: \${{ steps.plan.outputs.query == 'true' }}")
 check "a query step without the scope terms runs on a scheduled run the plan said to query" \
   "$(is "$(step_runs "$broken" "$query_step" --event schedule --step-outputs plan="$work/plan-query.out")" runs)"
+# The selection capture reads what the query and the answer left in RUNNER_TEMP
+# (bazel/bazel-select.sh report-selection), which ci_router_outputs.py models as it models them, so
+# its own `if:` decides here: it runs only after a query that ran and an answer that did not fail
+# open, and it is handed the changes job's own check run, which it writes into the snapshot as its
+# producer. The upload runs only once the capture wrote a snapshot. Its artifact ID is the output
+# selection_uploaded, which alone starts selection-report and selects the exact upload to download
+# (.github/ci-notes/ci.md#the-selection-report-relay), on no re-run attempt of a merge group.
+selection_step="Capture the complete target-selection observation"
+check "$selection_step: runs on a merge group the plan queries" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
+check "$selection_step: skipped on a scheduled run" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event schedule --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$selection_step: skipped where the plan does not query" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group)" skipped)"
+check "$selection_step: skipped where the selector failed open" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out" --verdict selector_failed=true)" skipped)"
+check "$selection_step: handed the changes job's own check run as CHECK_RUN_ID" \
+  "$(is "$("$script_dir/ci_router_outputs.py" "$ci" --step-env "$selection_step" --event merge_group --check-run-id 146500009991 --step-outputs plan="$work/plan-query.out")" '{"CHECK_RUN_ID": "146500009991"}')"
+printf 'selection_report=%s\n' /home/runner/work/_temp/bazel-select/selection.json > "$work/selection.out"
+upload_step="Keep the selection comparison and tested graph"
+check "$upload_step: runs once the capture wrote its report" \
+  "$(is "$(step_runs "$ci" "$upload_step" --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out")" runs)"
+check "$upload_step: skipped where the capture wrote none" \
+  "$(is "$(step_runs "$ci" "$upload_step" --event merge_group --step-outputs plan="$work/plan-query.out")" skipped)"
+printf 'artifact-id=%s\n' 16328465172 > "$work/snapshot.out"
+uploaded=(--event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out" --step-outputs snapshot="$work/snapshot.out")
+check "selection_uploaded is the upload's exact artifact ID, and empty where the capture wrote none" \
+  "$(is "$(value "$(outputs "${uploaded[@]}")" selection_uploaded)/$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out")" selection_uploaded)" 16328465172/)"
+check "selection-report starts once the snapshot was uploaded" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --ci-jobs)" selection-report)" true)"
+check "  and on no run whose capture wrote none" \
+  "$(is "$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out" --ci-jobs)" selection-report)" false)"
+check "  nor when the upload returns no artifact ID" \
+  "$(is "$(value "$(outputs --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out" --ci-jobs)" selection-report)" false)"
+check "  nor when changes fails, even with an artifact ID" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --changes-result failure --ci-jobs)" selection-report)" false)"
+check "  nor on a re-run attempt of a merge group" \
+  "$(is "$(value "$(outputs "${uploaded[@]}" --run-attempt 2 --ci-jobs)" selection-report)" false)"
 
 echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
@@ -810,8 +852,8 @@ check "  one that names none hands it nothing, so the script takes the merge bas
 check "  a pull request hands it nothing, so the script takes the merge commit's first parent" \
   "$(is "$(base_env_of "$ci" --event pull_request)" "MIGRATION_BASE=")"
 broken=$(copy_with "$work/base-no-migration-base" ci.yaml \
-  $'        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)' \
-  $'        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)')
+  $'          MIGRATION_BASE: ${{ inputs.migration-base }}\n          BAZEL_COMPARISON_FILE:' \
+  $'          BAZEL_COMPARISON_FILE:')
 check "a base step that passes no MIGRATION_BASE fails it: the named commit never reaches the script" \
   "$(is "$(base_env_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input migration-base="$named_base")" "MIGRATION_BASE=<unset>")"
 
@@ -987,9 +1029,8 @@ base_step=$(cat <<YAML
         timeout-minutes: 3
         env:
           MIGRATION_BASE: \${{ inputs.migration-base }}
-        run: |
-          sha=\$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
+          BAZEL_COMPARISON_FILE: \${{ runner.temp }}/bazel-select/comparison.json
+        run: .github/scripts/changes-base.sh
 YAML
 )
 plan_run='        run: bazel/bazel-select.sh plan'
@@ -1028,11 +1069,13 @@ from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
 
 evaluator = Evaluator({
     "runner": {"temp": "/runner/temp"},
-    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2", "command": "test", "flags": "--config=ci"},
 })
 action = yaml.safe_load(Path(sys.argv[2]).read_text())
+# The step that keeps each target's evidence and converts its Go test events
+# (.github/scripts/bazel-target-capture.sh).
 step = next(step for step in action["runs"]["steps"]
-            if step.get("name") == "Keep each Go test target's test2json events")
+            if step.get("name") == "Keep each target's test.xml, test.log and outputs beside the BEP file")
 values = {
     "env": evaluated_env(step, evaluator),
     "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
@@ -1058,8 +1101,8 @@ for name, result in values.items():
     print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
 PY
 )
-check "the real Go-event step receives its complete OUT, UNIT and LEG" \
-  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "the real capture step, which converts the Go test events, receives its complete OUT, COMMAND and FLAGS" \
+  "$(is "$(value "$interpolated" env)" '{"COMMAND":"test","FLAGS":"--config=ci","OUT":"/runner/temp/bazel-test/daemon-go-legs-2"}')"
 check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
 check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
 check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"
@@ -1430,23 +1473,26 @@ check "but no longer runs the same steps on the dispatch selecting as that pull 
 
 # The worker-image job across events and the tool's answers, through the job's own if: and ci-ok's
 # verdict.
-# outputs_json <outputs text>: what ci_router_outputs.py printed, in its order, as the JSON object
-# toJSON(needs.changes.outputs) is. A line that starts `<name>=` begins an output, and any other
-# line goes on the value before it.
+# outputs_json <workflow> <raw outputs text>: the complete strings that
+# toJSON(needs.changes.outputs) carries, framed by that workflow's declared output names.
 outputs_json() {
-  python3 -c '
-import json, re, sys
-out, name = {}, None
-for line in sys.argv[1].split("\n"):
-    match = re.match(r"([a-z0-9_]+)=(.*)$", line)
-    if match:
-        name = match.group(1)
-        out[name] = match.group(2)
-    elif name is not None:
-        out[name] += "\n" + line
-print(json.dumps(out))
-' "$1"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json, sys
+from ci_router_outputs_test_lib import declared_outputs, read_outputs
+print(json.dumps(read_outputs(sys.argv[2], declared_outputs(sys.argv[1]))))
+' "$1" "$2"
 }
+
+echo "case: the changes-output reader retains complete raw records and their declared order"
+reader_units=$'{\n  "worker-image": {\n    "worker-image": [1]\n  }\n}'
+reader_raw=$(raw_outputs --event merge_group --ref refs/heads/gh-read-reader-fixture \
+  --base 3333333333333333333333333333333333333333 \
+  --verdicts false --verdict "bazel_units=$reader_units")
+reader_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" \
+  python3 "$script_dir/ci_router_outputs_test_lib.py" reader "$ci" "$reader_raw")
+while IFS=$'\t' read -r description result; do
+  check "$description" "$result"
+done <<<"$reader_rows"
 # verdict_needs <outputs JSON> <image result> [job]: the NEEDS the ci-ok job hands ci-ok.sh with
 # toJSON(needs), over the jobs its needs: names (ci_ok_needs, read below): changes succeeded with
 # those outputs, the named job (worker-image by default) ended with the result given, and every
@@ -1572,7 +1618,7 @@ for row in "${image_rows[@]}"; do
     label+=", every job selected"
   fi
   got=$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}")
-  got_json=$(outputs_json "$got")
+  got_json=$(outputs_json "$ci" "$got")
   check "$label: worker_image's output is $want_output" "$(is "$(value "$got" worker_image)" "$want_output")"
   image_runs=$(value "$("$script_dir/ci_router_outputs.py" "$ci" "${args[@]}" --ci-jobs)" worker-image)
   check "$label: the job's if: $([ "$want_runs" = true ] && echo runs it || echo skips it)" \
@@ -1617,7 +1663,7 @@ for failed in false true; do
     check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
   done
 done
-got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+got_json=$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")
 for job in "${native_image_jobs[@]}"; do
   image_verdict merge_group "$got_json" success "$job"
   check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
@@ -1636,7 +1682,7 @@ for output in "${native_outputs[@]}"; do
       "$(is "$(value "$(outputs --event merge_group --verdicts "$reach" --ci-jobs)" "$job")" true)"
     check "$output preserves native admission" "$(is "$(value "$got" "$output")" true)"
   done
-  got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+  got_json=$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")
   image_verdict merge_group "$got_json" success "$job"
   check "$job: success satisfies ci-ok without any graph unit" "$(is "$verdict_status" 0)"
   for result in skipped failure cancelled absent; do
@@ -1645,7 +1691,7 @@ for output in "${native_outputs[@]}"; do
   done
   got=$(outputs --event pull_request --verdicts false)
   check "$job retains the unlabelled PR hold" "$(is "$(value "$got" "$output")" false)"
-  image_verdict pull_request "$(outputs_json "$got")" skipped "$job"
+  image_verdict pull_request "$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")" skipped "$job"
   check "$job's policy-held skip is accepted" "$(is "$verdict_status" 0)"
   got=$(outputs --event pull_request --verdicts false --label "lane:$output")
   check "$job's lane label admits the native suite with no reached target" \
@@ -1663,12 +1709,12 @@ check "a merge group does not start the PR-only caller" \
   "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
 check "the native ask-card job runs on that PR" \
   "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
-got_json=$(outputs_json "$(outputs --event pull_request --verdicts false)")
+got_json=$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")
 for result in skipped failure cancelled absent; do
   image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
   check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
 done
-image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
+image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

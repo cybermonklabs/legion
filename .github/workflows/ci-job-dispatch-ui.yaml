@@ -86,9 +86,9 @@ jobs:
       # red row is reproduced); and the dashboard's build with its chunk, class and asset-size checks
       # (scripts/build-checks.sh), on Bazel's own Bun and install.
       - name: Run the reached dispatch-ui targets with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
@@ -102,6 +102,18 @@ jobs:
         timeout-minutes: 4
         run: bun run check:clones
         working-directory: packages/dispatch
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the dispatch-ui unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
+          unit: dispatch-ui
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -176,12 +188,24 @@ jobs:
       # holds would pass it unread. The census reads TypeScript's parse of each project file and
       # compiles nothing, so it takes seconds. All three run on Bazel's own Bun and install.
       - name: Run the reached dispatch-ui-harness targets with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-ui-harness
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the dispatch-ui-harness unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
           unit: dispatch-ui-harness
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

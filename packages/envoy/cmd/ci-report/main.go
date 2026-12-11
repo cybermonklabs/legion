@@ -8,13 +8,20 @@
 //
 //	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //	ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-//	ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-//	ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>] [--deadline <time>]
+//	ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>] [--deadline <time>]
 //
 // With --bazel-results it sends the captured invocation's target records; --bazel-selection
 // sends the selector's complete snapshots, one per declared configuration set.
 // A report call fails when its answer names no stored write, as when Dispatch does not serve the
 // report route (404 NOT_FOUND).
+//
+// In a Bazel mode, --deadline, an RFC 3339 time, is the reporter's total deadline: the action
+// sets it below the whole report step's timeout-minutes, so a slow send ends with the reporter's
+// own named line rather than the runner's cut. No call starts at or after it, and each report
+// not sent then has a failed line that names the deadline; a call still running at it is ended
+// as one that runs past callBound is, and its line names the deadline and an unknown outcome,
+// never a stored report. Either exits 1. Spec-file modes ignore --deadline.
 //
 // The job is --job, or the job of the job's check run, named --check-run-name, which
 // checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
@@ -163,8 +170,8 @@ import (
 
 const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
        ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
+       ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>] [--deadline <time>]
+       ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>] [--deadline <time>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
@@ -186,7 +193,10 @@ With --bazel-results, it reports one captured Bazel invocation's targets for --u
 With --bazel-selection, the argument is a path to a JSON file containing the selector's
 complete snapshot array, one snapshot per declared configuration set.
 Bazel modes ignore --dir, --job, --check-run-name, --workflow and --caller-workflow.
-Spec-file modes ignore --unit; selection mode refuses it.
+Spec-file modes ignore --unit and --deadline; selection mode refuses --unit.
+With --deadline, an RFC 3339 time, a Bazel mode starts no call at or after it and ends a call
+still running then: each report it did not finish has a failed line naming the deadline, a
+call it ended may have stored its report, and no unsent report is counted as stored.
 An explicit --commit is format-checked only in Bazel modes; spec-file modes also require
 the checkout to hold it. When omitted, every mode uses git rev-parse HEAD.
 A Bazel report call fails when its answer names no stored write.
@@ -196,7 +206,8 @@ Exit status:
   0  each call stored its result, or no check of the job had a test that ran or a listed
      outcome, or the check run maps to no job
   1  a call of the dispatch command failed, or a line could not be written on standard
-     output: each result stored before it stays stored, and no later check gets a call
+     output: each result stored before it stays stored, and no later check gets a call;
+     or a Bazel report was not finished before --deadline
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
      commit, a spec directory, a report, an outcomes file or a tree of spec files that it
      cannot read, that is over a bound of the spec set, or that the graph logic refuses`
@@ -236,6 +247,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	bazelResults := flags.String("bazel-results", "", "one captured Bazel invocation directory, in place of --report or --outcomes-file")
 	bazelSelection := flags.String("bazel-selection", "", "the path to a JSON file containing complete selector snapshots, one per configuration set, in place of other input modes")
 	unit := flags.String("unit", "", "the CI unit of --bazel-results; ignored in spec-file modes")
+	deadlineFlag := flags.String("deadline", "", "Bazel modes: the reporter's total deadline, an RFC 3339 time; no call starts at or after it, and a call still running then is ended; ignored in spec-file modes")
 	commitFlag := flags.String("commit", "", "the results commit (40 lowercase hex); spec-file modes read it from the checkout, Bazel modes format-check only; defaults to HEAD")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
@@ -250,7 +262,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			say(stderr, "takes exactly one of --report, --outcomes-file, --bazel-results and --bazel-selection")
 			return 2
 		}
-		return runBazelReports(bazelReport{directory: *bazelResults, selection: *bazelSelection, unit: *unit, commit: *commitFlag, project: *project, command: *cliFlag}, stdout, stderr)
+		var deadline time.Time
+		if *deadlineFlag != "" {
+			var err error
+			if deadline, err = time.Parse(time.RFC3339, *deadlineFlag); err != nil {
+				say(stderr, "--deadline is an RFC 3339 time, such as 2026-12-10T15:04:05Z, not %q", *deadlineFlag)
+				return 2
+			}
+		}
+		return runBazelReports(bazelReport{directory: *bazelResults, selection: *bazelSelection, unit: *unit, commit: *commitFlag, project: *project, command: *cliFlag, deadline: deadline}, stdout, stderr)
 	}
 	if !requireFlags(stderr, "dir", *dirFlag, "project", *project) {
 		return 2
@@ -596,14 +616,16 @@ func callEnv(environ []string) []string {
 }
 
 // caller runs the dispatch command cli once for each check, for project at commit, with env as its
-// environment, ending a call that runs past bound and waiting at most waitDelay for its output to
-// close after that or after the command exits.
+// environment, ending a call that runs past bound, or past deadline where that comes first (a
+// Bazel mode's --deadline; zero is none), and waiting at most waitDelay for its output to close
+// after that or after the command exits.
 type caller struct {
 	cli             []string
 	project, commit string
 	env             []string
 	bound           time.Duration
 	waitDelay       time.Duration
+	deadline        time.Time
 }
 
 func (c caller) record(p specreport.Planned) (code int, id, why string, stored bool) {
@@ -628,13 +650,18 @@ type callReply struct {
 // result. A call that the airlock refused with grantNotLive, the code of its airlock_refused
 // line, says so first (grantEnded), and so does a write whose outcome grantNotLive left unknown
 // (grantEndedWhileOut); a write whose outcome a refused tunnel left unknown names both statuses
-// of that refusal (tunnelRefusedWhileOut). A call that runs past c.bound is ended with exit -1,
-// and it is a failed call whose outcome is unknown, since the write may have gone out. Of a call
+// of that refusal (tunnelRefusedWhileOut). A call that runs past c.bound, or past c.deadline
+// where that comes first, is ended with exit -1, its why naming which of the two ended it, and
+// it is a failed call whose outcome is unknown, since the write may have gone out. Of a call
 // that stored its result it reads only the stored row's id, and it never prints the rest. A write
 // that landed with its answer lost, {"landed_without_answer":"<code>"} with exit 0, stored the
 // result, and its id is unknown.
 func (c caller) invoke(given []string, input string) callReply {
-	ctx, cancel := context.WithTimeout(context.Background(), c.bound)
+	end, total := time.Now().Add(c.bound), false
+	if !c.deadline.IsZero() && c.deadline.Before(end) {
+		end, total = c.deadline, true
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	args := append(slices.Clone(c.cli[1:]), "result", "--project", c.project)
 	args = append(args, given...)
@@ -646,6 +673,9 @@ func (c caller) invoke(given []string, input string) callReply {
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
 		why := fmt.Sprintf("the dispatch command did not end within %s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result", c.bound)
+		if total {
+			why = fmt.Sprintf("the reporter's total deadline, %s (--deadline), passed while the dispatch command ran, so the reporter ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result", c.deadline.UTC().Format(time.RFC3339))
+		}
 		if words := printed(stderr.String(), stdout.String()); words != "" {
 			why += ". The dispatch command printed: " + words
 		}

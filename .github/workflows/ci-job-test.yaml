@@ -21,9 +21,10 @@ name: CI job test
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
+# script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
+# and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
+# libraries. Its `test` output is held back on a pull request without the label lane:test, so it
+# runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -225,6 +226,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/disk_watch.test.sh .github/scripts/disk_watch.test.sh
       - name: Test the daemon contract order script (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
+      - name: Test the leak-guard image Job harness (a stand-in kubectl)
+        run: .github/scripts/harness-pool.sh start scripts/leak-guard-image-job.test.sh bash scripts/leak-guard-image-job.test.sh
       - name: Test the worker image's contract order step (a scratch repository)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
       - name: Test the architecture-check action's go-path mode
@@ -237,7 +240,7 @@ jobs:
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
 
-      # Native fixture builds and the live-proof library's held-port test use this Go toolchain.
+      # Native fixture builds use this Go toolchain.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -285,7 +288,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
 
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)
+        name: Test the live proofs' libraries (the proof human's check, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
@@ -366,12 +369,25 @@ jobs:
       # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
       # own Bun and install.
       - name: Run the reached tooling checks with Bazel
+        id: bazel
         uses: ./.github/actions/bazel-test
         with:
-          dispatch-results: ${{ secrets.dispatch_results }}
           workflow: ${{ job.workflow_file_path }}
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
+          unit: tooling-checks
+
+      # why: .github/ci-notes/ci.md#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own
+      - name: Report the tooling-checks unit's target observations
+        if: ${{ !cancelled() && steps.bazel.outputs.invoked == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5 # preparation bound, not a measurement
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          bazel-results: ${{ steps.bazel.outputs.results }}
           unit: tooling-checks
 
       - name: Report ci-ok when this job decides a merge-group run

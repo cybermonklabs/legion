@@ -1345,11 +1345,15 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "the selector answers the fixture without failing" "$(is "$status/$(value selector_failed)" 0/false)"
 printf '{"comparison_head":""}\n' > "$root.run/select/comparison.json"
 printf '{"//packages/envoy/cmd/dispatch:dispatch_test":["external"]}\n' > "$root.run/tags.json"
+# report_selection [<name>=<value>]...: report-selection as the changes job's step runs it, with
+# the job's own check run and the runner's job, run and attempt, each assignment given overriding
+# them.
 report_selection() {
   selection_status=0
   selection_out=$(cd "$root" && env BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
     STUB_TAGS="$root.run/tags.json" BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached" \
-    GITHUB_OUTPUT="$root.run/selection.out" "$select_script" report-selection 2>&1) || selection_status=$?
+    GITHUB_OUTPUT="$root.run/selection.out" GITHUB_JOB=changes CHECK_RUN_ID=146500009991 GITHUB_RUN_ID=47761148249 \
+    GITHUB_RUN_ATTEMPT=2 "$@" "$select_script" report-selection 2>&1) || selection_status=$?
 }
 report_selection
 check "report-selection exits 0" "$(is "$selection_status" 0)"
@@ -1368,6 +1372,13 @@ check "each snapshot binds the exact comparison and tested tree" \
   "$(is "$(jq -c --arg base "$(git -C "$root" rev-parse base)" --arg tree "$(git -C "$root" rev-parse HEAD)" 'all(.base==$base and .tested_tree==$tree)' "$snapshots")" true)"
 check "the step outputs the single snapshot-array path" \
   "$(file_is "$root.run/selection.out" "selection_report=$snapshots")"
+check "each snapshot names the job that wrote it: its own check run, run and attempt" \
+  "$(is "$(jq -c 'map(.producer) | unique' "$snapshots")" '[{"check_run_id":146500009991,"job":"changes","run_attempt":2,"run_id":47761148249}]')"
+for missing in CHECK_RUN_ID GITHUB_RUN_ATTEMPT; do
+  report_selection "$missing="
+  check "a snapshot that cannot name its producer's $missing is no report" \
+    "$(is "$selection_status/$(contains "$selection_out" "$missing is '', not the positive number of the job that writes the snapshot")" 1/true)"
+done
 printf '//packages/daemon/internal/admit:admit_test\n' > "$root.run/reached/daemon-go/plain.1.txt"
 report_selection
 check "reached outside this group's universe refuses, even when another group includes it" \

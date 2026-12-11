@@ -19,6 +19,10 @@ export const rawSchema = z.object({
   status: z.string(),
   execution: z.string(),
 });
+// What the comparator reads of a capture's test-results.jsonl: identity and status, which must
+// match BEP's. It never reads the execution hint the capture copies there: BEP alone gives each
+// result's kind, as ci-report's reader takes it, so a stale or missing copy changes no kind.
+const copiedSchema = rawSchema.pick({ id: true, status: true });
 export const summarySchema = z.object({
   label: z.string(),
   configuration: z.string(),
@@ -81,17 +85,30 @@ export const selectionSchema = z.object({
 });
 const manifestSchema = z.object({
   invocations: z.array(
-    z.object({
-      commit: z.string(),
-      directory: z.string(),
-      graph: z.string().optional(),
-      job: z.string().optional(),
-      unit: z.string().optional(),
-      run_attempt: z.number().optional(),
-      check_run_id: z.number().optional(),
-    })
+    z
+      .object({
+        commit: z.string(),
+        directory: z.string(),
+        graph: z.string().optional(),
+        job: z.string().optional(),
+        unit: z.string().optional(),
+        check_run_id: z.number().int().positive().optional(),
+      })
+      // A job/unit group is ordered by its reporter's check run, so a missing ID would tie every
+      // run; only the legacy form, which lacks job or unit, is keyed by its directory instead.
+      .refine(
+        (entry) =>
+          entry.job === undefined || entry.unit === undefined || entry.check_run_id !== undefined,
+        {
+          path: ["check_run_id"],
+          error:
+            "an invocation that gives job and unit needs check_run_id, the check-run ID of the job that reported it",
+        }
+      )
   ),
-  selections: z.array(z.string()).default([]),
+  selections: z
+    .array(z.object({ path: z.string(), check_run_id: z.number().int().positive() }))
+    .default([]),
 });
 const actualSchema = z.object({
   checks: z.array(
@@ -122,7 +139,13 @@ interface CapturedInvocation {
   summaries: z.infer<typeof summarySchema>[];
 }
 
-export function capturedIdentity(directory: string): { head: string; tree: string; base: string } {
+/** The captured run's head, tested merge tree and base, as `capturedIdentity` reads them. */
+export interface CapturedIdentity {
+  head: string;
+  tree: string;
+  base: string;
+}
+export function capturedIdentity(directory: string): CapturedIdentity {
   const sha = z.string().regex(/^[0-9a-f]{40}$/);
   const event = z
     .object({ sha, pull_request: z.object({ base_sha: sha }) })
@@ -146,6 +169,14 @@ function normal(label: string): string {
 function configurationSet(names: string[]): string {
   return [...new Set(names.filter((name) => name !== "ci" && name !== ""))].sort().join(" ");
 }
+const failedStatuses = [
+  "FAILED",
+  "TIMEOUT",
+  "REMOTE_FAILURE",
+  "INCOMPLETE",
+  "FAILED_TO_BUILD",
+  "TOOL_HALTED_BEFORE_TESTING",
+];
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -227,7 +258,9 @@ const playwrightSuite: z.ZodType<PlaywrightSuite> = z.lazy(() =>
 
 function readCapturedInvocation(directory: string, graphPath?: string): CapturedInvocation {
   const events = jsonLines(join(directory, "bep.json")).map((row) => eventSchema.parse(row));
-  const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) => rawSchema.parse(row));
+  const raw = jsonLines(join(directory, "test-results.jsonl")).map((row) =>
+    copiedSchema.parse(row)
+  );
   const configs = z
     .array(z.string())
     .parse(JSON.parse(readFileSync(join(directory, "configs.json"), "utf8")));
@@ -271,12 +304,12 @@ function readCapturedInvocation(directory: string, graphPath?: string): Captured
     seen.add(key);
     // A flipped source status is a named evidence mismatch, never an empty/missing fixture.
     equalEvidence(`${id.label} status`, row.status, result.status);
-    const kind = result.cachedLocally
+    // ci-report's rule: cachedLocally, else executionInfo.cachedRemotely, else executed.
+    const execution = result.cachedLocally
       ? "reused-local"
       : result.executionInfo?.cachedRemotely
         ? "reused-remote"
         : "executed";
-    equalEvidence(`${id.label} execution`, row.execution, kind);
     const rule = configured.get(id.label);
     if (!rule) throw new Error(`${id.label}: no tested-graph configuration`);
     const tags = [...rule.tag].sort();
@@ -351,7 +384,7 @@ function readCapturedInvocation(directory: string, graphPath?: string): Captured
     } else if (/\(pass\)|\(fail\)|=== RUN|Running [1-9][0-9]* tests?/.test(log)) {
       throw new Error(`${id.label}: case-bearing log has no structured case record`);
     }
-    return { id, status: row.status, execution: row.execution, tags, cases };
+    return { id, status: row.status, execution, tags, cases };
   });
   equalEvidence("complete result identity set", records.length, results.size);
   return { configuration: configurationSet(configs), records, summaries };
@@ -404,11 +437,108 @@ interface CompareOptions {
   head: string;
   testCase?: string;
 }
+// Keeps each key's rows with the greatest check-run ID, equal-newest rows together. An invocation
+// of the legacy form, which lacks job or unit, may leave its ID out, which reads as 0; one with
+// job and unit must give a positive ID, as a selection must.
+function retainNewest<T extends { check_run_id?: number }>(
+  groups: Map<string, T[]>,
+  key: string,
+  row: T
+): void {
+  const held = groups.get(key);
+  if (held === undefined) {
+    groups.set(key, [row]);
+    return;
+  }
+  const id = row.check_run_id ?? 0;
+  const newest = held[0].check_run_id ?? 0;
+  if (id > newest) groups.set(key, [row]);
+  else if (id === newest) held.push(row);
+}
+interface InvocationOutcome {
+  state: "pass" | "fail" | "no_result";
+  execution: string[];
+}
+// One invocation's verdict from its requested-target rows: raw retries fold only within their
+// configured run/shard, and a pass names the execution kinds of its final grid.
+function invocationOutcome(
+  target: CapturedInvocation,
+  testCase: string | undefined,
+  external: boolean
+): InvocationOutcome {
+  const { records, summaries } = target;
+  const final = new Map<string, RawRecord>();
+  for (const row of records) {
+    const key = `${row.id.configuration.id}/${row.id.run}/${row.id.shard}`;
+    if ((final.get(key)?.id.attempt ?? 0) < row.id.attempt) final.set(key, row);
+  }
+  const effective = [...final.values()];
+  // A failed completed summary fails even when the report has no result rows.
+  const hardFailure =
+    summaries.some((row) => failedStatuses.includes(row.status)) ||
+    effective.some(
+      (row) =>
+        failedStatuses.includes(row.status) ||
+        (testCase !== undefined &&
+          row.cases.some((test) => test.name === testCase && test.status === "fail"))
+    );
+  if (hardFailure) return { state: "fail", execution: [] };
+  const casesByRun = new Map<string, RawRecord["cases"]>();
+  if (testCase !== undefined)
+    for (const row of effective) {
+      const key = canonical([row.id.configuration.id, row.id.run]);
+      const copies = casesByRun.get(key) ?? [];
+      copies.push(...row.cases.filter((test) => test.name === testCase));
+      casesByRun.set(key, copies);
+    }
+  const casesPass = [...casesByRun.values()].every(
+    (copies) => copies.length === 1 && copies[0].status === "pass"
+  );
+  const complete =
+    summaries.length > 0 &&
+    effective.every((row) =>
+      summaries.some((summary) => summary.configuration === row.id.configuration.id)
+    ) &&
+    summaries.every((summary) => {
+      const grid = effective.filter((row) => row.id.configuration.id === summary.configuration);
+      return (
+        ["PASSED", "FLAKY"].includes(summary.status) &&
+        summary.runs >= 1 &&
+        summary.shards >= 1 &&
+        records.filter((row) => row.id.configuration.id === summary.configuration).length ===
+          summary.total &&
+        grid.length === summary.runs * summary.shards &&
+        grid.every(
+          (row) =>
+            Number.isInteger(row.id.run) &&
+            row.id.run >= 1 &&
+            row.id.run <= summary.runs &&
+            Number.isInteger(row.id.shard) &&
+            row.id.shard >= 1 &&
+            row.id.shard <= summary.shards
+        )
+      );
+    });
+  // A summary-only report has no effective row, so it is never a vacuous pass.
+  if (
+    effective.length > 0 &&
+    effective.every((row) => row.status === "PASSED") &&
+    complete &&
+    casesPass &&
+    (!external || effective.every((row) => row.execution === "executed"))
+  )
+    return {
+      state: "pass",
+      execution: [...new Set(effective.map((row) => row.execution))].sort(),
+    };
+  return { state: "no_result", execution: [] };
+}
 function compareResults(options: CompareOptions): string {
   const actual = actualSchema.parse(JSON.parse(readFileSync(options.actual, "utf8")));
   const check = actual.checks.find((row) => row.block_id === options.check);
   if (!check?.ci) throw new Error(`${options.check}: actual answer holds no target CI result`);
   const ci = check.ci;
+  const reportedExecution = [...(ci.execution ?? [])].sort();
   equalEvidence("requested head", ci.commit, options.head);
   equalEvidence("requested target", ci.target, options.target);
   equalEvidence("exact case", ci.test ?? "", options.testCase ?? "");
@@ -428,19 +558,29 @@ function compareResults(options: CompareOptions): string {
           selections: [],
         }
   );
-  const invocations = manifest.invocations.map((entry) => ({
-    ...entry,
-    data: readCapturedInvocation(
+  const invocations = manifest.invocations.map((entry) => {
+    const data = readCapturedInvocation(
       resolve(root, entry.directory),
       entry.graph
         ? resolve(root, entry.graph)
         : existsSync(join(root, "graph/graph.jsonl"))
           ? join(root, "graph/graph.jsonl")
           : undefined
-    ),
-  }));
-  const selections = manifest.selections.flatMap((path) =>
-    z.array(selectionSchema).parse(JSON.parse(readFileSync(resolve(root, path), "utf8")))
+    );
+    // The whole capture is validated above; only the requested target's rows decide below.
+    const target: CapturedInvocation = {
+      configuration: data.configuration,
+      records: data.records.filter((row) => row.id.label === options.target),
+      summaries: data.summaries.filter((row) => row.label === options.target),
+    };
+    return { ...entry, target };
+  });
+  // The reporting relay orders snapshots; their raw producer identity belongs to changes.
+  const selections = manifest.selections.flatMap((entry) =>
+    z
+      .array(selectionSchema)
+      .parse(JSON.parse(readFileSync(resolve(root, entry.path), "utf8")))
+      .map((row) => ({ ...row, check_run_id: entry.check_run_id }))
   );
   for (const selection of selections) {
     equalEvidence(
@@ -459,102 +599,75 @@ function compareResults(options: CompareOptions): string {
   while (!seen.has(current) && seen.size <= 4096) {
     seen.add(current);
     const groups = new Map<string, typeof invocations>();
-    for (const entry of invocations.filter((entry) => entry.commit === current)) {
+    for (const entry of invocations.filter(
+      (entry) =>
+        entry.commit === current &&
+        (entry.target.records.length > 0 || entry.target.summaries.length > 0)
+    )) {
       const key =
         entry.job === undefined || entry.unit === undefined
           ? entry.directory
-          : `${entry.job}/${entry.unit}/${entry.data.configuration}`;
-      const held = groups.get(key) ?? [];
-      const newest = held[0];
-      const order =
-        newest === undefined
-          ? 1
-          : (entry.run_attempt ?? 1) - (newest.run_attempt ?? 1) ||
-            (entry.check_run_id ?? 0) - (newest.check_run_id ?? 0);
-      if (order > 0) groups.set(key, [entry]);
-      else if (order === 0) held.push(entry);
+          : `${entry.job}/${entry.unit}/${entry.target.configuration}`;
+      retainNewest(groups, key, entry);
     }
     const at = [...groups.values()].flat();
-    const links = selections.filter(
+    // Only snapshots whose universe names the target compete for that configuration's newest.
+    const selectionGroups = new Map<string, typeof selections>();
+    for (const row of selections.filter(
       (row) =>
-        row.commit === current && (configuration === "" || row.configuration === configuration)
-    );
-    const matching = links.filter((row) =>
-      row.universe.some((target) => target.label === options.target)
-    );
+        row.commit === current && row.universe.some((target) => target.label === options.target)
+    )) {
+      retainNewest(selectionGroups, row.configuration, row);
+    }
+    const matching = [...selectionGroups.values()].flat();
     external ||=
-      at.some((entry) =>
-        entry.data.records.some(
-          (row) => row.id.label === options.target && row.tags.includes("external")
-        )
-      ) ||
+      at.some((entry) => entry.target.records.some((row) => row.tags.includes("external"))) ||
       matching.some((row) =>
         row.universe.some(
           (target) => target.label === options.target && target.tags.includes("external")
         )
       );
-    let passed = false;
+    const eligible = matching.filter(
+      (row) => configuration === "" || row.configuration === configuration
+    );
+    const passingGroups: { checkRunID: number; execution: string[] }[] = [];
     let failed = false;
     let incomplete = false;
-    for (const entry of at) {
-      const records = entry.data.records.filter((row) => row.id.label === options.target);
-      if (records.length === 0) continue;
-      const final = new Map<string, RawRecord>();
-      for (const row of records) {
-        const key = `${row.id.configuration.id}/${row.id.run}/${row.id.shard}`;
-        if ((final.get(key)?.id.attempt ?? 0) < row.id.attempt) final.set(key, row);
-      }
-      const effective = [...final.values()];
-      const hardFailure = effective.some(
-        (row) =>
-          [
-            "FAILED",
-            "TIMEOUT",
-            "REMOTE_FAILURE",
-            "INCOMPLETE",
-            "FAILED_TO_BUILD",
-            "TOOL_HALTED_BEFORE_TESTING",
-          ].includes(row.status) ||
-          (options.testCase !== undefined &&
-            row.cases.some((test) => test.name === options.testCase && test.status === "fail"))
+    for (const group of groups.values()) {
+      const outcomes = group.map((entry) =>
+        invocationOutcome(entry.target, options.testCase, external)
       );
-      if (hardFailure) {
+      if (outcomes.some((outcome) => outcome.state === "fail")) {
         failed = true;
         continue;
       }
-      if (configuration !== "" && configuration !== entry.data.configuration) continue;
-      const casesPass = effective.every(
-        (row) =>
-          options.testCase === undefined ||
-          row.cases.some((test) => test.name === options.testCase && test.status === "pass")
-      );
-      const summaries = entry.data.summaries.filter((row) => row.label === options.target);
-      const complete =
-        summaries.length > 0 &&
-        summaries.every(
-          (summary) =>
-            ["PASSED", "FLAKY"].includes(summary.status) &&
-            effective.filter((row) => row.id.configuration.id === summary.configuration).length ===
-              summary.runs * summary.shards
-        );
-      if (
-        effective.every((row) => row.status === "PASSED") &&
-        complete &&
-        casesPass &&
-        (!external || effective.every((row) => row.execution === "executed"))
-      ) {
-        passed = true;
-        execution = [...new Set(effective.map((row) => row.execution))].sort();
-      } else incomplete = true;
+      if (configuration !== "" && configuration !== group[0].target.configuration) continue;
+      if (outcomes.some((outcome) => outcome.state === "no_result")) {
+        incomplete = true;
+        continue;
+      }
+      passingGroups.push({
+        checkRunID: group[0].check_run_id ?? 0,
+        execution: [...new Set(outcomes.flatMap((outcome) => outcome.execution))].sort(),
+      });
     }
-    if (failed || passed) {
+    if (failed || passingGroups.length > 0) {
       state = failed ? (current === options.head ? "fail" : "no_result") : "pass";
+      if (!failed) {
+        const newest = Math.max(...passingGroups.map((group) => group.checkRunID));
+        const candidates = passingGroups.filter((group) => group.checkRunID === newest);
+        // Equal check-run groups are explained by server report IDs, absent from raw captures.
+        // Either tied group's independently computed execution set can therefore be the answer.
+        execution =
+          candidates.find((group) => canonical(group.execution) === canonical(reportedExecution))
+            ?.execution ?? candidates[0].execution;
+      }
       break;
     }
-    if (incomplete || matching.some((row) => row.reached.includes(options.target))) break;
+    if (incomplete || eligible.some((row) => row.reached.includes(options.target))) break;
     const bases = [
       ...new Set(
-        matching.filter((row) => row.not_selected.includes(options.target)).map((row) => row.base)
+        eligible.filter((row) => row.not_selected.includes(options.target)).map((row) => row.base)
       ),
     ];
     if (bases.length !== 1) break;
@@ -563,11 +676,7 @@ function compareResults(options: CompareOptions): string {
   }
   equalEvidence(`${options.target} status/verdict`, ci.state, state);
   if (state === "pass") {
-    equalEvidence(
-      `${options.target} execution provenance`,
-      [...(ci.execution ?? [])].sort(),
-      execution
-    );
+    equalEvidence(`${options.target} execution provenance`, reportedExecution, execution);
     equalEvidence("immediate selection base", ci.selection_base ?? "", immediate);
     equalEvidence("terminal source commit", ci.source_commit ?? options.head, current);
   }

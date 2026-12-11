@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Bazel target and selection report refusals follow the ordinary write-error contract.
+  An unserved report route throws instead of returning a successful missing-route skip response;
+  the report-specific DispatchCIReportNoRouteError export is removed.
+  Spec-file result reporting and the other write paths are unchanged.
+time: 2026-12-11T02:40:24Z
+custom:
+  Issue: INFRA-8642
