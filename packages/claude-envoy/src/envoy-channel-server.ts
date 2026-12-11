@@ -135,7 +135,12 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
-import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import {
+  claudeProjectDirectory,
+  claudeSessionId,
+  configuredValue,
+  pluginDataDirectory,
+} from "./claude-session"
 import {
   bridgeSupportsStop,
   type ClaudeStop,
@@ -203,6 +208,7 @@ import {
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { gatedStderr } from "./stop-gates"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
   createUserTurnRouter,
   type PreparedUserTurn,
@@ -288,6 +294,8 @@ export interface ChannelNotification {
   readonly eventId?: string
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
+  /** Attribution for a message card, not a person's own turn (`messageId`). */
+  readonly take?: TakenMessage
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
@@ -494,7 +502,11 @@ export interface ChannelSessionOptions {
    * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
    * Omitted, every frame arrives as the card it renders as.
    */
-  readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
+  readonly router?: (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ) => UserTurnRouter
   /** Reports a relayed card before its write can start a turn. Local notices are not news. */
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
@@ -751,6 +763,7 @@ export function createChannelDelivery(input: {
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly taken?: (take: TakenMessage) => void
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
   /** The unread person's rows owned by the mod, including those written by a prior server. */
@@ -841,6 +854,9 @@ export function createChannelDelivery(input: {
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
     content,
     ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+    ...(rendered.delivery?.resource === "message"
+      ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
+      : {}),
   })
 
   // A late BTW is never answered: the question was asked while this session was not taking
@@ -1189,6 +1205,13 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
+        if (
+          write === undefined &&
+          outcome === "taken" &&
+          rendered.delivery?.resource === "message"
+        ) {
+          input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+        }
         list(rendered)
         return true
       })
@@ -1430,9 +1453,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  const taken = (take: TakenMessage): void => {
+    void recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+      sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+    })
+  }
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
+    taken,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },
@@ -1611,7 +1640,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (closing !== undefined) {
       // A fast return can reopen this id before its original accept or refusal finishes.
       // Share its record until then, rather than restoring an older snapshot of the file.
-      routing = { router: options.router(closing, reply), state: closing }
+      routing = { router: options.router(closing, reply, taken), state: closing }
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1622,8 +1651,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
+    // Preserve positive legacy row evidence before the bounded JSON rows list can evict it.
+    // Hooks keep reading that list too, including before this server has restored it.
+    for (const row of restored.rows) {
+      taken({ sessionId: identity.id, messageId: row.message_id })
+    }
     const state = userTurnState(file, restored)
-    routing = { router: options.router(state, reply), state }
+    routing = { router: options.router(state, reply, taken), state }
   }
 
   interface RelayHandoff {
@@ -3302,7 +3336,7 @@ function refuseClaimWhileStopping(session: ChannelSession, role: string): void {
 }
 
 function pluginStateDirectory(): string {
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   if (pluginData === undefined) {
     throw new Error(
       "CLAUDE_PLUGIN_DATA is required to preserve an Envoy role across channel server restarts",
@@ -3355,7 +3389,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // `CLAUDE_PLUGIN_DATA` is read here, rather than through `pluginStateDirectory` below, because
   // that throws when it is unset and runs only after the Envoy-off return: a session with Envoy
   // off and no plugin data must still serve.
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
       ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],
@@ -3601,6 +3635,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
         ...(eventId === undefined ? {} : { eventId }),
       })
+      return "taken"
     },
   }
   const capabilities = (): readonly DeliveryCapability[] =>
@@ -3668,7 +3703,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
    * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
    * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
    */
-  const router = (state: UserTurnState, reply: UserTurnRouterOptions["reply"]): UserTurnRouter => {
+  const router = (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+  ): UserTurnRouter => {
     const options: UserTurnRouterOptions = {
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
@@ -3677,6 +3716,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
+      taken,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
       ...(inbox === undefined
