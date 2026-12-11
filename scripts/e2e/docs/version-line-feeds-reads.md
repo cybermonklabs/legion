@@ -18,8 +18,8 @@ bash scripts/e2e/version-line-feeds-reads.sh --commit <rev> [--out <dir>]
 
 It needs a full checkout of this repository that holds the commit it builds, which it takes with `git archive` from `--commit` into its own work directory, so the checkout is never touched.
 A CI checkout is shallow and carries none but its own head, so the script runs by hand, or in a build Job, from a full checkout.
-It runs on a Linux host with `git`, `tar`, `go`, `bun`, `python3`, `psql`, `createdb`, `pg_isready` and `flock`, the PostgreSQL server packages that [`packages/daemon/docker/legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts its cluster from, with pgvector, and network access for `bun install` and Go's module downloads.
-A Legion worker image holds each of them.
+It runs on a Linux host with `git`, `tar`, `go`, `bun`, `python3`, `psql`, `createdb`, `pg_isready` and `flock`, the PostgreSQL server packages and extensions the checkout's [`packages/daemon/docker/legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts its cluster with (pgvector and `pg_textsearch`), and network access for `bun install` and Go's module downloads.
+A Legion worker image of the checkout's release holds each of them; an older image whose PostgreSQL has no `pg_textsearch` fails the run at the cluster's start.
 
 Each item below names an input and its default, then what it means.
 

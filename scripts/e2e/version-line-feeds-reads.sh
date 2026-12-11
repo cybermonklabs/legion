@@ -22,9 +22,10 @@
 # It needs a full checkout of this repository that holds the commit it builds, which it takes with
 # `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which
 # commit to build is the caller's choice), and a Linux host with git, tar, go, bun, python3, psql,
-# createdb, pg_isready and flock, the PostgreSQL server packages that
-# packages/daemon/docker/legion-testpg starts its cluster from, with pgvector (a Legion worker image
-# holds them), and network access for `bun install` and Go's module downloads.
+# createdb, pg_isready and flock, the PostgreSQL server packages and extensions the checkout's
+# packages/daemon/docker/legion-testpg starts its cluster with (pgvector and pg_textsearch; a Legion
+# worker image of the checkout's release holds them), and network access for `bun install` and Go's
+# module downloads.
 #
 # Before it reads anything, the run compares the blob of this file, and the blob of
 # packages/daemon/docker/legion-testpg, the one other file of the checkout it runs, with each
