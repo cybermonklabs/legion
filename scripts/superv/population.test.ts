@@ -32,3 +32,12 @@ test('opens ledger tables', () => {
   expect(tables.map(row => row.name)).toContain('runs');
   store.close();
 });
+
+test('keeps sessions and linked pull request numbers for each issue', async () => {
+  const found = await populationFromRows(rows,projects, async key => ({
+    key,project:key.split('-')[0],status:'in_progress',parent:null,resolved_repo:'example/app',
+    pull_request:{repo:'example/app',number:42}, external_links:[{url:'https://github.com/example/app/pull/43'}],
+  }));
+  expect(found[0].sessions.map(row => row.session_id)).toEqual(['one']);
+  expect(found[0].linkedPrs).toEqual([42,43]);
+});

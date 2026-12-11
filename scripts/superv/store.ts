@@ -21,9 +21,22 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
     CREATE TABLE IF NOT EXISTS slot_spans (issue TEXT, "from" TEXT, "to" TEXT, slot TEXT);
     CREATE TABLE IF NOT EXISTS accounts (day TEXT, issue TEXT, bucket TEXT, hours REAL, rework_hours REAL, rework_cause TEXT);
     CREATE TABLE IF NOT EXISTS outcome (day TEXT, project TEXT, cohort TEXT, n INTEGER, median_h REAL, p90_h REAL, adm_prod_median_h REAL, adm_prod_p90_h REAL);
+    CREATE TABLE IF NOT EXISTS outcome_members (day TEXT, project TEXT, cohort TEXT, issue TEXT, included INTEGER, reason TEXT);
+    CREATE TABLE IF NOT EXISTS issue_clocks (day TEXT, issue TEXT, started_at TEXT, merged_at TEXT, hours REAL, reason TEXT);
+    CREATE TABLE IF NOT EXISTS agent_classes (day TEXT, issue TEXT, class TEXT, hours REAL);
+    CREATE TABLE IF NOT EXISTS source_failures (day TEXT, issue TEXT, stage TEXT, reason TEXT);
+    CREATE TABLE IF NOT EXISTS pr_cache (issue TEXT, repo TEXT, number INTEGER, updated_at TEXT, state TEXT, facts TEXT, PRIMARY KEY (issue,repo,number));
+    CREATE TABLE IF NOT EXISTS pr_read_state (issue TEXT PRIMARY KEY, complete INTEGER, read_at TEXT);
+    CREATE TABLE IF NOT EXISTS graphql_checkpoint (scope TEXT NOT NULL, request TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,request));
+    CREATE TABLE IF NOT EXISTS head_checkpoint (scope TEXT NOT NULL, sha TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,sha));
+    CREATE TABLE IF NOT EXISTS suite_checkpoint (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY, issue TEXT, bucket TEXT, cause TEXT, call_ids TEXT, times TEXT, dependency_checked INTEGER, dependency_evidence TEXT, population TEXT, expected_effect TEXT, session TEXT);
     CREATE TABLE IF NOT EXISTS changes (id TEXT PRIMARY KEY, finding_id TEXT, owner_issue TEXT, owner_role TEXT, status TEXT, comment_id TEXT, opened_at TEXT, landed_at TEXT);
     CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, kind TEXT, started_at TEXT, ended_at TEXT, ok INTEGER, note TEXT);
   `);
+  const columns = db.query<{name:string}, []>('PRAGMA table_info(runs)').all();
+  if (!columns.some(column => column.name === 'remaining')) db.exec('ALTER TABLE runs ADD COLUMN remaining INTEGER');
+  if (!columns.some(column => column.name === 'rate_limit')) db.exec('ALTER TABLE runs ADD COLUMN rate_limit INTEGER');
+  if (!columns.some(column => column.name === 'reset_at')) db.exec('ALTER TABLE runs ADD COLUMN reset_at TEXT');
   return db;
 }

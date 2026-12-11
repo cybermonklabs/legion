@@ -1,8 +1,10 @@
 import { readConfig, type ProjectConfig } from './config';
 
 export interface SessionRow { host: string; title: string | null; session_id: string }
-export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null }
-interface DispatchIssue { key: string; project: string; status: string; parent: string | null; resolved_repo?: string | null; repo?: string | null }
+export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null; sessions: SessionRow[]; linkedPrs: number[]; updatedAt:string | null }
+interface DispatchIssue { key: string; project: string; status: string; parent: string | null; resolved_repo?: string | null; repo?: string | null; pull_request?: {repo:string;number:number} | null; external_links?: {url:string}[]; updated_at?:string }
+export type ReadOperation = <T>(source:string,read:() => Promise<T>) => Promise<T>;
+const direct:ReadOperation = (_source,read) => read();
 
 async function command(args: string[]): Promise<string> {
   const proc = Bun.spawn(args, { stdout: 'pipe', stderr: 'pipe' });
@@ -21,10 +23,10 @@ export function projectsFromRows(rows: readonly SessionRow[], projects: readonly
   return projects.filter(project => present.has(project.host)).map(project => project.key).sort();
 }
 
-export async function projects(): Promise<string[]> {
+export async function projects(retry:ReadOperation = direct): Promise<string[]> {
   const config = await readConfig();
   const hosts = config.projects.map(project => `'${project.host}'`).join(',');
-  return projectsFromRows(await sql(`SELECT DISTINCT host, NULL AS title, '' AS session_id FROM sessions_latest WHERE host IN (${hosts})`),config.projects);
+  return projectsFromRows(await retry('projects',() => sql(`SELECT DISTINCT host, NULL AS title, '' AS session_id FROM sessions_latest WHERE host IN (${hosts})`)),config.projects);
 }
 
 export async function populationFromRows(rows: readonly SessionRow[], projects: readonly ProjectConfig[], readIssue: (key: string) => Promise<DispatchIssue>): Promise<IssueRef[]> {
@@ -41,16 +43,36 @@ export async function populationFromRows(rows: readonly SessionRow[], projects: 
     while (next < keys.length) {
       const index = next++;
       const issue = await readIssue(keys[index]);
-      result[index] = { key: issue.key, project: issue.project, repo: issue.resolved_repo ?? issue.repo ?? null, status: issue.status, parent: issue.parent, root: null };
+      const repo = issue.resolved_repo ?? issue.repo ?? null;
+      const linked = new Set<number>();
+      if (issue.pull_request && issue.pull_request.repo === repo) linked.add(issue.pull_request.number);
+      for (const link of issue.external_links ?? []) {
+        try {
+          const url = new URL(link.url);
+          const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname);
+          if (url.hostname === 'github.com' && match && match[1] === repo) linked.add(Number(match[2]));
+        } catch { /* A non-URL external link is not a pull request. */ }
+      }
+      const sessions = rows.filter(row => row.title?.endsWith(` · ${issue.key}`) && hosts.get(row.host) === issue.project);
+      result[index] = { key: issue.key, project: issue.project, repo, status: issue.status, parent: issue.parent, root: null, sessions, linkedPrs:[...linked], updatedAt:issue.updated_at ?? null };
     }
   }));
   return result;
 }
 
-export async function population(since: Date): Promise<IssueRef[]> {
+export async function population(since: Date, only?:readonly string[], retry:ReadOperation = direct): Promise<IssueRef[]> {
   const config = await readConfig();
   const timestamp = since.toISOString().replace('T', ' ').replace('Z', '');
   const hosts = config.projects.map(project => `'${project.host}'`).join(',');
-  const rows = await sql(`SELECT host, title, session_id FROM sessions_latest WHERE host IN (${hosts}) AND (started_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at IS NULL)`);
-  return populationFromRows(rows,config.projects, async key => JSON.parse(await command(['dispatch', 'api', '--path', `/api/v1/issues/${key}`])) as DispatchIssue);
+  const expression = "extract(ifNull(title,''), '· ([A-Z][A-Z0-9]*-[0-9]+)$')";
+  if (only?.some(key => !/^[A-Z][A-Z0-9]*-\d+$/.test(key))) throw new Error('invalid issue key');
+  const filter = only ? `${expression} IN (${only.map(key => `'${key}'`).join(',')})` : `${expression} IN (SELECT DISTINCT ${expression} FROM sessions_latest WHERE host IN (${hosts}) AND (started_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at IS NULL) AND ${expression} != '')`;
+  const rows = await retry('population',() => sql(`SELECT host, title, session_id FROM sessions_latest WHERE host IN (${hosts}) AND ${filter}`));
+  const result = await populationFromRows(rows,config.projects, async key => retry('issue',async () => JSON.parse(await command(['dispatch', 'api', '--path', `/api/v1/issues/${key}`])) as DispatchIssue));
+  if (only) {
+    const found = new Set(result.map(issue => issue.key));
+    const missing = only.filter(key => !found.has(key));
+    if (missing.length) throw new Error(`No configured session found for: ${missing.join(', ')}`);
+  }
+  return result;
 }
