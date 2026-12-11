@@ -1206,7 +1206,7 @@ release works against either while the release rolls.
 
 The migrating login needs `CREATEROLE`.
 The GCP component creates `dispatch` as a Cloud SQL built-in user with `sql.NewUser` and no user type (`packages/envoy/infra/gcp/dispatch_cloud.go`).
-That login belongs to `cloudsqlsuperuser`.
+Cloud SQL creates that login with the `CREATEROLE` attribute, as a member of `cloudsqlsuperuser`.
 On PostgreSQL 16 and later, a role's creator holds `ADMIN` on it and can grant it to itself.
 Migration `20261210181340_dispatch_app_role` remains last, so its grants and revokes cover the complete schema.
 `TestTheRequestRoleMigrationRunsLast` refuses a forward migration that sorts after it.
@@ -1276,9 +1276,13 @@ A trigger function that writes rows of another scope runs as its owner too, the 
 Postgres checks the privilege of each table a policy reads, even where the first arm decides.
 So a role that reads a table with a policy needs `SELECT` on every table that policy reads, directly or through the policies of those tables.
 Dispatch's login and the read login hold it.
-But the read login holds no table `SELECT` on `people` or `agent_tokens`, only `SELECT` on each of their columns but `people.refresh_token` and `agent_tokens.token_hash`, and a CronJob that runs after the deploy gives its grants, so a table a release makes is not yet readable to it.
+But the read login holds no table `SELECT` on `people` or `agent_tokens`, only `SELECT` on each of their columns but `people.refresh_token` and `agent_tokens.token_hash`.
 So a policy's condition, outside a `security definer` function, names no withheld column, no whole row of `people` or `agent_tokens`, and no table its release makes, and reaches such a table only through a function that runs as its owner.
-`TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds both rules: a role with the read login's grants and no viewer reads a row of every table with a policy that the release does not make, and is refused on none.
+The owner's default privileges give the read login `SELECT` on every column of a new table as soon as the owner makes it.
+The next grants-maintenance run's T0 removes grants on withheld columns.
+The clause about tables this release makes is deliberately stricter than production requires.
+`TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` uses a deliberately stricter fixture that withholds grants on every table this release makes.
+With no viewer setting, its role reads a row of every other table with a policy, and is refused on none.
 
 **A rule that must see what the caller cannot reads as the owner.**
 `store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
@@ -1347,11 +1351,14 @@ It guards against a query that forgets a rule, not against SQL injection.
 ### Read-only database grants
 
 A column holding a credential or its hash must be on the deployment's read-login exclusion list before production receives that column.
-The CronJob that maintains the read login's grants grants a new table on its next run after deploy, not when the table is created.
-A column not excluded becomes readable through that login from that run onward.
+The owner's default privileges give the read login `SELECT` on every column of a new table from the moment the owner makes it.
+The next grants-maintenance run's T0 removes grants on withheld columns.
+A column not on the exclusion list is readable through that login from the first deploy of the release that adds it.
 
 ### Priority fills and restricted readers
 
+`priority_members_fill` holds no project content (class N).
+The fill runs as the server's own work on the system pool, as do the priorities read and issue listings when they check its progress record (`priorityMembersFilled`).
 Each membership-fill batch is one short transaction on the system pool.
 It takes `priority_members_lock`, locks the progress row `for update`, and recomputes the next 500 issues in key order (`store.PriorityMembersBatch`).
 It advances the cursor and commits.
@@ -1444,7 +1451,7 @@ Each subscription is sent only what the socket's caller sees.
 The socket resolves its viewer at upgrade, on every heartbeat and subscription start, and on access notifications.
 It uses the process's one shared listener connection for `dispatch_access_changed` and `dispatch_session_access_changed`, not a connection per socket.
 It also refreshes on relayed `project.access_changed`, `access_group.changed` and `project.created` events.
-An access change keeps the socket open and ends affected subscriptions with an `ended` frame, reason `behind`.
+An access change keeps the socket open; when what the caller sees moves, every subscription of the socket ends with an `ended` frame, reason `behind`.
 The page subscribes again on that same connection.
 An events subscription is sent each relayed event the caller may read: a caller who sees every project (a full member while no project is private) is sent every event with no further read, and any other caller's batches are each read once more under its viewer (`select id from events where id = any($1)`), as is every replay.
 An agent view of a session whose conversation the caller may not read answers as a session nobody holds (`{"v":1,"responding":false}`, and nothing after it), and the session is never told the caller watches it.
@@ -1453,7 +1460,7 @@ The rule is asked again before the session's replay, before each batch of its fr
 A delivery view is shared only by subscribers who see the same projects, and is read under their viewer, so a pull request or an issue of a project the caller does not see is in none of its frames, and a view naming such a project or issue is refused as one naming a missing one (`PROJECT_NOT_FOUND`, `NOT_FOUND`).
 Once what the caller sees moves (open, person, the projects it sees, or whether any project is private; a full member's sight of a public project as it is made does not move it), every subscription of the socket ends (`behind`), events, agent and delivery views alike, and the page subscribes each again under the new sight.
 While any project is private, a delivery view ends so too when its caller comes to see a public project as it is made, since its key then names every project its caller sees.
-The socket closes with 1012 on restart, 1008 when its caller stops resolving, 1013 when the hub queue fills, and 1011 when a read of what its caller sees fails.
+The socket closes with 1012 on restart, 1008 when its caller stops resolving, 1013 when the hub queue fills, and 1011 when a read of what its caller sees fails, on which the page reconnects.
 
 A read that fails before an events feed starts, or while the feed reads what a caller who does not see every project may read of a live batch, warns `dispatch: an events subscription could not …; it ends, and its page subscribes again` before the retry's wait that comes ahead of its `ended` frame.
 That warning carries only the read's `error`, and the `ended` line logged after it carries the rest.
@@ -1494,8 +1501,8 @@ For `REPOSITORY_NOT_THE_PROJECTS`, the reason says the run was not accepted for 
 That rule covers refusals recorded before the viewer's read; it does not claim that the visible list names every project sharing the repository.
 An open viewer with no private project receives the exact stored reason, and reasons that name no project stay unchanged for every viewer.
 
-An issue write that changes pull-request links leaves each linked head unread after commit (`Attributor.LeaveLinkedHeadsUnread`).
-That mark runs as the owner in a separate transaction, so it reaches a head the writer cannot see too.
+An issue write that adds or removes a link to a pull request leaves its head row unread after commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
+That mark runs as the owner in a separate transaction, so it marks a head row the writer cannot see too.
 
 ### Stops and sessions
 

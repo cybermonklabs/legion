@@ -427,11 +427,13 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 // trip, is counted as what its caller sent (store.RequestPipeline): one statement, or one
 // batch of the caller's statements. Beside that count it keeps the SQL of each statement of a
 // counted batch, as pgx reads the batch's results (TraceBatchQuery), so a test can say which
-// statements a batch held: of a pipeline, the statements of its caller's batch alone.
+// statements a batch held: of a pipeline, the statements of its caller's batch alone. It also
+// counts successful executed SET command tags, including those in a single-statement pipeline.
 type roundTrips struct {
-	mu         sync.Mutex
-	statements []string
-	batched    []string
+	mu          sync.Mutex
+	statements  []string
+	batched     []string
+	setCommands int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -448,6 +450,15 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	trips, batched = r.statements, r.batched
 	r.statements, r.batched = nil, nil
 	return trips, batched
+}
+
+// takeSetCommands returns the number of SET command tags executed since its last call.
+func (r *roundTrips) takeSetCommands() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := r.setCommands
+	r.setCommands = 0
+	return count
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -497,11 +508,14 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	if ctx.Value(countedRead{}) == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if data.Err == nil && data.CommandTag.String() == "SET" {
+		r.setCommands++
+	}
 	if kept, pipelined := ctx.Value(pipelineBatch{}).(map[string]bool); pipelined && !kept[data.SQL] {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
 }
 

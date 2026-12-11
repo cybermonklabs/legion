@@ -347,7 +347,8 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // dispatch_person_words_to (form F3), which reads destinationsIndex as its owner, and
 // reads each event by its id under row security (destinationPredicate). The plans are the generic
 // plan that a prepared statement settles on (explaintest.AnalyzedGenericPlan) and a plan made for
-// the values of the read, both run and measured, with sequential scans off and no other setting.
+// the values of the read (explaintest.AnalyzedPlanUnder), both run and measured, with sequential
+// scans off and no other setting.
 //
 // Under each plan, the function's body, as the function runs it (as its owner), must read events
 // through destinationsIndex alone (readsTheSessionsWindow). That Bitmap Index Scan must answer
@@ -369,7 +370,9 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // The control is main's text, as the request role runs it, which reads events with no candidate
 // function and filters the array on its rows: the check of the read of events, run on it, must
 // fail under each plan, and the test fails when it passes, since the check would then be one that
-// cannot fail.
+// cannot fail. That check reads each node's type, relation, index and index condition, never what
+// a run measured, so the control's two plans are explained and not run (explaintest.GenericPlan,
+// explainedUnder): a run of main's read filters every person's event in the window.
 func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -394,7 +397,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	viewed := store.WithViewer(ctx, model.Viewer{Open: true})
 	body := functionBody(t, f.database, candidateFunction)
 	unseq := "set local enable_seqscan = off"
-	plans := func(number int, statement string, arguments []any, owner bool) []answersPlan {
+	plans := func(number int, statement string, arguments []any, owner, control bool) []answersPlan {
 		parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
 		generic, custom := []string{unseq}, []string{unseq}
 		db, at := explaintest.Beginner(f.database.Pool), ctx
@@ -402,14 +405,18 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			generic = []string{requestRoleOfAnOpenViewer, unseq}
 			db, at = requests.Pool, viewed
 		}
+		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
+		if control {
+			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
+		}
 		return []answersPlan{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
+			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
 				statement, parameters, literals, generic...)},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, at, db, statement, custom, arguments...)},
+			{"the plan for its values", planUnder(t, at, db, statement, custom, arguments...)},
 		}
 	}
 
-	for _, plan := range plans(0, body, []any{topic, since}, true) {
+	for _, plan := range plans(0, body, []any{topic, since}, true, false) {
 		subject := fmt.Sprintf("%s's body under %s", candidateFunction, plan.name)
 		if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 			if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
@@ -427,7 +434,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		select coalesce(array_agg(distinct payload->>'id'), '{}') from events where type = 'ask.answered'`).Scan(&answered); err != nil {
 		t.Fatalf("read the asks the fixture's answers name: %v", err)
 	}
-	for _, plan := range plans(3, functionBody(t, f.database, answeredEventsFunction), []any{answered}, true) {
+	for _, plan := range plans(3, functionBody(t, f.database, answeredEventsFunction), []any{answered}, true, false) {
 		subject := fmt.Sprintf("%s's body under %s", answeredEventsFunction, plan.name)
 		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
 			t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
@@ -450,7 +457,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		{"the legacy answers read", query, 1, 0},
 		{"the command-capable answers read", commandQuery, 4, 1},
 	} {
-		for _, plan := range plans(text.number, text.statement, arguments, false) {
+		for _, plan := range plans(text.number, text.statement, arguments, false, false) {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if scan := findFunctionScan(t, plan.plan, candidateFunction); scan == nil {
 				t.Errorf("%s does not take its events from %s:\n%s", subject, candidateFunction, plan.plan)
@@ -474,7 +481,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			}
 		}
 	}
-	for _, plan := range plans(5, functionBody(t, f.database, failedReceiptsFunction), []any{answersReader, since.Add(-time.Hour)}, true) {
+	for _, plan := range plans(5, functionBody(t, f.database, failedReceiptsFunction), []any{answersReader, since.Add(-time.Hour)}, true, false) {
 		subject := fmt.Sprintf("%s's body under %s", failedReceiptsFunction, plan.name)
 		failedReceiptScans := 0
 		for _, node := range explaintest.Nodes(t, plan.plan) {
@@ -494,7 +501,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
 		}
 	}
-	for _, plan := range plans(2, mainQuery, arguments, false) {
+	for _, plan := range plans(2, mainQuery, arguments, false, true) {
 		subject := fmt.Sprintf("main's answers read under %s", plan.name)
 		explaintest.RequireControlFails(t, subject, "the control", "a read of the window's every event from a read of the session's",
 			plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
@@ -540,7 +547,7 @@ const requestRoleOfAnOpenViewer = `select set_config('role', 'dispatch_app', tru
 	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'false', true),
 	set_config('dispatch.viewer_credential', '', true)`
 
-// answersPlan is one analyzed plan of an answers read, named for a failure.
+// answersPlan is one analyzed or only explained plan of an answers read, named for a failure.
 type answersPlan struct {
 	name string
 	plan json.RawMessage
@@ -585,7 +592,30 @@ func findFunctionScan(t *testing.T, plan json.RawMessage, function string) *func
 	return nil
 }
 
-// readsTheSessionsWindow holds plan, an analyzed plan of an answers read, to its read of events.
+// explainedUnder is explaintest.AnalyzedPlanUnder's plan explained and not run: the plan Postgres
+// makes for statement with the values arguments, under settings, the `set local` statements the
+// caller names, in a transaction of db that it rolls back (EXPLAIN (FORMAT JSON)).
+func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, statement string, settings []string, arguments ...any) json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// readsTheSessionsWindow holds plan, a plan of an answers read, run or only explained, to its read
+// of events, by each node's type, relation, index and index condition alone.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
 // per-ask probes and failed_receipt_ids' scan of the session's failed receipts in the window.

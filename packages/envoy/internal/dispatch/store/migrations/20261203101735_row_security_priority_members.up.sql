@@ -18,8 +18,10 @@
 -- system pool, the boot fill (store.FillPriorityMembers) and the release before this one, which
 -- run as the owner, read and write every row as before, and every other role (the read login)
 -- passes the first arm. priority_members_fill (20261203101734), the fill's one progress row, holds
--- no content of a project and stays class N. store.RowSecurityClasses names each table's class
--- and reason, and store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
+-- no content of a project and stays class N. The fill and the progress-record reads that the
+-- priorities read and issue listings make (api's priorityMembersFilled) run as the server's own
+-- work on the system pool. store.RowSecurityClasses names each table's class and reason, and
+-- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- priority_members_recompute is what the deferred constraint triggers on issues
 -- (issues_priority_members_recompute, 20261203101732) and on priority_tuples

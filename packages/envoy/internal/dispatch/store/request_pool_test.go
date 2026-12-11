@@ -280,9 +280,10 @@ func versionBeforeTheRequestRole(t *testing.T) int {
 }
 
 // versionBeforeThisRelease is the newest shipped migration before this release's first
-// (20261128155912_limited_members_through_groups). A table a migration after it makes is one the
-// read login of Dispatch's database may not read yet: a CronJob gives that login its grants after
-// a deploy.
+// (20261128155912_limited_members_through_groups). This fixture deliberately withholds grants on
+// tables that later migrations make. Production is less strict: the owner's default privileges
+// grant the read login SELECT on every new-table column immediately, until grants maintenance
+// removes withheld-column grants.
 const versionBeforeThisRelease = 20261127114415
 
 // The parts of a migration's text tablesMadeSinceThisRelease reads: its comments, which it drops
@@ -880,11 +881,12 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 
 	// The read login of Dispatch's database (the deployment repository's Dispatch read script)
 	// holds no table SELECT on people or agent_tokens, only SELECT on each of their columns but
-	// people.refresh_token and agent_tokens.token_hash, and no grant on a table a release makes
-	// until the CronJob that gives its grants runs after the deploy. A role with those grants,
-	// SELECT on every other table of schema public and none on a table a migration after this
-	// release's start makes (tablesMadeSinceThisRelease), reads a row of each other table that
-	// holds a policy, with no viewer setting, and is refused (42501) on none: no policy reads a
+	// people.refresh_token and agent_tokens.token_hash. The owner's default privileges grant the
+	// read login SELECT on every new-table column immediately, until the next grants-maintenance T0
+	// removes withheld-column grants. This fixture is deliberately stricter: its role holds SELECT
+	// on every other table of schema public but none on a table a migration after this release's
+	// start makes (tablesMadeSinceThisRelease). It reads a row of each other table that holds a
+	// policy, with no viewer setting, and is refused (42501) on none: no policy reads a
 	// withheld column, a whole row of either table or a table this release makes but through a
 	// function that runs as its owner. Its own read of each withheld column and of each new table
 	// is refused, so a policy that read one would fail here. And it may call no function that runs
@@ -940,7 +942,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				t.Fatalf("read %s's privileges on %s: %v", role, table, err)
 			}
 			if tableSelect || anyColumn {
-				t.Fatalf("%s on %s, a table this release makes: table SELECT %t, SELECT of a column %t; want the read login's before its CronJob runs: neither",
+				t.Fatalf("%s on %s, a table this release makes: table SELECT %t, SELECT of a column %t. Want neither in this deliberately stricter fixture. Production's owner default privileges grant SELECT immediately",
 					role, table, tableSelect, anyColumn)
 			}
 		}
@@ -977,7 +979,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		for _, table := range fresh {
 			if err := readAsRole("select 1 from " + pgx.Identifier{"public", table}.Sanitize() + " limit 1"); err == nil {
-				t.Errorf("%s read %s, a table this release makes, want 42501: the role holds a grant there the read login lacks until its CronJob runs, so the reads below prove nothing", role, table)
+				t.Errorf("%s read %s, a table this release makes, want 42501. This deliberately stricter fixture withholds new-table grants, unlike production's immediate owner default SELECT. The reads below prove nothing", role, table)
 			} else if _, denied := permissionDenied(err); !denied {
 				t.Errorf("%s's read of %s answered %v, want 42501 (permission denied)", role, table, err)
 			}

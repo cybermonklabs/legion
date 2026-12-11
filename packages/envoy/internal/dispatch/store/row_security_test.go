@@ -764,8 +764,9 @@ func readsOnly(answers string) string {
 //     but dispatch_app (dispatch_request_role, 20261128165628_row_security_functions;
 //     dispatch_caller_reads_every_row, 20261129015910_search_candidates), so the read login reads
 //     every row of each table these functions read, and every column but people.refresh_token and
-//     agent_tokens.token_hash, which none of them reads. A table a release makes it reads once the
-//     CronJob that gives its grants runs after the deploy.
+//     agent_tokens.token_hash, which none of them reads. Default privileges give the read login
+//     SELECT on every column of a new table as soon as its owner makes it, until grants maintenance
+//     removes SELECT on any withheld columns.
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a

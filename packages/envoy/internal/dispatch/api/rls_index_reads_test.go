@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -363,6 +364,110 @@ var (
 			select 'comment', %[2]s::text, 'authored_by', 'person', 'user-' || n, now(), '{}'::jsonb, 0 from generate_series(1, %[3]d) n`, "c"),
 		groupCFixture[len(groupCFixture)-1])
 )
+
+// groupCRestrictedViewer is groupCViewer's counterpart for a limited member, a restricted
+// reader that is not open: no policy takes its fast path either, and each reads a project's rows
+// only for a project it sees.
+var groupCRestrictedViewer = model.Viewer{Person: "alice", Restricted: true, Sees: []string{groupCProject}, AnyPrivate: true}
+
+const (
+	// groupCIssueBulkNodes is the number of project-visible comment block nodes
+	// groupCIssueLinksFixture adds past the fixture posts', and groupCIssueHiddenNodes the number
+	// of hidden ones (visibility author, made by another person), which no link names: so
+	// graph_nodes_hidden, which holds the hidden ones alone, is far smaller than graph_nodes'
+	// primary key, and a read of it keyed by kind alone reads them all.
+	groupCIssueBulkNodes   = 20000
+	groupCIssueHiddenNodes = 3000
+	// groupCHushedComment is the comment of groupCIssueLinksFixture's private project that cites
+	// groupCTextEnd, which a viewer that does not see that project reads no link of.
+	groupCHushedComment = "00000000-0000-4000-c000-000000009001"
+)
+
+// groupCIssueLinkTarget is the issue the n-th item of groupCIssueLinksFixture links to:
+// groupCBlockLinkTargets issues ending at groupCTextEnd, four items for each, as the post block
+// links of groupCFixture target comments. It holds no percent sign, so a statement that holds it
+// is still a format string (groupCRowsOf).
+var groupCIssueLinkTarget = fmt.Sprintf(`'%s-' || (%d + mod(n - 1, %d))`, groupCProject, groupCRead-groupCBlockLinkTargets+1, groupCBlockLinkTargets)
+
+// groupCIssueLinksFixture is groupCFixture with groupCRows links of each kind of block link the
+// issue count's arms read (refs/issue_backlink_counts.go), every fixture post and document citing
+// an issue (groupCIssueLinkTarget) from block b1 and by a mention of its own in refs, which that
+// block holds. Four other item mentions are not held, so the held-mention arm also evaluates its
+// final source visibility test. Each comment's block has its node: every 100th is its author's
+// alone. Unlinked nodes stand beside them, and private project HUSH holds a comment that cites
+// groupCTextEnd too. The tables the arms read are analyzed.
+var groupCIssueLinksFixture = append(slices.Clone(groupCFixture[:len(groupCFixture)-1]),
+	groupCRowsOf(`insert into comment_block_refs (comment_id, block_id, from_node, kind, to_kind, to_id)
+		select %[2]s, 'b1', 'comment/' || %[2]s || '#b1', 'mentions', 'issue', `+groupCIssueLinkTarget+` from generate_series(1, %[3]d) n`, "c"),
+	groupCRowsOf(`insert into message_block_refs (message_id, block_id, from_node, kind, to_kind, to_id)
+		select %[2]s, 'b1', 'message/' || %[2]s || '#b1', 'mentions', 'issue', `+groupCIssueLinkTarget+` from generate_series(1, %[3]d) n`, "e"),
+	groupCRowsOf(`insert into ask_block_refs (ask_id, block_id, from_node, kind, to_kind, to_id)
+		select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'mentions', 'issue', `+groupCIssueLinkTarget+` from generate_series(1, %[3]d) n`, "a"),
+	groupCRowsOf(`insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_version)
+		select %[2]s, 'b1', '%[1]s/doc/sheet-' || n || '#b1', 'mentions', 'issue', `+groupCIssueLinkTarget+`, 1 from generate_series(1, %[3]d) n`, "b"),
+	fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+		select item.kind, '00000000-0000-4000-' || item.prefix || '000-' || lpad(n::text, 12, '0'), 'issue', %s, 'mentions'
+		from (values ('comment', 'c'), ('ask', 'a'), ('message', 'e'), ('artifact', 'b')) item (kind, prefix), generate_series(1, %d) n`,
+		groupCIssueLinkTarget, groupCRows),
+	fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+		select item.kind, '00000000-0000-4000-' || item.prefix || '000-' || lpad('%d', 12, '0'), 'issue', '%s', 'mentions'
+		from (values ('comment', 'c'), ('ask', 'a'), ('message', 'e'), ('artifact', 'b')) item (kind, prefix)`,
+		groupCRead-1, groupCTextEnd),
+	groupCRowsOf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'comment_block', 'comment/' || %[2]s || '#b1', 'paragraph', case when n %% 100 = 0 then 'author' else 'project' end, 'live', now(),
+		       case when n %% 1000 = 0 then '{"kind":"user","id":"alice"}'::jsonb else '{"kind":"user","id":"bob"}'::jsonb end, 0
+		from generate_series(1, %[3]d) n`, "c"),
+	fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'comment_block', 'comment/%[1]s#bulk-' || n, 'paragraph', 'project', 'live', now(), '{}'::jsonb, 0 from generate_series(1, %[2]d) n
+		union all
+		select 'comment_block', 'comment/%[1]s#unrelated-' || n, 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"bob"}'::jsonb, 0 from generate_series(1, %[3]d) n`,
+		groupCComment, groupCIssueBulkNodes, groupCIssueHiddenNodes),
+	`insert into projects (key, name, default_assignee, visibility) values ('HUSH', 'Hushed', 'alice', 'private')`,
+	`insert into issues (key, project_key, number, title, created_by, rank) values ('HUSH-1', 'HUSH', 1, 'Hushed survey', '{"kind":"user","id":"alice"}', 'U')`,
+	fmt.Sprintf(`insert into comments (id, issue_key, author, body) values ('%s', 'HUSH-1', '{"kind":"user","id":"alice"}', 'Hushed remark')`, groupCHushedComment),
+	fmt.Sprintf(`insert into comment_blocks (comment_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
+		values ('%[1]s', 'b1', 'comment/%[1]s#b1', 'paragraph', 'x', 'e', 1, now(), 0)`, groupCHushedComment),
+	fmt.Sprintf(`insert into comment_block_refs (comment_id, block_id, from_node, kind, to_kind, to_id)
+		values ('%[1]s', 'b1', 'comment/%[1]s#b1', 'mentions', 'issue', '%[2]s')`, groupCHushedComment, groupCTextEnd),
+	fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+		values ('comment', '%s', 'issue', '%s', 'mentions')`, groupCHushedComment, groupCTextEnd),
+	groupCFixture[len(groupCFixture)-1])
+
+// groupCIssueCounts is groupCCounts of the issue groupCTextEnd, over groupCIssueLinksFixture,
+// read as viewer: the count whose two arms only an issue has (refs/issue_backlink_counts.go)
+// are the reads of the groups C readers named by groupCIssueArmReaders, which none of
+// groupCFixture's counts selects, since its links target comments, asks, messages and components.
+func groupCIssueCounts(viewer model.Viewer) *indexExplain {
+	counts := groupCCounts("issue", groupCTextEnd)
+	counts.fixture, counts.viewer = groupCIssueLinksFixture, viewer
+	return counts
+}
+
+// groupCCountIssue and groupCCountIssueRestricted are groupCIssueCounts under an open viewer and
+// under a restricted member's.
+var groupCCountIssue = groupCIssueCounts(groupCViewer)
+var groupCCountIssueRestricted = groupCIssueCounts(groupCRestrictedViewer)
+
+// groupCIssueArmReaders are the reads of index that one CTE of the issue count (groupCCountIssue,
+// the statement of refs/issue_backlink_counts.go) makes, as a reader of the index at at: each
+// under an open viewer and under a restricted member's, and each judged in its own CTE
+// (judgedIn), so that another arm of the statement that reads the same index cannot answer for it.
+// keptBy is the typed index that serves the read in place of the inventory's (indexReader), or
+// empty where the read keeps the inventory's index itself.
+func groupCIssueArmReaders(at, keptBy, cte string) []indexReader {
+	var readers []indexReader
+	for _, viewer := range []struct {
+		who     string
+		explain *indexExplain
+	}{
+		{"an open viewer", groupCCountIssue},
+		{"a restricted member", groupCCountIssueRestricted},
+	} {
+		readers = append(readers, indexReader{at: at + " (" + cte + ", read by " + viewer.who + ")", form: indexFormLeakproof, keptBy: keptBy,
+			explain: judgedIn(viewer.explain, cte, "")})
+	}
+	return readers
+}
 
 // groupCLinkReaders are the reads that keep an index of block links keyed on to_kind and to_id
 // first: graph_edge_links' arm over its table, keyed by those two columns, which a text filter
@@ -874,10 +979,10 @@ var indexDisposition = map[string]indexUse{
 		{at: "the graph_edges view's part_of arm at an ask, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "ask_blocks_pkey", explain: groupCInAsk},
 		{at: "refs/backlink_counts.go backlinkArms, an ask's parts", form: indexFormLeakproof, keptBy: "ask_blocks_pkey", explain: groupCCountAsk},
 	}},
-	"comment_blocks_comment_id_text": {group: "C", readers: []indexReader{
+	"comment_blocks_comment_id_text": {group: "C", readers: withReaders([]indexReader{
 		{at: "the graph_edges view's part_of arm at a comment, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comment_blocks_pkey", explain: groupCInComment},
 		{at: "refs/backlink_counts.go backlinkArms, a comment's blocks", form: indexFormLeakproof, keptBy: "comment_blocks_pkey", explain: groupCCountComment},
-	}},
+	}, groupCIssueArmReaders("refs/issue_backlink_counts.go issueCommentBlockArm, its current blocks", "comment_blocks_pkey", "CTE current_blocks")...)},
 	"message_blocks_message_id_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's part_of arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "message_blocks_pkey", explain: groupCInMessage},
 		{at: "refs/backlink_counts.go backlinkArms, a message's blocks", form: indexFormLeakproof, keptBy: "message_blocks_pkey", explain: groupCCountMessage},
@@ -886,15 +991,20 @@ var indexDisposition = map[string]indexUse{
 	// uuid column itself, through the typed index in place of the text one; its
 	// probe of a document's block links (documentBlockHolds) reads block_refs_to_source through the
 	// owner lookup dispatch_block_refs_by_source (F2), since block_refs keeps one index of targets.
-	"ask_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("ask_block_refs", "ask_block_refs_to_ask_id"),
-		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of ask_block_refs", form: indexFormLeakproof, keptBy: "ask_block_refs_to_ask_id", explain: groupCInComment})},
-	"comment_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("comment_block_refs", "comment_block_refs_to_comment_id"),
-		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of comment_block_refs", form: indexFormLeakproof, keptBy: "comment_block_refs_to_comment_id", explain: groupCInComment})},
-	"message_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("message_block_refs", "message_block_refs_to_message_id"),
-		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of message_block_refs", form: indexFormLeakproof, keptBy: "message_block_refs_to_message_id", explain: groupCInComment})},
-	"block_refs_to_source": {group: "C", readers: withReaders(groupCLinkReaders("block_refs", ""),
+	"ask_block_refs_to": {group: "C", readers: withReaders(withReaders(groupCLinkReaders("ask_block_refs", "ask_block_refs_to_ask_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of ask_block_refs", form: indexFormLeakproof, keptBy: "ask_block_refs_to_ask_id", explain: groupCInComment}),
+		groupCIssueArmReaders("refs/issue_backlink_counts.go heldIssueMentionsArm, its held links of ask_block_refs", "ask_block_refs_to_ask_id", "CTE held")...)},
+	"comment_block_refs_to": {group: "C", readers: withReaders(withReaders(withReaders(groupCLinkReaders("comment_block_refs", "comment_block_refs_to_comment_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of comment_block_refs", form: indexFormLeakproof, keptBy: "comment_block_refs_to_comment_id", explain: groupCInComment}),
+		groupCIssueArmReaders("refs/issue_backlink_counts.go issueCommentBlockArm, its links", "comment_block_refs_to_comment_id", "CTE links")...),
+		groupCIssueArmReaders("refs/issue_backlink_counts.go heldIssueMentionsArm, its held links of comment_block_refs", "comment_block_refs_to_comment_id", "CTE held")...)},
+	"message_block_refs_to": {group: "C", readers: withReaders(withReaders(groupCLinkReaders("message_block_refs", "message_block_refs_to_message_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of message_block_refs", form: indexFormLeakproof, keptBy: "message_block_refs_to_message_id", explain: groupCInComment}),
+		groupCIssueArmReaders("refs/issue_backlink_counts.go heldIssueMentionsArm, its held links of message_block_refs", "message_block_refs_to_message_id", "CTE held")...)},
+	"block_refs_to_source": {group: "C", readers: withReaders(withReaders(groupCLinkReaders("block_refs", ""),
 		indexReader{at: "refs/graph.go documentBlockHolds, heldByABlock's probe of block_refs", form: indexFormOwnerLookup,
-			explain: withLookup(groupCInComment, "dispatch_block_refs_by_source", "comment", groupCComment, groupCArtifact)})},
+			explain: withLookup(groupCInComment, "dispatch_block_refs_by_source", "comment", groupCComment, groupCArtifact)}),
+		groupCIssueArmReaders("refs/issue_backlink_counts.go heldIssueMentionsArm, its held links of block_refs", "", "CTE held")...)},
 
 	// D: event jsonb expressions, read by an owner lookup keyed by rows the viewer reads (F2), or by
 	// a person's or a session's key no row gives, through a function that applies events' own rule
@@ -2320,9 +2430,13 @@ type sensitiveIndex struct {
 // check to refusing a control that compares the key with the expression itself in a join
 // (requireComputedKeysKeepTheirIndexes), one holds
 // the check of a read of a person's words under its keys to refusing two plans that read them
-// without their keys (requirePersonWordsControlsFail), and one holds the check of the walk of a
+// without their keys (requirePersonWordsControlsFail), one holds the check of the walk of a
 // session write's advice count under its keys to refusing that walk run without its lookup under
-// row security (requireSessionWritesControlsFail).
+// row security (requireSessionWritesControlsFail), and one holds the two arms only an issue's
+// count has (refs/issue_backlink_counts.go) to reading their block links, current blocks, held
+// mentions and hidden nodes through the indexes that key them, under an open viewer and under a
+// restricted member's, and that check to refusing the count with its hidden nodes read by kind
+// alone, and main's count (requireIssueCountArmsKeepTheirIndexes).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2405,6 +2519,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_graph_read_while_one_project_is_private", func(t *testing.T) {
 		requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t, database)
+	})
+	t.Run("the_issue_counts_own_arms_keep_their_indexes_under_each_viewer", func(t *testing.T) {
+		requireIssueCountArmsKeepTheirIndexes(t, database)
 	})
 	t.Run("graph_edge_links_are_graph_edges_own_arms", func(t *testing.T) {
 		requireGraphEdgeLinksAreGraphEdgesArms(t, database)
@@ -2495,6 +2612,117 @@ func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
 		}
 		t.Logf("%s keeps an index on every arm it reads", read.what)
 	}
+}
+
+// requireIssueCountArmsKeepTheirIndexes holds the count of an issue's backlinks
+// (refs.BacklinkCounts, over groupCIssueLinksFixture) to keying the reads of its two arms only an
+// issue has (refs/issue_backlink_counts.go) under dispatch_app, for an open viewer and for a
+// restricted member (requireIssueCountArmsKeyed), and holds that check to refusing two controls
+// it must tell from the count: the count with the source restriction of its hidden-node set taken
+// out, whose set is then every hidden node of the kind, and main's count before the issue-only
+// arms, whose per-link probes read graph_nodes by its primary key and no CTE of the arms.
+func requireIssueCountArmsKeepTheirIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, viewer := range []struct {
+		who     string
+		explain *indexExplain
+	}{
+		{"an open viewer", groupCCountIssue},
+		{"a restricted member", groupCCountIssueRestricted},
+	} {
+		subject := "the count of an issue's backlinks, read by " + viewer.who
+		requireIssueCountArmsKeyed(t, subject, explainUnderRequestRole(t, database, "", viewer.explain))
+		t.Logf("%s keys the reads of its comment-block and held-mention arms, and reads its hidden-node set through %s", subject, hiddenNodesIndex)
+	}
+
+	const sourceRestriction = `and hidden.id = any(array(select from_node from links))`
+	unrestricted := groupCRecorded("count(*)::int", func(ctx context.Context, q store.Queryer) error {
+		rewritten := refs.WithCountStatement(ctx, func(statement, _ string, _ []string, _ bool) string {
+			if held := strings.Count(statement, sourceRestriction); held != 1 {
+				t.Fatalf("the issue count holds %d copies of %q, want the one source restriction of its hidden-node set", held, sourceRestriction)
+			}
+			return strings.Replace(statement, sourceRestriction, "", 1)
+		})
+		_, err := refs.BacklinkCounts(rewritten, q, groupCActor, "issue", []string{groupCTextEnd}, nil)
+		return err
+	})
+	unrestricted.fixture = groupCIssueLinksFixture
+	explained := explainUnderRequestRole(t, database, "", unrestricted)
+	explaintest.RequireControlFails(t, "the count with its hidden-node set read with no source restriction", "the control",
+		"a read of the sources' nodes by their ids from a read of every hidden node of the kind", json.RawMessage(explained.planJSON),
+		func(tb testing.TB) {
+			requireHiddenSourcesKeyed(tb, "the count with its hidden-node set read with no source restriction", explained.plan, explained.planJSON)
+		})
+
+	atMain := groupCRecorded("count(*)::int", func(ctx context.Context, q store.Queryer) error {
+		_, err := refs.BacklinkCounts(refs.WithCountStatement(ctx, refstest.Main1c54deaeStatement(t)), q, groupCActor, "issue", []string{groupCTextEnd}, nil)
+		return err
+	})
+	atMain.fixture = groupCIssueLinksFixture
+	explained = explainUnderRequestRole(t, database, "", atMain)
+	explaintest.RequireControlFails(t, "main's count of an issue's backlinks", "the control",
+		"the reads of the issue-only arms from the per-link probes that main's count makes", json.RawMessage(explained.planJSON),
+		func(tb testing.TB) { requireIssueCountArmsKeyed(tb, "main's count of an issue's backlinks", explained) })
+}
+
+// requireIssueCountArmsKeyed holds explained, the plan of the issue count under dispatch_app, to
+// each read of its two arms only an issue has (refs/issue_backlink_counts.go) keyed by the index
+// that serves it, in its own CTE: the comment-block arm's links through the typed index of
+// comment_block_refs, led by the target (to_kind, to_id), and its current blocks through
+// comment_blocks' key by comment; the held-mention arm's mentions of refs through refs_to, and its
+// held links in each of the four tables of block links through that table's index led by the
+// target; and the comment-block arm's hidden nodes (requireHiddenSourcesKeyed).
+func requireIssueCountArmsKeyed(t testing.TB, subject string, explained explainedRead) {
+	t.Helper()
+	plan, planJSON := explained.plan, explained.planJSON
+	cte := func(name string) *indexPlanNode {
+		return plan.find(func(node indexPlanNode) bool { return node.SubplanName == "CTE "+name })
+	}
+	requireKeyedRead(t, subject, cte("links"), "the links CTE of the comment-block arm", "comment_block_refs_to_comment_id", planJSON, "to_kind", "to_id")
+	requireKeyedRead(t, subject, cte("current_blocks"), "the current_blocks CTE of the comment-block arm", "comment_blocks_pkey", planJSON, "comment_id")
+	requireKeyedRead(t, subject, cte("candidates"), "the candidates CTE of the held-mention arm", "refs_to", planJSON, "to_kind", "to_id")
+	for _, index := range []string{"block_refs_to_source", "comment_block_refs_to_comment_id", "ask_block_refs_to_ask_id", "message_block_refs_to_message_id"} {
+		requireKeyedRead(t, subject, cte("held"), "the held CTE of the held-mention arm", index, planJSON, "to_kind", "to_id")
+	}
+	requireHiddenSourcesKeyed(t, subject, plan, planJSON)
+}
+
+// requireHiddenSourcesKeyed holds plan to reading the hidden nodes of the comment-block arm's
+// sources through graph_nodes_hidden (hiddenNodesIndex) by kind and by id, the ids of the arm's
+// links: the SubPlan that holds the read of that index must key both, and read graph_nodes by no
+// Seq Scan. A read by kind alone reads every hidden node of the kind.
+func requireHiddenSourcesKeyed(t testing.TB, subject string, plan indexPlanNode, planJSON string) {
+	t.Helper()
+	hidden := plan.find(func(node indexPlanNode) bool {
+		return strings.HasPrefix(node.SubplanName, "SubPlan ") &&
+			node.find(func(inner indexPlanNode) bool { return inner.IndexName == hiddenNodesIndex }) != nil
+	})
+	requireKeyedRead(t, subject, hidden, "the set of hidden source nodes of the comment-block arm", hiddenNodesIndex, planJSON, "kind", "id")
+	if hidden == nil {
+		return
+	}
+	if scan := hidden.find(func(node indexPlanNode) bool {
+		return node.NodeType == "Seq Scan" && node.RelationName == "graph_nodes"
+	}); scan != nil {
+		t.Errorf("%s: the set of hidden source nodes reads graph_nodes by a Seq Scan:\n%s", subject, planJSON)
+	}
+}
+
+// requireKeyedRead fails t unless part, a part of a plan that name says, reads through index with
+// every one of columns in the Index Cond of that read, and not as a Filter. A nil part is a plan
+// that holds no such part.
+func requireKeyedRead(t testing.TB, subject string, part *indexPlanNode, name, index, planJSON string, columns ...string) {
+	t.Helper()
+	if part == nil {
+		t.Errorf("%s: the plan holds no part for %s:\n%s", subject, name, planJSON)
+		return
+	}
+	used := part.find(func(node indexPlanNode) bool { return node.IndexName == index })
+	if used == nil {
+		t.Errorf("%s: %s does not read through %s:\n%s", subject, name, index, planJSON)
+		return
+	}
+	requireReadKeyedBy(t, *used, map[string][]string{index: columns}, subject+": "+name, planJSON)
 }
 
 // searchAtACutKindFirst are the tables a window test reads whose keys lead with the item's kind

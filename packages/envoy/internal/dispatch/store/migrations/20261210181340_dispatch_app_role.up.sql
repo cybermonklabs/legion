@@ -73,6 +73,8 @@
 -- any other function that runs as its owner, is no trigger function and that PUBLIC may call,
 -- unless its review there says it writes no table and answers nothing the read login cannot read
 -- itself.
+-- The read-only policy-rule functions keep PUBLIC EXECUTE: the read login runs every row-security
+-- policy when it reads tables with policies, so those functions must remain callable by it.
 --
 -- dispatch_project_rank_order (20261207104630) is a read-only owner lookup. PUBLIC loses its
 -- EXECUTE here, after every catalog-only migration. The past-time rank shadow calls it directly
