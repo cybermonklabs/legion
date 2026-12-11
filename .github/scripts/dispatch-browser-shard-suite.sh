@@ -107,7 +107,7 @@ stop_browser() {
 # Check the same live store after every suite outcome, then stop it before collecting its
 # complete log. An earlier failure keeps its status even when a cleanup also fails.
 finish() {
-  local status=$? cleanup_status=0 check_status=0 deadline
+  local status=$? cleanup_status=0 check_status=0
   trap - EXIT
   trap '' HUP INT TERM
   set +e
@@ -138,16 +138,13 @@ finish() {
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
   fi
   if [ -n "$store" ]; then
-    kill "$store" 2>/dev/null
-    # SeaweedFS 3.97 waits 10 s after stopping volume heartbeats before shutdown.
-    # Leave another 15 s for the remaining shutdown work before forcing it down.
-    deadline=$((SECONDS + 25))
-    while [ -n "$(proc_start "$store")" ] && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
-    if [ -n "$(proc_start "$store")" ]; then
-      echo "::error::the target's file store did not stop within 25 s"
-      kill -KILL "$store" 2>/dev/null
-      cleanup_status=1
-    fi
+    # The store is this target's own and goes with its runtime, and the no-growth check above
+    # has already read it, so it gets no graceful stop: SeaweedFS 3.97's waits 10 s for a master
+    # to drop its volumes (-volume.preStopSeconds), then up to 30 s more for each connection to
+    # the volume server that carries no request (httpdown's StopTimeout; the connection's idle
+    # deadline), and the store's own filer and S3 gateway leave such connections. The weed.log
+    # line "graceful stop cluster http server" is where such a stop waits.
+    kill -KILL "$store" 2>/dev/null
     wait "$store" 2>/dev/null
   fi
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?

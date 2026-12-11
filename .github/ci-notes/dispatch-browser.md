@@ -116,8 +116,8 @@ The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its re
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than what the job's 56 leave beside that step's 5, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Each reference target also starts its own file store and waits for it, runs the final no-growth check, and waits for the store to stop: the store's S3 port opened 16.0 to 23.0 s after its master started in 76 of 77 starts and once 66.2 s ([the readiness wait's section](#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object)), and SeaweedFS 3.97 waits 10 s before it stops, which the wrapper allows 25 s.
-So a reference leg at the hang guard takes up to 176 + 66.2 + 25 = 267.2 s, and the step carries 5 minutes, twice that on scheduled `main`, which runs each target twice for its daily pair.
+Each reference target also starts its own file store and waits for it, runs the final no-growth check and stops the store: the store's S3 port opened 16.0 to 23.0 s after its master started in 76 of 77 starts and once 66.2 s ([the readiness wait's section](#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object)), the check took under a second in each of CI's four shard legs that ran it as a step of its own, and the stop is a SIGKILL that waits for nothing ([the file store's stop](#the-file-stores-stop)).
+So a reference leg at the hang guard takes up to 176 + 66.2 + 1 = 243.2 s, and the step carries 5 minutes, twice that on scheduled `main`, which runs each target twice for its daily pair.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ordinary ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -751,6 +751,28 @@ case, because they are the script's and this job runs the binary without it. The
 pins a digest, so the entrypoint cannot change under this job between bumps, which is
 what makes the rule a read at bump time rather than a check on every run. Read it with
 `crane export ghcr.io/cybermonklabs/legion/ci@<the row's digest> - | tar -xO entrypoint.sh`.
+
+## The file store's stop
+
+The target stops its store with SIGKILL once the no-growth check has read it, and waits for
+nothing: the store is the target's own, it goes with the target's runtime, and nothing reads it
+after the check.
+
+A SIGTERM asks for SeaweedFS 3.97's graceful stop, and that stop can outlast any bound a leg can
+spare. `weed server`'s interrupt hooks run one after another (weed/util/grace), and the volume
+server's (weed/command/volume.go) first stops its heartbeats and sleeps
+`-volume.preStopSeconds`, 10 s by default, so that a master can drop its volumes; then it logs
+"graceful stop cluster http server" and stops that server through weed/util/httpdown, which
+closes the idle connections and waits for every other one, for up to its `StopTimeout` of 30 s.
+A connection that the store's own filer or S3 gateway opened to the volume server and never sent
+a request on is not idle to httpdown, and it closes only when the volume server's 30 s read
+deadline (`-idleTimeout`) ends it. So a stop took 10 s, or up to 40 s when such a connection was
+open. The wrapper allowed 25 s and counted the rest as a failed cleanup, so legs whose rows and
+check passed failed: two of 18 references legs of one native run, and four more references runs
+of a repeat, each of whose logs ends at "graceful stop cluster http server".
+
+Main's shard job starts the same binary with the same flags in a step and never stops it: the
+job's container stop ends it, so no step of main waits for its graceful stop.
 
 ## Why the store's readiness wait writes, reads and deletes an object
 

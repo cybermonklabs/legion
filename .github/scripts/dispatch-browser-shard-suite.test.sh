@@ -72,21 +72,16 @@ case "$1" in
     : > "$CONTROL/store.ready"
     [ "$MODE" != dead-store ] || exit 7
     child=
+    # A graceful stop that waits, as SeaweedFS 3.97's does on a connection that carries no
+    # request: the target must never ask for one.
     stop_store() {
+      : > "$CONTROL/store.stopping"
+      case "$MODE" in
+        store-delayed*) while :; do sleep 0.01; done ;;
+        store-stubborn*) trap '' TERM INT HUP; exec sleep 300 ;;
+      esac
       kill "$child" 2>/dev/null || true
       wait "$child" 2>/dev/null || true
-      case "$MODE" in
-        store-delayed*)
-          : > "$CONTROL/store.stopping"
-          while [ ! -f "$CONTROL/store.release" ]; do sleep 0.01; done
-          echo 'target-owned store shutdown completed'
-          ;;
-        store-stubborn*)
-          trap '' TERM INT HUP
-          : > "$CONTROL/store.stopping"
-          exec sleep 300
-          ;;
-      esac
       exit 0
     }
     trap stop_store TERM INT HUP
@@ -221,19 +216,7 @@ if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid"
       fi
       return
     fi
-    if [ ! -f "$CONTROL/store.stopping" ]; then
-      command sleep "$@"
-      return
-    fi
-    if [ "$SECONDS" -eq 0 ]; then
-      SECONDS=11
-    elif [[ $MODE == store-delayed* ]]; then
-      : > "$CONTROL/store.release"
-      while [ -n "$(proc_start "$(cat "$CONTROL/store.pid")")" ]; do command sleep 0.01; done
-    else
-      SECONDS=$((SECONDS + 14))
-    fi
-    printf '%s\n' "$SECONDS" >> "$CONTROL/shutdown.clock"
+    command sleep "$@"
   }
 fi
 STANDIN
@@ -247,7 +230,7 @@ start_suite() {
   local legacy_env=() clock_env=()
   [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
   case "$mode" in
-    preparation-timeout | store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;;
+    preparation-timeout) clock_env=(BASH_ENV="$dir/clock.sh") ;;
   esac
   # As the target does: Bazel passes none of the five identity fields, and the command starts
   # with the reader that exports them from the file the job recorded.
@@ -449,7 +432,7 @@ for mode in sampler-stubborn sampler-stubborn-failure; do
 done
 
 for mode in store-delayed store-delayed-failure store-delayed-signal store-stubborn store-stubborn-failure store-stubborn-signal; do
-  echo "case: $mode outlasts SeaweedFS's 10 s shutdown wait"
+  echo "case: $mode is stopped at once, with no graceful stop to wait for"
   dir=$(fixture "$mode")
   start_suite "$dir" "$mode" full
   case "$mode" in
@@ -461,31 +444,16 @@ for mode in store-delayed store-delayed-failure store-delayed-signal store-stubb
   finish_suite "$dir"
   expected=0
   case "$mode" in
-    store-stubborn) expected=1 ;;
     *-failure) expected=42 ;;
     *-signal) expected=143 ;;
   esac
-  check 'keeps the suite or signal status unless cleanup alone fails' "$(is "$status" "$expected")"
+  check 'keeps the suite or signal status, which the store'"'"'s stop never changes' "$(is "$status" "$expected")"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'asks the store for no graceful stop' "$([ ! -e "$dir/control/store.stopping" ] && echo true || echo false)"
   check 'keeps the final no-growth check result' \
     "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" '^status=0$')"
   check 'keeps store diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
-  case "$mode" in
-    store-delayed*)
-      check 'allows another poll after 11 virtual seconds' \
-        "$(is "$(cat "$dir/control/shutdown.clock")" "$(printf '11\n11')")"
-      check 'archives the complete graceful shutdown log' \
-        "$(contains "$(cat "$dir/outputs/dispatch-e2e-record/weed.log")" 'target-owned store shutdown completed')"
-      check 'does not report a shutdown timeout' "$(is "$(contains "$out" 'file store did not stop')" false)"
-      check 'removes the cleaned runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
-      ;;
-    store-stubborn*)
-      check 'forces shutdown at 25 virtual seconds' \
-        "$(is "$(cat "$dir/control/shutdown.clock")" "$(printf '11\n25')")"
-      check 'names the bounded shutdown failure' "$(contains "$out" 'file store did not stop within 25 s')"
-      check 'retains the failed-cleanup runtime' "$([ -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
-      ;;
-  esac
+  check 'removes the cleaned runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && echo true || echo false)"
 done
 
 summary 'dispatch-browser-shard-suite.sh lifecycle and readiness'
