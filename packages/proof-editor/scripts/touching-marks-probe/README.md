@@ -26,7 +26,7 @@ The shapes are:
 - `F`: 6,000 random runs.
 
 The kinds are S\* and S\_ (strong held with `*` or `_`), E\* and E\_ (emphasis likewise) and D (strikethrough).
-The junction characters are the list `C` at the top of the script.
+The junction characters are the list `C` in the script.
 The random shapes draw from a copy of CPython's `random.Random(8766)`, so the trees are the ones the counts below were measured over.
 
 `bun gen-trees.ts <out>/trees.json` prints `24058`, and the file it writes has this sha256:
@@ -40,15 +40,17 @@ A file with another sum holds other trees, and its counts do not compare with th
 ## A scratch copy
 
 The writers run at the commit a scratch copy holds, so one checkout of this probe runs against any commit.
-The copy takes the three packages the writers and readers build from, and the dependencies a checkout of the repository installed with `bun install`:
+The copy takes the commit's root `package.json` and the three packages the writers and readers build from, and the dependencies a checkout of the repository installed with `bun install`:
 
 ```bash
 copy=$(mktemp -d)
-git -C <clone> archive <commit> packages/proof-editor packages/envoy packages/contracts | tar -x -C "$copy"
-cp <clone>/package.json "$copy/"
+git -C <clone> archive <commit> package.json packages/proof-editor packages/envoy packages/contracts | tar -x -C "$copy"
 ln -s <checkout>/node_modules "$copy/node_modules"
 ln -s <checkout>/packages/proof-editor/node_modules "$copy/packages/proof-editor/node_modules"
 ```
+
+The linked `node_modules` resolve every package the editor imports in the checkout, not in the copy: the browser writers and reader read the checkout's `@legion/contracts` and third-party packages (the forked editor's tarball among them), whatever the commit.
+The Go writer and reader build from the copy's `packages/envoy`, with their third-party modules from Go's module cache.
 
 The runners copy their test files into the copy, under `packages/envoy/internal/dispatch/pmdoc/` and `packages/proof-editor/tests/touching-marks-probe/`, and remove them when they end.
 A runner refuses to start where one of those files already exists.
@@ -57,8 +59,8 @@ A runner refuses to start where one of those files already exists.
 
 Run the commands from this directory, one at a time.
 Every output goes to a directory `<out>` outside this one, which each command takes; nothing is written here.
-Each command the runners start has a timeout of 175 s, so that none runs past three minutes on a shared machine.
-On a machine with two CPUs, `run-writers.sh` takes about two and a half minutes for one commit, `run-readers.sh` about two minutes for two labels (the engine's read grows with the number of labels, about 50 s a label), and the other steps a few seconds each.
+Each `go test` and `bun test` the runners start has a timeout of 175 s, so that none runs past three minutes on a shared machine.
+On a machine with two CPUs, `run-writers.sh` takes about two and a half minutes for one commit, `run-readers.sh` about two and a half minutes for three labels (the engine reads 50,000 Markdowns a `bun test`, about 30 s each), and the other steps a few seconds each.
 
 1. `bun gen-trees.ts <out>/trees.json` writes the trees and prints `24058`.
    Check the file's sha256 against the one above.
@@ -78,10 +80,11 @@ On a machine with two CPUs, `run-writers.sh` takes about two and a half minutes 
 3. `bun collect.ts <out> <label>...` writes `<out>/allmd.json`, every writer's Markdown at every label, and `<out>/allmd-index.json`, where each writer's and label's Markdown starts.
 
 4. `runner/run-readers.sh <copy> <out>` reads every Markdown of `allmd.json` with both readers at the copy's commit.
-   It writes `<out>/engine-read.json` (`parseMarkdown`, through `runner/reader.probe.ts`) and `<out>/go-read.json` (`pmdoc.Parse`).
+   It writes `<out>/go-read.json` (`pmdoc.Parse`) and `<out>/engine-read.json` (`parseMarkdown`, through `runner/reader.probe.ts`).
+   The engine reads 50,000 Markdowns a `bun test`, whatever the number of labels, and the script joins the parts into `engine-read.json`.
 
 5. `bun compare.ts <out> <head> [<base>]` compares each reading with the tree the head's headless engine builds.
-   For each writer and reader it prints the failing trees at each label, the head's failures by kind (`backslash-ref`, `surrogate-ref`, `mark-lost-literal`, `marks`, `text-other`, `structure`) and by shape, the head's failures outside the exceptions, and, given a base, the regressions and fixes against it.
+   For each writer and reader it prints the failing trees at each label, the head's failures by kind (`backslash-ref`, `surrogate-ref`, `mark-lost-literal`, `marks`, `text-other`, `structure`) and by shape, how many of the head's failing trees with U+000B or U+0085 the check excuses and each it refuses, the head's failures outside the exceptions, and, given a base, the regressions and fixes against it.
    It writes `<out>/failures-<head>.json` and exits 1 when the check fails.
 
 For example, with copies of a pull request's head and of `main`:
@@ -108,51 +111,48 @@ The trees put no U+0020 inside a mark, so no tree of this set takes the second e
 
 The exceptions:
 
-- A tree whose text holds U+000B or U+0085 may lose its marks, so long as each U+000B and U+0085 of the tree is still in the reading's text and the text holds no U+FFFD.
-  `compare.ts` counts these trees apart, and prints how many of the regressions among them keep their text and each that does not.
+- A tree whose text holds U+000B or U+0085 passes in a reader when both of these hold:
+  1. Each U+000B and U+0085 reads back as itself, and no U+FFFD appears.
+  2. The only differences from the tree are marks whose delimiter run stands right beside a U+000B or U+0085: the character before the mark, its first or last character, or the character after it is one.
+     Such a mark may be lost, with its delimiter characters (`*` or `_` for strong and emphasis, `~` for strikethrough) read as text where its delimiter runs stand: at its start, at its end, or where another mark inside it starts or ends, since a writer closes and reopens it there.
+     Every other mark keeps its type and range, and every other character reads back as itself.
+
+  So a lost mark elsewhere in the tree, a moved or split mark, a delimiter character that reads as text where no lost mark has a run, or any other change of the text fails.
+  `compare.ts` checks this by trying every alignment of the reading's text with the tree's that inserts only such delimiter characters, and holding each mark of the reading to a mark of the tree through the alignment.
+  It counts these trees apart, prints each it refuses with its writing and both readers' readings, and prints how many of the regressions among them keep their text and each that does not.
 
 - For the live and headless writers only, a reading whose one difference is a U+0020 at a mark's start or end that the reading leaves outside the mark, where Milkdown's serializer puts it.
   Go's writer keeps each mark's exact range.
 
 ## Counts measured over all 24,058 trees
 
-Each cell is the number of trees that read back wrong, with the count that leaves out the trees holding U+000B or U+0085 in parentheses.
+These are the counts `compare.ts` prints with the writers of this commit (label `head`) and of `main`, and both readers of this commit.
+Each count cell is the number of trees that read back wrong, with the count that leaves out the trees holding U+000B or U+0085 in parentheses.
+"Fixed" counts the trees that read back wrong at `main` and read back at this commit, and "regressed" the reverse.
 
-| Writer and reader | 1be457cb | main 69dae624 |
+| Writer and reader | This commit | `main` | Fixed | Regressed |
+| --- | --- | --- | --- | --- |
+| Go's writer, engine | 2860 (0) | 10402 (6797) | 7542 | 0 |
+| Go's writer, Go | 4012 (0) | 9136 (4778) | 5125 | 1 |
+| headless, engine | 2657 (0) | 11721 (7661) | 9064 | 0 |
+| headless, Go | 4795 (0) | 11916 (6773) | 7121 | 0 |
+| live, engine | 2657 (0) | 18844 (13742) | 16187 | 0 |
+| live, Go | 4795 (0) | 18689 (13181) | 13894 | 0 |
+
+At this commit every tree without U+000B or U+0085 reads back from every writer in both readers.
+The one regression, `F 5378` from Go's writer read by Go, holds U+0085.
+
+The check fails at this commit: `bun compare.ts <out> head main` exits 1.
+6,192 writings read back wrong outside the exceptions, each of them a tree holding U+000B or U+0085 that the first exception refuses.
+No tree reads back in both readers at `main` and not at this commit.
+
+| Writer and reader | With U+000B or U+0085: excused | refused |
 | --- | --- | --- |
-| Go's writer, engine | 2962 (73) | 10402 (6797) |
-| Go's writer, Go | 4018 (6) | 9136 (4778) |
-| headless, engine | 2783 (51) | 11721 (7661) |
-| headless, Go | 4849 (49) | 11916 (6773) |
-| live, engine | 2783 (51) | 18844 (13742) |
-| live, Go | 4849 (49) | 18689 (13181) |
+| Go's writer, engine | 2068 | 792 |
+| Go's writer, Go | 3100 | 912 |
+| headless, engine | 1863 | 794 |
+| headless, Go | 3345 | 1450 |
+| live, engine | 1863 | 794 |
+| live, Go | 3345 | 1450 |
 
-Regressions of 1be457cb against main (the trees that read back wrong at 1be457cb and read back at main), per writer and reader:
-
-| Writer | engine | Go |
-| --- | --- | --- |
-| Go's writer | 6 | 2 |
-| headless | 48 | 2 |
-| live | 25 | 3 |
-
-Most of these hold U+000B or U+0085.
-The ones without:
-
-- Go's writer: 4 trees of `D link` with U+FEFF, and `F 4957`.
-
-- Headless writer: `C mid E_>D`, `C mid E_>S_`, `F 1152`, `F 1325`, `F 3996` and `F 5867`.
-
-- Live writer: `F 1520`, `F 2317` and `F 5867`.
-
-The kinds of 1be457cb's failures without U+000B or U+0085, for the headless and the live writer read by the engine:
-
-| Kind | Trees |
-| --- | --- |
-| `backslash-ref` | 40 |
-| `surrogate-ref` | 5 |
-| `mark-lost-literal` | 5 |
-| `text-other` | 1 (`F 4410`, a leading U+FEFF the engine drops) |
-
-`bun compare.ts <out> 1be457cb main`, with `1be457cb` and `main` as the labels, exits 1.
-At 1be457cb, 279 writings read back wrong outside the exceptions: every failing tree without U+000B or U+0085 above (73 + 6 + 51 + 49 + 51 + 49), while each failing tree with U+000B or U+0085 keeps its U+000B and U+0085.
-And 23 trees read back in both readers at main and not at 1be457cb: 6 of Go's writer, 15 of the headless writer and 2 of the live writer.
+`F 5378` is one of them: Go's reader reads every writer's Markdown of it with its strikethrough cut short before the U+0085 and the rest of that strikethrough's delimiters as text, so a mark changes its range rather than being lost.

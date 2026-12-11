@@ -7,6 +7,15 @@ import { join } from "node:path";
 
 export type Block = "list_item" | "blockquote" | null;
 
+/** The writers the probe runs, in the order collect.ts puts their Markdown in allmd.json. */
+export const WRITERS = ["go", "headless", "live"] as const;
+export type Writer = (typeof WRITERS)[number];
+
+/** The key of allmd-index.json for a writer's Markdown at a label. */
+export function writingKey(writer: Writer, label: string): string {
+  return `${writer}-${label}`;
+}
+
 /** A ProseMirror node's JSON, as far as the probe reads it. */
 export interface DocNode {
   readonly type: string;

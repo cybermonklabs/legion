@@ -18,6 +18,7 @@
  * The output path is required, so that 12 MB of trees never land in the working copy by default.
  */
 import { writeFileSync } from "node:fs";
+import type { Block } from "./probe-files";
 
 /**
  * The draws of CPython's `random.Random` (Lib/random.py over Modules/_randommodule.c) for the
@@ -110,7 +111,6 @@ class PythonRandom {
 }
 
 type Kind = "S*" | "S_" | "E*" | "E_" | "D";
-type Block = "list_item" | "blockquote" | null;
 
 interface Mark {
   readonly type: string;

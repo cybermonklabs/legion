@@ -9,29 +9,42 @@
  * `built`): its paragraph's text, a hard break as a line feed, another inline node as <type>, and
  * each mark's type over each run of consecutive nodes that hold it, in UTF-16 code units. A
  * writing reads back where a reader's paragraph reads exactly so, text and every mark. Trees whose
- * text holds U+000B or U+0085 are counted apart, because the check lets their mark be lost.
+ * text holds U+000B or U+0085 are counted apart, because the check lets a mark beside those
+ * characters be lost.
  *
  * Prints, per writer and reader: the failing trees at each label (all, and without U+000B and
- * U+0085); the head's failures without U+000B and U+0085 by kind and by shape; and the head's
- * failures outside the check's exceptions. Given a base label, it also prints the trees that fail
- * at the head and pass at the base (regressions) and the reverse (fixed); how many of the
- * regressions that hold U+000B or U+0085 keep their text, and each that changes it; and, per
- * writer, the trees that read back in both readers at the base and not at the head. Writes
- * <out>/failures-<head-label>.json, the head's failures without U+000B and U+0085 per writer and
- * reader.
+ * U+0085); the head's failures without U+000B and U+0085 by kind and by shape; how many of the
+ * head's failures with U+000B or U+0085 the check excuses, and each it refuses, with its writing
+ * and both readers' readings; and the head's failures outside the check's exceptions. Given a
+ * base label, it also prints the trees that fail at the head and pass at the base (regressions)
+ * and the reverse (fixed); how many of the regressions that hold U+000B or U+0085 keep their
+ * text, and each that changes it; and, per writer, the trees that read back in both readers at
+ * the base and not at the head. Writes <out>/failures-<head-label>.json, the head's failures
+ * without U+000B and U+0085 per writer and reader.
  *
  * The check fails when, at the head, a writing reads back wrong outside the exceptions, or when a
  * tree that reads back in both readers at the base reads back wrong in either reader at the head.
  * The exceptions:
- * - a tree that holds U+000B or U+0085 may lose its marks, so long as each U+000B and U+0085 of
- *   the tree is still in the reading's text and the text holds no U+FFFD;
+ * - a tree whose text holds U+000B or U+0085, where each U+000B and U+0085 reads back as itself,
+ *   no U+FFFD appears, and the only differences are marks whose delimiter run stands right beside
+ *   a U+000B or U+0085: such a mark may be lost, with its delimiter characters read as text
+ *   (looseMarksOnly says how this is checked);
  * - for the live and headless writers only, a reading whose only difference is a U+0020 that a
  *   mark covers at its start or end in the expected reading and leaves out in this one, where
  *   Milkdown's serializer puts it.
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Block, type DocNode, type ProbeTree, readJson, readWritings } from "./probe-files";
+import {
+  type Block,
+  type DocNode,
+  type ProbeTree,
+  readJson,
+  readWritings,
+  WRITERS,
+  type Writer,
+  writingKey,
+} from "./probe-files";
 
 type Mark = [type: string, start: number, end: number];
 interface Paragraph {
@@ -42,7 +55,6 @@ interface Paragraph {
 type Reading = Paragraph | string;
 type ReaderDoc = DocNode | { readonly err: string } | null;
 
-const WRITERS = ["go", "headless", "live"] as const;
 const BLOCKS = new Map<Block, readonly string[]>([
   [null, []],
   ["list_item", ["bullet_list", "list_item"]],
@@ -142,15 +154,15 @@ const replaced = texts.map((text) => text.includes("\u0085") || text.includes("\
 const READERS = { engine: readings("engine-read.json"), go: readings("go-read.json") };
 type Reader = keyof typeof READERS;
 
-function md(writer: string, label: string, i: number): string | null {
-  return allmd[index[`${writer}-${label}`] + i] ?? null;
+function md(writer: Writer, label: string, i: number): string | null {
+  return allmd[index[writingKey(writer, label)] + i] ?? null;
 }
 
-function got(writer: string, label: string, reader: Reader, i: number): Reading {
-  return READERS[reader][index[`${writer}-${label}`] + i] ?? "none";
+function got(writer: Writer, label: string, reader: Reader, i: number): Reading {
+  return READERS[reader][index[writingKey(writer, label)] + i] ?? "none";
 }
 
-function passes(writer: string, label: string, reader: Reader): boolean[] {
+function passes(writer: Writer, label: string, reader: Reader): boolean[] {
   return trees.map(
     (_, i) => md(writer, label, i) !== null && same(got(writer, label, reader, i), expected[i])
   );
@@ -161,7 +173,7 @@ function passes(writer: string, label: string, reader: Reader): boolean[] {
  * a reference (U+FFFD), a mark lost with its delimiters read as text, another text change, or
  * marks only.
  */
-function kind(writer: string, reader: Reader, i: number): string {
+function kind(writer: Writer, reader: Reader, i: number): string {
   const markdown = md(writer, head, i) ?? "";
   const read = got(writer, head, reader, i);
   if (typeof read === "string") return "structure";
@@ -198,18 +210,107 @@ function spaceMovedOut(read: Paragraph, want: Paragraph): boolean {
   return true;
 }
 
+/** Whether ch is U+000B or U+0085, beside which a mark's delimiter run may fail to read. */
+function loose(ch: string | undefined): boolean {
+  return ch === "\u000b" || ch === "\u0085";
+}
+
+/** The delimiter characters of the run of each kind of mark that may be lost beside them. */
+const RUN_CHARS: { readonly [type: string]: string } = {
+  strong: "*_",
+  emphasis: "*_",
+  strike_through: "~",
+};
+
+/**
+ * Whether read, the reading of a tree whose text holds U+000B or U+0085, differs from want only
+ * by marks whose delimiter run stands right beside one of those characters: such a mark may be
+ * lost, with its delimiter characters read as text. Every other character reads back as itself
+ * (each U+000B and U+0085 among them), no U+FFFD appears, and every other mark keeps its type and
+ * range.
+ *
+ * It tries each alignment of read's text with want's that inserts only `*`, `_` and `~`, and maps
+ * read's marks through it, leaving the inserted characters out. The reading passes under an
+ * alignment where:
+ * - each mark of read is a mark of want, over the same characters, and no two are the same one;
+ * - each mark of want that read lacks is a strong, emphasis or strikethrough mark whose start or
+ *   end is beside a U+000B or U+0085 (the character before its start, its first, its last or the
+ *   one after its end is one);
+ * - each inserted character is a delimiter character of such a lost mark's kind, in a gap where
+ *   one of that mark's delimiter runs stands: its start, its end, or the start or end of another
+ *   mark inside it, where a writer closes and reopens it.
+ * The search tries every alignment rather than the first that fits, because the tree's own text
+ * can hold a `*`, `_` or `~` next to the ones that read as text.
+ */
+function looseMarksOnly(read: Paragraph, want: Paragraph): boolean {
+  if (read.text.includes("\ufffd")) return false;
+  const text = want.text;
+  const besideLoose = (gap: number) => loose(text[gap - 1]) || loose(text[gap]);
+  const key = ([type, start, end]: Mark) => `${type} ${start} ${end}`;
+  const wanted = new Set(want.marks.map(key));
+  const bounds = new Set(want.marks.flatMap(([, start, end]) => [start, end]));
+  const mayBeLost = ([type, start, end]: Mark) =>
+    RUN_CHARS[type] !== undefined && (besideLoose(start) || besideLoose(end));
+  // The gaps where a run of a mark that may be lost stands: the only gaps worth an insertion.
+  const runGaps = new Set(
+    [...bounds].filter((gap) =>
+      want.marks.some((mark) => mayBeLost(mark) && mark[1] <= gap && gap <= mark[2])
+    )
+  );
+  // inserted[j]: whether read's character j is inserted rather than one of want's characters.
+  const inserted: boolean[] = [];
+  const fits = (): boolean => {
+    // gap[j]: how many of want's characters read's first j characters hold.
+    const gap = [0];
+    for (const x of inserted) gap.push((gap[gap.length - 1] ?? 0) + (x ? 0 : 1));
+    const kept = read.marks.map(([type, start, end]): Mark => [type, gap[start], gap[end]]);
+    const keptKeys = new Set(kept.map(key));
+    if (keptKeys.size !== kept.length || !kept.every((mark) => wanted.has(key(mark)))) {
+      return false;
+    }
+    const lost = want.marks.filter((mark) => !keptKeys.has(key(mark)));
+    return (
+      lost.every(mayBeLost) &&
+      inserted.every(
+        (x, j) =>
+          !x ||
+          lost.some(
+            ([type, start, end]) =>
+              start <= gap[j] && gap[j] <= end && RUN_CHARS[type]?.includes(read.text[j])
+          )
+      )
+    );
+  };
+  const walk = (i: number, j: number): boolean => {
+    if (read.text.length - j < text.length - i) return false;
+    if (j === read.text.length) return fits();
+    if (read.text[j] === text[i]) {
+      inserted.push(false);
+      if (walk(i + 1, j + 1)) return true;
+      inserted.pop();
+    }
+    if ("*_~".includes(read.text[j]) && runGaps.has(i)) {
+      inserted.push(true);
+      if (walk(i, j + 1)) return true;
+      inserted.pop();
+    }
+    return false;
+  };
+  return walk(0, 0);
+}
+
 /** Whether the check allows the head's failing writing of tree i. */
-function excused(writer: string, reader: Reader, i: number): boolean {
+function excused(writer: Writer, reader: Reader, i: number): boolean {
   const read = got(writer, head, reader, i);
   if (typeof read === "string") return false;
-  if (replaced[i]) {
-    const count = (text: string, ch: string) => text.split(ch).length - 1;
-    return (
-      !read.text.includes("\ufffd") &&
-      ["\u000b", "\u0085"].every((ch) => count(read.text, ch) >= count(texts[i], ch))
-    );
-  }
+  if (replaced[i]) return looseMarksOnly(read, expected[i]);
   return writer !== "go" && spaceMovedOut(read, expected[i]);
+}
+
+/** A reading as one line: its text as ascii() prints it, then each mark as type[start,end). */
+function show(read: Reading): string {
+  if (typeof read === "string") return ascii(read);
+  return [ascii(read.text), ...read.marks.map(([type, s, e]) => `${type}[${s},${e})`)].join(" ");
 }
 
 /**
@@ -287,9 +388,20 @@ for (const writer of WRITERS) {
         );
       }
     }
+    const looseFail = range.filter((i) => !at(head)[i] && replaced[i]);
+    const refused = looseFail.filter((i) => !excused(writer, reader, i));
+    console.log(
+      `    ${head} failures with U+000B/U+0085: ${looseFail.length}, excused: ${looseFail.length - refused.length}, refused: ${refused.length}`
+    );
+    for (const i of refused) {
+      console.log(`      refused ${name(i)}: ${ascii(md(writer, head, i))}`);
+      console.log(`        input  ${show(expected[i])}`);
+      console.log(`        engine ${show(got(writer, head, "engine", i))}`);
+      console.log(`        go     ${show(got(writer, head, "go", i))}`);
+    }
     const wrong = range.filter((i) => !at(head)[i] && !excused(writer, reader, i));
     console.log(`    ${head} failures outside the exceptions: ${wrong.length}`);
-    for (const i of wrong.slice(0, 10)) {
+    for (const i of wrong.filter((k) => !replaced[k]).slice(0, 10)) {
       console.log(`      ${name(i)}: ${ascii(md(writer, head, i))}`);
     }
     outside += wrong.length;

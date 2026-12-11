@@ -7,8 +7,8 @@
 # to, outside this directory: a fresh `mktemp -d` when it is not given, which the script prints.
 # Writes <out>/trees.json with gen-trees.ts when <out> has none and prints its sha256, to hold to
 # the README's, then <out>/go-<label>.json and <out>/js-<label>-<from>.json, 8,000 trees a file.
-# Each command runs under a timeout of 175 s, so that none runs past three minutes on a shared
-# machine.
+# Each `go test` and `bun test` it starts runs under a timeout of 175 s, so that none runs past
+# three minutes on a shared machine.
 set -u
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   echo "usage: run-writers.sh <copy> <label> [<out>]" >&2

@@ -12,7 +12,14 @@
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ProbeTree, readJson, readWritings } from "./probe-files";
+import {
+  type ProbeTree,
+  readJson,
+  readWritings,
+  WRITERS,
+  type Writer,
+  writingKey,
+} from "./probe-files";
 
 const [out, ...labels] = process.argv.slice(2);
 if (out === undefined || labels.length === 0) {
@@ -34,14 +41,14 @@ for (const label of labels) {
     if (writings.name !== trees[i]?.name)
       throw new Error(`${label}: entry ${i} is ${writings.name}`);
   });
-  const writers: [string, (string | null)[]][] = [
-    ["go", go.map((writing) => writing.md || null)],
-    ["headless", js.map((writings) => writings.headless ?? null)],
-    ["live", js.map((writings) => writings.live ?? null)],
-  ];
-  for (const [writer, mds] of writers) {
-    index[`${writer}-${label}`] = allmd.length;
-    for (const md of mds) allmd.push(md);
+  const mds: { readonly [writer in Writer]: (string | null)[] } = {
+    go: go.map((writing) => writing.md || null),
+    headless: js.map((writings) => writings.headless ?? null),
+    live: js.map((writings) => writings.live ?? null),
+  };
+  for (const writer of WRITERS) {
+    index[writingKey(writer, label)] = allmd.length;
+    for (const md of mds[writer]) allmd.push(md);
   }
 }
 writeFileSync(join(out, "allmd.json"), JSON.stringify(allmd));
