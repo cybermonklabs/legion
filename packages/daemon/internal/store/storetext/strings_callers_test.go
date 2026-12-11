@@ -158,8 +158,10 @@ func (w *textWalker) walk(typ types.Type, path string, root bool, active map[typ
 						continue
 					}
 				}
-				if iface, ok := types.Unalias(f.Type()).Underlying().(*types.Interface); ok &&
-					types.Implements(iface, types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) {
+				if iface, ok := types.Unalias(f.Type()).Underlying().(*types.Interface); ok {
+					if !types.Implements(iface, types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) {
+						w.bad["unaccounted interface: "+fieldPath] = true
+					}
 					continue
 				}
 				name := f.Type().String()
@@ -341,6 +343,9 @@ func TestTheTextWalkRefusesEveryHiddenTextShape(t *testing.T) {
 	}
 	if !w.bad["unaccounted interface: probe.Unaccounted"] {
 		t.Errorf("unaccounted interface was not named as such: %v", w.bad)
+	}
+	if !w.bad["unaccounted interface: probe.anything"] {
+		t.Errorf("private unaccounted interface was not named as such: %v", w.bad)
 	}
 	for failure := range w.bad {
 		if strings.Contains(failure, "probe.number") || strings.Contains(failure, "probe.privateError") ||
