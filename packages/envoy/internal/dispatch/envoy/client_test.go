@@ -1,7 +1,6 @@
 package envoy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1604,7 +1604,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	const sharedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
 	const refusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 	for i, client := range []*Client{New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)} {
 		_, err := client.PublishToRole(context.Background(), publish)
@@ -1620,8 +1620,8 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 		t.Fatalf("the clients with no identity wrote %d Error lines %q for their two refused publishes, want two:\n%s", n, refusedRolePublishLine, logs.String())
 	}
 
-	logs.Reset()
-	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), logger).PublishToRole(context.Background(), publish)
+	var identityLogs logtest.Buffer
+	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), WithLogger(slog.New(slog.NewJSONHandler(&identityLogs, nil)))).PublishToRole(context.Background(), publish)
 	if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "for role legion-planner") {
 		t.Fatalf("a publish whose identity token the listener refused on two tries = %v, want ErrUnavailable naming role legion-planner, not ErrUnreachable", err)
 	}
@@ -1629,10 +1629,10 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+account {
 		t.Fatalf("the listener was called %+v, want two tries on the account token and none on the shared token", got)
 	}
-	if n := logLines(&logs, "ERROR", refusedLine, nil); n != 1 {
-		t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, refusedLine, logs.String())
+	if n := logLines(&identityLogs, "ERROR", refusedLine, nil); n != 1 {
+		t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, refusedLine, identityLogs.String())
 	}
-	if n := logLines(&logs, "WARN", sharedLine, nil); n != 0 {
+	if n := logLines(&identityLogs, "WARN", sharedLine, nil); n != 0 {
 		t.Fatalf("the client wrote %d WARN lines %q for a role publish, want none", n, sharedLine)
 	}
 
