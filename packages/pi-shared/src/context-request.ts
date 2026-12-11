@@ -74,7 +74,9 @@ export function hostText(message: unknown, role: string): string | undefined {
 }
 
 /** A context message as matching reads it: its role and timestamp, and a tool result's call id,
- *  since the tool results of one round can share a timestamp. */
+ *  since the tool results of one round can share a timestamp. `withSessionAnswers` finds by it
+ *  the message each answers message sent follows, and pi-envoy's `newInputMessages` the
+ *  `pi.sendUserMessage` turn a recorded take names (`MessageTaken.message_key`). */
 export function messageKey(message: unknown): string {
   if (typeof message !== "object" || message === null) return "";
   const role = "role" in message ? String(message.role) : "";

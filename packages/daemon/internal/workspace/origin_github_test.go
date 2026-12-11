@@ -56,8 +56,8 @@ func remoteFetchURLs(t *testing.T, dir string) []string {
 
 // requireGitHubRepository fails t unless gh, run in dir, finds repository as a command's own. gh
 // takes that repository from the remotes on github.com alone (cli/cli context/remote.go,
-// TranslateRemotes, filtered by the known hosts), as a review clone's GitHub remote says
-// (ReviewGitHubRemote), and where none is there it refuses every command that names no
+// TranslateRemotes, filtered by the known hosts), as a clone's GitHub remote under a git base says
+// (gitHubRemote), and where none is there it refuses every command that names no
 // repository: "none of the git remotes configured for this repository point to a known GitHub
 // host". So a fetch URL `git remote -v` prints in dir is GitHub's URL of repository, and no fetch
 // URL on github.com names another repository.
@@ -108,7 +108,7 @@ func TestAWorkspaceUnderAGitOriginStillNamesItsGitHubRepository(t *testing.T) {
 	}{
 		{name: "a clone whose one remote is origin"},
 		{name: "a clone holding a person's own remotes", own: [][2]string{
-			{ReviewGitHubRemote, "https://github.com/acme/widgets"},
+			{gitHubRemote, "https://github.com/acme/widgets"},
 			{"mirror", "https://mirror.example.test/acme/widgets"},
 		}},
 	} {

@@ -205,7 +205,7 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 	}
 	pair, trusts := origin.CAPair()
 	if was != "" && (was != origin.Base || !trusts) {
-		if err := unsetCloneConfig(ctx, run, cloneDir, caKey(was), nil); err != nil {
+		if err := unsetCloneConfig(ctx, run, cloneDir, caKey(was)); err != nil {
 			return err
 		}
 		if err := os.Remove(filepath.Join(gitDir, originCAName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -213,7 +213,7 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 		}
 	}
 	if origin.IsZero() {
-		if err := replaceCloneConfig(ctx, run, cloneDir, [][2]string{{"remote.origin.url", GitHubURL(repository)}}, nil); err != nil {
+		if err := replaceCloneConfig(ctx, run, cloneDir, [][2]string{{"remote.origin.url", GitHubURL(repository)}}); err != nil {
 			return err
 		}
 		if err := dropGitHubRemote(ctx, run, cloneDir, addedGitHub); err != nil {
@@ -236,7 +236,7 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 		}
 		pairs = append(pairs, [2]string{pair[0], kept})
 	}
-	if err := replaceCloneConfig(ctx, run, cloneDir, pairs, nil); err != nil {
+	if err := replaceCloneConfig(ctx, run, cloneDir, pairs); err != nil {
 		return err
 	}
 	if err := keepGitHubRemote(ctx, run, cloneDir, repository, addedGitHub); err != nil {
@@ -248,18 +248,25 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 	return nil
 }
 
+// gitHubRemote names the remote of the issue's repository on GitHub that a clone under a git base
+// keeps beside origin (keepGitHubRemote): gh takes a command's own repository from a remote on
+// github.com alone (internal/ghroute's ReadGitRemotes), so it finds that repository here, marked
+// as gh's default (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
+const gitHubRemote = "github"
+
 // keepGitHubRemote keeps, in the clone at cloneDir that a base moved origin off GitHub, a remote of
-// repository on GitHub, as a review clone keeps one (restoreGitHubRemote, ReviewGitHubRemote): its
-// URL, no fetch refspec, and gh's mark of it as the default repository, so gh, which reads only
-// remotes on github.com, still takes the issue's repository from every workspace of the clone. It
-// is excluded from `git fetch --all` and `git remote update` (remote.<name>.skipFetchAll), which
-// then fetch from origin alone. A remote of that name the clone already holds that this setting
-// did not add (added: no originGitHubName) is a person's, and is left as they set it. The record
-// is written before the remote, so a provision stopped between the two still owns the remote at
-// the next one.
+// repository on GitHub (gitHubRemote): its URL, no fetch refspec, and gh's mark of it as the
+// default repository, so gh, which reads only remotes on github.com, still takes the issue's
+// repository from every workspace of the clone. With no fetch refspec, a bare `git fetch github`
+// takes GitHub's HEAD into FETCH_HEAD alone, and `git remote add`'s wildcard refspec, by which it
+// would fetch every branch, is never set. It is excluded from `git fetch --all` and `git remote
+// update` (remote.<name>.skipFetchAll), which then fetch from origin alone. A remote of that name
+// the clone already holds that this setting did not add (added: no originGitHubName) is a
+// person's, and is left as they set it. The record is written before the remote, so a provision
+// stopped between the two still owns the remote at the next one.
 func keepGitHubRemote(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, added bool) error {
 	if !added {
-		held, err := holdsRemote(ctx, run, cloneDir, ReviewGitHubRemote)
+		held, err := holdsRemote(ctx, run, cloneDir, gitHubRemote)
 		if err != nil || held {
 			return err
 		}
@@ -267,10 +274,15 @@ func keepGitHubRemote(ctx context.Context, run Runner, cloneDir string, reposito
 			return fmt.Errorf("record the GitHub remote the git origin adds to the clone: %w", err)
 		}
 	}
-	if err := restoreGitHubRemote(ctx, run, cloneDir, repository, ""); err != nil {
+	remote := "remote." + gitHubRemote
+	if err := unsetCloneConfig(ctx, run, cloneDir, remote+".fetch"); err != nil {
 		return err
 	}
-	return replaceCloneConfig(ctx, run, cloneDir, [][2]string{{"remote." + ReviewGitHubRemote + ".skipFetchAll", "true"}}, nil)
+	return replaceCloneConfig(ctx, run, cloneDir, [][2]string{
+		{remote + ".url", GitHubURL(repository)},
+		{remote + ".gh-resolved", "base"},
+		{remote + ".skipFetchAll", "true"},
+	})
 }
 
 // dropGitHubRemote removes, where added says this setting added it (keepGitHubRemote), the
@@ -280,12 +292,12 @@ func dropGitHubRemote(ctx context.Context, run Runner, cloneDir string, added bo
 	if !added {
 		return nil
 	}
-	held, err := holdsRemote(ctx, run, cloneDir, ReviewGitHubRemote)
+	held, err := holdsRemote(ctx, run, cloneDir, gitHubRemote)
 	if err != nil {
 		return err
 	}
 	if held {
-		argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--remove-section", "remote." + ReviewGitHubRemote}
+		argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--remove-section", "remote." + gitHubRemote}
 		if _, err := RunChecked(ctx, run, argv, nil, cloneDir); err != nil {
 			return err
 		}

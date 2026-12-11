@@ -177,12 +177,12 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on the
-// production check its end opens (workflow's changeResolved), or, where a re-admission ended it,
-// by the re-run, whose merge the checks read again. A check that fails again is a reason of its
-// own, by its new deciding result (workflow's recordCheckReasons), and the production check of the
-// newest merge answers a production reason. So a carried reason of these kinds is never a reason
-// again.
+// reason answered it: by its merge, by its end with no pull request on the check's pass or on
+// passes of every check the production look runs (workflow's changeResolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails again
+// is a reason of its own, by its new deciding result (workflow's recordCheckReasons), and the
+// production check of the newest merge answers a production reason. So a carried reason of these
+// kinds is never a reason again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of

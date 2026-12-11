@@ -4,6 +4,7 @@ Read it when you make a merge of the base for a trigger of `skill://legion-pr-st
 
 1. **Preserve the issue's work before the merge.**
    Keep unpublished commits and inherited working-copy edits.
+   Before you change the shared working copy, tell the role at work in it, on its role topic.
    Use the issue's bookmark, never `@`, as a merge parent.
 2. **Fetch the issue branch and the base by exact name:**
    `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:legion/<issue>' --branch 'exact:<base>'`.

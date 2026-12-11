@@ -47,8 +47,12 @@
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
-// checks that the running merger received its arm's prompt (queuedCheckArm). Where both arms'
-// merger texts are the same bytes, it reports that its base arm is no control.
+// checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
+// fixed commit the script names, the first parent of the commit that added the rule for such an
+// entry to the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two
+// arms differ by every change to the merger's prompts between them and the comparison does not
+// isolate that one rule. Where both arms' merger texts are the same bytes, it reports that its
+// base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM

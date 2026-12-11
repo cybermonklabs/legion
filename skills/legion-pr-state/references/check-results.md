@@ -36,7 +36,6 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
    Check out each head there.
    If the check needs the workspace itself, run it there instead.
-   The reviewer's own clone already isolates it.
    Without `-trimpath`, Go's build-cache key includes the package's directory.
    A new checkout path recompiles it even with a shared `GOCACHE`.
    Before recording a result, run `git diff --quiet <head> -- <files the check reads>`.

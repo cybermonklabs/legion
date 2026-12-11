@@ -71,6 +71,45 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
+- The answers hook leaves a message with `targeted: true` out until this session has taken it.
+  It filters the structured list after its read, including cached lists and detached refresh
+  outcomes; it never edits rendered words.
+  It adds no network call or wait for delivery and keeps the print deadline above.
+  Messages without the flag, untargeted issue messages and all other items keep their words,
+  order, window and cut.
+  Claude terminal takes are the actual rows in `turns/<encoded-session>.json`, including rows
+  written before this release; a prompt delivery that returns no row is not evidence by itself.
+  Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
+  On restoration the server also copies retained legacy row ids into markers.
+  The pane writes a take after the bridge reports that Claude Code took the step.
+  Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
+  A BTW counts only after its side answer is posted, not after a failed question's error reply.
+  A command counts after its final reply is posted, never at a still-running notice.
+  An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
+  `not_known` needs a local take recorded after the final reply.
+  These takes use immutable empty files at
+  `turns/<encoded-session>.taken/<encoded-message>.taken`, with 0700 directories and 0600 files,
+  under `CLAUDE_PLUGIN_DATA` (Codex uses `PLUGIN_DATA`, then `CLAUDE_PLUGIN_DATA` where
+  `PLUGIN_DATA` is unset or blank), which every reader and writer resolves one way.
+  Independent hook and server writers cannot overwrite each other's ids or the turns JSON.
+  A marker is on disk when its writer's call returns, so nothing answered after a take precedes it.
+  The hook looks up only the markers of listed targeted messages without a final command outcome.
+  A detached refresher from an earlier release kept no structured list: the hook carries its list
+  only where this session's local cache re-renders that whole list exactly, its read line's
+  failure included, and otherwise reads the cached list with no network call and a reason saying
+  why.
+  The hook reads legacy terminal rows on every invocation; handled attempts and Codex inbox
+  renames prove no take.
+  Missing files mean no takes; an unset directory or malformed or unreadable state is logged,
+  and only targeted messages without an explicit final command outcome are excluded.
+  The stale-session sweep removes takes with the session's turns state only after 30 days
+  untouched, using file write/read activity under its turns JSON, marker and queue-attribution
+  directories, replay state, role and title records, and Dispatch's per-session state directory.
+  That includes `answers.json` and `answers-refresh.json`; directory scans alone are not activity.
+  Markers have no separate age limit: fresh and cached lists at an old cut can still need them.
+  The sweep removes no Dispatch cache or cut record.
+  After full session cleanup, an old-cut response excludes a previously taken targeted message
+  whose take is now gone; the conversation retains it and unrelated list items stay unchanged.
 - The session's messages come from a durable consumer the listener keeps for it on
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
@@ -481,6 +520,8 @@ CI's ARM64 `claude-envoy-share` lane installs the default release in the reposit
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
 Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
+Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
+The SessionStart/inbox, side-question and Stop rows need neither.
 Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
 
 ```bash
@@ -1121,6 +1162,12 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+
+The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
+The startup, resume, compaction and subagent cases need neither.
+The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
+Without the variable only that case skips; a value that resolves to no executable fails the file.
+
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with

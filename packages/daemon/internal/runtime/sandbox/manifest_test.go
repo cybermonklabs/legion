@@ -1464,10 +1464,47 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// A name added to the environment and not in specOwned is one a spec could override; a name left in
-// specOwned that the environment no longer sets is one a spec is refused for nothing. runtimeOwned
-// and composed are kept apart by what an operator may do with a name, not by who writes the value
-// the container carries.
+// expectStaticEnvironmentReservations confirms that every initial worker variable is protected
+// from a launch spec. Role-init supplies LEGION_REVIEW_GIT later. The published Git environment
+// reservations stay reserved even though ordinary launches no longer set those names.
+func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
+	t.Helper()
+	reservedOnly := []string{
+		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	}
+	for _, name := range reservedOnly {
+		if !reserved[name] || carried[name] {
+			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
+		}
+	}
+	for name := range carried {
+		if !reserved[name] {
+			t.Errorf("%s carries %s without reserving it from a launch spec", what, name)
+		}
+	}
+	for name := range reserved {
+		if !slices.Contains(reservedOnly, name) && !carried[name] {
+			t.Errorf("%s reserves %s but does not set it in any initial worker environment", what, name)
+		}
+	}
+}
+
+// runtime-owned and composed names together, with the exchange identity's two where the
+// deployment names an exchange audience (Runtime.specOwned), protect the names the runtime places
+// in a worker environment itself. Role-init supplies LEGION_REVIEW_GIT after it receives the
+// recorded head and base. Published Git environment names also stay reserved without being set
+// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent, a
+// Claude Code worker and the controller, under an enrollment that names an exchange audience
+// and one that names none, which tells no role either exchange variable. A name added to the
+// environment and in no reservation is one a spec could override; any other absent reservation
+// is a mismatch. The sets are kept apart by what an operator may do
+// with a name, not by who writes the value the container carries: a composed name reaches the
+// container with the operator's own value inside it (roleOperatorEnv), and every launch has a
+// role, so the spend attributes are in every one of these environments. The settings overlays
+// reach a role only where something names one, so the operator here sets its own, as a deployment
+// does, and every environment carries them too.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1495,9 +1532,8 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			}
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
-			// The resumed tree agent is told what holds it to the session it resumes, which no
-			// fresh launch is told; the reviewer is told its own git, the head it reviews and its
-			// default branch.
+			// The resumed tree agent gets the session-exclusive input. The reviewer gets its
+			// recorded head and base through agentEnv.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
@@ -1518,10 +1554,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
-			if owned := r.specOwned(); !maps.Equal(told, owned) {
-				t.Errorf("the worker container is told %v by the runtime, and the names a spec may not set are %v",
-					slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
-			}
+			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned())
 		})
 	}
 }
@@ -2142,9 +2175,26 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	}
 }
 
-// A piece added to a pod and not to what CheckPod knows of as Legion's in the operator's pod is one
-// an operator could collide with unrefused; one left there that no pod carries is refused for
-// nothing.
+// legionVolumeNames, legionMountPaths, and the runtime's reserved names with the composed names
+// and the image probe's own (probeOwned) — what CheckPod knows of as Legion's in the operator's
+// pod, the exchange identity's names among them where the deployment names an exchange audience —
+// are exactly what Legion's own pods carry, apart from the explicit static reservations
+// (expectStaticEnvironmentReservations). Role-init supplies LEGION_REVIEW_GIT later, and the
+// published Git environment names stay reserved. This covers every volume of every pod a launch
+// or the image probe runs, and every
+// mount and initial environment variable of the containers the operator's pieces join (the
+// agent's and the probe's), with every optional piece the runtime adds configured and nothing of a
+// spec's or the operator's but the operator's own settings overlays, a composed name a role is
+// told only where something names one, under an enrollment that names an exchange audience and
+// under one that names none, whose pods carry none of the exchange identity, and under a session
+// store that names a writer audience and one that names none. Among the goldens' cases is a Claude
+// Code worker, which alone is told three of the variables; none of them works a repository the
+// project names, so the worker below, which does, is built here for the one variable such a pod
+// alone carries. The image probe's own names join the names a spec may not set (specOwned) in the
+// variables' list, but specOwned holds none of them: the probe's container carries each and
+// CheckPod refuses each, and no worker carries one, so no spec is refused for it. A piece added to
+// a pod and not to its list is one an operator could collide with unrefused; an absent reservation
+// must be one of the explicit static reservations.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2200,9 +2250,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					pod := podOf(t, r, spec)
 					carry(pod, workerOf(t, r, spec))
 				}
-				// A pane whose repository the project names is told the issue key it stamps its
-				// commits with, and no golden case works such a repository; the reviewer is told its
-				// own git, the head it reviews and its default branch, and no golden case is a reviewer.
+				// No golden case stamps commits or starts a reviewer. Include both fixtures so
+				// the test covers the issue key and the reviewer's recorded head and base.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
@@ -2218,11 +2267,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			// every role's namespace, over the file the worker image makes.
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""
-			owned := maps.Clone(r.specOwned())
-			// The image probe's own names join the names a spec may not set, but specOwned holds
-			// none of them: the probe's container carries each and CheckPod refuses each, and no
-			// worker carries one, so no spec is refused for it.
-			maps.Copy(owned, probeOwned)
 			for _, list := range []struct {
 				name    string
 				got     []string
@@ -2230,7 +2274,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}{
 				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
 				{"legionMountPaths", legionMountPaths(exchange), mounts},
-				{"the names a spec may not set, with the image probe's own", slices.Collect(maps.Keys(owned)), env},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {
@@ -2240,6 +2283,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					t.Errorf("%s is %v, and Legion's pods carry %v", list.name, slices.Sorted(maps.Keys(listed)), slices.Sorted(maps.Keys(list.carried)))
 				}
 			}
+			reserved := maps.Clone(r.specOwned())
+			maps.Copy(reserved, probeOwned)
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved)
 		})
 	}
 }
@@ -3642,7 +3688,9 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 
 // Every Oh My Pi launch of a role whose settings name no model runs the model the pod's overlay
 // puts on the `default` role, @default in Oh My Pi's own name, resuming or not: without the flag a
-// resumed session runs the session file's recorded model.
+// resumed session runs the session file's recorded model. Every role's resume carries
+// --resume-in-cwd after the session it names, a worker's and a reviewer's alike, and a fresh
+// launch carries none.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3656,6 +3704,10 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	modelled := workerSpec(t)
 	modelled.Model = "checker-model"
 	named := launchOf(t, r, modelled)
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewerFresh := launchOf(t, r, reviewer)
+	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession
+	reviewerResumed := launchOf(t, r, reviewer)
 	for _, tc := range []struct {
 		name string
 		l    launch
@@ -3666,7 +3718,13 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(fresh.spec.Generation))},
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
-			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+		{"a fresh reviewer", reviewerFresh, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
+		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
 		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},

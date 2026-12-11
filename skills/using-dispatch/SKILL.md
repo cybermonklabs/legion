@@ -18,7 +18,7 @@ Keep the request, decisions and outcome in the work's record, so another reader 
 5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.
 6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.
 
-If search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `INTERNAL`, another 5xx, or a timeout), go on without it.
+If search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `SEARCH_ITEMS_NOT_FILLED`, `INTERNAL`, another 5xx, or a timeout), the result is unknown: go on without it.
 Do not repeat or reword that search now.
 `dispatch issue` and `dispatch ask` check for related items on their own.
 If that check says its search failed or did not answer, do not run the search it offers now either.

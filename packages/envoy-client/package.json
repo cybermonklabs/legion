@@ -219,6 +219,10 @@
       "bun": "./src/stream-topics.ts",
       "default": "./dist/stream-topics.js"
     },
+    "./test/approval-readers": {
+      "types": "./test/approval-readers.ts",
+      "bun": "./test/approval-readers.ts"
+    },
     "./test/dispatch-cli-live": {
       "types": "./test/dispatch-cli-live.ts",
       "bun": "./test/dispatch-cli-live.ts"

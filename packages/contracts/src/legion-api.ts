@@ -3641,8 +3641,10 @@ export const LegionPlanRegisterRequest = z.strictObject({
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
  * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
  * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
- * stop first settles the plan that step would walk, the newest plan its owner gave or the
- * project's default steps. A task the plan does not hold is refused (`TASK_NOT_FOUND`), and so is
+ * stop first settles the plan that step would walk, then stops its task: its current-generation
+ * plan or, without one, the project's default steps (task `default`) for a next change and the
+ * newest plan its owner gave or the default steps for any other run. A task the plan does not
+ * hold is refused (`TASK_NOT_FOUND`), and so is
  * one that is done (`TASK_DONE`), a stop in a tree that lingers after it left the workflow
  * (`TREE_LINGERING`), a stop of an issue outside the architect's tree or one that left it
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
