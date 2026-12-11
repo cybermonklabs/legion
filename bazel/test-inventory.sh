@@ -47,13 +47,19 @@ packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build
 .github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
+# Split patterns from their reasons once, rather than for every test path.
+excluded_patterns=()
+while read -r pattern reason; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<< "$EXCLUDED"
+
 excluded() {
-  local path=$1 pattern reason
-  while read -r pattern reason; do
-    [ -n "$pattern" ] || continue
+  local path=$1 pattern
+  for pattern in "${excluded_patterns[@]}"; do
     # shellcheck disable=SC2053 # the right-hand side is a pattern on purpose
     [[ $path == $pattern ]] && return 0
-  done <<< "$EXCLUDED"
+  done
   return 1
 }
 
@@ -142,17 +148,17 @@ while IFS= read -r path; do
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/go"
+    echo "$path"
   fi
-done <<< "$go_tests"
+done <<< "$go_tests" >> "$scratch/go"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/other"
+    echo "$path"
   fi
-done <<< "$other_tests"
+done <<< "$other_tests" >> "$scratch/other"
 
 query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
 query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
