@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
@@ -383,6 +384,8 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 		return fmt.Errorf("%w: %w", errSavepointNotEnded, scope.savepointNotEnded)
 	}
 	xid := ""
+	var noWriteStack [refusalDepth]uintptr
+	var noWritePool *Pool
 	if options.AccessMode != pgx.ReadOnly {
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
@@ -390,6 +393,9 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 		}
 		if assigned != nil {
 			xid = *assigned
+		} else if p, ok := pool.(*Pool); ok {
+			noWritePool = p
+			runtime.Callers(1, noWriteStack[:])
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -400,6 +406,9 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	stop()
 	switch {
 	case err == nil:
+		if noWritePool != nil {
+			noWritePool.logWroteNothing(&noWriteStack)
+		}
 		runHooks(scope.hooks)
 		return nil
 	case commitErrorKind(err) != commitAmbiguous:

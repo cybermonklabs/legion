@@ -1,0 +1,5 @@
+kind: Added
+body: Log each calling stack that commits a read-write transaction without writing, so those transactions can be opened read-only.
+time: 2026-12-11T04:16:47Z
+custom:
+    Issue: INFRA-8409

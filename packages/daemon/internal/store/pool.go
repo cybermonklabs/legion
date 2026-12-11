@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,6 +188,29 @@ func (p *Pool) logRefusal() {
 		"error", ErrNestedAcquire, "stack", string(debug.Stack()))
 }
 
+func (p *Pool) logWroteNothing(stack *[refusalDepth]uintptr) {
+	p.wroteNothing.Lock()
+	_, seen := p.wroteNothing.seen[*stack]
+	if !seen {
+		p.wroteNothing.seen[*stack] = struct{}{}
+	}
+	p.wroteNothing.Unlock()
+	if seen {
+		return
+	}
+	var text strings.Builder
+	frames := runtime.CallersFrames(stack[:])
+	for {
+		frame, more := frames.Next()
+		fmt.Fprintf(&text, "%s\n\t%s:%d\n", frame.Function, frame.File, frame.Line)
+		if !more {
+			break
+		}
+	}
+	p.logger().Warn("legion: a read-write transaction committed having written nothing; open it read-only",
+		"stack", text.String())
+}
+
 // Pool is the daemon's connection pool. Every way it hands out a connection refuses one asked for
 // while the caller already holds one; see ErrNestedAcquire. The pgx pool is private so no caller
 // can reach past the refusal: Store.Pool hands out this type and nothing else.
@@ -202,7 +226,8 @@ type Pool struct {
 	// reads its own lines beside tests running in parallel.
 	log *slog.Logger
 	// refused is the calling stacks that logged a refusal on this pool (logRefusal).
-	refused refusalSites
+	refused      refusalSites
+	wroteNothing refusalSites
 }
 
 // NewPool wraps an open pgx pool. The daemon's own pool is opened by Open; a test that builds a
@@ -214,7 +239,8 @@ type Pool struct {
 // refuses the write.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), factTurn: make(chan struct{}, 1),
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 // logger is the pool's log (Pool.log), the process's default logger where it has none.
