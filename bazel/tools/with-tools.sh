@@ -35,6 +35,16 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
+if [ -n "${LEGION_GO_MODULE_PROXY:-}" ]; then
+  # go_modules: the declared closure beside proxy.root is the go command's only module source, a
+  # GOPRIVATE module's included, with no network fallback. Bazel's fetch checked its bytes against
+  # go.sum or the checksum database. The module and build caches are this test's own and
+  # writable, so the job's caches are never read.
+  export GOPROXY="file://${LEGION_GO_MODULE_PROXY%/*}/proxy" GONOPROXY=none GOSUMDB=off
+  export GOMODCACHE="${TEST_TMPDIR:?go_modules needs TEST_TMPDIR}/go/mod" GOCACHE="$TEST_TMPDIR/go/cache"
+  export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw" GOTOOLCHAIN=local
+fi
+
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
   # The checkout this test reads: runfiles link its files, .bazelrc among them. The same
   # publisher a workflow step runs as `bazel run //bazel/tools:publish_bun_checkout` publishes

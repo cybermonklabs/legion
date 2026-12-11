@@ -31,7 +31,7 @@ The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
 A part never inherits its base target's tool activation; it names its own `tools`.
 A browser or shell suite can use the same interface without changing the Go macros.
-The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+The tool names are `bun`, `bun_checkout`, `go`, `go_modules` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -48,6 +48,15 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   A target that runs host Go also declares `//:go_work` and its source inputs.
+
+- `go_modules` declares `@go_module_proxy//:proxy`, the Go modules a test's `go` command reads, in GOPROXY file layout.
+  The repository rule fetches them with the `go.work` SDK: every module `go mod download` names for `go.work`, and for each module of `go.work` alone with `GOWORK=off`, and every module the build of each tool in its `tools` attribute needs, which `go install -n` resolves without compiling.
+  It copies only `go.work`, `go.work.sum` and each module's `go.mod` and `go.sum` into a workspace of its own, so a source change does not fetch the modules again.
+  `go` checks each module against `go.sum`, or a tool's module against the checksum database, so the bytes do not depend on the proxy that served them.
+  The fetch reads the environment's `GOPROXY`, else `https://proxy.golang.org`, and fails naming each module it cannot download.
+  The repository keeps only the download cache, without the extracted trees and the checksum database's tiles, and lists each module's path, version and sums in `modules.json`.
+  The wrapper sets `GOPROXY` to that directory alone, with no network fallback, `GONOPROXY=none`, `GOSUMDB=off` and `GOTOOLCHAIN=local`, adds `-modcacherw` to `GOFLAGS`, and puts `GOMODCACHE` and `GOCACHE` under `$TEST_TMPDIR`, so the test never reads the job's caches.
+  A target whose `go` command reads modules declares `go_modules` beside `go`.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.

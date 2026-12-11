@@ -6,7 +6,9 @@ packages and the complete SDK are runfiles. Host runtime bytes are keyed by
 LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step.
+from a workflow step. go_modules is @go_module_proxy's offline Go module closure, which
+with-tools.sh makes the go command's only module source, with module and build caches of the
+test's own.
 """
 
 TOOLS = {
@@ -19,6 +21,10 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "go": struct(path = ["//bazel/tools:go"]),
+    "go_modules": struct(
+        files = {"LEGION_GO_MODULE_PROXY": "@go_module_proxy//:proxy.root"},
+        data = ["@go_module_proxy//:proxy"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
 
