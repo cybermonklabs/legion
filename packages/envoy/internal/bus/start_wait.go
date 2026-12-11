@@ -498,3 +498,12 @@ func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		return value, err
 	})
 }
+
+// ReadAgain reads until the server answers or ctx ends, using the measured, adaptive limits of
+// readAgain. A read left unanswered during a leader election is safe to send again; an answer,
+// including a server refusal, is returned unchanged. Each further send logs request to logger.
+// read must be safe to call again while an earlier, abandoned call is still waiting, and must
+// stop when ctx ends. The caller bounds the whole operation with ctx; this adds no total wait.
+func ReadAgain[T any](ctx context.Context, logger *slog.Logger, request string, read func() (T, error)) (T, error) {
+	return readAgain(ctx, logger, request, readLimitOf(ctx), read)
+}

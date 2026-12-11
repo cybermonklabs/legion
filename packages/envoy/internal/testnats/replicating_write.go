@@ -103,6 +103,8 @@ func (c *Cluster) HoldReplicatingFilteredWrite(t testing.TB, stream, subject, fi
 }
 
 // holdReplicatingWrite is HoldReplicatingWrite, and with filter set HoldReplicatingFilteredWrite.
+// Keep a hold short: freezing routes past a Raft election timeout can elect a new stream or
+// metadata leader, dropping the held write or leaving a request unanswered.
 func (c *Cluster) holdReplicatingWrite(t testing.TB, stream, subject, filter string) func() {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)

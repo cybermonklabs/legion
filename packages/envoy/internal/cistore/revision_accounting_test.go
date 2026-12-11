@@ -1087,8 +1087,6 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 		store := openStore(t, conn, WithEvidenceBucket(handle))
 		store.lifetime = 4 * time.Second
-		conflicts := make(chan error, 64)
-		store.fenceHook = func(_ cievidence.Head, err error) { conflicts <- err }
 		if _, _, err := store.changeEvidence(testwait.Context(t), head, foldRuns([]contracts.CIObservation{o})); err != nil {
 			t.Fatal(err)
 		}
@@ -1096,17 +1094,37 @@ func TestTheAccountingStateTable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		testwait.Until(t, "a second and a half past the change", func() (bool, bool) { return true, time.Since(first.sourceTime) > 1500*time.Millisecond })
+		// The sweep judges at the old deadline, while its waits still use the real clock.
+		// Keep the hold short: a freeze past a Raft election timeout can elect a new stream or
+		// metadata leader, dropping the held write or leaving a read unanswered.
+		sweeper := openStore(t, conn, WithEvidenceBucket(handle),
+			WithClock(clocktest.WithNow(clock.Real(), func() time.Time { return first.due })))
+		sweeper.lifetime = store.lifetime
+		conflicts := make(chan error)
+		continueSweep := make(chan struct{})
+		resumeSweep := sync.OnceFunc(func() { close(continueSweep) })
+		defer resumeSweep()
+		var firstConflict sync.Once
+		sweeper.fenceHook = func(_ cievidence.Head, err error) {
+			firstConflict.Do(func() {
+				conflicts <- err
+				<-continueSweep
+			})
+		}
+		// The leader stamps the proposal after this call starts, so this is a strict lower bound.
+		proposing := time.Now()
+		if !proposing.After(first.sourceTime) {
+			t.Fatalf("the proposal's earliest stamp %s is not after the source's stamp %s", proposing, first.sourceTime)
+		}
 		release := cluster.HoldReplicatingFilteredWrite(t, evidenceStream, evidenceSubject(head, sourceKeyPrefix+first.source.Series), evidenceFilter(head))
 		defer release()
 		held := time.Now()
 		if !held.Before(first.due) {
 			t.Fatalf("the hold began at %s, at or after the deadline %s: the row needs a proposal stamped before it", held, first.due)
 		}
-		testwait.Until(t, "the deadline to pass while the proposal is held", func() (bool, bool) { return true, time.Now().After(first.due.Add(200 * time.Millisecond)) })
 		done := make(chan expiryOutcome, 1)
 		go func() {
-			outcome, err := store.expireHead(context.Background(), head)
+			outcome, err := sweeper.expireHead(context.Background(), head)
 			if err != nil {
 				t.Error(err)
 			}
@@ -1116,6 +1134,10 @@ func TestTheAccountingStateTable(t *testing.T) {
 			t.Fatalf("the sweep's receipt was refused with code %d, want 10164", code)
 		}
 		release()
+		// The hold freezes metadata traffic too. Let replication and any election finish before
+		// the sweep reads again: this row tests the proposal's stored time, not a cluster outage.
+		cluster.AwaitReady(t)
+		resumeSweep()
 		if outcome := testwait.Receive(t, "the sweep once the proposal landed", done); outcome != expiryNone {
 			t.Fatalf("the sweep answered %v, want nothing written: the held proposal carried the series past the deadline", outcome)
 		}

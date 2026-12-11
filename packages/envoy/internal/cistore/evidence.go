@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -187,6 +188,8 @@ func (s *Store) seqOnLeader(ctx context.Context, seq uint64) (leaderMessage, boo
 }
 
 // msgOnLeader is the answer of the evidence bucket's stream leader's STREAM.MSG.GET to request.
+// A request sent during an election can be left unanswered even after the new leader serves.
+// ReadAgain sends that read again within ctx, using the bus's measured adaptive read limits.
 func (s *Store) msgOnLeader(ctx context.Context, request any) (leaderMessage, bool, error) {
 	js := s.evidence.Streams()
 	opts := js.Options()
@@ -201,7 +204,10 @@ func (s *Store) msgOnLeader(ctx context.Context, request any) (leaderMessage, bo
 	if err != nil {
 		return leaderMessage{}, false, err
 	}
-	msg, err := js.Conn().RequestWithContext(ctx, strings.TrimSuffix(prefix, ".")+".STREAM.MSG.GET."+evidenceStream, body)
+	subject := strings.TrimSuffix(prefix, ".") + ".STREAM.MSG.GET." + evidenceStream
+	msg, err := bus.ReadAgain(ctx, s.logger.Slog(), subject, func() (*nats.Msg, error) {
+		return js.Conn().RequestWithContext(ctx, subject, body)
+	})
 	if err != nil {
 		return leaderMessage{}, false, err
 	}
