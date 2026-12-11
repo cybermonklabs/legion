@@ -2728,8 +2728,9 @@ own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs i
 (packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
 its own four stacks, which took 13 to 17 s on a leg.
 
-What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
-in all in one run), with the merge job of their own below.
+What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs on main before the
+layout rows joined the lane (p90 90 s; 502 s in all in one run), with the merge job of their own below.
+.github/ci-notes/dispatch-browser.md#bazel-budgets has the step's reading with them.
 
 Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
 the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
@@ -2762,10 +2763,9 @@ the merge queue's full lane holds these rows already, and a pull request that se
 holds every one of them.
 
 Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
-the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
-over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
+the pull-request lane's carries 14 in its own step, with 3 more for the reference rows' step.
+.github/ci-notes/dispatch-browser.md#bazel-budgets holds the table of measured browser-step times and
+the job sums derived from them for both lanes.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
