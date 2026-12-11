@@ -2,6 +2,7 @@ import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { ControlRow } from "@legion/design/components/ControlRow";
+import { Field } from "@legion/design/components/Field";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import type { ViewPanelProps } from "@legion/design/components/ViewPanel";
@@ -21,7 +22,6 @@ import {
   backdrop50,
   borderDefault,
   card,
-  inputClasses,
   kbdHint,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -30,6 +30,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ChangeEvent,
   Fragment,
   type KeyboardEvent,
   type ReactNode,
@@ -127,7 +128,8 @@ interface RecentRow {
 type PaletteRow = ActionRow | OfferRow | ProjectRow | RecentRow | ResultRow;
 
 /** One row of the listbox, a hit or a command: the selected outline and fill, and a click, Enter
- *  or Space selecting it. `layout` arranges the row's own content. */
+ *  or Space selecting it. `layout` arranges the row's own content. The fill is the row's own
+ *  background, under everything the row draws. */
 function PaletteOption({
   active,
   children,
@@ -150,8 +152,8 @@ function PaletteOption({
     <ReferenceHostIs host="control">
       <div
         aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
-          active ? selectedCardBorder : borderDefault
+        className={`min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
+          active ? `${selectedCardBorder} ${selectedCardBg}` : borderDefault
         }`}
         id={id}
         onClick={onSelect}
@@ -165,12 +167,6 @@ function PaletteOption({
         tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
-        {active ? (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 -z-10 ${selectedCardBg}`}
-          />
-        ) : null}
         {children}
       </div>
     </ReferenceHostIs>
@@ -223,12 +219,12 @@ function ResultOption({
       reference={nodeRouteFromHref(result.href)}
     >
       <div
-        className={`flex min-w-0 items-center gap-2 text-xs ${
+        className={`flex min-w-0 items-center gap-2 type-meta ${
           muted ? textMutedOnSelectedCard : textSecondaryOnSurface
         }`}
       >
         {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
@@ -239,8 +235,8 @@ function ResultOption({
       </div>
       {deleted === null ? (
         <MarkdownPreview
-          className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
-          highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          className={`mt-1 type-body ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
+          highlightClassName={`rounded-control px-1 ${searchHitBg} ${searchHitText}`}
           lines={2}
           markdown={source}
           source={record}
@@ -248,7 +244,7 @@ function ResultOption({
           tree={result.snippet_tree}
         />
       ) : (
-        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+        <DeletedBody className="mt-1 block type-body" deleted={deleted} />
       )}
       {result.ask === undefined ? null : (
         <AskHitStatus ask={result.ask} muted={muted} source={record} />
@@ -256,6 +252,11 @@ function ResultOption({
     </PaletteOption>
   );
 }
+
+/** What a command row shows at its end: the keys that run an action, or a project's key. */
+type CommandHint =
+  | { readonly kind: "keys"; readonly keys: readonly string[] }
+  | { readonly kind: "project"; readonly key: string };
 
 /** An action or project row: a label and an optional trailing hint. */
 function CommandOption({
@@ -266,7 +267,7 @@ function CommandOption({
   onSelect,
 }: {
   active: boolean;
-  hint: ReactNode;
+  hint?: CommandHint;
   id: string;
   label: string;
   onSelect: () => void;
@@ -278,8 +279,12 @@ function CommandOption({
       layout="flex items-center justify-between gap-4"
       onSelect={onSelect}
     >
-      <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
-      {hint}
+      <span className={`min-w-0 truncate type-body ${textPrimaryOnSurface}`}>{label}</span>
+      {hint === undefined ? null : hint.kind === "keys" ? (
+        <KeyHints keys={hint.keys} />
+      ) : (
+        <span className={`shrink-0 font-mono type-meta ${textMutedOnSurface}`}>{hint.key}</span>
+      )}
     </PaletteOption>
   );
 }
@@ -291,7 +296,7 @@ interface CommandSection {
   id: string;
   label: string;
   options: readonly {
-    hint: ReactNode;
+    hint?: CommandHint;
     label: string;
     row: ActionRow | OfferRow | ProjectRow | RecentRow;
   }[];
@@ -305,7 +310,7 @@ function offerSection(id: string, label: string, offer: Offer | undefined): Comm
   return {
     id,
     label,
-    options: row === undefined ? [] : [{ hint: null, label: row.label, row }],
+    options: row === undefined ? [] : [{ label: row.label, row }],
   };
 }
 
@@ -329,7 +334,7 @@ function CommandGroup({
     <>
       <div
         aria-hidden="true"
-        className={`flex min-w-0 items-center border-b px-3 py-1.5 text-xs font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
+        className={`flex min-w-0 items-center border-b px-3 py-1 type-meta font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
         id={section.id}
         role="presentation"
       >
@@ -524,26 +529,22 @@ function useSearchNarrowing({
               date format and nothing else, so without them a reader cannot tell what the box
               narrows. */}
         {filters.updatedSince === undefined ? (
-          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-            Updated since
-            <input
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-              onChange={(event) => {
-                // A date the reader types is taken once its year is whole: an engine reports a
-                // valid date from the year's first digit (Chromium reads `2` as the year 0002),
-                // and taking that would narrow to a year the reader is still typing and draw
-                // the box away from under their next keys. The box holds no `value` of its
-                // own: React puts a controlled empty value back after every change it hands
-                // here, so Chromium's date would be emptied at each digit before its year is
-                // whole.
-                const { value } = event.target;
-                if (Number(value.slice(0, 4)) >= 1000) {
-                  set({ updatedSince: value });
-                }
-              }}
-              type="date"
-            />
-          </label>
+          <Field
+            as="date"
+            label="Updated since"
+            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              // A date the reader types is taken once its year is whole: an engine reports a
+              // valid date from the year's first digit (Chromium reads `2` as the year 0002),
+              // and taking that would narrow to a year the reader is still typing and draw the
+              // box away from under their next keys. The box holds no `value` of its own: React
+              // puts a controlled empty value back after every change it hands here, so
+              // Chromium's date would be emptied at each digit before its year is whole.
+              const { value } = event.target;
+              if (Number(value.slice(0, 4)) >= 1000) {
+                set({ updatedSince: value });
+              }
+            }}
+          />
         ) : null}
       </>
     ),
@@ -684,8 +685,9 @@ function PaletteDialog({
         id: `search-option-action-${action.scope}-${action.id}`,
         kind: "action",
       };
+      const hint: CommandHint = { keys: action.keys, kind: "keys" };
       return {
-        hint: <KeyHints keys={action.keys} />,
+        hint,
         label: action.label,
         leads: action.label.toLowerCase().startsWith(needle),
         row,
@@ -767,11 +769,7 @@ function PaletteDialog({
     {
       id: RECENT_GROUP_ID,
       label: "Recent",
-      options: recentRows.map((row) => ({
-        hint: null,
-        label: row.item.label,
-        row,
-      })),
+      options: recentRows.map((row) => ({ label: row.item.label, row })),
     },
     {
       id: ACTIONS_GROUP_ID,
@@ -782,11 +780,7 @@ function PaletteDialog({
       id: PROJECTS_GROUP_ID,
       label: "Projects",
       options: projectRows.map((row) => ({
-        hint: (
-          <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>
-            {row.project.key}
-          </span>
-        ),
+        hint: { key: row.project.key, kind: "project" },
         label: row.project.name,
         row,
       })),
@@ -952,11 +946,11 @@ function PaletteDialog({
           short of it from `xl`). The dialog is a column no taller than that, in which only the
           list scrolls, and the list keeps one row's height, so a short window cuts the key hints
           and then the message rather than the row the reader is on. */}
-      <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
+      <div className="pointer-events-none fixed inset-x-0 top-8 bottom-0 z-50 flex items-start justify-center xl:top-8 xl:bottom-4 xl:px-4">
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-card border shadow-2xl xl:max-w-2xl ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -1048,7 +1042,7 @@ function PaletteDialog({
                     <div
                       aria-hidden="true"
                       aria-label={`${header.key}: ${header.name}`}
-                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1.5 text-xs ${borderDefault} ${surfaceMutedBg} ${
+                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 type-meta ${borderDefault} ${surfaceMutedBg} ${
                         muted ? textMutedOnSurfaceMuted : ""
                       }`}
                       data-status={header.status}
@@ -1065,7 +1059,7 @@ function PaletteDialog({
                       </span>
                       {header.status === undefined ? null : (
                         <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                          className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}
                         >
                           {statusText(header.status)}
                         </span>
@@ -1106,16 +1100,16 @@ function PaletteDialog({
           {sendToAgent?.said}
           {newIssue?.said}
           {tooShort ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+            <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
               Type at least 2 characters
             </p>
           ) : tooLong ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+            <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
               Search with a short phrase: {searchText.length} characters is over the{" "}
               {SEARCH_QUERY_MAX}-character limit
             </p>
           ) : waitingForQuery || search.isPending ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
+            <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>Searching…</p>
           ) : search.isError && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
@@ -1127,7 +1121,7 @@ function PaletteDialog({
               />
             </div>
           ) : results.length === 0 ? (
-            <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+            <p className={`shrink-0 px-3 py-3 type-body ${textMutedOnSurface}`}>
               No results for &quot;{searchText}&quot;
             </p>
           ) : search.data?.total !== undefined && search.data.total > results.length ? (
@@ -1154,7 +1148,7 @@ function PaletteDialog({
               the first hit would move every hit each time an answer changed. */}
           {degraded ? (
             <p
-              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              className={`shrink-0 px-3 pb-2 type-meta ${textMutedOnSurface}`}
               data-testid="search-degraded"
               role="status"
             >
@@ -1168,20 +1162,20 @@ function PaletteDialog({
               that can hover, since a touch reader has none of these keys and the row would
               cost them 33px of hits. */}
           <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 type-meta pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↑</kbd>
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↓</kbd>
+              <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↑</kbd>
+              <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↓</kbd>
               to move
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Enter</kbd>
+              <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Enter</kbd>
               to open
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Esc</kbd>
+              <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Esc</kbd>
               to close
             </span>
           </div>

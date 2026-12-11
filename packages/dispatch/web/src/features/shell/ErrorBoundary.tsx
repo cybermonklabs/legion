@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import {
   calloutDangerBorder,
   dangerText,
@@ -47,25 +48,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
     return (
       <section
-        className={`rounded-xl border p-4 ${calloutDangerBorder}`}
+        className={`rounded-card border p-4 ${calloutDangerBorder}`}
         data-testid="error-boundary"
         role="alert"
       >
-        <h2 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <h2 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
           Something went wrong in {this.props.region}.
         </h2>
-        <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+        <p className={`mt-2 type-body ${textSecondaryOnCanvas}`}>
           The rest of Dispatch still works. Reloading usually clears it; if it comes back, the
           message below names the failure.
         </p>
-        <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
-        <button
-          className={`mt-3 text-sm font-medium underline ${dangerText}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
+        <p className={`mt-2 font-mono type-meta break-words ${dangerText}`}>{message}</p>
+        <Button className="mt-3" onClick={() => window.location.reload()}>
           Reload Dispatch
-        </button>
+        </Button>
       </section>
     );
   }

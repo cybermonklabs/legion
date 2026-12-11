@@ -34,7 +34,6 @@ const FALLBACK_GLYPHS: Readonly<Record<string, readonly string[]>> = {
   "⠿": ["features/agent-view/OpenAgentsColumn.tsx"],
   "▾": ["features/project/issues-table-rows.tsx"],
   "≥": ["features/delivery/MeasuresPanel.tsx"],
-  "▤": ["app.tsx"],
 };
 
 const ranges = subsetRanges();

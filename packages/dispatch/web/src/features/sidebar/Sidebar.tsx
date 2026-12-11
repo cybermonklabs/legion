@@ -1,4 +1,6 @@
+import { Button } from "@legion/design/components/Button";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import {
   railAccentText,
   railActiveBg,
@@ -70,7 +72,7 @@ function PinnedAgentRow({
   return (
     <li
       aria-current={selected ? "page" : undefined}
-      className={`flex items-center gap-2 rounded px-2 text-sm ${selected ? railActiveBg : ""}`}
+      className={`flex items-center gap-2 rounded-control px-2 type-body ${selected ? railActiveBg : ""}`}
     >
       <AgentName
         className="min-w-0 flex-1"
@@ -80,12 +82,13 @@ function PinnedAgentRow({
         storedTitle={undefined}
       />
       {unread === 0 ? null : (
-        <span
-          className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          title={unreadRepliesLabel(unread)}
-        >
-          {unread}
-        </span>
+        <Tooltip content={unreadRepliesLabel(unread)}>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0 type-meta ${railBadgeBg} ${railBadgeText}`}
+          >
+            {unread}
+          </span>
+        </Tooltip>
       )}
       <PinButton label={`Unpin ${name} from the sidebar`} onClick={onUnpin} pinned quiet />
     </li>
@@ -121,8 +124,8 @@ function RailRow({
         aria-current={selected ? "page" : undefined}
         className={
           selected
-            ? `flex items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railActiveBg} ${railAccentText}`
-            : `flex items-baseline gap-2 rounded px-2 py-1.5 text-sm ${railHoverBg}`
+            ? `flex items-baseline gap-2 rounded-control px-2 py-1 type-body font-medium ${railActiveBg} ${railAccentText}`
+            : `flex items-baseline gap-2 rounded-control px-2 py-1 type-body ${railHoverBg}`
         }
         onClick={onNavigate}
         to={to}
@@ -137,7 +140,7 @@ function RailRow({
           {detailUnder ? (
             <>
               <span className="font-medium">{label}</span>
-              <span className={`text-xs font-normal ${railSecondaryText}`}>{detail}</span>
+              <span className={`type-meta font-normal ${railSecondaryText}`}>{detail}</span>
             </>
           ) : (
             <>
@@ -150,7 +153,7 @@ function RailRow({
         </span>
         {badge === undefined ? null : (
           <span
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
+            className={`shrink-0 rounded-full px-2 py-0 type-meta ${railBadgeBg} ${railBadgeText}`}
           >
             {badge}
           </span>
@@ -168,7 +171,7 @@ function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined })
   const { count, pending } = useDrawnInboxCount();
   return (
     <Link
-      className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+      className={`mt-1 flex flex-1 items-baseline gap-2 rounded-control px-2 py-1 type-body font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
       data-inbox-count-pending={pending || undefined}
       onClick={onNavigate}
       to="/"
@@ -241,14 +244,15 @@ export function Sidebar({
 
   const hideControl =
     onHide === undefined ? null : (
-      <button
+      <Button
         aria-label="Hide sidebar"
-        className={`absolute top-2 right-2 min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
+        className="absolute top-2 right-2"
+        iconOnly
         onClick={onHide}
-        type="button"
+        variant="ghost"
       >
         <span aria-hidden="true">‹</span>
-      </button>
+      </Button>
     );
 
   if (inbox.isPending || pinned.isPending || projects.isPending) {
@@ -258,7 +262,7 @@ export function Sidebar({
         {/* Marked as the Inbox link is while its number is still to come: the rail draws that
             link, and the number in it, only once these reads have answered, so until then the
             number is not on the page, whichever of them is still out. */}
-        <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
+        <p className={`mt-8 type-body ${railMutedText}`} data-inbox-count-pending="">
           Loading navigation…
         </p>
       </>
@@ -268,7 +272,7 @@ export function Sidebar({
     return (
       <>
         {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
+        <p className={`mt-8 type-body ${railDangerText}`}>Could not load navigation.</p>
       </>
     );
   }
@@ -276,19 +280,19 @@ export function Sidebar({
   return (
     <>
       {hideControl}
-      <nav aria-label="Navigation" className="mt-8 space-y-5">
+      <nav aria-label="Navigation" className="mt-8 space-y-6">
         <section className="flex items-center gap-1">
           <RailInboxLink onNavigate={onNavigate} />
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
-            <button
+            <Button
               aria-label="Peek at the inbox without leaving this page"
-              className={`mt-1 shrink-0 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              className="mt-1 shrink-0"
               onClick={onOpenInboxDrawer}
-              type="button"
+              variant="ghost"
             >
               Peek
-            </button>
+            </Button>
           )}
         </section>
         <section>
@@ -297,8 +301,8 @@ export function Sidebar({
               aria-current={location.pathname === "/agents" ? "page" : undefined}
               className={
                 location.pathname === "/agents"
-                  ? `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railActiveBg} ${railAccentText}`
-                  : `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`
+                  ? `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded-control px-2 py-1 type-body font-medium ${railActiveBg} ${railAccentText}`
+                  : `mt-1 flex min-w-0 flex-1 items-baseline gap-2 rounded-control px-2 py-1 type-body font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`
               }
               onClick={onNavigate}
               to="/agents"
@@ -306,7 +310,7 @@ export function Sidebar({
               <span>Agents</span>
               {unreadReplies === 0 ? null : (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                  className={`rounded-full px-2 py-0 type-meta ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
                 >
                   {unreadRepliesLabel(unreadReplies)}
                 </span>
@@ -314,24 +318,25 @@ export function Sidebar({
             </Link>
             {/* The heading stays the link to the Agents page, so the fold is a control of its
                 own beside it rather than the heading itself. */}
-            <button
+            <Button
               aria-controls={PINNED_AGENTS_ID}
               aria-expanded={agentsOpen}
               aria-label={agentsOpen ? "Hide pinned agents" : "Show pinned agents"}
-              className={`mt-1 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              className="mt-1 shrink-0"
+              iconOnly
               onClick={() => setAgentsOpen(!agentsOpen)}
-              type="button"
+              variant="ghost"
             >
               <ChevronIcon expanded={agentsOpen} />
-            </button>
+            </Button>
           </div>
           {agentsOpen ? (
             pinnedAgents.length === 0 ? (
-              <p className={`mt-1 px-2 text-sm ${railMutedText}`} id={PINNED_AGENTS_ID}>
+              <p className={`mt-1 px-2 type-body ${railMutedText}`} id={PINNED_AGENTS_ID}>
                 Pin an agent on the Agents page, or in its live view, to keep it here.
               </p>
             ) : (
-              <ul className="mt-1 space-y-0.5" id={PINNED_AGENTS_ID}>
+              <ul className="mt-1 space-y-1" id={PINNED_AGENTS_ID}>
                 {pinnedAgents.map((sessionId) => (
                   <PinnedAgentRow
                     key={sessionId}
@@ -348,7 +353,7 @@ export function Sidebar({
           ) : null}
           {workspace?.shown === true || !hasOpenAgents ? null : (
             <Link
-              className={`mt-1 block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              className={`mt-1 block rounded-control px-2 py-1 type-body font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onNavigate}
               to={AGENT_WORKSPACE_PATH}
             >
@@ -357,7 +362,7 @@ export function Sidebar({
           )}
         </section>
         <section>
-          <ul className="mt-1 space-y-0.5">
+          <ul className="mt-1 space-y-1">
             <RailRow
               badge={priorityFaults}
               detail="Priorities and the work under them"
@@ -394,10 +399,10 @@ export function Sidebar({
         </section>
         {pinned.data.length === 0 ? null : (
           <section>
-            <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
+            <h2 className={`px-2 type-meta font-semibold tracking-wide uppercase ${railMutedText}`}>
               Pinned
             </h2>
-            <ul className="mt-1 space-y-0.5">
+            <ul className="mt-1 space-y-1">
               {pinned.data.map((issue) => (
                 <RailRow
                   badge={issue.open_asks === 0 ? undefined : issue.open_asks}
@@ -413,10 +418,10 @@ export function Sidebar({
           </section>
         )}
         <section>
-          <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
+          <h2 className={`px-2 type-meta font-semibold tracking-wide uppercase ${railMutedText}`}>
             Projects
           </h2>
-          <ul className="mt-1 space-y-0.5">
+          <ul className="mt-1 space-y-1">
             {projects.data.map((project) => (
               <RailRow
                 badge={
@@ -437,7 +442,7 @@ export function Sidebar({
         {user.kind === "user" ? (
           <div className={`border-t pt-4 ${railBorder}`}>
             <Link
-              className={`block rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+              className={`block rounded-control px-2 py-1 type-body font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onNavigate}
               to="/settings"
             >

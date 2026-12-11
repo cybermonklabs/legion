@@ -1,18 +1,13 @@
+import { Dialog, DialogClose, DialogPopup, DialogTitle } from "@legion/design/components/Dialog";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import {
   type KeyBindingDescription,
   type KeymapScope,
   keyTokens,
 } from "@legion/design/shell/keymap";
-import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
+import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  kbdHint,
-  textMutedOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { kbdHint, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
 
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
@@ -90,10 +85,11 @@ const WRITING_LABEL = "Writing";
 
 /**
  * Every registered shortcut, grouped by scope, then the list keys of writing boxes and editors
- * (`WRITING_KEYS`), all live-filtered. `snapshot` is the registry as it stood when `?` was
- * pressed — with focus still on the row the user was on, so per-row bindings report the right
- * availability — and `null` while closed. Inactive rows are greyed. A route change closes it,
- * like the search palette.
+ * (`WRITING_KEYS`), all live-filtered, in the foundation's Dialog, which owns its Escape, focus
+ * trap and focus return. `snapshot` is the registry as it stood when `?` was pressed — with
+ * focus still on the row the user was on, so per-row bindings report the right availability —
+ * and `null` while closed. Inactive rows are greyed. A route change closes it, like the search
+ * palette.
  */
 export function ShortcutHelp({
   onClose,
@@ -105,7 +101,6 @@ export function ShortcutHelp({
   const open = snapshot !== null;
   const [filter, setFilter] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
   useCloseOnNavigation(open, onClose);
 
   if (snapshot === null) {
@@ -123,57 +118,49 @@ export function ShortcutHelp({
     needle === "" ? WRITING_KEYS : WRITING_KEYS.filter((entry) => matches(entry, WRITING_LABEL));
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <div
-          aria-label="Keyboard shortcuts"
-          aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
-            <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
-              Keyboard shortcuts
-            </h2>
-            <SearchBox
-              className="min-w-0 flex-1"
-              label="Filter shortcuts"
-              onChange={setFilter}
-              placeholder="Filter"
-              ref={filterRef}
-              value={filter}
-            />
-            <button
-              className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-              onClick={onClose}
-              type="button"
-            >
-              Close
-            </button>
-          </div>
-          <div className="overflow-y-auto p-3">
-            {shown.length === 0 && writing.length === 0 ? (
-              <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
-            ) : (
-              <>
-                {scopes.map((scope) => (
-                  <ShortcutSection
-                    key={scope}
-                    label={SCOPE_LABELS[scope]}
-                    rows={shown.filter((entry) => entry.scope === scope)}
-                  />
-                ))}
-                {writing.length === 0 ? null : (
-                  <ShortcutSection label={WRITING_LABEL} rows={writing} />
-                )}
-              </>
-            )}
-          </div>
+    <Dialog
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      open
+    >
+      <DialogPopup
+        aria-label="Keyboard shortcuts"
+        className="max-h-dvh w-full overflow-hidden xl:max-h-[calc(100dvh-var(--space-8))] xl:max-w-2xl"
+        initialFocus={filterRef}
+      >
+        <div className="flex items-center gap-3">
+          <DialogTitle>Keyboard shortcuts</DialogTitle>
+          <SearchBox
+            className="min-w-0 flex-1"
+            label="Filter shortcuts"
+            onChange={setFilter}
+            placeholder="Filter"
+            ref={filterRef}
+            value={filter}
+          />
+          <DialogClose>Close</DialogClose>
         </div>
-      </div>
-    </>
+        <div className="min-h-0 overflow-y-auto">
+          {shown.length === 0 && writing.length === 0 ? (
+            <p className={`px-2 py-3 type-body ${textMutedOnSurface}`}>No shortcuts match</p>
+          ) : (
+            <>
+              {scopes.map((scope) => (
+                <ShortcutSection
+                  key={scope}
+                  label={SCOPE_LABELS[scope]}
+                  rows={shown.filter((entry) => entry.scope === scope)}
+                />
+              ))}
+              {writing.length === 0 ? null : (
+                <ShortcutSection label={WRITING_LABEL} rows={writing} />
+              )}
+            </>
+          )}
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -188,14 +175,14 @@ function ShortcutSection({
   return (
     <section aria-label={label} className="mb-4 last:mb-0">
       <h3
-        className={`mb-1 px-2 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}
+        className={`mb-1 px-2 type-meta font-semibold tracking-wide uppercase ${textMutedOnSurface}`}
       >
         {label}
       </h3>
       <ul>
         {rows.map((entry) => (
           <li
-            className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1.5 text-sm ${
+            className={`flex min-h-11 items-center justify-between gap-4 rounded-control px-2 py-1 type-body ${
               entry.enabled ? textPrimaryOnSurface : `opacity-50 ${textMutedOnSurface}`
             }`}
             data-enabled={entry.enabled}
@@ -210,7 +197,7 @@ function ShortcutSection({
   );
 }
 
-const kbdClass = `rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`;
+const kbdClass = `rounded-control px-1 py-0 font-mono type-meta font-medium ${kbdHint}`;
 
 /**
  * The keys that run a binding, as `?` and the palette both show them: `["1", …, "9"]` collapses
@@ -230,7 +217,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
     return (
       <span className="flex shrink-0 items-center gap-1">
         <kbd className={kbdClass}>{first}</kbd>
-        <span className={`text-xs ${textMutedOnSurface}`}>–</span>
+        <span className={`type-meta ${textMutedOnSurface}`}>–</span>
         <kbd className={kbdClass}>{last}</kbd>
       </span>
     );
@@ -239,7 +226,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
     <span className="flex shrink-0 items-center gap-2">
       {keys.map((chord, alternative) => (
         <span className="flex items-center gap-1" key={chord}>
-          {alternative === 0 ? null : <span className={`text-xs ${textMutedOnSurface}`}>or</span>}
+          {alternative === 0 ? null : <span className={`type-meta ${textMutedOnSurface}`}>or</span>}
           {keyTokens(chord).map((token, position) => (
             <kbd
               className={kbdClass}

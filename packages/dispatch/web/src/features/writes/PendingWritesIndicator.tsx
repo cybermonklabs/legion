@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import {
   ARM_ON_PRESS,
   causedByReader,
@@ -10,7 +11,6 @@ import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
-  secondaryButtonCompact,
   surfaceBg,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
@@ -88,13 +88,13 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
       >
         {text}
       </span>
-      <button className={secondaryButtonCompact} onClick={() => copy(text)} type="button">
+      <Button className="shrink-0" onClick={() => copy(text)}>
         {status === "copied"
           ? "Copied"
           : status === "idle"
             ? "Copy your text"
             : "Copy failed - select the text"}
-      </button>
+      </Button>
     </span>
   );
 }
@@ -318,7 +318,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
+      className={`w-full max-w-md rounded-card border px-3 py-2 type-meta shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"
@@ -360,21 +360,13 @@ export function PendingWritesIndicator(): ReactNode {
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
                     {conflict === undefined && !notHeld ? (
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.retry(row.id)}
-                        type="button"
-                      >
+                      <Button className="shrink-0" onClick={() => writes.retry(row.id)}>
                         {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                      </button>
+                      </Button>
                     ) : null}
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
+                    <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
                       {DISCARD_LABEL}
-                    </button>
+                    </Button>
                   </>
                 ) : checking !== undefined ? (
                   <OutLine
@@ -390,13 +382,9 @@ export function PendingWritesIndicator(): ReactNode {
                       {row.label} — Waiting for a sign-out in another tab
                     </span>
                     {waitingToSend(row) ? (
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
-                        type="button"
-                      >
+                      <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
                         {DISCARD_LABEL}
-                      </button>
+                      </Button>
                     ) : null}
                   </>
                 ) : waitingToSend(row) ? (
@@ -404,13 +392,9 @@ export function PendingWritesIndicator(): ReactNode {
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                       {row.label} — Waiting to send
                     </span>
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
-                      type="button"
-                    >
+                    <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
                       {DISCARD_LABEL}
-                    </button>
+                    </Button>
                   </>
                 ) : (
                   <OutLine

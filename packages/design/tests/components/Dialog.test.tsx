@@ -301,3 +301,32 @@ test("a nonmodal dialog leaves outside controls available while keeping its popu
       view.unmount();
     }
   }));
+
+test("a left sheet stands against the left edge at full height, not centred", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <Dialog>
+        <DialogTrigger>Open navigation</DialogTrigger>
+        <DialogPopup aria-label="Navigation" placement="left">
+          <DialogClose>Close</DialogClose>
+        </DialogPopup>
+      </Dialog>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Open navigation" }));
+      await tick(0);
+      const sheet = screen.getByRole("dialog", { name: "Navigation" });
+      expect(sheet).toHaveClass("fixed", "inset-y-0", "left-0", "h-dvh", "rounded-none", "z-modal");
+      expect(sheet).not.toHaveClass("left-1/2");
+      expect(sheet).not.toHaveClass("top-1/2");
+      expect(sheet).not.toHaveClass("-translate-x-1/2");
+      expect(sheet).not.toHaveClass("-translate-y-1/2");
+      await user.keyboard("{Escape}");
+      await tick(0);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open navigation" })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }));

@@ -1,14 +1,12 @@
-import {
-  kbdHint,
-  railHoverBg,
-  railHoverText,
-  railSecondaryText,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design/components/Button";
+import { kbdHint } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 
 /** A rail control that stands for a keyboard binding: its label, then the keys that also run it,
- *  so a person who has not learned the binding can still reach what it opens. `className` carries
- *  the control's place in the rail (its top margin), which differs per call site. */
+ *  so a person who has not learned the binding can still reach what it opens. It is the
+ *  foundation's ghost Button, which the rail's dark surface (`design-dark-surface`) colours.
+ *  `className` carries the control's place in the rail (its top margin), which differs per call
+ *  site. */
 export function RailButton({
   ariaKeyshortcuts,
   className,
@@ -23,14 +21,16 @@ export function RailButton({
   shortcut: string;
 }): ReactNode {
   return (
-    <button
+    <Button
       aria-keyshortcuts={ariaKeyshortcuts}
-      className={`${className} flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+      className={`${className} w-full`}
       onClick={onOpen}
-      type="button"
+      variant="ghost"
     >
-      <span>{label}</span>
-      <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`}>{shortcut}</kbd>
-    </button>
+      <span className="flex w-full items-center justify-between gap-2">
+        <span>{label}</span>
+        <kbd className={`rounded-control px-1 type-meta font-medium ${kbdHint}`}>{shortcut}</kbd>
+      </span>
+    </Button>
   );
 }

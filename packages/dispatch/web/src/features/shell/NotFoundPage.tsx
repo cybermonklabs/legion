@@ -23,10 +23,10 @@ export function NotFoundPage({
   useDocumentTitle("Not found · Dispatch");
   return (
     <section>
-      <h1 className="mb-2 text-2xl font-semibold">{title}</h1>
+      <h1 className="mb-2 type-title font-semibold">{title}</h1>
       <p className={textSecondaryOnCanvas}>{detail}</p>
       <Link
-        className={`mt-4 inline-block rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        className={`mt-4 inline-block rounded-control px-3 py-2 type-body font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
         to={backTo}
       >
         {backLabel}

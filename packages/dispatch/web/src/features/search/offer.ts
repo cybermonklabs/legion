@@ -42,7 +42,7 @@ export function useWordsState<T extends { readonly words: string }>(
 
 /** The quiet line the bar says under its list: what an offer is writing, what it wrote, what it
  *  could not write, and how many more matches the search found than the list holds. */
-export const barNoteClassName = `shrink-0 px-3 py-2 text-xs ${textMutedOnSurface}`;
+export const barNoteClassName = `shrink-0 px-3 py-2 type-meta ${textMutedOnSurface}`;
 
 /** One request, under a key of its own, tried until Dispatch decides it and named in the shell's
  *  indicator while it is out: `method` is the request's, which `write` makes. A filing is four

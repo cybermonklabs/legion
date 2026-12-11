@@ -1,3 +1,5 @@
+import { Button } from "@legion/design/components/Button";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { armHandOff } from "@legion/design/components/focus-place";
 import { armBarFor } from "@legion/design/components/narrow-bar";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
@@ -8,7 +10,7 @@ import {
   useKeymap,
 } from "@legion/design/shell/keymap";
 import { focusPageMain } from "@legion/design/shell/roving";
-import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -110,17 +112,14 @@ import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "@legion/design/hooks/useFootInset";
 import {
-  backdrop50,
   badgeBlocking,
   borderDefault,
-  borderStrong,
   borderTransparent,
   calloutDangerBg,
   calloutDangerBorder,
   calloutWarningBorder,
   canvasText,
   card,
-  linkHoverText,
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -179,34 +178,40 @@ function IssuePageFallback(): ReactNode {
     <div aria-busy="true">
       <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className={`text-sm font-semibold ${linkText}`}>
+          <p className={`type-body font-semibold ${linkText}`}>
             <span
-              className={`inline-block h-4 w-16 animate-pulse rounded align-middle ${skeletonBg}`}
+              className={`inline-block h-4 w-16 animate-pulse rounded-control align-middle ${skeletonBg}`}
             />
           </p>
-          <button
-            className={`rounded-lg border px-3 py-2 text-sm font-medium ${textTransparent} ${borderStrong}`}
-            disabled
-            type="button"
+          {/* The Pin control's box, its words drawn in no colour to give it the control's width:
+              a placeholder, not a control the reader could reach while the page loads. */}
+          <span
+            aria-hidden="true"
+            className={`rounded-control border px-3 py-2 type-body font-medium ${textTransparent} ${borderDefault}`}
           >
             Pin issue
-          </button>
+          </span>
         </div>
         <h1
-          className={`mt-2 w-full rounded-lg border px-2 py-1 text-2xl font-semibold ${borderTransparent}`}
+          className={`mt-2 w-full rounded-card border px-2 py-1 type-title font-semibold ${borderTransparent}`}
         >
           <span
-            className={`inline-block h-7 w-2/3 animate-pulse rounded align-middle ${skeletonBg}`}
+            className={`inline-block h-7 w-2/3 animate-pulse rounded-control align-middle ${skeletonBg}`}
           />
         </h1>
       </header>
       {/* `overflow-hidden`: the ten labels are wider than a narrow window and this placeholder row
           neither wraps nor scrolls, where the real tablist wraps onto a further line. Clipped, a
-          chunk's load never scrolls the page sideways. */}
-      <div className={`mb-4 flex gap-2 overflow-hidden border-b ${borderDefault}`} role="tablist">
+          chunk's load never scrolls the page sideways. The row is the tabs' boxes, each label
+          drawn in no colour to give a box its width, and no tablist: nothing in it is a tab the
+          reader could reach while the page loads. */}
+      <div
+        aria-hidden="true"
+        className={`mb-4 flex gap-2 overflow-hidden border-b ${borderDefault}`}
+      >
         {ISSUE_TAB_LABELS.map((label) => (
           <span
-            className={`animate-pulse rounded px-3 py-2 text-sm ${textTransparent} ${skeletonBg}`}
+            className={`animate-pulse rounded-control px-3 py-2 type-body ${textTransparent} ${skeletonBg}`}
             key={label}
           >
             {label}
@@ -215,7 +220,7 @@ function IssuePageFallback(): ReactNode {
       </div>
       <div className="space-y-3">
         {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
+          <div className={`h-4 w-full animate-pulse rounded-control ${skeletonBg}`} key={row} />
         ))}
       </div>
     </div>
@@ -233,20 +238,23 @@ function IssuePageFallback(): ReactNode {
  */
 function IssueFrameFallback(): ReactNode {
   return (
-    <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
-      <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
-      <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
+    <div aria-busy="true" className="px-4 pt-2 md:px-8">
+      <div className={`h-4 w-16 animate-pulse rounded-control ${skeletonBg}`} />
+      <div className={`mt-2 h-7 w-2/3 animate-pulse rounded-control ${skeletonBg}`} />
       <div
         className={`mt-4 mb-4 flex min-w-0 gap-2 overflow-hidden border-b pb-2 ${borderDefault}`}
         role="toolbar"
       >
         {[0, 1, 2, 3, 4].map((box) => (
-          <span className={`h-5 w-16 shrink-0 animate-pulse rounded ${skeletonBg}`} key={box} />
+          <span
+            className={`h-5 w-16 shrink-0 animate-pulse rounded-control ${skeletonBg}`}
+            key={box}
+          />
         ))}
       </div>
       <div className="space-y-3">
         {[0, 1, 2, 3].map((row) => (
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
+          <div className={`h-4 w-full animate-pulse rounded-control ${skeletonBg}`} key={row} />
         ))}
       </div>
     </div>
@@ -256,11 +264,11 @@ function IssueFrameFallback(): ReactNode {
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
-        <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
+      <section className={`w-full max-w-md rounded-card p-8 shadow-sm ${card}`}>
+        <p className={`type-body font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
           Dispatch
         </p>
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
+        <h1 className="mt-3 type-title font-semibold">{title}</h1>
         {children}
       </section>
     </main>
@@ -278,7 +286,7 @@ function SignInPage(): ReactNode {
         Sign in to review your team&apos;s open decisions.
       </p>
       <a
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        className={`mt-8 inline-flex rounded-control px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
         href="/auth/start"
         onClick={(event) => {
           // A press that opens the link elsewhere leaves this page in place.
@@ -297,13 +305,9 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4" role="alert">
-        <button
-          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={onRetry}
-          type="button"
-        >
+        <Button onClick={onRetry} variant="primary">
           Retry
-        </button>
+        </Button>
       </div>
     </ShellMessagePage>
   );
@@ -315,22 +319,22 @@ function ShellSkeleton(): ReactNode {
       <header
         className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
       >
-        <span className="text-lg font-semibold">Dispatch</span>
+        <span className="type-title font-semibold">Dispatch</span>
       </header>
       <aside
-        className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
+        className={`hidden p-4 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
-        <span className="text-lg font-semibold">Dispatch</span>
+        <span className="type-title font-semibold">Dispatch</span>
         <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
           {[0, 1, 2, 3].map((row) => (
-            <div className={`h-4 w-full animate-pulse rounded ${railActiveBg}`} key={row} />
+            <div className={`h-4 w-full animate-pulse rounded-control ${railActiveBg}`} key={row} />
           ))}
         </div>
       </aside>
       <main className="min-w-0 flex-1 p-6">
         <div aria-label="Loading Dispatch" className="space-y-3" role="status">
           {[0, 1, 2].map((row) => (
-            <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
+            <div className={`h-4 w-full animate-pulse rounded-control ${skeletonBg}`} key={row} />
           ))}
         </div>
       </main>
@@ -379,19 +383,18 @@ function NavigationContents({
   return (
     <>
       <div className="flex items-center justify-between">
-        <Link className="text-lg font-semibold" onClick={onClose} to="/">
+        <Link className="type-title font-semibold" onClick={onClose} to="/">
           Dispatch
         </Link>
         {compact ? (
-          <button
+          <Button
             aria-label="Close navigation"
-            className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
             onClick={onClose}
             ref={closeButtonRef}
-            type="button"
+            variant="ghost"
           >
             Close
-          </button>
+          </Button>
         ) : null}
       </div>
       {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
@@ -430,7 +433,7 @@ function NavigationContents({
         {/* The login is the way in to the reader's own page: what they wrote and what reached
             them, which no other surface lists. The underline is what tells the link from the
             text around it, which colour alone does not. */}
-        <p className={`px-2 text-sm ${railMutedText}`}>
+        <p className={`px-2 type-body ${railMutedText}`}>
           Signed in as{" "}
           <Link
             className={`underline ${railAccentText} ${railAccentHoverText}`}
@@ -440,21 +443,16 @@ function NavigationContents({
             {user.login}
           </Link>
         </p>
-        <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
-          type="button"
-        >
+        <Button className="mt-1" disabled={signOutPending} onClick={onSignOut} variant="ghost">
           Sign out
-        </button>
+        </Button>
         {signOutError === undefined ? null : (
           // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
-          <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
+          <p className={`mt-1 px-2 type-body ${railDangerText}`} role="alert">
             {signOutError}{" "}
-            <button className="font-medium underline" onClick={onSignOut} type="button">
+            <Button onClick={onSignOut} variant="ghost">
               Retry
-            </button>
+            </Button>
           </p>
         )}
       </div>
@@ -509,7 +507,7 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   const counted = count !== undefined && count !== 0;
   const label = counted ? `Inbox ${count}` : "Inbox";
   const badge = {
-    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+    className: `whitespace-nowrap rounded-full px-2 py-1 type-meta font-semibold ${
       counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
     }`,
     "data-inbox-count-pending": pending || undefined,
@@ -595,8 +593,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // sidebar stands, from Tailwind's `md` up, and below that the page's header draws the control
   // that opens the navigation (`ShellNavigationContext`); the margin is Details, a drawer over
   // the page. The rail is drawn by the query that is `md` itself, in `rem`, because the room the
-  // page makes for it is `md:pl-14`: a pixel query draws the rail over the page wherever the two
-  // disagree, which is every width from 768 to 959 px at a 20 px default font. Every other page,
+  // page makes for it is the rail's own `w-14` in `rem` (`<main>`'s `md:pl-[…]`): a pixel query
+  // draws the rail over the page wherever the two disagree, which is every width from 768 to
+  // 959 px at a 20 px default font. Every other page,
   // and every other reader's issue page, keeps the shell below exactly as it was.
   const [issuePageChoice] = useIssuePageChoice();
   const issueFrame =
@@ -653,16 +652,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
-  // document, the end room the foot needs; under one that fills the screen, the inset alone. The
-  // Inbox's bar on a phone takes no inset above it, and 20 px at its sides, the room a row's
-  // checkbox square reaches into (`MarkCheckbox`).
+  // document, the end room the foot needs, four of the sheet's largest step; under one that fills
+  // the screen, the inset alone. The Inbox's bar on a phone takes no inset above it, and 24 px at
+  // its sides, room for the 20 px a row's checkbox square reaches into (`MarkCheckbox`).
   const mainInset = inboxBarOnPhone
     ? fillsViewport
-      ? "px-5 pb-3"
-      : "px-5 pb-32"
+      ? "px-6 pb-3"
+      : "px-6 pb-[calc(var(--space-8)*4)]"
     : fillsViewport
       ? shellMainInset
-      : `${shellMainInset} pb-32 xl:pb-6`;
+      : `${shellMainInset} pb-[calc(var(--space-8)*4)] xl:pb-6`;
   const { pathname } = location;
   const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
@@ -725,11 +724,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   useFootInset(statusCornerRef, true, "status");
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
-  const drawer = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose: () => setNavigationOpen(false),
-    open: navigationOpen && (isCompactViewport || issueFrame),
-  });
+  const navigationSheetOpen = navigationOpen && (isCompactViewport || issueFrame);
   // What the page's header draws its `☰` from below `md`, where the frame draws neither the
   // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
   // wherever the shell draws a control of its own.
@@ -1030,7 +1025,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         data-testid="app-shell"
       >
         <a
-          className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
+          className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-notice focus:rounded-control focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
         >
           Skip to content
@@ -1040,12 +1035,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each): it
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            its floor (`--foot-floor`, which `design-foot-status` sets per breakpoint). It keeps
+            1rem from each side of the screen and is at most 28rem wide, against the right side.
+            Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
+            page can read, so nothing in the pill is terminal: once reconnecting has gone on for
+            two minutes it offers a reload, and the page keeps trying underneath. */}
         <div
-          className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="design-foot-status pointer-events-none fixed right-4 left-4 z-notice ml-auto flex max-w-md flex-col items-end gap-2 *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
@@ -1053,18 +1049,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           {connection === "stuck" ? (
             <p
               aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+              className={`flex items-center gap-2 rounded-full border px-3 py-1 type-meta font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
               data-testid="connection-pill"
             >
               Live updates are not reaching this page
-              <button className="underline" onClick={() => window.location.reload()} type="button">
+              <Button onClick={() => window.location.reload()} variant="ghost">
                 Reload
-              </button>
+              </Button>
             </p>
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"
-              className={`rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
+              className={`rounded-full border px-3 py-1 type-meta font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
               data-testid="connection-pill"
             >
               Reconnecting…
@@ -1079,10 +1075,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             layout. So the state chooses what a box holds, and never where the box goes. */}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
-            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
+            className={`design-dark-surface flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <Link className="shrink-0 text-lg font-semibold" to="/">
+              <Link className="shrink-0 type-title font-semibold" to="/">
                 Dispatch
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -1090,20 +1086,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
-                    <button
+                    <Button
                       aria-label="Peek at the inbox without leaving this page"
-                      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
+                      className="whitespace-nowrap"
                       onClick={() => setInboxDrawerOpen(true)}
-                      type="button"
+                      variant="ghost"
                     >
                       Peek
-                    </button>
+                    </Button>
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
                 {unreadReplies === 0 ? null : (
                   <Link
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                    className={`whitespace-nowrap rounded-full px-2 py-1 type-meta font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
                     to="/agents"
                   >
                     {unreadRepliesLabel(unreadReplies)}
@@ -1113,47 +1109,57 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </div>
             <div className="flex shrink-0 items-center">
               {workspace.shown ? (
-                <button
+                <Button
                   aria-expanded={agentSheetOpen}
                   aria-label="Open agents"
-                  className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                  iconOnly
                   onClick={() => setAgentSheetOpen(true)}
                   ref={agentSheetTrigger}
-                  type="button"
+                  variant="ghost"
                 >
-                  <span aria-hidden="true">▤</span>
-                </button>
+                  {/* A square ruled across: the page's typeface has no ▤ to type. */}
+                  <svg
+                    aria-hidden="true"
+                    className="size-4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    viewBox="0 0 16 16"
+                  >
+                    <rect height="11" width="11" x="2.5" y="2.5" />
+                    <path d="M2.5 6.2h11M2.5 9.8h11" />
+                  </svg>
+                </Button>
               ) : null}
-              <button
+              <Button
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
-                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
                 onClick={() => setNavigationOpen(true)}
-                type="button"
+                variant="ghost"
               >
                 Menu
-              </button>
+              </Button>
             </div>
           </header>
         ) : null}
-        {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <>
-            <div
-              aria-hidden="true"
-              className={`fixed inset-0 z-20 ${backdrop50}`}
-              onClick={() => setNavigationOpen(false)}
-            />
-            <aside
-              aria-label="Navigation"
-              aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
-              ref={drawer.containerRef}
-              role="dialog"
-            >
-              {navigation}
-            </aside>
-          </>
-        ) : null}
+        {/* The navigation's sheet: the foundation's Dialog against the left edge, on the rail's
+            dark surface. It owns Escape, the focus trap, a press outside and the focus's return
+            to the control that opened it, and opens on its Close. */}
+        <Dialog
+          onOpenChange={(next) => {
+            if (!next) setNavigationOpen(false);
+          }}
+          open={navigationSheetOpen}
+        >
+          <DialogPopup
+            aria-label="Navigation"
+            className="design-dark-surface w-80 max-w-[calc(100vw-var(--space-8))] overflow-y-auto"
+            initialFocus={closeButtonRef}
+            placement="left"
+          >
+            <div className="flex flex-1 flex-col">{navigation}</div>
+          </DialogPopup>
+        </Dialog>
         {iconRailShown ? (
           <IconRail
             inboxCount={inboxCount}
@@ -1177,17 +1183,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : sidebarHidden ? (
           <aside
             aria-label="Collapsed sidebar"
-            className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+            className={`design-dark-surface fixed inset-y-0 left-0 z-0 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
           >
-            <button
+            <Button
               aria-label="Show sidebar"
-              className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
+              iconOnly
               onClick={() => setSidebarHidden(false)}
-              type="button"
+              variant="ghost"
             >
               <span aria-hidden="true">›</span>
-            </button>
+            </Button>
           </aside>
         ) : (
           // The sidebar is first in the document and as tall as the viewport, so left to itself
@@ -1197,18 +1203,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
-            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
+            className={`design-dark-surface relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
                 identity footer sits at the bottom of the screen rather than the bottom of the
                 document. */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
+            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-4">{navigation}</div>
           </aside>
         )}
         {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its
             Contents pane and its column each keep the inset the prototype gives them, the pane
-            against the rail, which `md:pl-14` makes room for. Its references open no card on
+            against the rail, whose own width (`w-14`, fourteen of Tailwind's `--spacing`)
+            `md:pl-[…]` makes room for. Its references open no card on
             hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
@@ -1216,7 +1223,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <main
           className={
             issueFrame
-              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-[calc(var(--spacing)*14)] ${pagePaperBg}`
               : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
           }
           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}

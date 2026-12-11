@@ -2,13 +2,10 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { Button } from "@legion/design/components/Button";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   borderStrong,
-  dismissButtonText,
-  focusVisibleRing,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   surfaceBg,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
@@ -391,32 +388,27 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-page-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      className={`design-foot-banner fixed right-4 left-4 z-notice mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
+      <p className={`type-body ${textSecondaryOnSurface}`}>
         A new version is available - Reload to receive all updates
       </p>
       <div className="flex shrink-0 items-center gap-2">
-        <button
-          className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
+        <Button onClick={() => window.location.reload()} variant="primary">
           Reload
-        </button>
-        <button
+        </Button>
+        <Button
           aria-label="Dismiss update notice"
-          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => {
             dismissed.current = true;
             setUpdateAvailable(false);
           }}
-          type="button"
+          variant="ghost"
         >
           Dismiss
-        </button>
+        </Button>
       </div>
     </section>
   );

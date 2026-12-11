@@ -64,10 +64,21 @@ export function DialogTrigger<Payload = unknown>({
   );
 }
 
+/** Where the popup stands: centred, or a sheet against the left, right or bottom edge. */
+export type DialogPlacement = "center" | "left" | "right" | "bottom";
+
+const DIALOG_PLACEMENT_CLASS: Record<DialogPlacement, string> = {
+  center: "fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2",
+  left: "fixed inset-y-0 left-0 z-modal h-dvh rounded-none",
+  right: "fixed inset-y-0 right-0 z-modal h-dvh rounded-none",
+  bottom: "fixed inset-x-0 bottom-0 z-modal rounded-b-none",
+};
+
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
   className?: string;
   irreversible?: boolean;
   cancelRef?: RefObject<HTMLElement | null>;
+  placement?: DialogPlacement;
 };
 
 /** An irreversible action starts at Cancel; explicit initial-focus targets remain supported. */
@@ -77,6 +88,7 @@ export function DialogPopup({
   irreversible = false,
   cancelRef,
   initialFocus,
+  placement = "center",
   ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
@@ -88,11 +100,7 @@ export function DialogPopup({
         {...{ [PANEL_ATTRIBUTE]: "" }}
         initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
         finalFocus={finalFocus}
-        className={[
-          DIALOG_FRAME_CLASS,
-          "fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2",
-          className,
-        ]
+        className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
           .filter(Boolean)
           .join(" ")}
       >

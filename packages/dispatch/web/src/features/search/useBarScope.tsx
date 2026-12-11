@@ -110,7 +110,7 @@ export function useBarScope(
     header:
       scope === undefined ? null : (
         <div
-          className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-xs ${borderDefault} ${textSecondaryOnSurface}`}
+          className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 type-meta ${borderDefault} ${textSecondaryOnSurface}`}
           data-testid="search-scope"
           role="status"
         >

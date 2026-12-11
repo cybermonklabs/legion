@@ -16,7 +16,7 @@ export function LandedWithoutAnswer({
 }): ReactNode {
   return (
     <p
-      className={`text-sm ${textSecondaryOnSurface}`}
+      className={`type-body ${textSecondaryOnSurface}`}
       data-testid="landed-without-answer"
       role="status"
     >

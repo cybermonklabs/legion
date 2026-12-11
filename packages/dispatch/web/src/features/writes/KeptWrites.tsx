@@ -1,8 +1,5 @@
-import {
-  dangerText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design/components/Button";
+import { dangerText, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
@@ -28,7 +25,7 @@ export function KeptWrites(): ReactNode {
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (
-    <section aria-label="Kept changes" className="mt-6 space-y-3 text-sm">
+    <section aria-label="Kept changes" className="mt-6 space-y-3 type-body">
       {logins.map((login) => (
         <div key={login}>
           <p className={textSecondaryOnSurface}>Kept until you sign in again as {login}:</p>
@@ -55,13 +52,9 @@ export function KeptWrites(): ReactNode {
                           ? notConfirmedRowText(row.label, row.made)
                           : `${row.label} — Not saved`}
                       </span>
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
-                        type="button"
-                      >
+                      <Button className="shrink-0" onClick={() => writes.discard(row.id)}>
                         {DISCARD_LABEL}
-                      </button>
+                      </Button>
                     </>
                   ) : (
                     <span className="min-w-0 flex-1">{row.label}</span>
