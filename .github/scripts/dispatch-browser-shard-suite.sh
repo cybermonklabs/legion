@@ -63,17 +63,6 @@ legs=$4
 [ "$lane" != full ] ||
   : "${DISPATCH_E2E_LEGACY_WEB_DIST:?prepare and declare the historical dashboard before running a full-lane shard}"
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
-# The module-timing preload labels CI evidence with the run's identity. The job writes it to a
-# file beside the runner's temporary directory, and this reads it here, so the five per-run
-# values reach the browser run without entering the target's environment or action key.
-identity="$RUNNER_TEMP/run-identity.env"
-if [ -f "$identity" ]; then
-  while IFS='=' read -r name value; do
-    case $name in
-      GITHUB_RUN_ID | GITHUB_RUN_ATTEMPT | GITHUB_JOB | RUNNER_NAME | GITHUB_SHA) export "$name=$value" ;;
-    esac
-  done < "$identity"
-fi
 # Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
 # temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
 export RUNNER_TEMP

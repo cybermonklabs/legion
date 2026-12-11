@@ -64,7 +64,7 @@ The publisher never overwrites or repairs an existing member; on a checkout that
 Before the browser tests run, the shard job hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and, for `full`, the historical dashboard.
 It uses the shared `runtime_inputs.py` byte readers and canonical encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
 The direct-by-name route calls that same shared runtime writer.
-The shard targets inherit no per-run CI identity: the job writes it to `$RUNNER_TEMP/run-identity.env` and the wrapper exports it to the browser run, so their test action keys do not change from run to run.
+No browser target inherits the per-run CI identity: each job's "Set up Bazel" step writes it to `$RUNNER_TEMP/run-identity.env`, and the shard, alone, multiprocess, cross-build, embedder and visual targets start their commands with `.github/scripts/dispatch-browser-run-identity.sh`, which exports it from that file when the test runs, so their test action keys do not change from run to run.
 The wrapper starts the file-store readiness check in a session of its own, so stopping that tree at the 180 s deadline never signals the wrapper's own process group.
 
 Scheduled-main CI admits the existing full and pull-request callers separately.

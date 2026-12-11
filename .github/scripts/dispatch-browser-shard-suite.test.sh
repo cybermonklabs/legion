@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the real shard wrapper, readiness script and one-collection preparation/check.
+# Exercise the real shard wrapper, run-identity reader, readiness script and one-collection
+# preparation/check.
 # Only their executable boundaries are stand-ins: no browser, Postgres, SeaweedFS or network
 # runs here. The stand-in store and browser are real owned processes, so signals and cleanup
 # are exercised rather than inferred from source text. This is not browser/runtime proof.
@@ -36,7 +37,8 @@ fixture() {
     "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control"
   cp "$script_dir/dispatch-browser-shard-suite.sh" \
     "$script_dir/dispatch-browser-shard-record.sh" \
-    "$script_dir/dispatch-browser-wait-for-store.sh" "$dir/repo/.github/scripts/"
+    "$script_dir/dispatch-browser-wait-for-store.sh" \
+    "$script_dir/dispatch-browser-run-identity.sh" "$dir/repo/.github/scripts/"
   cp "$repo/packages/envoy/internal/tests3/one-collection.sh" "$dir/repo/packages/envoy/internal/tests3/"
   cp "$repo/scripts/e2e/lib/process-tree.sh" "$dir/repo/scripts/e2e/lib/"
   cat > "$dir/repo/.github/scripts/dispatch-browser-samples.sh" <<'STANDIN'
@@ -152,7 +154,7 @@ STANDIN
 #!/usr/bin/env bash
 set -euo pipefail
 case "$MODE:$1" in
-  launch-browser:bun | launch-sampler:*/dispatch-browser-samples.sh)
+  launch-browser:bun | launch-sampler:*/dispatch-browser-samples.sh | launch-preparation:*/dispatch-browser-wait-for-store.sh)
     echo "$$" > "$CONTROL/launch.pid"
     : > "$CONTROL/launch.ready"
     exec sleep 300
@@ -165,7 +167,8 @@ STANDIN
 set -euo pipefail
 [ "$1" = x ] && [ "$2" = playwright ] && [ "$3" = test ] || exit 2
 printf '%s\n' "$*" > "$CONTROL/browser.args"
-printf '%s\n' "${GITHUB_RUN_ID:-unset} ${GITHUB_SHA:-unset}" > "$CONTROL/browser.identity"
+printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
+  > "$CONTROL/browser.identity"
 printf '%s\n' "$DISPATCH_E2E_FILE_STORE_BUCKET" > "$CONTROL/bucket"
 echo "$$" > "$CONTROL/browser.pid"
 mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR" "$RUNNER_TEMP/test-results" \
@@ -200,11 +203,6 @@ STANDIN
   # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
   # Only the wrapper's clock changes; its owned processes remain real.
   cat > "$dir/clock.sh" <<'STANDIN'
-if [ "$MODE" = launch-preparation ] && [[ $0 == */dispatch-browser-wait-for-store.sh ]]; then
-  echo "$$" > "$CONTROL/launch.pid"
-  : > "$CONTROL/launch.ready"
-  exec sleep 300
-fi
 if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
   unset SECONDS
   SECONDS=0
@@ -245,16 +243,19 @@ start_suite() {
   local legacy_env=() clock_env=()
   [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
   case "$mode" in
-    preparation-timeout | launch-preparation | store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;;
+    preparation-timeout | store-delayed* | store-stubborn*) clock_env=(BASH_ENV="$dir/clock.sh") ;;
   esac
+  # As the target does: Bazel passes none of the five identity fields, and the command starts
+  # with the reader that exports them from the file the job recorded.
   (
     cd "$dir/repo/packages/dispatch"
-    exec env -u DISPATCH_E2E_LEGACY_WEB_DIST --default-signal=INT,QUIT \
+    exec env -u DISPATCH_E2E_LEGACY_WEB_DIST -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT -u GITHUB_JOB \
+      -u RUNNER_NAME -u GITHUB_SHA -u OTHER --default-signal=INT,QUIT \
       PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
-      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 "$LANE" 100 6'
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-run-identity.sh" bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 "$LANE" 100 6'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
 }
@@ -285,11 +286,13 @@ stopped() {
 for lane in full pull-request references; do
   echo "case: $lane owns its store and restores all output from its own runtime"
   dir=$(fixture "$lane")
-  printf 'GITHUB_RUN_ID=run-%s\nGITHUB_SHA=sha-%s\nOTHER=ignored\n' "$lane" "$lane" > "$dir/temp/run-identity.env"
+  printf 'GITHUB_RUN_ID=run-%s\nGITHUB_RUN_ATTEMPT=2\nGITHUB_JOB=shard\nRUNNER_NAME=GitHub Actions 7\nGITHUB_SHA=sha-%s\nOTHER=ignored\n' \
+    "$lane" "$lane" > "$dir/temp/run-identity.env"
   start_suite "$dir" success "$lane"
   finish_suite "$dir"
   check 'succeeds' "$(is "$status" 0)"
-  check 'gives the browser run the identity the job recorded' "$(is "$(cat "$dir/control/browser.identity")" "run-$lane sha-$lane")"
+  check 'gives the browser run the identity the job recorded, and no other name' \
+    "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
   check 'stops its store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
   check 'keeps the store log' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
@@ -323,6 +326,8 @@ for mode in suite-failure growth failed-growth prepare-failure readiness-failure
   expected=1
   case "$mode" in suite-failure | failed-growth) expected=42 ;; esac
   check 'returns the expected failure' "$(is "$status" "$expected")"
+  [ "$mode" != suite-failure ] || check 'runs the browser with no identity where the job recorded none' \
+    "$(is "$(cat "$dir/control/browser.identity")" 'unset|unset|unset|unset|unset|unset')"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
   check 'keeps the diagnostic log after failure' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
@@ -398,8 +403,8 @@ for phase in browser preparation; do
   done
 done
 
-# These stand-ins stop before the browser or sampler establishes its group, or as
-# readiness starts. The outer watchdog makes a missed direct child finite.
+# These stand-ins stop before the browser, readiness or sampler establishes its session.
+# The outer watchdog makes a missed direct child finite.
 for phase in browser preparation sampler; do
   echo "case: TERM at the $phase launch boundary stops the owned direct child"
   dir=$(fixture "launch-$phase")

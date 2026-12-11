@@ -863,6 +863,7 @@ harness_test(
     name = "dispatch_browser_shard_record_test",
     src = "dispatch-browser-shard-record.test.sh",
     data = [
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-outputs.sh",
         "dispatch-browser-shard-suite.sh",
@@ -1301,6 +1302,7 @@ exports_files(
         "dispatch-browser-reading-leg-exits.sh",
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-run-reads.sh",
         "dispatch-browser-runtime-inputs.py",
         "dispatch-browser-samples.sh",

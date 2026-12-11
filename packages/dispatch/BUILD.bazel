@@ -265,17 +265,16 @@ filegroup(
     ],
 )
 
-# Forward the five CI identity fields to the browser targets with an early timing preload.
-# The reader refuses CI evidence if any field is missing. The shard targets inherit none of
-# them: their per-run values would make every run's test action key unique. Their job writes
-# the fields to $RUNNER_TEMP/run-identity.env and their wrapper reads it.
-_CI_IDENTITY = [
-    "GITHUB_RUN_ID",
-    "GITHUB_RUN_ATTEMPT",
-    "GITHUB_JOB",
-    "RUNNER_NAME",
-    "GITHUB_SHA",
-]
+# The browser targets with an early timing preload label CI evidence with five per-run CI
+# identity fields (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME, GITHUB_SHA), and
+# the reader refuses CI evidence if any field is missing. No target inherits them: a per-run
+# value in a test's environment is in its action key, so no run could reuse another's result.
+# Each job's "Set up Bazel" step writes them to $RUNNER_TEMP/run-identity.env, which is no input
+# of any test, and each of these targets' commands starts with this reader, which exports them
+# from that file when the test runs.
+_RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
+
+_RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
@@ -299,6 +298,7 @@ _SHARD_TOOLS = tool_attributes([
         ),
         timeout = "eternal",
         command = [
+            _RUN_IDENTITY,
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             str(shard),
             lane,
@@ -306,6 +306,7 @@ _SHARD_TOOLS = tool_attributes([
             str(_SHARDS),
         ],
         data = _SHARD_TOOLS.data + [
+            _RUN_IDENTITY_DATA,
             ":e2e_data",
             "//:dispatch_browser_runtime_inputs",
             "//.github/scripts:dispatch-browser-samples.sh",
@@ -340,17 +341,18 @@ _SHARD_TOOLS = tool_attributes([
         name = "e2e_" + project.replace("-", "_"),
         timeout = "moderate",
         command = [
+            _RUN_IDENTITY,
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
         ],
         data = [
+            _RUN_IDENTITY_DATA,
             ":e2e_data",
             "//.github/scripts:dispatch-browser-alone-suite.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY,
         tags = ["no-sandbox"],
     )
     for project in [
@@ -371,6 +373,7 @@ step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = [
+        _RUN_IDENTITY,
         "bash",
         "-c",
         "env -u DISPATCH_E2E_PG_STALL_DIR " +
@@ -381,9 +384,11 @@ step_test(
         "NODE_OPTIONS=\"$${NODE_OPTIONS:+$$NODE_OPTIONS }--require \\\"$$PWD/e2e/tools/module-timing-preload.cjs\\\"\" " +
         "bunx playwright test --config e2e/playwright.config.ts",
     ],
-    data = [":e2e_data"],
+    data = [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -404,6 +409,7 @@ step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
     command = [
+        _RUN_IDENTITY,
         "bash",
         "-c",
         "DISPATCH_E2E_BINARY_B=\"$${DISPATCH_PREVIOUS_BUILD}/envoy-dispatch\" " +
@@ -411,9 +417,11 @@ step_test(
         "bun run e2e:multiprocess:run -- " +
         "--output e2e/test-results/e2e_cross_build_previous cross-build.multiprocess",
     ],
-    data = [":e2e_data"],
+    data = [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -424,6 +432,7 @@ step_test(
     name = "e2e_cross_build_first_rollout",
     timeout = "long",
     command = [
+        _RUN_IDENTITY,
         "bash",
         "-c",
         "DISPATCH_E2E_BINARY_B=\"$${DISPATCH_FIRST_ROLLOUT_BUILD}/envoy-dispatch\" " +
@@ -432,9 +441,11 @@ step_test(
         "bun run e2e:multiprocess:run -- " +
         "--output e2e/test-results/e2e_cross_build_first_rollout cross-build.multiprocess",
     ],
-    data = [":e2e_data"],
+    data = [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -447,13 +458,16 @@ step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = [
+        _RUN_IDENTITY,
         "bun",
         "run",
         "e2e:embedder:run",
     ],
-    data = [":e2e_data"],
+    data = [
+        _RUN_IDENTITY_DATA,
+        ":e2e_data",
+    ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -485,15 +499,16 @@ step_test(
     name = "e2e_visual",
     timeout = "moderate",
     command = [
+        _RUN_IDENTITY,
         "../../.github/scripts/dispatch-browser-visual-suite.sh",
         "$${DISPATCH_E2E_PG_CONNECTIONS}",
     ],
     data = [
+        _RUN_IDENTITY_DATA,
         ":e2e_data",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
