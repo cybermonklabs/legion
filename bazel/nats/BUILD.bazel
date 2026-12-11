@@ -1,0 +1,72 @@
+load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+# The same in-process server as the Go fixtures, exposed as a foreground executable for tests
+# in other languages. Each owner gets independent state and svcinit-assigned loopback ports.
+sh_binary(
+    name = "nats_server",
+    srcs = ["nats_server.sh"],
+    data = ["//packages/envoy/internal/testnats/cmd/natsd"],
+)
+
+sh_binary(
+    name = "nats_ready",
+    srcs = ["nats_ready.sh"],
+)
+
+itest_service(
+    name = "server",
+    data = ["//packages/envoy/internal/testnats/cmd/natsd"],
+    env = {
+        "CLIENT_PORT": "$${@@//bazel/nats:server.client}",
+        "MONITOR_PORT": "$${@@//bazel/nats:server.monitor}",
+        "NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+    },
+    exe = ":nats_server",
+    health_check = ":nats_ready",
+    health_check_args = [
+        "$${@@//bazel/nats:server.monitor}",
+        "jetstream",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+itest_service(
+    name = "server_core",
+    args = ["-core-only"],
+    data = ["//packages/envoy/internal/testnats/cmd/natsd"],
+    env = {
+        "CLIENT_PORT": "$${@@//bazel/nats:server_core.client}",
+        "MONITOR_PORT": "$${@@//bazel/nats:server_core.monitor}",
+        "NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+    },
+    exe = ":nats_server",
+    health_check = ":nats_ready",
+    health_check_args = [
+        "$${@@//bazel/nats:server_core.monitor}",
+        "core",
+    ],
+    health_check_timeout = "60s",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    shutdown_timeout = "10s",
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

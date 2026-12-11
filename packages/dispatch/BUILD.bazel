@@ -279,6 +279,7 @@ filegroup(
 # lane's shard job, after that lane's rows on the same machine
 # (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
 _SHARDS = 6
+
 _SHARD_TOOLS = tool_attributes([
     "bun",
     "bun_checkout",

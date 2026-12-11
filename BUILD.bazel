@@ -680,6 +680,7 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/nats:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
         "//bazel/seaweedfs:all_files",

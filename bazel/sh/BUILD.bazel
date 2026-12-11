@@ -1,3 +1,7 @@
+load(":defs_test.bzl", "defs_test_suite")
+
+defs_test_suite(name = "defs_test")
+
 # The runners of the macros of defs.bzl: a harness run in a copy of its runfiles (harness.sh), a
 # harness or a step run in the checkout (checkout.sh), a Python unittest step
 # (python-unittest.sh), and the check of a job's step files (job-steps.sh).

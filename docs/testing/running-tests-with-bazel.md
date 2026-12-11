@@ -28,9 +28,9 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 `//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
-The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-A part never inherits its base target's tool activation; it names its own `tools`.
-A browser or shell suite can use the same interface without changing the Go macros.
+The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and merge those fields for the caller.
+A Go part never inherits its base target's tool activation; it names its own `tools`.
+Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -53,7 +53,91 @@ The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `
 `setup-bazel` and `bazel-test` write them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
+The Go, shell and Bun test macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
 A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Non-Go targets that own their services
+
+The shell `harness_test` and `step_test` macros and Bun `bun_test` and `bun_script_test` macros accept `services = [...]` and `service_aliases = {}`.
+An owning target starts the declared services, waits for their health checks, and stops them after its test.
+The service names and their default environment variables are defined in `bazel/go/services.bzl`:
+
+- `postgres` provides `BROKER_TEST_DATABASE_URL`, `DISPATCH_TEST_DATABASE_URL` and `LEGION_TEST_PG_DSN`.
+
+- `postgres_pg_stat` provides `DISPATCH_PG_STAT_DATABASE_URL`.
+
+- `nats` provides `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` for a JetStream server.
+
+- `nats_core` provides the same two variable names for a core-only server.
+
+- `seaweedfs` provides the `TESTS3_*` coordinates, log and executable path used by the file-store tests.
+
+Services run from declared inputs with state under the test's temporary directory.
+Service composition preserves caller tags, including `no-sandbox`, `requires-network`, `local`, `exclusive`, `cpu:4` and `external`.
+The existing automatic `external` tagging still applies, and a Bun target with `install = False` keeps `bun-no-install`.
+These interfaces let targets opt into ownership; their availability does not mean every target has migrated off job services.
+
+### Aliases replace a service's default exports
+
+`service_aliases` maps each destination environment variable to a service named in `services`.
+For example, `{"DATABASE_URL": "postgres"}` gives the test its owned PostgreSQL URL as `DATABASE_URL`.
+Once a service has any alias, it exports only its explicitly listed destinations, not its default variables.
+To retain the standard PostgreSQL variables as well as two aliases, list every desired destination:
+
+```starlark
+services = ["postgres"]
+service_aliases = {
+    "BROKER_TEST_DATABASE_URL": "postgres",
+    "DISPATCH_TEST_DATABASE_URL": "postgres",
+    "LEGION_TEST_PG_DSN": "postgres",
+    "DATABASE_URL": "postgres",
+    "LEGION_E2E_PG_DSN": "postgres",
+}
+```
+
+Aliases select a single URL from `postgres`, `postgres_pg_stat`, `nats` or `nats_core`; SeaweedFS has no single URL to alias.
+The alias mapping does not change the service table or the environment Go callers receive.
+An unknown service, an alias of a service absent from `services`, or two services exporting the same variable is refused.
+
+A target that needs core NATS for its normal tests and a separate JetStream NATS/PostgreSQL pair for skill scenarios can use these attribute values:
+
+```starlark
+services = ["nats_core", "nats", "postgres"]
+service_aliases = {
+    "SKILL_SCENARIOS_NATS_URL": "nats",
+    "SKILL_SCENARIOS_POSTGRES_URL": "postgres",
+}
+```
+
+Here `nats_core` has no aliases, so it keeps `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
+The JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, and PostgreSQL exports only `SKILL_SCENARIOS_POSTGRES_URL`.
+No canonical NATS variable is shared by the two servers.
+
+Before an owning non-Go target's runner starts, the wrapper sets known unowned job-service variables to empty strings unless the caller explicitly sets those unowned variables in `env`.
+Caller `env` cannot replace a service-owned variable, including an alias or a default variable that aliases replaced.
+`env_inherit` cannot override an owned or scrubbed service variable.
+The shared wrapper puts caller, service and declared-tool environment variables only on the public target; `$(rlocationpath)` values resolve against its declared `data`.
+
+Service ownership and tool activation are separate.
+For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
+A suite using those tools must also pass:
+
+```sh
+bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target
+```
+
+### Standalone NATS fixture modes and claims
+
+`//packages/envoy/internal/testnats/cmd/natsd` runs the standalone test server.
+JetStream remains enabled by default, and `-store_dir` selects its persistent store as before.
+`-core-only` disables JetStream while retaining core NATS publish/subscribe.
+Combining `-core-only` with `-callout-keys` is refused.
+The services `//bazel/nats:server` and `//bazel/nats:server_core` select the default and core-only modes, respectively.
+
+`-claim-dir <directory>` selects the directory used to claim and release an automatically chosen loopback address when `-a` is absent.
+On Linux, the directory must be owned by the current user with mode `0700`; the fixture creates it with that mode if it does not exist.
+An empty or omitted `-claim-dir` keeps the existing `testport.ClaimDir()` default.
+Claims owned by the fixture's process are released on normal shutdown.
+An explicit `-a` still uses the caller's loopback address without claiming it.

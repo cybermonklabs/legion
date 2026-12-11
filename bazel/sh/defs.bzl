@@ -35,7 +35,8 @@ passes bash -n, a Python script compiles.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
+load("//bazel/go:services.bzl", "SERVICES", "non_go_service_env", "service_data")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tool_env")
 
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -52,7 +53,59 @@ def test_tags(tags, cacheable = False):
         return tags + ["external"]
     return tags
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
+def wrap_non_go_service_test(name, srcs, data = [], services = [], service_aliases = {}, tools = [], env = {}, env_inherit = [], args = [], tags = [], cacheable = False, visibility = None, **kwargs):
+    """Declare one shell test, or a manual inner test and its service-owning public wrapper.
+
+    Service owners scrub inherited job coordinates before their runner starts. Aliases replace
+    a service's default URL exports (bazel/go/services.bzl). All caller tags survive on both
+    targets, including external and tags that opt out of the sandbox or permit network access.
+    """
+    target = "//%s:%s" % (native.package_name(), name)
+    if services or service_aliases:
+        env = non_go_service_env(target, services, env, service_aliases, env_inherit)
+        data = service_data(services, data)
+    declared = tool_attributes(tools)
+    data = merge_data(data, declared.data)
+    env = with_tool_env(env, declared)
+    tags = test_tags(tags, cacheable = cacheable)
+    if not services:
+        sh_test(
+            name = name,
+            srcs = srcs,
+            data = data,
+            env = env,
+            env_inherit = env_inherit,
+            args = args,
+            tags = tags,
+            visibility = visibility,
+            **kwargs
+        )
+        return
+    sh_test(
+        name = name + "_inner",
+        srcs = srcs,
+        data = data,
+        args = args,
+        tags = tags if "manual" in tags else tags + ["manual"],
+        visibility = visibility,
+        **kwargs
+    )
+    # svcinit drops the inner test's args. It merges RunEnvironmentInfo and refuses duplicate
+    # env keys, so caller and service env belong only here. This data also resolves rlocationpath.
+    service_test(
+        name = name,
+        test = ":" + name + "_inner",
+        services = [SERVICES[service].label for service in services],
+        data = data,
+        env = env,
+        env_inherit = env_inherit,
+        args = args,
+        tags = tags,
+        visibility = visibility,
+        **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+    )
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, services = [], service_aliases = {}, tools = [], env = {}, **kwargs):
     """The harness src.
 
     Args:
@@ -69,6 +122,8 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for the harness (bazel/go/services.bzl); none by
         default.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
       env: the harness's environment.
       **kwargs: passed to sh_test.
     """
@@ -79,15 +134,19 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
     if src.startswith("//"):
-        if checkout or parts or services:
-            fail("%s: checkout, parts and services take src as a file of this package" % name)
-        sh_test(
+        if checkout or parts:
+            fail("%s: checkout and parts take src as a file of this package" % name)
+        wrap_non_go_service_test(
             name = name,
             srcs = [src],
             data = data + ["//:bazel_pins"],
             args = args,
             env = env,
-            tags = test_tags(tags, cacheable = cacheable),
+            tags = tags,
+            services = services,
+            service_aliases = service_aliases,
+            tools = tools,
+            cacheable = cacheable,
             **kwargs
         )
         return
@@ -101,43 +160,21 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     else:
         runner = "//bazel/sh:harness.sh"
         runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline] if deadline else []) + [path]
-    if not services:
-        sh_test(
-            name = name,
-            srcs = [runner],
-            data = [src] + data + ["//:bazel_pins"],
-            args = runner_args + args,
-            env = env,
-            tags = test_tags(tags, cacheable = cacheable),
-            **kwargs
-        )
-        return
-    given = service_env("harness_test //%s:%s" % (package, name), services, env)
-    data = service_data(services, data)
-    sh_test(
-        name = name + "_inner",
+    wrap_non_go_service_test(
+        name = name,
         srcs = [runner],
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
-        tags = ["manual"] + without(tags, SANDBOX_EXITS + ["manual"]),
+        env = env,
+        tags = tags,
+        services = services,
+        service_aliases = service_aliases,
+        tools = tools,
+        cacheable = cacheable,
         **kwargs
     )
 
-    # svcinit drops the inner test's args (rules_itest #54), so repeat them on the wrapper.
-    # rules_itest merges the inner test's RunEnvironmentInfo and refuses duplicate env keys:
-    # keep the caller's env only on the wrapper, which expands $(rlocationpath) against its data.
-    service_test(
-        name = name,
-        test = ":" + name + "_inner",
-        services = [SERVICES[service].label for service in services],
-        env = env | given,
-        data = data,
-        args = runner_args + args,
-        tags = without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"],
-        **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
-    )
-
-def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, services = [], service_aliases = {}, tools = [], env = {}, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -152,16 +189,25 @@ def step_test(name, command, directory = ".", data = [], tags = [], cacheable = 
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
       cacheable: opt out of automatic external tagging for this target only.
+      services: servers the target starts before its command.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
+      env: the command's environment.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    sh_test(
+    wrap_non_go_service_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        tags = test_tags(tags, cacheable = cacheable),
+        env = env,
+        tags = tags,
+        services = services,
+        service_aliases = service_aliases,
+        tools = tools,
+        cacheable = cacheable,
         **kwargs
     )
 

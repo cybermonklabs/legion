@@ -1,8 +1,8 @@
 """The servers a test target may start before its tests, the variables each gives the test, and
 the files it adds to the test's data for them.
 
-Both test macros that take `services` read this one table: bazel/go/defs.bzl's go_test and
-bazel/sh/defs.bzl's harness_test, which wrap their test in a rules_itest service_test.
+Go, shell and Bun test macros read this table and wrap service owners in rules_itest's
+service_test. Non-Go aliases select a service's exported URL names without changing Go's env.
 """
 
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
@@ -13,6 +13,22 @@ _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disa
 # names the repository's tests already read for that server (docs/testing.md, "The server
 # `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them.
 SERVICES = {
+    "nats": struct(
+        label = "//bazel/nats:server",
+        env = {
+            "LEGION_TEST_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server.client}",
+            "LEGION_TEST_NATS_MONITOR_URL": "http://127.0.0.1:$${@@//bazel/nats:server.monitor}",
+        },
+        data = [],
+    ),
+    "nats_core": struct(
+        label = "//bazel/nats:server_core",
+        env = {
+            "LEGION_TEST_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_core.client}",
+            "LEGION_TEST_NATS_MONITOR_URL": "http://127.0.0.1:$${@@//bazel/nats:server_core.monitor}",
+        },
+        data = [],
+    ),
     "postgres": struct(
         label = "//bazel/postgres:server",
         env = {
@@ -93,3 +109,89 @@ def service_data(services, data):
                 held.append(str(Label(label)))
                 data = data + [label]
     return data
+
+# Aliases export this one URL of each service. Naming any aliases for a service REPLACES that
+# service's default exports, so a core NATS server can own LEGION_TEST_NATS_URL while a separate
+# JetStream server exports only SKILL_SCENARIOS_NATS_URL. Go callers keep SERVICES' env unchanged.
+NON_GO_SERVICE_ALIAS_SOURCES = {
+    "nats": "LEGION_TEST_NATS_URL",
+    "nats_core": "LEGION_TEST_NATS_URL",
+    "postgres": "LEGION_TEST_PG_DSN",
+    "postgres_pg_stat": "DISPATCH_PG_STAT_DATABASE_URL",
+}
+
+NON_GO_SCRUBBED_SERVICE_VARS = [
+    "BROKER_TEST_DATABASE_URL",
+    "DISPATCH_TEST_DATABASE_URL",
+    "LEGION_TEST_PG_DSN",
+    "DISPATCH_PG_STAT_DATABASE_URL",
+    "DATABASE_URL",
+    "LEGION_E2E_PG_DSN",
+    "LEGION_TEST_NATS_URL",
+    "LEGION_TEST_NATS_MONITOR_URL",
+    "SKILL_SCENARIOS_POSTGRES_URL",
+    "SKILL_SCENARIOS_NATS_URL",
+    "TESTS3_ENDPOINT",
+    "TESTS3_FILER",
+    "TESTS3_LOG",
+    "TESTS3_MASTER",
+    "TESTS3_WEED",
+]
+
+def non_go_service_env_error(target, services, env, aliases = {}, env_inherit = []):
+    """Return a declaration's refusal without exposing any caller URL's value."""
+    if type(aliases) != "dict":
+        return "%s: service_aliases must map environment variable names to services" % target
+    for service in services:
+        if service not in SERVICES:
+            return "%s: unknown service %s; choose from %s" % (target, repr(service), ", ".join(sorted(SERVICES)))
+    for key, service in aliases.items():
+        if type(key) != "string" or not key or key[0] not in "_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" or any([c not in "_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" for c in key.elems()]):
+            return "%s: service_aliases key %s is no environment variable name" % (target, repr(key))
+        if service not in SERVICES:
+            return "%s: service_aliases names unknown service %s" % (target, repr(service))
+        if service not in services:
+            return "%s: service_aliases names %s, which is not in services" % (target, service)
+        if service not in NON_GO_SERVICE_ALIAS_SOURCES:
+            return "%s: service %s has no single URL to alias" % (target, service)
+        for other in services:
+            if other != service and key in SERVICES[other].env:
+                return "%s: service_aliases gives %s, which service %s owns" % (target, key, other)
+    owners = {}
+    for service in services:
+        # Even an aliased service's original variables remain service-owned: a caller must not
+        # smuggle a job server back in under a name the alias replaced.
+        for key in SERVICES[service].env:
+            if key in env:
+                return "%s: env gives %s, which service %s owns" % (target, key, service)
+        exported = [key for key, owner in aliases.items() if owner == service] or SERVICES[service].env.keys()
+        for key in exported:
+            if key in env:
+                return "%s: env gives %s, which service %s owns" % (target, key, service)
+            if key in owners:
+                return "%s: services %s and %s both export %s; use service_aliases to select distinct URL names" % (target, owners[key], service, key)
+            owners[key] = service
+    for key in env_inherit:
+        if key in NON_GO_SCRUBBED_SERVICE_VARS or key in owners:
+            return "%s: env_inherit names %s, which would override an owned or scrubbed service variable" % (target, key)
+    return ""
+
+def non_go_service_env(target, services, env, aliases = {}, env_inherit = []):
+    """Caller env plus owned URLs, with unowned job coordinates explicitly empty.
+
+    Each aliased service exports only its aliases; services with no aliases export their usual
+    env. Explicit caller env for unowned variables is kept. Inheritance cannot override scrubs.
+    """
+    error = non_go_service_env_error(target, services, env, aliases, env_inherit)
+    if error:
+        fail(error)
+    given = {key: "" for key in NON_GO_SCRUBBED_SERVICE_VARS}
+    given.update(env)
+    for service in services:
+        names = [key for key, owner in aliases.items() if owner == service]
+        if names:
+            value = SERVICES[service].env[NON_GO_SERVICE_ALIAS_SOURCES[service]]
+            given.update({key: value for key in names})
+        else:
+            given.update(SERVICES[service].env)
+    return given

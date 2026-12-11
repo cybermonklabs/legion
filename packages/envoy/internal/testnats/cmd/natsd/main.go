@@ -32,6 +32,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,13 +66,22 @@ func main() {
 	}
 }
 
-// run parses args as nats-server parses its own command line (-a for the address, -p for the
-// client port, -store_dir for the JetStream store), -callout-keys and -claim-for, starts the server
-// with JetStream and its log on stdout, and returns once a signal has shut it down.
+// run catches shutdown signals before starting the server, including while it reads its store.
 func run(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runWithContext(ctx, args, nil)
+}
+
+// runWithContext keeps JetStream enabled unless -core-only is set. When ready is non-nil it
+// receives the running server before the wait for cancellation, so tests exercise this same
+// command-line path without building another executable.
+func runWithContext(ctx context.Context, args []string, ready func(*natsserver.Server)) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
+	claimDir := flags.String("claim-dir", "", "keep address claims in this owned directory instead of the shared claim directory")
+	coreOnly := flags.Bool("core-only", false, "run core NATS without JetStream")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
@@ -81,7 +91,10 @@ func run(args []string) error {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
 		return nil
 	}
-	host, release, err := listenHost(opts.Host, *claimFor)
+	if *coreOnly && *calloutDir != "" {
+		return fmt.Errorf("-core-only cannot be combined with -callout-keys")
+	}
+	host, release, err := listenHost(opts.Host, *claimFor, *claimDir)
 	if err != nil {
 		return err
 	}
@@ -96,7 +109,7 @@ func run(args []string) error {
 		}
 	}
 	testnats.ListenOn(opts, host)
-	opts.JetStream = true
+	opts.JetStream = !*coreOnly
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
@@ -108,15 +121,10 @@ func run(args []string) error {
 		srv.WaitForShutdown()
 		close(stopped)
 	}()
-	// The signals are caught before the server starts, so one that comes as soon as the log names
-	// the address (a script stops a stack it has only just started) still shuts the server down
-	// and releases the claim, rather than killing the process with the claim left behind. The wait
-	// for the server to accept connections runs beside the wait for a signal, so one that comes
-	// while the server is still starting (JetStream reading back its store, say) does the same.
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	// Cancellation is already armed before Start, so it also stops a server still reading its
+	// JetStream store. The readiness wait exits when that server shuts down.
 	go srv.Start()
-	ready := make(chan struct{})
+	accepted := make(chan struct{})
 	go func() {
 		for !srv.ReadyForConnections(readyPace) {
 			select {
@@ -125,12 +133,19 @@ func run(args []string) error {
 			default:
 			}
 		}
-		close(ready)
+		close(accepted)
 	}()
 	select {
-	case <-ready:
-		<-signals
-	case <-signals:
+	case <-accepted:
+		if ready != nil {
+			ready(srv)
+		}
+		select {
+		case <-ctx.Done():
+		case <-stopped:
+			return fmt.Errorf("the server on %s:%d shut down unexpectedly", opts.Host, opts.Port)
+		}
+	case <-ctx.Done():
 	case <-stopped:
 		return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
@@ -146,14 +161,17 @@ func run(args []string) error {
 // process's, and nothing removes its file: once that process has exited the address is free, and
 // the next claim on this machine sweeps the file (testport.Claim). Any other -a is refused: natsd
 // listens on loopback only.
-func listenHost(requested string, claimFor int) (string, func(), error) {
+func listenHost(requested string, claimFor int, dir string) (string, func(), error) {
 	if requested != "" {
 		if ip := net.ParseIP(requested); ip == nil || !ip.IsLoopback() {
 			return "", nil, fmt.Errorf("-a %s is no loopback address; natsd listens on loopback only", requested)
 		}
 		return requested, func() {}, nil
 	}
-	dir, owner := testport.ClaimDir(), os.Getpid()
+	if dir == "" {
+		dir = testport.ClaimDir()
+	}
+	owner := os.Getpid()
 	if claimFor < 0 {
 		return "", nil, fmt.Errorf("-claim-for %d names no process", claimFor)
 	}
