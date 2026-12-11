@@ -1,4 +1,3 @@
-import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { useFormFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -7,7 +6,7 @@ import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classe
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
-import { FormActions } from "./IssueFieldForms";
+import { FormActions, inputMethodEscape } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -150,15 +149,7 @@ export function BlockedByControl({
             // Safari's press that ends it, after its compositionend, is the exception: the guard
             // below marks it, so no enclosing Escape takes it either.
             if (event.key !== "Escape") return;
-            if (inputMethodKey(event)) {
-              // The input method's Escape that arrives after its compositionend (Safari's keyCode
-              // 229, `isComposing` false) is marked with preventDefault, so an enclosing Escape that
-              // passes over a press already taken leaves it alone too, as the key registry does
-              // with every input method's key (`packages/design/src/shell/keymap.ts`), and the form
-              // is not cancelled. A press still composing is the input method's alone.
-              if (!event.nativeEvent.isComposing) event.preventDefault();
-              return;
-            }
+            if (inputMethodEscape(event)) return;
             // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
             // held as Cancel is while the save is out. It is marked taken: the page's own Escape,
             // which closes Details and the phone's Details sheet with it, passes over a press a
