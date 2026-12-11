@@ -547,7 +547,8 @@ and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
+no refusal codes for their reads and only `WRITE_CONFLICT: 503` for their writes,
+a query key they do not declare is not refused, and their `PUT` and
 `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
