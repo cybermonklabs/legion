@@ -527,7 +527,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
 	booted := newIdentities(t, issuer, nil, nil)
 	identities := booted.Registry
-	enr, err := enroll.New(enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
@@ -791,7 +791,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	// The enrollment service the provider revokes a reused login's credential through and, given
 	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
 	// cmd/cipherd's own one is: its ends cancel pending requests through requests.PendingEnder.
-	enrollments, err := enroll.New(enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
+	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

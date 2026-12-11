@@ -30,7 +30,7 @@ import (
 func NewService(t testing.TB, subjects identity.Subjects, policy *exchange.Set, pods identity.PodVerifier) *enroll.Service {
 	t.Helper()
 	st := storetest.Open(t)
-	svc, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Subjects: subjects, Policy: policy, Pod: pods}, requests.PendingEnder{})
+	svc, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Subjects: subjects, Policy: policy, Pod: pods}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

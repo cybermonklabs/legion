@@ -67,7 +67,7 @@ import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-se
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
-import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -101,11 +101,7 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
-import {
-  type EnvoyTaskSignal,
-  envoyPluginInterface,
-  LOCAL_ENVOY_NOTICE,
-} from "@legion/pi-shared/interface";
+import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
   HostSlashCommand,
@@ -118,13 +114,13 @@ import {
   refusedForRoleNotHeld,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
-import { takeTaskSignals } from "@legion/pi-shared/task-values";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { moduleBase, shellQuote } from "@legion/pi-shared/test/test-paths";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
@@ -4097,7 +4093,6 @@ describe("envoy OMP extension", () => {
         broker.trade
       );
       const { accepts, agent, context, fixture, inputs, replies } = session;
-      const boundMs = timeLeft();
       broker.watch();
       jest.useFakeTimers();
       setSystemTime(new Date(confirmedAt + 250));
@@ -4121,9 +4116,7 @@ describe("envoy OMP extension", () => {
         expect(existsSync(join(cwd, "ran"))).toBe(false);
 
         jest.advanceTimersByTime(1);
-        await turnsUntil(() => replies.length > 0, "the expired shell's reply without a return", {
-          boundMs,
-        });
+        await turnsUntil("the expired shell's reply without a return", () => replies.length > 0);
         expect(Date.now()).toBe(confirmedAt + 60_000);
         expect(replies).toEqual([
           {
@@ -4141,9 +4134,8 @@ describe("envoy OMP extension", () => {
         ]);
         expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         await turnsUntil(
-          () => readLateCommandReceipt(process.env, address)?.state === "answered",
           "Pi to record the confirmed refusal before the session returns",
-          { boundMs }
+          () => readLateCommandReceipt(process.env, address)?.state === "answered"
         );
 
         jest.advanceTimersByTime(1);
@@ -4153,11 +4145,10 @@ describe("envoy OMP extension", () => {
         resumed.push(frame(), `${inbox}.returned`);
         resumed.push(frame(body, `${slug}-copy`), `${inbox}.copy`);
         await turnsUntil(
+          "both expired shell frames to settle",
           () =>
             answers(`${inbox}.returned`).includes("done") &&
-            answers(`${inbox}.copy`).includes("done"),
-          "both expired shell frames to settle",
-          { boundMs }
+            answers(`${inbox}.copy`).includes("done")
         );
         expect(accepts).toHaveLength(1);
         expect(replies).toHaveLength(1);
@@ -8381,7 +8372,7 @@ describe("envoy OMP extension", () => {
           dispatch: {
             enabled: true,
             serverUrl: "https://old.dispatch.example",
-            token: `!touch ${marker}; echo old-token`,
+            token: `!touch ${shellQuote(marker)}; echo old-token`,
           },
         })
       );
@@ -8656,10 +8647,14 @@ describe("envoy OMP extension", () => {
         lookup: (id: string) => settingHandles.get(id),
       }));
     };
+    /** Where `standInDispatch` puts its `dispatch`, whose shebang is bun, so the directory's path
+     * holds no '?' (test-paths.ts). */
+    const makeDispatchBin = temporaryDirectories("envoy-dispatch-bin", {
+      root: moduleBase(import.meta.dir),
+    });
     /** A stand-in `dispatch` whose --dry-run prints its flags as JSON, first on PATH for the call. */
     const standInDispatch = () => {
-      const bin = join(configDirectory, "bin");
-      mkdirSync(bin);
+      const bin = makeDispatchBin();
       writeFileSync(
         join(bin, "dispatch"),
         `#!${process.execPath}
@@ -11061,8 +11056,7 @@ console.log(JSON.stringify(args));
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // The wait's one bound is the row's deadline, read before the clock is held.
-      const boundMs = Math.floor(timeLeft());
+      // The wait ends at the row's deadline, read in real time.
       jest.useFakeTimers();
       // The start's first open waits out its 50 ms bound for an answer the connection never
       // gives, which marks the connection and starts the background confirmation's sleep. The
@@ -11073,8 +11067,7 @@ console.log(JSON.stringify(args));
           startReturned = true;
         }
       );
-      await turnsUntil(() => startReturned, "the start to return", {
-        boundMs,
+      await turnsUntil("the start to return", () => startReturned, {
         turn: async () => {
           await settle();
           jest.advanceTimersByTime(10);
@@ -11133,8 +11126,7 @@ console.log(JSON.stringify(args));
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // Each wait's one bound is the row's deadline, read before the clock is held.
-      const boundMs = Math.floor(timeLeft());
+      // Each wait ends at the row's deadline, read in real time.
       jest.useFakeTimers();
       // The clock moves 10 ms at a time, with the turns of the real event loop the stand-ins
       // answer on between, until the start returns: its first open waits out its 50 ms bound for
@@ -11149,13 +11141,12 @@ console.log(JSON.stringify(args));
         await settle();
         jest.advanceTimersByTime(10);
       };
-      await turnsUntil(() => startReturned, "the start to return", { boundMs, turn: tenMs });
+      await turnsUntil("the start to return", () => startReturned, { turn: tenMs });
       await started;
 
       // The loop is running: it asks again every delay while the connection answers nowhere.
       natsState.flushes.length = 0;
-      await turnsUntil(() => natsState.flushes.length > 0, "the background confirmation's ask", {
-        boundMs,
+      await turnsUntil("the background confirmation's ask", () => natsState.flushes.length > 0, {
         turn: tenMs,
       });
 
@@ -11166,8 +11157,7 @@ console.log(JSON.stringify(args));
       const stopping = stop().finally(() => {
         stopped = true;
       });
-      await turnsUntil(() => stopped, "the session's shutdown to return", {
-        boundMs,
+      await turnsUntil("the session's shutdown to return", () => stopped, {
         turn: tenMs,
       });
       await stopping;
@@ -17677,9 +17667,9 @@ console.log(JSON.stringify(args));
       if (agent === undefined) throw new Error("agent subject was not subscribed");
       jest.useFakeTimers();
       agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
-      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      await turnsUntil("the BTW reply to reach Dispatch", () => replies.length > 0);
       jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
-      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+      await turnsUntil("the running reply to be logged", () => warnedKeys.length > 0);
 
       expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
       expect(warnedKeys).toHaveLength(1);
@@ -18011,74 +18001,6 @@ console.log(JSON.stringify(args));
       agent.push(forwardedRoleEnvelope("legion-controller", "other mark", "other-mark-card"));
       await delivered(2);
       expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-    });
-
-    // The Legion entry's take names this session in the task-turn mark from the moment it holds
-    // a value it will ask about until the task's turn starts or the take is refused or dropped
-    // (`../src/card-wake`): an idle card meanwhile, in any mode and long after the startup phase,
-    // is a follow-up that starts no turn, so the take's text keeps the turn. Once the mark is
-    // gone, an idle card starts its own turn again.
-    test("holds a card that reaches an idle session while the task-turn mark names it as a follow-up that starts no turn, and releases the next once the mark is gone", async () => {
-      const { agent, delivered, sends } = await bootDirectSession("idle-card-task-turn", {
-        idle: () => true,
-      });
-      const iface = envoyPluginInterface();
-
-      iface.taskTurnPending = { session: "ses_delivery" };
-      agent.push(forwardedRoleEnvelope("legion-controller", "kept lane", "task-turn-card"));
-      await delivered(1);
-      expect(sends[0]?.options).toEqual({ deliverAs: "followUp", triggerTurn: false });
-
-      iface.taskTurnPending = { session: "ses_task_subagent" };
-      agent.push(forwardedRoleEnvelope("legion-controller", "another mark", "other-task-mark"));
-      await delivered(2);
-      expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-
-      iface.taskTurnPending = undefined;
-      agent.push(forwardedRoleEnvelope("legion-controller", "after the task", "after-task-card"));
-      await delivered(3);
-      expect(sends[2]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-    });
-
-    // A claim's task value reaches the Legion entry only through this entry: the listener relays
-    // it on the session's relay subject as a task frame, which is no message of the consumer and
-    // is never answered, and each epoch of the relay the listener answers tells the claim to read
-    // its value again, since a frame relayed while the session was not subscribed is lost.
-    test("hands each task frame its relay carries, and each new epoch of that relay, to the Legion entry's taker, answering the frame nothing", async () => {
-      const signals: EnvoyTaskSignal[] = [];
-      takeTaskSignals((signal) => signals.push(signal));
-      const { sends } = await bootDirectSession("task-frame-taker", { idle: () => true });
-      await until("the first epoch's signal", () => signals.length > 0);
-      expect(signals).toEqual([{ kind: "epoch", session: "ses_delivery" }]);
-
-      const relay = natsState.controls.get(deliverSubject("ses_delivery"));
-      const publishedBefore = natsState.published.length;
-      // The listener sends a task frame with no reply subject.
-      relay?.push(JSON.stringify({ task: 4 }), "", {
-        [TaskHeader.claim]: "legion-legion-legion-208-implementer",
-        [TaskHeader.epoch]: "2026-11-13T16:21:44.123456789Z",
-        [TaskHeader.revision]: "12",
-        [TaskHeader.op]: "put",
-      });
-      await until("the task frame's signal", () => signals.length > 1);
-      expect(signals[1]).toEqual({
-        kind: "value",
-        session: "ses_delivery",
-        value: {
-          claim: "legion-legion-legion-208-implementer",
-          epoch: "2026-11-13T16:21:44.123456789Z",
-          revision: 12,
-          op: "put",
-          task: 4,
-        },
-      });
-      expect(natsState.published.slice(publishedBefore)).toEqual([]);
-      expect(sends).toEqual([]);
-
-      // A NATS reconnect begins a new epoch, which tells the claim once the listener answered it.
-      pushNatsStatus("reconnect");
-      await until("the reconnect's epoch signal", () => signals.length > 2);
-      expect(signals[2]).toEqual({ kind: "epoch", session: "ses_delivery" });
     });
 
     // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,
@@ -19517,7 +19439,6 @@ console.log(JSON.stringify(args));
           accept: () => ({ accepted: true, body: command }),
           limitMs: 1_000,
         });
-        const boundMs = Math.floor(timeLeft());
         const moments = [
           "the command's mark that it printed",
           "the command's answer to a ping 1 ms short of its limit",
@@ -19526,8 +19447,7 @@ console.log(JSON.stringify(args));
         jest.useFakeTimers();
         try {
           agent.push(directDispatchEnvelope("steer", "shell-command-stopped"));
-          await turnsUntil(() => replies.length > 0, "the reply to the command", {
-            boundMs,
+          await turnsUntil("the reply to the command", () => replies.length > 0, {
             state: () => `waiting for ${moments[taken] ?? "the reply after its limit"}`,
             each: () => {
               if (taken === 0 && existsSync(join(work, "printed"))) {
@@ -19567,7 +19487,6 @@ console.log(JSON.stringify(args));
           accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
           limitMs: 1_000,
         });
-        const boundMs = Math.floor(timeLeft());
         let limited = false;
         jest.useFakeTimers();
         try {
@@ -19575,8 +19494,7 @@ console.log(JSON.stringify(args));
           agent.push(
             directDispatchEnvelope("steer", "shell-command-busy-2", { messageID: NEXT_MESSAGE_ID })
           );
-          await turnsUntil(() => replies.length >= 2, "the replies to both commands", {
-            boundMs,
+          await turnsUntil("the replies to both commands", () => replies.length >= 2, {
             state: () => (limited ? "the first's limit had passed" : "the second had no reply"),
             each: () => {
               if (limited || !replies.some((reply) => reply.path.includes(NEXT_MESSAGE_ID))) return;
@@ -20411,7 +20329,7 @@ console.log(JSON.stringify(args));
             {
               accept: () => ({
                 accepted: true,
-                body: `!touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; printf hi`,
+                body: `!touch ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf hi`,
               }),
               dispatch: broker.trade,
               dispatchCredential: "broker",

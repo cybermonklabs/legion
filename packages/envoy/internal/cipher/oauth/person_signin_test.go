@@ -576,7 +576,7 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 // requests package's PendingEnder.
 func realSignIns(t testing.TB) oauth.PersonSignIns {
 	t.Helper()
-	enrollments, err := enroll.New(enroll.Service{}, requests.PendingEnder{})
+	enrollments, err := enroll.New(&enroll.Service{}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

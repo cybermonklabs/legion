@@ -62,7 +62,7 @@ func newFixture(t *testing.T) *Service {
 	t.Helper()
 	st := storetest.Open(t)
 
-	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}, RequestsPendingEnder)
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}, RequestsPendingEnder)
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

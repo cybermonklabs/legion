@@ -83,7 +83,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	enrolled, err := enroll.New(enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

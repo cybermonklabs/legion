@@ -59,7 +59,7 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 				cur = policytest.Roll(t, cur, local, st, policytest.ProfilesFile(profile))
 				keyName = "GOOGLE_READ"
 			}
-			service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+			service, err := enroll.New(&enroll.Service{Store: st}, requests.PendingEnder{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,7 +163,7 @@ func TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing(t *tes
 			t.Error(err)
 		}
 	}
-	service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+	service, err := enroll.New(&enroll.Service{Store: st}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)
 	}

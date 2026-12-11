@@ -124,7 +124,7 @@ func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration
 // requests package's PendingEnder, as the broker's own enrollment service does.
 func (r *renewalRig) sweep() {
 	r.t.Helper()
-	enrollments, err := enroll.New(enroll.Service{Store: r.broker.Store}, requests.PendingEnder{})
+	enrollments, err := enroll.New(&enroll.Service{Store: r.broker.Store}, requests.PendingEnder{})
 	if err != nil {
 		r.t.Fatalf("enroll.New: %v", err)
 	}

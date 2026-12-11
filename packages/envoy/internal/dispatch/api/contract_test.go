@@ -137,7 +137,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	// Issuers is BROKER_K8S_OIDC_ISSUER naming the rig's one issuer, whose URL a token login's
 	// credential and a pod's enrollment record, as cmd/cipherd wires it.
-	enr, err := enroll.New(enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
 		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},

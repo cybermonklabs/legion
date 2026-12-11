@@ -132,7 +132,7 @@ func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t 
 	t.Parallel()
 	ctx := context.Background()
 	st := storetest.Open(t)
-	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
