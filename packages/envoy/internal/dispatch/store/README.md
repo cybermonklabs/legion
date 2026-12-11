@@ -76,7 +76,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 **Graph-writing migrations use the transaction protocol.**
 Migration `20261210183000_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
-The close is deliberately inert: it checks the commit seal and top-level transaction identity, takes the migration audit's table locks, and publishes nothing.
+The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
 Existing production writers still open no graph identity and advertise graph protocol 0.
 Migration `20261210183001_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Earlier dashboard publishes and process registrations, including heartbeat readmission after a lapse, record arrivals; a plain heartbeat does not.
@@ -92,20 +92,117 @@ A later graph-writing migration starts with `select set_config('dispatch.migrati
 It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
 The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema.
 It reads every embedded migration, including untaken branches, through `pgmigrate.GraphMigrationRefusals` on the runner's surviving PostgreSQL parser.
+In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
+Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
+The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
+The exact historical-file inventory and the two foundation exceptions are unchanged.
 It is not deployment admission: no runner, boot, census command or deploy Job calls it.
 The marker is set by the file itself, never by its Go applier.
 The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
 
-The static reader checks each protocol call's literal argument bounds and the cumulative potential close work.
+Each migration may insert at most 1,000 tuples (T) and hold at most 1,000 distinct node heads (H).
+These are independent limits: 1,000 tuples on one head and one tuple with 1,000 held heads are both admitted.
+The open also limits documents and declared node pairs to 1,000 entries before deduplication, and each lazy-lock or append call has its own 1,000-entry limit.
+Repeated requests for an already-held head perform no head update.
+
+`graph_transactions.tuples_inserted_floor` and `heads_updated_floor` are nullable bigint columns.
+Both are non-NULL exactly when discovery is `noted`; ordinary `scan` identities record NULL and run no migration counter or budget checks.
+A migration's open samples `pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass)` and `pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass)` before its first gate or head effect.
+T and H are the respective counter differences from those floors, not counts assumed to start at zero: a backend can carry counts from a previous committed or rolled-back transaction.
+Only the open writes the floors.
+The deferred close compares every column of the current identity with the immutable row from its INSERT event and uses that event's floors.
+
+The noted sequence list transports ids; clearing or replacing it cannot reset the tuple budget.
+Before parsing it, the close permits at most 21,002 bytes.
+The list must contain exactly T distinct positive bigint numbers, each written as an integer of at most 19 digits.
+For each id the close reads one tuple by primary key and verifies its top-level xmin, migration `who` and `source_event` 0.
+The held list must contain exactly H strings, strictly ordered by `(kind, full id)` in C collation, with the first `/` separating kind from id.
+It has no additional byte cap.
+The close reads each listed head by primary key and verifies that the current transaction holds it, then checks every tuple's from-end against the held list.
+The append makes its earlier ownership check against the actual head row, never against that writable list.
+The inert close reads no sequence or event range and writes no publication row or head revision.
+
+Migration accounting requires `track_counts = on`.
+Open, lock, append and close use GX011, `graph migration effects do not match the protocol's record`, when counting is unavailable or the effect record is inconsistent.
+Only a migration can receive GX011.
+GX007 also covers the independent migration budgets and per-call caps; GX006 covers an unheld tuple from-end.
+A migration's append or new lazy head lock inside a savepoint raises GX004.
+Rolling back such an attempt does not remove its heap-write counts, so a later close refuses an unreconciled attempt.
+Ordinary writers retain their existing identity behavior: a missing identity raises PostgreSQL's native `no_data_found` from both lazy lock and close, not GX011.
+
+The static reader checks each protocol call's literal argument bounds, total appended tuples and distinct `(kind, id)` pairs across the open and lazy locks.
 An empty document list names and locks no `graph_document_gates`.
 `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` observes every embedded migration and the three `testdata/graph_migration/` fixtures through `Store.MigrateSet`.
-It compares locks above ACCESS SHARE in both directions with an independent operation/table matrix, including the zero-row update.
+Its literal per-file expectations are in `testdata/graph_observer/historical.jsonl`, derived from the frozen SQL and pre-removal extractor contract; `sources.txt` and `derivation.txt` retain the input hashes, extraction provenance and output digest.
+The foundation and arrivals migrations and the protocol operations have explicit rows in `graph_migration_matrix_test.go`.
+No test derives expectations from observed locks or invokes an extractor.
+The comparison covers both directions for preexisting ordinary or partitioned tables in `current_schema()`, including non-graph tables and the zero-row update.
+Runner first-lock touches and the version insert are separate additions; other relation locks are logged separately.
+The transactional observer runs on the applying backend after the real version insert and before commit, preserving the separate pre/post-SQL hooks.
+It checks the filename, marker, service, top-level xid and version checksums against the runner and file bytes, and reconciles the floors and actual effects.
 Concurrent index builds are checked by their actual catalog target at `ddl_command_end`; concurrent drops are checked by their granted locks at `sql_drop`, since those operations finish their transactions before returning.
-The observer also compares any opened migration identity with the filename supplied by the runner, so spoofing the marker and service together cannot pass that assertion.
+Both event triggers use a test-owned recording schema outside `current_schema()` and tag every row with the applying pid.
+Each path reads and deletes only its own pid's rows; the transactional cleanup happens before commit.
+The same-backend transactional-index/concurrent-index subcase and its omitted-cleanup control require exact target evidence with no stale target.
+Cleanup drops only the recorder's named triggers, functions, table and schema.
+`TestEveryEmbeddedGraphMigrationIsObserved` independently compares directory names with visits, each once, and has skipped-visit controls.
+`TestGraphMigrationExpectationInventory` refuses a missing file or operation row before execution.
+`TestGraphMigrationIdentityMatchesTheRunnersFilename` covers a joint marker/service spoof, a renamed fixture, missing or mismatched markers, and each corrupted version checksum.
+These observations prove the paths that ran, not every branch; the static reader holds the categorical claims.
 `TestDocumentFreeGraphMigrationHasNoGateAndExactEffects` checks the empty-document fixture's nodes, tuples, heads, identity, absence of publication and absence of a document-gate lock in every mode.
 `TestTheReviewedCloseIsTheInstalledInertBody` reads the installed trigger, function body and settings, with a removed-seal-check control.
 There is no catalog-trust exemption or companion-name check: main removed their pre-deploy census consumer, and the loader refuses `.census.sql` files.
 `cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+
+**Capture migration accounting evidence from PostgreSQL.**
+The counter and observer tests compare committed capture files unless their named record variable is set.
+Recording must use the real test server, never authored or placeholder output.
+Each output starts with the actual `server_version_num` and `track_counts`.
+Keep the verbose test log as raw SQL/reply evidence beside the normalized capture files.
+Only allocated identifiers and concurrent reply order are normalized; counter values and lock modes are retained.
+Read-probe assertions sample backend-local counters before and after the operation on the same transaction and connection.
+For simple index scans, PostgreSQL charges heap fetches and returned index entries to the index relation, so these assertions name the primary-key index; the table's fetched counter measures bitmap heap reads instead (`src/include/pgstat.h`, `PgStat_TableCounts`, and `src/backend/access/index/indexam.c`, `index_fetch_heap`, in PostgreSQL 18).
+The tests require exact primary-key scan, entry and heap-fetch deltas, with unchanged table sequential-scan and bitmap-fetch counters.
+Refused migrations must leave complete ordered row snapshots of identities, heads and tuples unchanged, including any committed foreign tuple seeded before the attempt.
+The speculative-insert shape uses a disposable test index to hold both primary-key prechecks before either insert, and requires two physical inserts, one deleted loser and exactly one head update per writer.
+
+From `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming the runner-owned PostgreSQL 18 server:
+
+```sh
+GRAPH_COUNTER_FIXTURES=record go test ./internal/dispatch/store -run '^TestTransactionEffectCounterSemanticsOnTheServerUnderTest$' -count=1 -v
+psql "$DISPATCH_TEST_DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align --file=internal/dispatch/store/testdata/graph_counters/json_text.sql > internal/dispatch/store/testdata/graph_counters/json_text.out
+GRAPH_OBSERVER_FIXTURES=record go test ./internal/dispatch/store -run '^TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks$' -count=1 -v
+go test ./internal/dispatch/store -run '^(TestTransactionEffectCounterSemanticsOnTheServerUnderTest|TestGraphAccountingJSONTextEncodingsOnTheServerUnderTest|TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks)$' -count=1 -v
+```
+
+The first command writes one `testdata/graph_counters/<shape>.out` per counter shape.
+The second captures the three exact JSON encodings in `json_text.out`; the Go JSON test replays that same SQL as well as checking the installed protocol's held-list text.
+The third writes the three `testdata/graph_observer/<fixture>.locks` files.
+No record variable is needed for comparison, and a missing capture fails rather than skips.
+These are test-data capture commands, not boot or deployment steps.
+
+**Accounting rule and evidence labels.**
+The accounting tests, SQL comments and diagnostics use these labels for distinct rules or evidence:
+
+| Label | Meaning |
+| --- | --- |
+| F1 | Live transaction-effect counter captures cover inserts, existing and absent heads, repeated locks, committed-key conflicts, competing and lost speculative inserts, savepoint rollback, TRUNCATE, statistics resets, disabled counting and counts carried after commit or rollback. |
+| F2 | PostgreSQL JSON-text captures cover bigint note formatting, escaped text-array elements and the installed protocol's distinct, ordered held list. |
+| F3 | The three runner fixtures each have an independent lock capture with the actual server settings and relation lock modes. |
+| O1 | The observer visits every embedded `.up.sql` and runner fixture exactly once through the transactional or nontransactional runner path, with controls for missing visits. |
+| O2 | After the real version insert and before transactional commit, the observer compares the marker, service, top-level xid, identity xmin, filename and both checksums with the runner and file bytes. |
+| O3 | The observer compares locks above ACCESS SHARE in both directions against the independent application-table and protocol-operation expectations, including non-graph tables and zero-row writes. |
+| I1 | The expectation inventory requires one resolved row per migration, an explicit execution mode, every referenced operation row, matching source checksums where recorded and a target for each nontransactional index operation. |
+| C1 | The close requires both immutable INSERT-event floors, enabled counting and current tuple-insert and head-update counters no lower than those floors. |
+| C2 | The close subtracts those floors and independently refuses T or H above 1,000. |
+| C3 | The close caps note text at 21,002 bytes, parses it as JSON without normalizing numeric spellings, and requires exactly T distinct positive bigint integers of at most 19 digits. |
+| C4 | One primary-key read per noted tuple verifies its existence, top-level xmin, exact migration `who` and `source_event` 0. |
+| C5 | The held list has exactly H string entries, each a nonempty kind/full-id pair split at the first slash, strictly ordered by that pair in C collation and backed by a head whose `locked_xid` is this transaction's xid. |
+| C6 | Every noted tuple's from-end must belong to the verified held list; a slash in its kind cannot alias a slash in a full id. |
+| S1 | In graph-writing files above the foundation, the static reader refuses transaction and savepoint controls and PL/pgSQL exception blocks, including executable bodies and untaken branches. |
+| S2 | In every file above the foundation, the reader refuses statistics resets and changes or resets of `track_counts`, including decoded names in executable bodies and role, database or system settings. |
+| S3 | Above the foundation, the reader protects protocol tables, functions and the close trigger from DDL changes; graph-writing files also cannot change the graph data tables. |
+| S4 | Above the foundation, the reader refuses raw INSERT, UPDATE, DELETE, MERGE and COPY FROM on `graph_tuples` and protocol side tables, even when no row would be affected. |
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

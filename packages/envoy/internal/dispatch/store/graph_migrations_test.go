@@ -43,11 +43,43 @@ var legacyGraphMigrations = []string{
 	"20261203111020_graph_supertags_ask_waits_on_person.up.sql",
 }
 
+// Byte receipts from the approved source, not hashes learned from this checkout.
+var legacyGraphMigrationHashes = map[string]string{
+	"20261109051232_graph_supertags.up.sql":                     "343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151",
+	"20261113230000_graph_supertags_check_ci_check.up.sql":      "6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8",
+	"20261115130000_graph_supertags_element_versions.up.sql":    "0b8b9e934ca74b080752f3fddf394dc47dfd6452bc7dc8b8e1e00fa234757040",
+	"20261122230406_interaction_source.up.sql":                  "ccb3ab5af3ddbd414af7a146801339acddb64aaf4f96749879c8f9533c834a35",
+	"20261123080000_graph_supertags_plan_task_steps.up.sql":     "0d8ff9fd4cc541ce7f525c3a6f6e94dc4a566341d9f2e2b242f48333730c1a93",
+	"20261123174710_lens_catalogue.up.sql":                      "b340206898ead9d2e42041761c5f9e5d0090f845ed1ae58437c50910eb4d6d9e",
+	"20261123174720_lens_catalogue_further_kinds.up.sql":        "e1474b1a257eb008600549e7f2b28377285edc978eb7594d38986418a5e4e11e",
+	"20261125125701_graph_supertags_check_subject.up.sql":       "62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d",
+	"20261127114415_graph_supertags_plan_task_parent.up.sql":    "4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c",
+	"20261128205540_graph_supertags_plan_task_owner.up.sql":     "632763163a4558f5cf7649f4ad2ccf1ac2697c07f4f3ac98d74159c325b3514a",
+	"20261129030553_graph_supertags_plan_task_merges.up.sql":    "0c196ced25490536ee5e2c851d847ad93cbe3d2aba7555deb19c352f552c6ddc",
+	"20261129151022_graph_supertags_decision_reading.up.sql":    "430c6e3479ad9e8a9a649187d37b63f230780feb729343642d10bf4bc59cdf3a",
+	"20261201075933_graph_supertags_plan_role.up.sql":           "de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a",
+	"20261201081635_graph_supertags_check_ci_repo.up.sql":       "f9999474e1e1a60aee9eba8f5bff652ae61110bdd3ce704ffad1b4e27fff9e57",
+	"20261201193844_graph_supertags_version_15.up.sql":          "7d0862fd0d3d22c5e20560430470f404a6035a05ab7d84313a1b78a65e7a5723",
+	"20261203111020_graph_supertags_ask_waits_on_person.up.sql": "3d8bda40777c8adcc12a6c28a1c3943539d3fc3d0a7477d4a127eca2ae050c84",
+}
+
 //go:embed testdata/graph_migration/* testdata/graph_migration_census/*
 var graphMigrationFixtures embed.FS
 
 func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	t.Parallel()
+	if len(legacyGraphMigrations) != 16 || len(legacyGraphMigrationHashes) != 16 {
+		t.Fatal("historical graph inventory must retain sixteen names and byte receipts")
+	}
+	for _, name := range legacyGraphMigrations {
+		text, err := fs.ReadFile(migrationFiles, "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pgmigrate.Checksum(text); got != legacyGraphMigrationHashes[name] {
+			t.Errorf("historical graph migration %s sha256=%s, want approved db3dc1a4 bytes %s", name, got, legacyGraphMigrationHashes[name])
+		}
+	}
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -109,22 +141,15 @@ var requiredGraphRefusals = map[string][]string{
 
 // graphMigrationSet feeds the real migrations and the named fixture migrations to Store.MigrateSet.
 // With no names it includes every fixture of dir. It introduces no second migration runner.
-func graphMigrationSet(t *testing.T, dir string, names ...string) fs.FS {
+func graphMigrationSet(t *testing.T, dir string, names ...string) fstest.MapFS {
 	t.Helper()
-	set := fstest.MapFS{}
+	set := migrationsThrough(t, latestVersion)
 	add := func(source fs.FS, path, name string) {
 		data, err := fs.ReadFile(source, path+"/"+name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
-	}
-	real, err := fs.ReadDir(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range real {
-		add(migrationFiles, "migrations", entry.Name())
 	}
 	if len(names) == 0 {
 		fixtures, err := fs.ReadDir(graphMigrationFixtures, dir)
@@ -249,12 +274,19 @@ func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	}
 }
 
+// TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks proves the executed paths of every
+// embedded migration and runner fixture against the independent application-table matrix (O3) and
+// records or compares F3 lock fixtures for the three runner fixtures. It proves executed paths,
+// not every SQL branch; categorical branch coverage belongs to the static migration reader.
 func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openEmptyTestStore(t)
 	set := graphMigrationSet(t, "testdata/graph_migration")
 	observed := observeGraphMigrations(t, ctx, db, set)
+	if err := checkObservedVisits(set, observed); err != nil {
+		t.Fatal(err)
+	}
 	migrations, err := pgmigrate.Load(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -268,9 +300,27 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 			t.Errorf("migration %s was not observed", migration.Name)
 			continue
 		}
+		t.Logf("O3 migrations/%s nontransactional=%v pid=%d application_locks=%v other_relation_locks=%+v event_time_rows=%+v",
+			migration.Name, observation.nonTransactional, observation.backend, observation.locked, observation.otherLocks, observation.eventRows)
 		if err := observation.check(); err != nil {
 			t.Error(err)
 		}
+	}
+	assertObserverRecorderAbsent(t, ctx, db)
+	// Preserve the concurrent-index evidence distinction: builds record catalog IndexTarget at
+	// ddl_command_end, whereas concurrent drops record drop-session locks at sql_drop.
+	if got := observed["20261206010103_issues_in_flight.up.sql"].locked["issues"]; !slices.Equal(got, []string{"IndexTarget"}) {
+		t.Errorf("concurrent build evidence on issues=%v, want [IndexTarget]", got)
+	}
+	if got := observed["20261207080201_drop_issues_in_flight.up.sql"].locked["issues"]; !slices.Contains(got, "ShareUpdateExclusiveLock") || slices.Contains(got, "IndexTarget") {
+		t.Errorf("concurrent drop evidence on issues=%v, want drop-session ShareUpdateExclusiveLock without IndexTarget", got)
+	}
+	for _, fixture := range []string{
+		"20261211190000_direct.up.sql",
+		"20261211190001_zero.up.sql",
+		"20261211190002_document_free.up.sql",
+	} {
+		graphObserverCheckLockFixture(t, fixture, observed[fixture])
 	}
 	// Exercise both directions on the same observations, including the zero-row update.
 	direct := observed["20261211190000_direct.up.sql"]

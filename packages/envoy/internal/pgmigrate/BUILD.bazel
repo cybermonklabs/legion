@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "context_cut_test.go",
         "edits_test.go",
+        "graph_accounting_test.go",
         "graph_protocol_test.go",
         "graph_reader_test.go",
         "identity_test.go",

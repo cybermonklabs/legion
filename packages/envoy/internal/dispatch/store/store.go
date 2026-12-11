@@ -51,6 +51,10 @@ type Store struct {
 	// observer error fails the step, rolling back a transactional migration with its effects.
 	beforeMigrationStatement func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	afterMigrationStatement  func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	// afterMigrationRecord observes a transactional migration after its real version insert
+	// and before commit, on that transaction's backend. Nil in production. Unlike the SQL
+	// hooks above, it can compare the version row with the migration's identity and bytes.
+	afterMigrationRecord func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	// locking is the store's one lock discipline: a run of migrate takes its copy for the run
 	// (pgmigrate.Locking.ForRun), and every runner call of the migrate path that the pgmigrate
 	// package offers as a method of pgmigrate.Locking (Pin, PinSession, Exec, ExecNonTransactional,
@@ -844,7 +848,13 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return err
 			}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+			return err
+		}
+		if s.afterMigrationRecord != nil {
+			return s.afterMigrationRecord(ctx, migration, tx.Conn())
+		}
+		return nil
 	})
 	if err != nil {
 		return err

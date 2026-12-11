@@ -1,0 +1,11 @@
+select set_config('dispatch.migration_file', '20261211191059_refuse_data_table_ddl.up.sql', true);
+select graph_tx_open('{"kind":"migration","service":"migration:20261211191059_refuse_data_table_ddl.up.sql"}', '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[]);
+truncate graph_tuples;
+alter table graph_nodes add column accounting_extra integer;
+drop table graph_tuples;
+cluster graph_nodes using graph_nodes_pkey;
+create trigger accounting_trigger before insert on graph_tuples for each row execute function accounting_trigger();
+create rule accounting_rule as on insert to graph_nodes do instead nothing;
+create policy accounting_policy on graph_nodes using (true);
+select graph_tx_seal();
+set constraints graph_transactions_close immediate;

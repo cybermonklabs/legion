@@ -1,11 +1,16 @@
 kind: Added
 body: |-
   Dispatch adds graph transaction identities, ordered document gates and node heads, and the
-  side tables needed for later commit-position publication. The close currently checks the
-  transaction identity and commit seal without publishing positions or links. Existing graph
-  writers and process advertisements remain at protocol 0. Graph-writing migrations use the
-  open, append and seal protocol, checked by a graph-specific static CI reader and real-runner
-  lock observations. There is no pre-deploy migration census or companion file.
-time: 2026-12-10T18:30:00Z
+  side tables needed for later commit-position publication. The inert close checks the seal,
+  top-level identity and migration effect record without publishing positions, links or head
+  revisions. Each migration is limited independently to 1,000 actual tuple inserts and 1,000
+  distinct held heads, measured from immutable starting counts on its identity. Clearing
+  notes cannot reset a budget. Changed identities, inconsistent notes or held lists, and
+  unavailable counting are refused before commit. Existing graph writers and process
+  advertisements remain at protocol 0, with NULL floors and no migration accounting.
+  Graph-writing migrations use the open, append and seal protocol, checked by a graph-specific
+  static CI reader and real-runner lock observations. There is no pre-deploy migration census
+  or companion file.
+time: 2026-12-11T04:09:19Z
 custom:
     Issue: graph-transaction-schema

@@ -37,9 +37,9 @@ const (
 	migrationFileSetting = "dispatch.migration_file"
 )
 
-// graphRowBound is the most rows of one table that one literal protocol call, the firing of a
-// migration's close or one bounded graph_nodes write may name, and the most tuples one migration
-// may append in all, which graph_tx_append_tuples also refuses past over a transaction (GX007).
+// graphRowBound caps a call's literal array entries and each table's potential close writes.
+// A migration may append at most this many tuples and hold this many distinct (kind, id) heads,
+// independently; the SQL protocol measures those two budgets from actual heap-write counters.
 const graphRowBound = 1000
 
 // selectedCall reads s as a select of one function call and nothing else: select <name>(<args>),
@@ -207,14 +207,12 @@ func (c protocolCall) rows(a protocolArgs) map[string]int {
 	return nil
 }
 
-// closeRows is what the firing of a migration's sealed close may write at most, by table, read
-// from the direct protocol calls among statements whose arguments read (protocolCall.read): one
-// position, N tuple associations, at most N relation and N value heads, and at most N + n + m node
-// heads, where N is the migration's appended tuples, n its declared nodes and m its lazily locked
-// ones. A call that does not read is refused by GraphMigrationRefusals itself. The installed close
-// is inert and writes none of these rows; the bound is the one its active body will be held to.
+// closeRows bounds the active close by T appended tuples and H distinct declared/lazily locked
+// (kind, full id) pairs. Each association, relation-head and value-head table gets at most T rows;
+// only held node heads can change, at most H. The installed inert close writes none of them.
 func closeRows(statements []sqlStatement) map[string]int {
-	appended, declared, locked := 0, 0, 0
+	appended := 0
+	held := map[[2]string]struct{}{}
 	for _, s := range statements {
 		call, direct := protocolCallOf(s)
 		if !direct {
@@ -225,10 +223,10 @@ func closeRows(statements []sqlStatement) map[string]int {
 			continue
 		}
 		switch call.function {
-		case graphTxOpen:
-			declared += len(args.nodeIDs)
-		case graphTxLockNodes:
-			locked += len(args.nodeIDs)
+		case graphTxOpen, graphTxLockNodes:
+			for i, id := range args.nodeIDs {
+				held[[2]string{args.nodeKinds[i], id}] = struct{}{}
+			}
 		case graphTxAppendTuples:
 			appended += len(args.fromKinds)
 		}
@@ -238,7 +236,7 @@ func closeRows(statements []sqlStatement) map[string]int {
 		"graph_tuple_transactions": appended,
 		"graph_relation_heads":     appended,
 		"graph_value_heads":        appended,
-		"graph_node_heads":         appended + declared + locked,
+		"graph_node_heads":         len(held),
 	}
 }
 
@@ -488,9 +486,9 @@ func booleanInput(text string) (bool, bool) {
 	return false, false
 }
 
-// sqlStatement is one statement as the graph migration reader reads it: the kind of its parse
-// node, by its message descriptor name ("SelectStmt"), the node, and its text, which a PL/pgSQL
-// function's definition is parsed again from (executableBodies).
+// sqlStatement carries a SQL parse-node kind, tree and original text for body re-parsing.
+// executableBodies also returns the PL/pgSQL parser's exception/transaction-control kinds with
+// no SQL tree: graphStatementSafety reads those structural nodes directly, not as source strings.
 type sqlStatement struct {
 	node string
 	tree *pg_query.Node

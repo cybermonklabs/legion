@@ -1,0 +1,33 @@
+Historical application-table expectations are derived from SQL source, not observed PostgreSQL locks.
+
+Frozen source commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad
+Input list: sources.txt, every .up.sql under packages/envoy/internal/dispatch/store/migrations/ at that commit, in integer-version order (540 files).
+The list includes the SHA-256 of each input file's exact bytes.
+
+Extraction provenance:
+A one-off Python extractor read the frozen SQL with git show and wrote historical.jsonl and sources.txt.
+The extractor was deleted after extraction; it is not a repository command.
+Extractor SHA-256: ffd83c3a478d11c22ef2dc8517227bfb427495b69fbd660875627aeed4474fcc
+
+Recorded extraction output:
+source_commit=db3dc1a40c24cf7cae401d611683e515de2ca8ad
+files=540
+historical.jsonl sha256=8d8dbbab8750bf354396bb03f417a5c6ec994a210d16fb76321edd2b8abe42f1
+sources.txt sha256=710f79b02275a63021216fc0dcfc9846ce8aa97e30a9ab103c5bcdb827205174
+unresolved=[]
+
+Derivation contract: frozen internal/pgmigrate/touched.go readMigration, touchedTablePatterns, touchedIndexPatterns, censusTables, reachedByForeignKeys and firstLockNames; frozen internal/pgmigrate/pgmigratetest/pgmigratetest.go auditMigrationLocks and schemaTables.
+The throwaway Python script reads frozen SQL with git show only. It blanks comments and string/function bodies, reads DO bodies as conditional text, applies the frozen touch patterns and follows source-declared foreign keys. A finite source-order catalog replay resolves created/renamed/dropped indexes and foreign keys, rather than querying PostgreSQL. An absent index contributes no table, as the frozen extractor specifies.
+Each row records the frozen read/touch set (allowed), directly named unconditional tables (required), the runner's separate first-lock additions (first), and the nontransactional index target (target). Foreign-key reaches and conditional DO writes retain the old audit's allowed-but-not-required semantics. The first-lock additions are required because this observer uses the real runner, unlike the former direct-execution audit.
+The tests intersect these literal names with the pre-migration ordinary/partitioned current_schema() table OIDs. The version-record table is a separate runner addition. Protocol effects and the two new files have explicit hand-written rows in graph_migration_matrix_test.go.
+No PostgreSQL, build, test, formatter, repository check or repository generator was run for this derivation. The extraction script and its scratch outputs are deleted after copying the literal data. No test or build step calls an extractor.
+
+Reviewed source-only checksum replacement:
+File: 20261130115613_dashboard_builds_last_live.up.sql
+Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:d80fabf7c2ed0b06bb96e73abf0ec764cd7733d0c37f100aba4a46ad579df934
+Reviewed commit: 0ef956e1f1e4e56917bdf4b1dcd7092692f7b9b2 sha256:ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7
+Only a documentation link in a comment changed, and the accepted -- replaces: ... sha256:... footer was added.
+Executable SQL, touched tables and execution mode are unchanged.
+graphMigrationExpectations validates the original frozen checksum before replacing only SourceSHA256.
+The mode remains transactional. The allowed, required and first arrays each remain ["dashboard_builds","server_processes"].
+historical.jsonl, sources.txt and all sixteen legacy graph-writer hashes remain unchanged.
