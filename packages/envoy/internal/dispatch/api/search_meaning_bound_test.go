@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -734,9 +733,9 @@ func searchKindsAsked(set searchKinds) []string {
 // TestEverySearchStatementRunsInsideItsBoundedTransaction holds R1 over its class. Each text a
 // search runs - the keyword statement and the three meaning statements meaningStatementFor picks
 // from, in each of the 32 sets of kinds searchKinds.statements builds them for, and the BM25 read
-// each runs before it (readBM25), run inside a bounded transaction. Four sets build only the keyword
-// statement. The tracer checks each backend's earlier settings (unboundedBecause), including the
-// connection check, and the remaining timeout between the BM25 read and the statement.
+// each runs before it (readBM25), run inside a bounded transaction. The tracer checks each
+// backend's earlier settings (unboundedBecause), including the connection check, and the remaining
+// timeout between the BM25 read and the statement.
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
 // embedder answered; meaning over every project; meaning over one project once the embeddings
@@ -748,12 +747,17 @@ func searchKindsAsked(set searchKinds) []string {
 // beginKeywordScan and beginMeaningScan open, once each and not once per set: a scan takes no set
 // of kinds, so its settings are the same whichever set's statement then runs in it. Which
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
-// that (parseSearchKinds), so the proof for each set is this test's. It names each of the
-// 116 texts by set and field (`set 5 meaningScoped`), and each set's BM25 read. For each set it
-// runs each shape, using runSearch directly for searchNoKind, which no request names. Its BM25
-// read is set 0's text. Four sets build only a keyword statement: those ranking documents,
-// comments, both, or neither. Their meaning-shaped searches run that statement, not degraded.
-// Every nonempty text and each BM25 read must run inside its bounded transaction.
+// that (parseSearchKinds), so the proof for each set is this test's. It names each of the 122
+// texts the sets build by the first set and field that builds it (`set 5 meaningScoped`), and
+// each set's BM25 read. For each set it runs each shape, using runSearch directly for
+// searchNoKind, which no request names. Its BM25 read is set 0's text.
+//
+// Three sets rank no kind whose meaning arm the present runs: documents, comments, or both
+// (searchMeaningUnindexedKinds). Their meaning statements read only the windows of the items
+// their keyword arms keep (searchOwnWindowLegs), which no project scope alters, so each of them
+// builds one text for meaningEvery, meaningScoped and meaningJoined, which this test names by
+// the first of those fields: 128 fields and 122 texts. Every text and each BM25 read must run
+// inside its bounded transaction in one of its searches.
 //
 // Each search is also held to the statement it names, the read before it, and the number of
 // times it runs each, and to the answer that says which shape it was (degraded), so a fixture that
@@ -771,25 +775,24 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
-	// texts names every text of every set. A text two statements shared would be named for one
-	// of them alone, so the count of distinct texts is held. A meaning field is empty exactly
-	// where its set's meaning statement would read no window (searchKinds.readsMeaning); that
-	// set has no such text to run, so an empty field names no text.
+	// texts names every text of every set by the first field that builds it. A set that ranks no
+	// kind whose meaning arm the present runs builds one text for its three meaning fields of one
+	// project form (searchOwnWindowLegs), so it names two fewer texts than fields; any other text
+	// two statements shared would be named for one of them alone, so the count of distinct texts is
+	// held.
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
-		for _, field := range set.statements().fields() {
-			name := searchSetStatementName(set, field.name)
-			if empty, wantEmpty := field.text == "", field.name != searchKeywordField && !set.readsMeaning(); empty != wantEmpty {
-				t.Fatalf("%s is empty: %t, want %t: a meaning field is empty exactly where its set's meaning statement would read no window",
-					name, empty, wantEmpty)
+		fields := set.statements().fields()
+		want += len(fields)
+		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
+			want -= 2
+		}
+		for _, field := range fields {
+			if _, named := texts[field.text]; !named {
+				texts[field.text] = searchSetStatementName(set, field.name)
 			}
-			if field.text == "" {
-				continue
-			}
-			want++
-			texts[field.text] = name
 		}
 	}
 	if len(texts) != want {
@@ -857,15 +860,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
-		// meaning is the text a meaning-shaped search of the set runs: its own meaning text, or
-		// its keyword text where that field is empty, since runSearch answers every search of such
-		// a set by its keyword statement (searchKinds.readsMeaning; the loop above holds that a
-		// meaning field is empty exactly for such a set).
-		meaning := func(text string) string { return cmp.Or(text, own.keyword) }
-		answeredBy := ""
-		if !set.readsMeaning() {
-			answeredBy = ", answered by its keyword statement"
-		}
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
@@ -873,9 +867,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
 				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
-				searchShape{name + ", meaning, every project" + answeredBy, direct(every), meaning(own.meaningEvery), own.bm25Read, false},
-				searchShape{name + ", meaning, one project with the fill done" + answeredBy, direct(scoped), meaning(own.meaningScoped), own.bm25Read, false},
-				searchShape{name + ", meaning, joined for a filtered search" + answeredBy, direct(joined), meaning(own.meaningJoined), own.bm25Read, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, own.bm25Read, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, own.bm25Read, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, own.bm25Read, false},
 			)
 			continue
 		}
@@ -888,12 +882,12 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		shapes = append(shapes,
 			searchShape{name + ", keyword, keywords only",
 				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, own.bm25Read, false},
-			searchShape{name + ", meaning, every project" + answeredBy,
-				over("/api/v1/search", query(url.Values{})), meaning(own.meaningEvery), own.bm25Read, false},
-			searchShape{name + ", meaning, one project with the fill done" + answeredBy,
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), meaning(own.meaningScoped), own.bm25Read, false},
-			searchShape{name + ", meaning, joined for a filtered search" + answeredBy,
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), meaning(own.meaningJoined), own.bm25Read, false},
+			searchShape{name + ", meaning, every project",
+				over("/api/v1/search", query(url.Values{})), own.meaningEvery, own.bm25Read, false},
+			searchShape{name + ", meaning, one project with the fill done",
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, own.bm25Read, false},
+			searchShape{name + ", meaning, joined for a filtered search",
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, own.bm25Read, false},
 		)
 	}
 
@@ -942,8 +936,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	for set := range searchKinds(sets) {
 		for _, field := range set.statements().fields() {
-			if name := searchSetStatementName(set, field.name); field.text != "" && !covered[name] {
-				t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
+			if name := texts[field.text]; !covered[name] {
+				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
+					searchSetStatementName(set, field.name), name)
 			}
 		}
 	}

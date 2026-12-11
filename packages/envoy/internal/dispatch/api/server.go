@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -885,9 +886,10 @@ func (s *server) meaningSlotWaitBound() time.Duration {
 
 // meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
 // waits up to meaningSlotWaitBound for a shared slot, and searches by keywords alone when none
-// came free (runKeywordBusy). The question answerer waits for a shared slot within its deadline.
-// Related checks also need one of the relatedWork places, so those checks cannot occupy the
-// final shared slot.
+// came free (runKeywordBusy). A search of the present whose kinds run no meaning arm takes a
+// shared slot if one is free, and with none answers by its keyword statement (runSearch). The
+// question answerer waits for a shared slot within its deadline. Related checks also need one of
+// the relatedWork places, so those checks cannot occupy the final shared slot.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
@@ -1315,7 +1317,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, served)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1798,6 +1800,10 @@ func actScopes(credential *model.Credential) []string {
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
 // service-account token — keeps the rule above exactly.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	// The origin of the body's actor is free text a reader is shown, so it is stored with line
+	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
+	// The id is left as sent: it names the writer.
+	supplied = actorWithOriginLineFeeds(supplied)
 	if credentialProvesSession(authenticated) {
 		// A body that names no writer at all leaves the session to the credential; one that names
 		// anything else than that same session is the mismatch.
@@ -1842,6 +1848,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
+	warnOfALoneCR(r, "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
@@ -1855,6 +1862,26 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// Not Proven, whatever the body says: the body named this session and the credential
 		// proved none.
 	}, nil
+}
+
+// actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
+// with line feeds alone (pmdoc.LineFeeds): supplied itself where no member holds a carriage
+// return, else a copy, so the actor the body decoded is left as it was. The id stays as sent.
+func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
+	if supplied == nil || supplied.Origin == nil {
+		return supplied
+	}
+	origin := supplied.Origin
+	lined := *origin
+	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	if lined == *origin {
+		return supplied
+	}
+	// Copied to the heap only here: taking lined's address would move it there on every call.
+	actor := *supplied
+	actor.Origin = new(lined)
+	return &actor
 }
 
 // writeAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
@@ -2347,8 +2374,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
 		session := credential.Session
-		named := requestSession(r)
+		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
 				writeError(w, r, apicode.ActorSessionMismatch,
@@ -2392,6 +2421,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
 // always was.
 func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+	warnLoneCRActSession(r, actor, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
 		named = strings.TrimSpace(supplied.ID)
@@ -2410,6 +2440,15 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	act.Session = named
 	actor.Act = &act
 	return actor, true
+}
+
+// warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
+// It reads the raw id before any trim. The v2 ask state route also calls it before a no-op
+// comparison can bypass actSessionFromBody.
+func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
+	if actor.Act != nil && supplied != nil && supplied.Kind == "session" {
+		warnOfALoneCR(r, "actor.id", supplied.ID)
+	}
 }
 
 // callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the

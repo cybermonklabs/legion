@@ -261,6 +261,12 @@ wrong_login="$pg_user:hunter2"
 (umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
 cat >"$work/omp" <<'EOF'
 #!/bin/sh
+# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 if [ "$1" = models ]; then
   echo LEGION_PLUGIN_LOADED=yes >&2
   echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2

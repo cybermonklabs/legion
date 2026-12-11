@@ -96,8 +96,7 @@ superuser=$(id -un)
 # (packages/envoy/internal/dispatch/testlimits), eight Dispatch processes at production's pool
 # sizes and the suite's own clients, plus the 3 slots Postgres reserves for superusers by default,
 # since this script leaves superuser_reserved_connections at its default. A shell script cannot
-# read the Go constant, so it holds the sum, and
-# packages/envoy/internal/dispatch/testlimits/testlimits_test.go fails when the two differ.
+# read the Go constant, so it holds the sum.
 # A test process also holds the test hooks' listener, so this is less than
 # testlimits.FullSizeServerConnections plus the reserve: here requireConnectionCeiling
 # (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget

@@ -643,9 +643,10 @@ const searchBM25LegsUnique = `legs_unique as (
 `
 
 // searchBM25MeaningPage is a meaning statement of the present after its meaning arms' CTEs:
-// keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list,
-// fused by rank, one row a hit (legs_unique, the meaning hit's window where one list found it at
-// its window), the capped count and the page.
+// keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
+// with the own-window rows of its keyword candidates of the kinds the present leaves out of its
+// meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
+// hit's window where one list found it at its window), the capped count and the page.
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
 // its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
@@ -670,10 +671,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-legs as (
-  select * from ranked where pos <= $7
-),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of

@@ -508,6 +508,32 @@ bun run build:web
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
+### Lists of options
+
+`e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.
+Each test keeps `@webkit` and the file's Chromium selection; its narrow viewport is part of the test, not an `iphone` project row.
+The 24 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 50 case-viewport combinations per browser.
+Each test seeds once through `seedPickLists`, then reads its group at 1440x900 and 390x664, with `step` 0 and 1.
+Each viewport starts with `page.goto("/")`, because an in-app route change keeps the shell's open dialogs, including Search.
+Reaches within a viewport retain in-app route changes to avoid extra page loads.
+Each group keeps descriptor order and state dependencies.
+The List, Board and Inbox pick P3 to P1 to P2 to P0.
+The two Snoozes grow Later to 1 then 2 at 1440 and 3 then 4 at 390.
+The assignee, repository, document comparison and saved multi-pick changes stay in their group across both widths.
+Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
+Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
+Each test has its own 360000 ms guard and its own final assertions that no list or closed-trigger keyboard defect was recorded.
+
+With the Postgres provider available as described above, run the complete targeted set on Chromium and WebKit:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run e2e -- e2e/table-controls-interactions.e2e.ts \
+  --project=chromium --project=webkit --workers=4 --retries=0 \
+  --grep='every list of options a reader picks from holds a text box that narrows it, at 1440 and 390'
+```
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
@@ -591,7 +617,24 @@ stream's worst case comes back inside 1.2 seconds on the fastest of up to eight 
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
-subscription budget and times a sleeping conversation's wake.
+subscription budget and times a sleeping conversation's wake, and
+`e2e/selection-in-view-cost.e2e.ts`.
+The timing rows of `e2e/selection-in-view-cost.e2e.ts` print the busy time per remote character that another reader's typing costs a reader who holds a selection over a 1804-block document, and assert no time.
+The audit row of that spec holds a Mod+A selection there and asserts that no box y-prosemirror's in-view test reads while the other reader types reaches beyond the focus's own node.
+`e2e/block-places.e2e.ts` uses that same document and two-reader surface.
+Its caret and Mod+A rows save a CDP CPU profile for each of twenty remote characters and print placement costs without reading an oracle.
+Its comparison row seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
+It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
+The placement report hook exists only when an init script opts in; the `selection-in-view-cost.e2e.ts` timing rows install no placement hook.
+Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
+
+Run the placement spec alone against an already-built dashboard and real stack:
+
+```bash
+bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/block-places.e2e.ts
+```
+
+The Inbox's separate timing row measures its Dismissed view:
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
@@ -602,8 +645,11 @@ Each sets `default: false`, so a run that names no project runs none of their ro
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
-`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs and
-`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the command.
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
+`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts` and
+`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the
+command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -951,8 +997,8 @@ and Escape never leave a panel for the page behind it. It leaves a list's text b
 on a page and by Shift+Tab in a dialog, and reads the focus on the list's trigger.
 A press opens Hand on's shared listbox and a person can be picked: the Inbox move rows in
 `asked-of` and `issue-page-m`. Where the shared list focuses its text box, which options
-typing leaves, and which keys close the list or pick a person: the list sweep in
-`table-controls-interactions`.
+typing leaves, and which keys close the list or pick a person: the six independent list groups in
+`table-controls-interactions` (the "Lists of options" section above).
 Focus at the phone Inbox options panel and the chips beside it: four
 `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
 a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
@@ -1342,8 +1388,8 @@ worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather
-than using that guard.
+`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and
+`inbox-dismissed-timing.e2e.ts` read their own clocks rather than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1366,9 +1412,12 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time
+it reads (the CDP `TaskDuration` metric).
+`block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
-These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
+The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
 `heavy-bodies.e2e.ts` carries no engine tag at all - the two tagged projects ignore it.
