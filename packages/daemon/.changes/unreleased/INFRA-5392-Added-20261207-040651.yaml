@@ -2,8 +2,7 @@ kind: Added
 body: |-
   Each step record now names the commits its run started and ended at. The start names the task's head: the head of the issue's pull request while it is open or once the issue's own merge merged it, none before the issue has one. The end names the head a review decision named, else the commit the ending completion reported, else the task's head then, so a merge ends its step at the merged head.
   The daemon writes the two commits on Dispatch's commit-set route (`PUT /api/v1/issues/{key}/steps/{id}/commit-set`) after the record's own write and before its experiment and variant, and a Dispatch that has no such route keeps the row waiting, as it does for the record's other routes.
-  Migration `20261208143936_step_commits` adds `step_starts.start_commit` and `step_starts.end_commit`; `docs/rollbacks/20261208143936_step_commits.md` holds its way back.
-  Rollback procedures now run the project-scoped `status_write_ids` payload conversion after step commits and before sign-off wake.
+  Migration `20261208143936_step_commits` adds `step_starts.start_commit` and `step_starts.end_commit`; the last paragraph of its header holds its way back.
 time: 2026-12-07T04:06:51Z
 custom:
     Issue: INFRA-5392

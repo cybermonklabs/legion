@@ -1123,7 +1123,8 @@ func serverOptions(path string, serverArgs []string, store, host string, keepSho
 	return opts, nil
 }
 
-// logCapture is the server's logger: it keeps every line the server logs, for Server.Log.
+// logCapture is the server's logger: it keeps every line the server logs, for Server.Log. A helper
+// process's output (processOutput) keeps every byte the helper prints in one too, through Write.
 type logCapture struct {
 	mu    sync.Mutex
 	text  strings.Builder
@@ -1153,6 +1154,13 @@ func (c *logCapture) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.text.String()
+}
+
+// Write appends p as it is, every byte of it, to what String reads.
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.text.Write(p)
 }
 
 // clearFatal forgets a fatal error an earlier run of the server logged, before the next (launch).

@@ -22,4 +22,8 @@
 -- A drop would cost more than it gives: after the roll forward each stored parent would read '',
 -- so a running task whose block names a parent would be refused at its next version, as a parent
 -- added, until its owner stopped it.
+--
+-- It carries no way back of its own: a rollback onto the release before this one leaves the column
+-- standing, and the way back of 20261117034837_issue_plans, which drops plan_tasks, deletes this
+-- migration's version row.
 alter table plan_tasks add column parent_ref text not null default '';

@@ -83,7 +83,7 @@ Nine Go families, each one a restore step of ci.yaml's run names, keyed on the r
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
-(envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
+(envoy-go-build and its readme-guard job, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
@@ -977,6 +977,78 @@ Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` bec
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
+
+### Native evidence readers
+
+`tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
+The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+`bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
+On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
+Only EOF accepts a complete final JSON object without a newline.
+It is for retaining native failure evidence, not accepting partial cache artifacts.
+`bep.ReadPrefixObserved` uses that same parser and calls its read-only observer only after each event validates and the event count increments.
+An observer error returns that validated prefix and the original error, without reading later events.
+
+`bazel-cache verdict --requested LABELS [--command test|build] BEP` reads one native BEP file without an execution log, reports or credentials.
+`LABELS` is the consumer's explicit, already-expanded selection artifact: one label per line, exactly as the native events name it; blank lines and lines starting with `#` are ignored.
+The JSON stdout object gives an overall `outcome`, evidence `complete` flag, `reasons` and the requested `targets`, each with its configuration outcomes and reasons.
+All reported outcomes (`PASS`, `FAIL`, `INCOMPLETE`) exit 0; command/output errors exit 1 and usage errors exit 2.
+A caller must read the JSON outcome, never interpret an arbitrary nonzero command exit as a proven check failure.
+A nonempty native `BuildStarted` command must match `--command`, which defaults to `test`; a mismatch leaves the invocation incomplete.
+
+A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
+Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
+Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
+In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
+Where test execution is present, either mode judges all its native results.
+A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
+A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
+An empty requested file does not prove that selection completed.
+Reasons use native statuses and identities, not diagnostic matching.
+This reader does not apply declared-input semantics outside BEP, prove full check selection, or establish hook timing, process cleanup or memory bounds.
+
+On Linux, `bazel-cache verdict --requested LABELS [--command test|build] --follow --failure-marker FILE BEP` follows one existing regular BEP file with filesystem notifications.
+Other platforms reject `--follow`; non-follow reads keep the contracts above.
+Both follow flags are required together.
+The caller supplies a unique, fresh BEP file and an invocation-local marker path; an existing empty marker is allowed for `mktemp`, but a nonempty regular marker is refused.
+The marker and BEP must be separate files.
+Startup input, marker-open and watch errors are command errors, not check verdicts.
+
+The watches are installed before the first BEP read: one on the BEP inode and one on its parent directory.
+A rename over the BEP name need not notify the replaced inode (under gVisor nothing reached a watch on it), so the directory watch rechecks the path's identity on each create, delete or move of an entry with the BEP's own name.
+Directory-entry events with other names, including names that share the BEP's prefix, are ignored.
+Loss of either watch remains an explicit error even when the path and inode are unchanged; removing a hard-link alias can cause this watch loss under gVisor.
+The reader retains framing across appends without reparsing the prefix, and observes each new native completion, result or summary once with the same failure predicates as the final batch judgment.
+The first confirmed failure for each requested target/configuration is appended as one JSON line with its native label, configuration, event ordinal and reasons, before any stdout verdict.
+The marker is never truncated or cleared, is not reused across invocations, and is never a selection input, result cache or receipt.
+A nonempty marker establishes a confirmed native failure even if later evidence is incomplete.
+Writes provide ordinary append visibility, not crash persistence: there is no `fsync` deadline guarantee.
+
+Control stdin is separate from BEP: its EOF, not the BEP file's current EOF or `IN_CLOSE_WRITE`, signals producer completion.
+The caller is the only reader of control stdin and closes its writer only after the producer finishes its final append.
+The reader then drains through a read begun after completion was observed, accepts a complete final object without a newline, and prints the existing JSON report once.
+It never closes shared process stdin: one goroutine reads control stdin to its end of file, and where the reader returns first that goroutine stays blocked in its read in a process about to exit.
+Control stdin may be any input: a pipe, a terminal, a regular file or `/dev/null`.
+No status polling or sleeps drive observation.
+
+SIGINT/SIGTERM cancellation is different from normal completion.
+The reader checks cancellation before file reads and at validated-event callback entry, so already-buffered events cannot promote a new failure after cancellation.
+An append already accepted before cancellation finishes synchronously.
+Cancellation returns a command error without a new JSON verdict; it does not drain a backlog to obtain a post-cutoff result.
+A future consumer must wait for observer exit before signaling its producer; this reader neither signals nor supervises that producer.
+
+Unlink (including a zero link count on an inode still held open), move, path replacement, size below the read offset, loss of either watch, a move or deletion of the parent directory and notification-queue overflow are explicit BEP read errors.
+The reader does not reopen a different inode, skip an invalidation, or fall back to a snapshot.
+Such errors leave the final report incomplete while preserving any failure already recorded.
+A fast truncate-and-regrow that restores the size before observation is not generically detectable; the contract is one unique, fresh append-only producer file.
+
+Only follow mode adds exit 3: a typed failure identifies a confirmed native target/configuration whose marker write or close failed, including a short write.
+It prints that identity and the I/O error on stderr and no stdout JSON, even if cancellation also arrives.
+Startup marker-open/watch failures remain exit 1, reported JSON outcomes remain exit 0, and flag misuse remains exit 2.
+Consumers must treat this documented exit 3 as native-failure evidence, not treat every nonzero exit as `FAIL`.
+SIGKILL between classification and recording is an unobserved boundary, not a guaranteed marker write.
+This extension establishes no general Bazel flush bound or live observer-cutoff integration proof.
 
 ### Why the caches are at /tmp/legion-bazel
 
