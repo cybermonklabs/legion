@@ -455,10 +455,8 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
 				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("register this server process: %w", ctx.Err())
-		case <-clk.After(HeartbeatInterval):
+		if err := clk.Sleep(ctx, HeartbeatInterval); err != nil {
+			return fmt.Errorf("register this server process: %w", err)
 		}
 	}
 }
