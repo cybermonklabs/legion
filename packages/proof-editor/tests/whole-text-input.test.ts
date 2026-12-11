@@ -1734,15 +1734,7 @@ function growOnThePage(view: EditorView, caret: number): void {
  *  composition. The task checkboxes' keydown handler asks whether the event is a `KeyboardEvent`,
  *  so for the press that global is the window's, as for `pressKey`. */
 function pressEscape(view: EditorView, isComposing = false): KeyboardEvent {
-  const event = new window.KeyboardEvent("keydown", {
-    bubbles: true,
-    cancelable: true,
-    isComposing,
-    key: "Escape",
-    keyCode: 27,
-  });
-  withDomGlobals(["KeyboardEvent"], () => view.dom.dispatchEvent(event));
-  return event;
+  return keyOnThePage(view, "Escape", 27, { isComposing });
 }
 
 /** Counts each keydown that reaches the page past the editable, where a host's own handlers of
@@ -1895,47 +1887,34 @@ test("Escape on a composition of one line that Chromium started again changes no
   });
 });
 
-// Chromium commits a composition it started again and then lost as a plain insert of the text of
-// its last update. A key typed while ProseMirror still composes, as once Chromium dropped such a
-// composition, is another insert: it is left to the browser and ProseMirror, and the composed words
-// stay. A build that takes any plain insert as that commit puts x in place of Zeds. The
-// composition's own end later puts the composed words in once and the key after them, where the
-// browser put it; a build that takes the key back with the composition's reads loses it there.
-test("a key typed as a plain insert while ProseMirror still composes a composition Chromium started again is no commit of it", async () => {
-  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
-    const caret = insideAParagraph.caret(view.state.doc);
-    placeCaret(view, caret);
-    zedStartedAgain(view, caret);
-    expect(typeOnThePage(view, "x").defaultPrevented, "the browser's edit goes ahead").toBe(false);
-    expect(view.composing, "ProseMirror still composes").toBe(true);
-    // Gives a repair the task in which it would run.
-    await endOfTask();
-    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedsxBravo"]]);
-    composeOnThePage(view, "compositionend", "Zeds");
-    // Waits for the repair, which runs in the `setTimeout` the end sets.
-    await endOfTask();
-    expect(blocks(view.state.doc), "the composition's end keeps the key").toEqual([
-      ["paragraph", "Alpha ZedsxBravo"],
-    ]);
-    expect(marksBetween(view.state.doc, caret, caret + 5), "the repair has run").toEqual(
-      typedLines("Zedsx")
+// A plain insert with no keydown is the commit of a restarted composition, even where the input
+// method chooses a candidate no update carried. The row fails where `shi` stays beside `是`, or
+// where ProseMirror still composes after the commit.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a dropped composition commits a candidate different from its last update with no keydown`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async (editor) => {
+        const { view } = editor;
+        const caret = insideAParagraph.caret(view.state.doc);
+        placeCaret(view, caret);
+        zedStartedAgain(view, caret, "shi");
+        expect(typeOnThePage(view, "是").defaultPrevented, "the commit is prevented").toBe(true);
+        expect(view.composing, "ProseMirror stops composing").toBe(false);
+        await endOfTask();
+        undoesTo(editor, undo, [["paragraph", "Alpha 是Bravo"]], [[["paragraph", "Alpha Bravo"]]]);
+      },
+      { undo }
     );
   });
-});
+}
 
-// A key the reader types while ProseMirror still composes a composition Chromium started again,
-// equal to the text of its last update, is no commit of it, whatever modifier the key was typed
-// with: Option on a Mac and AltGr elsewhere type characters. The browser puts the key in beside the
-// composed text, and the composition goes on: its own `compositionend` later is still its commit,
-// whose repair takes back every read ProseMirror made since the composition began, the key's
-// among them, and puts in the composed x and then the key, as typed text, in one Undo step, as a
-// key typed right after a composition joins its step. The row fails where the key is taken for
-// the commit (the browser's edit prevented, or `Alpha xBravo` right after it), where the later end
-// loses the key (`Alpha xBravo`), or where it is left unrepaired (the composed x read without the
-// mark of typed text).
+// The keydown commits the composed x first. The browser then types another x, including with
+// Option or AltGr, over the repaired document. Both characters stay once in the text's Undo step.
+// The row fails where the key waits as no commit and ProseMirror still composes after it.
 for (const undo of ["local", "shared"] as const) {
   for (const alt of [false, true]) {
-    test(`${undo === "shared" ? "under shared Undo, " : ""}a typed key equal to a restarted composition's last update${alt ? ", typed with Option or AltGr," : ""} stays beside the composed text and is no commit of it`, async () => {
+    test(`${undo === "shared" ? "under shared Undo, " : ""}a typed key equal to a restarted composition's last update${alt ? ", typed with Option or AltGr," : ""} commits the composition at keydown and types its own character after it`, async () => {
       await withMarksEditor(
         insideAParagraph.seed,
         async (editor) => {
@@ -1952,27 +1931,382 @@ for (const undo of ["local", "shared"] as const) {
             keyCode: 88,
           });
           withDomGlobals(["KeyboardEvent"], () => view.dom.dispatchEvent(key));
+          expect(view.composing, "the keydown ends the composition first").toBe(false);
+          expect(blocks(view.state.doc), "the composed x is repaired before typing").toEqual([
+            ["paragraph", "Alpha xBravo"],
+          ]);
           expect(
             typeOnThePage(view, "x").defaultPrevented,
-            "the browser puts the typed key in"
-          ).toBe(false);
-          expect(view.composing, "the typed key is no commit of the composition").toBe(true);
+            "the key goes in without an input-rule run"
+          ).toBe(true);
+          expect(view.composing, "the typed key is outside the composition").toBe(false);
           // Gives a repair the task in which it would run.
           await endOfTask();
           expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha xxBravo"]]);
           composeOnThePage(view, "compositionend", "x");
-          expect(view.composing, "the composition's own end ends it").toBe(false);
+          expect(view.composing, "a later end leaves ProseMirror no longer composing").toBe(false);
           // Waits for the repair, which runs in the `setTimeout` the end sets.
           await endOfTask();
           const typed = [["paragraph", "Alpha xxBravo"]];
           expect(blocks(view.state.doc), "the composed x once, and the typed key").toEqual(typed);
           expect(
             marksBetween(view.state.doc, caret, caret + 2),
-            "the repair puts both in as typed text"
+            "the composition and the typed key both carry authorship"
           ).toEqual(typedLines("xx"));
           undoesTo(editor, undo, typed, [[["paragraph", "Alpha Bravo"]]]);
         },
         { undo }
+      );
+    });
+  }
+}
+
+/** A keydown through the editable's capture and bubble listeners. Browser defaults, which
+ *  happy-dom does not implement, are applied by the rows only when the editor leaves them to it. */
+function keyOnThePage(
+  view: EditorView,
+  key: string,
+  keyCode: number,
+  held: KeyboardEventInit = {}
+): KeyboardEvent {
+  const event = new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key,
+    keyCode,
+    ...held,
+  });
+  withDomGlobals(["KeyboardEvent"], () => view.dom.dispatchEvent(event));
+  return event;
+}
+
+// Chromium can drop a multiline or restarted composition while ProseMirror still composes it. A key
+// or click outside it first commits its last update, so each key's own handlers and the browser's
+// own action work on the repaired document. These rows fail where the act is read as one of the
+// composition's edits: the repair then takes back a deletion, Enter or a moved caret, puts a key in
+// after the composed text, runs a rule on a key, or lets a shortcut swallow the commit.
+for (const undo of ["local", "shared"] as const) {
+  test(`under ${undo} Undo, a dropped composition commits before a typed key, and Backspace never brings the deleted key back`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async (editor) => {
+        const { view } = editor;
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        keyOnThePage(view, "x", 88);
+        expect(view.composing).toBe(false);
+        expect(blocks(view.state.doc)).toEqual(withCharlie("Alpha Zed⏎MoreBravo"));
+        expect(typeOnThePage(view, "x").defaultPrevented).toBe(true);
+        const backspace = keyOnThePage(view, "Backspace", 8);
+        if (!backspace.defaultPrevented) {
+          const at = view.state.selection.head;
+          view.dispatch(view.state.tr.delete(at - 1, at));
+        }
+        composeOnThePage(view, "compositionend", "Zed\nMore");
+        await endOfTask();
+        const done = withCharlie("Alpha Zed⏎MoreBravo");
+        expect(blocks(view.state.doc)).toEqual(done);
+        undoesTo(editor, undo, done, [withCharlie("Alpha Bravo")]);
+      },
+      { undo }
+    );
+  });
+
+  // An Enter acts once on the repaired document, as Enter acts after a commit.
+  test(`under ${undo} Undo, a dropped composition commits before Enter, whose keymap splits the repaired document`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ view }) => {
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        expect(keyOnThePage(view, "Enter", 13).defaultPrevented, "the Enter keymap runs").toBe(
+          true
+        );
+        expect(view.composing).toBe(false);
+        composeOnThePage(view, "compositionend", "Zed\nMore");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha Zed⏎More"],
+          ["paragraph", "Bravo"],
+          ["paragraph", "Charlie"],
+        ]);
+      },
+      { undo }
+    );
+  });
+
+  // A word deletion right after the repair takes only the word before the caret.
+  test(`under ${undo} Undo, a dropped composition commits before a word deletion, which takes only More`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async ({ view }) => {
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        composeOnThePage(view, "compositionstart");
+        growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+        keyOnThePage(view, "Backspace", 8, { ctrlKey: true });
+        expect(view.composing).toBe(false);
+        const to = view.state.selection.head;
+        const deletion = new window.InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "deleteWordBackward",
+        });
+        view.dom.dispatchEvent(deletion);
+        if (!deletion.defaultPrevented) view.dispatch(view.state.tr.delete(to - "More".length, to));
+        composeOnThePage(view, "compositionend", "Zed\nMore");
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual(withCharlie("Alpha Zed⏎Bravo"));
+      },
+      { undo }
+    );
+  });
+
+  for (const click of [false, true]) {
+    test(`under ${undo} Undo, a dropped composition commits before ${click ? "a click inside Charlie" : "ArrowLeft twice"}, then x follows the moved caret`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async ({ view }) => {
+          placeCaret(view, before(view.state.doc, "Bravo"));
+          composeOnThePage(view, "compositionstart");
+          growAt(view, view.state.selection.from, ["Zed", "Zed\nMore"]);
+          if (click) {
+            // The browser places the clicked caret after mousedown's listeners. Keep ProseMirror's
+            // coordinate lookup out of this DOM without layout, and apply that default below.
+            view.setProps({ handleDOMEvents: { mousedown: () => true } });
+            view.dom.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+            expect(view.composing, "the repair precedes the click's caret").toBe(false);
+            placeCaret(view, before(view.state.doc, "Charlie") + 3);
+          } else {
+            for (let count = 0; count < 2; count += 1) {
+              const arrow = keyOnThePage(view, "ArrowLeft", 37);
+              expect(view.composing, "the repair precedes the arrow's default").toBe(false);
+              if (!arrow.defaultPrevented) placeCaret(view, view.state.selection.head - 1);
+            }
+          }
+          keyOnThePage(view, "x", 88);
+          typeOnThePage(view, "x");
+          composeOnThePage(view, "compositionend", "Zed\nMore");
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(
+            click
+              ? [
+                  ["paragraph", "Alpha Zed⏎MoreBravo"],
+                  ["paragraph", "Chaxrlie"],
+                ]
+              : withCharlie("Alpha Zed⏎MoxreBravo")
+          );
+        },
+        { undo }
+      );
+    });
+  }
+
+  // The composition replaces the selection it began over, as a commit does, before x is typed.
+  // The Escape after x is the editor's own: no dropped composition is left for it to cancel.
+  test(`under ${undo} Undo, a dropped composition over Bravo commits the selection before x is typed`, async () => {
+    await withMarksEditor(
+      TWO_PARAGRAPHS,
+      async (editor) => {
+        const { view } = editor;
+        const caret = before(view.state.doc, "Bravo");
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, caret, caret + "Bravo".length)
+          )
+        );
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", "Zed\nMore");
+        readOver(view, caret, caret + "Bravo".length, "Zed\nMore");
+        keyOnThePage(view, "x", 88);
+        expect(view.composing).toBe(false);
+        typeOnThePage(view, "x");
+        pressEscape(view);
+        await endOfTask();
+        undoesTo(editor, undo, withCharlie("Alpha Zed⏎Morex"), [withCharlie("Alpha Bravo")]);
+      },
+      { undo }
+    );
+  });
+
+  // ProseMirror alone reads a key typed while it composes, where no input rule runs, which leaves
+  // `Alpha **Zed**Bravo` with no strong mark. The key that ends the composition still runs no rule;
+  // the next key does.
+  test(`under ${undo} Undo, a dropped composition commits **Zed* before the typed *, which stays literal with no strong mark, as a key read while composing does`, async () => {
+    await withMarksEditor(
+      insideAParagraph.seed,
+      async ({ view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        zedStartedAgain(view, caret, "**Zed*");
+        keyOnThePage(view, "*", 56, { shiftKey: true });
+        expect(view.composing).toBe(false);
+        typeOnThePage(view, "*");
+        await endOfTask();
+        expect(view.state.doc.textContent).toBe("Alpha **Zed**Bravo");
+        const at = before(view.state.doc, "Zed");
+        expect(view.state.doc.rangeHasMark(at, at + 3, view.state.schema.marks.strong)).toBe(false);
+        // A later key runs input rules normally: it completes bold text in another paragraph.
+        const end = view.state.doc.content.size - 1;
+        view.dispatch(view.state.tr.split(end));
+        typeText(view, "**Next*");
+        keyOnThePage(view, "*", 56, { shiftKey: true });
+        expect(typeOnThePage(view, "*").defaultPrevented).toBe(false);
+        const next = before(view.state.doc, "Next");
+        expect(view.state.doc.rangeHasMark(next, next + 4, view.state.schema.marks.strong)).toBe(
+          true
+        );
+      },
+      { undo }
+    );
+  });
+
+  // The space that ends the dropped composition turns no marker into a list, as a space read while
+  // composing does not.
+  for (const marker of ["-", "1."]) {
+    test(`under ${undo} Undo, a dropped composition of ${marker} commits before a typed space without firing the block rule`, async () => {
+      await withMarksEditor(
+        "Bravo",
+        async ({ view }) => {
+          placeCaret(view, 1);
+          zedStartedAgain(view, 1, marker);
+          keyOnThePage(view, " ", 32);
+          expect(view.composing).toBe(false);
+          typeOnThePage(view, " ");
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual([["paragraph", `${marker} Bravo`]]);
+          expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+        },
+        { undo }
+      );
+    });
+  }
+
+  for (const meta of [false, true]) {
+    test(`under ${undo} Undo, a dropped composition commits before ${meta ? "Cmd" : "Ctrl"}+B so no shortcut swallows its commit`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          zedStartedAgain(view, caret, "b");
+          keyOnThePage(view, "b", 66, meta ? { metaKey: true } : { ctrlKey: true });
+          expect(view.composing, "the shortcut sees an ended composition").toBe(false);
+          expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha bBravo"]]);
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha bBravo"]]);
+        },
+        { undo }
+      );
+    });
+  }
+
+  // Keys the browser gives an input method, and modifiers and dead keys alone, leave the dropped
+  // composition to it; a key that acts on the page commits it first.
+  for (const act of ["Backspace", "ArrowLeft"] as const) {
+    test(`under ${undo} Undo, excluded keys leave a dropped composition alone, then ${act} commits it before acting`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          composeOnThePage(view, "compositionstart");
+          growAt(view, caret, ["Zed", "Zed\nMore"]);
+          const original = view.state.doc.toJSON();
+          for (const [key, code, held] of [
+            ["a", 229, {}],
+            ["Process", 0, {}],
+            ["a", 65, { isComposing: true }],
+            ["Shift", 16, {}],
+            ["Control", 17, {}],
+            ["Alt", 18, {}],
+            ["Meta", 91, {}],
+            ["CapsLock", 20, {}],
+            ["AltGraph", 225, {}],
+            ["Fn", 0, {}],
+            ["Dead", 0, {}],
+          ] as const) {
+            keyOnThePage(view, key, code, held);
+            expect(view.composing, key).toBe(true);
+            expect(view.state.doc.toJSON(), key).toEqual(original);
+          }
+          const event = keyOnThePage(view, act, act === "Backspace" ? 8 : 37);
+          expect(view.composing, "the reader's act ends the composition").toBe(false);
+          expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha Zed⏎MoreBravo"]]);
+          if (!event.defaultPrevented) {
+            const at = view.state.selection.head;
+            if (act === "Backspace") view.dispatch(view.state.tr.delete(at - 1, at));
+            else placeCaret(view, at - 1);
+          }
+          typeOnThePage(view, "x");
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual([
+            ["paragraph", act === "Backspace" ? "Alpha Zed⏎MorxBravo" : "Alpha Zed⏎MorxeBravo"],
+          ]);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// Under shared Undo, a host write the repair replays puts back its own content alone. A
+// collaborator's X typed inside Tail stays once, and Undo of Tail takes back Tail alone. The row
+// fails where the replay takes the inverse of the take-back, which holds Bob's X a second time.
+for (const cancelled of [false, true]) {
+  for (const picture of [false, true]) {
+    test(`a replayed host write keeps Bob's X inside Tail once with shared Undo, ${cancelled ? "cancelled" : "committed"}${picture ? ", with an undoable picture at the same place" : ""}`, async () => {
+      await withTwoEditors(
+        TWO_PARAGRAPHS,
+        async (room) => {
+          const { alice, bob, sync } = room;
+          const caret = before(alice.state.doc, "Bravo");
+          placeCaret(alice, caret);
+          composeOnThePage(alice, "compositionstart");
+          growAt(alice, caret, ["Zed", "Zed\nMore"]);
+          asTheHost(() => {
+            const at = before(alice.state.doc, "Charlie") + "Charlie".length;
+            const content = [alice.state.schema.text("Tail")];
+            if (picture)
+              content.push(
+                alice.state.schema.nodes.image.create({
+                  alt: "shot.png",
+                  src: PENDING,
+                  title: "",
+                })
+              );
+            alice.dispatch(alice.state.tr.insert(at, Fragment.fromArray(content)));
+          });
+          sync();
+          typeKeys(bob, before(bob.state.doc, "Tail") + 2, "X");
+          sync();
+          composeOnThePage(alice, "compositionend", cancelled ? "" : "Zed\nMore");
+          await endOfTask();
+          sync();
+          const hosts = [
+            ["paragraph", "Alpha Bravo"],
+            ["paragraph", `CharlieXTail${picture ? "\uFFFC" : ""}`],
+          ];
+          const done = cancelled ? hosts : [["paragraph", "Alpha Zed⏎MoreBravo"], hosts[1]];
+          for (const view of [alice, bob]) {
+            expect(pictures(view.state.doc)).toEqual(picture ? [PENDING] : []);
+            expect(view.state.doc.textContent.match(/X/g)).toHaveLength(1);
+          }
+          undoesInBoth(
+            room,
+            done,
+            [
+              ...(cancelled ? [] : [hosts]),
+              [
+                ["paragraph", "Alpha Bravo"],
+                ["paragraph", "CharlieX"],
+              ],
+            ],
+            "the host write and Bob's X stay once"
+          );
+        },
+        SHARED_UNDO
       );
     });
   }

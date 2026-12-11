@@ -91,11 +91,12 @@ import { type CompositionStep, holdCompositionStep, separateUndoStep } from "./s
  * the browser marks as no part of a composition (`isComposing` false) while ProseMirror still
  * composes: the plugin takes that Escape as the cancel, and no handler of the editor after it, nor
  * any listener on the page the key would bubble up to, gets it. An Escape the browser marks as
- * part of a composition, one it still holds, stays the browser's. A key the person types while
- * ProseMirror still composes such a composition is no commit of it, even where its character is
- * the composition's text: the browser puts it in after the composed text, and the repair, which
- * takes back ProseMirror's read of it with the composition's, puts it in again there, in the
- * text's Undo step, as a key typed right after a composition joins that step.
+ * part of a composition, one it still holds, stays the browser's. Another key outside the
+ * composition, other than a lone modifier or a dead key, commits its last update first, as does a
+ * press of the mouse on the editable. The repair runs before ProseMirror's key handlers and the
+ * browser's own action, so typing, deletion and caret moves act on the repaired document.
+ * That first key's insert still runs no input rule, as when ProseMirror read it while composing;
+ * later keys run the rules normally. The repair alone runs the composed text's whole-match rules.
  * In an editor with shared Undo, whose history Yjs groups by time, every composition opens a step
  * of its own there, apart from the edit before it however soon it follows (`holdCompositionStep`).
  * However long the person pauses, the reads of a composition that needs no repair are that one
@@ -322,12 +323,6 @@ interface Composition {
   /** Its place in the editor's own history (`holdLocalCompositionStep`), settled after the reads
    *  are reverted or at an end that needs no repair; null in an editor with shared Undo. */
   readonly history: LocalCompositionStep | null;
-  /** The keys the reader typed while ProseMirror still composed it, in order, each a plain insert
-   *  the plugin left to the browser as no commit of it (`beforeinput`): the browser puts each in
-   *  at its caret, right after the composed text, and ProseMirror reads it as one of the
-   *  composition's edits, so a repair, which takes back each of those, puts them in again after
-   *  the composition's text (`repair`). */
-  typed: string;
 }
 
 /** Every step applied from the first change after a composition's `compositionstart` on. */
@@ -944,14 +939,16 @@ function theirSpans(
  * goes back in join `theirs`. A part of theirs that is the start or the end of a block alone, as a
  * change of a block's type gives, holds none of their words and would split a block where it went
  * back in, so it does not go back in. Any other step applies as it is. Answers false where a step
- * does not apply, or where their content cannot go back in.
+ * does not apply, or where their content cannot go back in. Where `keptSpans` is given, appends the
+ * offsets of their kept content in a replacement's deleted range, so a replay can exclude it.
  */
 function takeBack(
   tr: Transaction,
   mapping: Mapping,
   index: number,
   inverse: Step,
-  theirs: number[]
+  theirs: number[],
+  keptSpans?: Span[]
 ): boolean {
   const spans = theirs.length > 0 ? theirSpans(mapping, theirs, index) : [];
   if (inverse instanceof AddMarkStep || inverse instanceof RemoveMarkStep) {
@@ -978,7 +975,10 @@ function takeBack(
       const to = Math.min(span.to, inverse.to);
       const slice = from < to ? tr.doc.slice(from, to) : Slice.empty;
       const words = slice.content.textBetween(0, slice.content.size, "", "\uFFFC");
-      if (slice.openStart === slice.openEnd ? slice.size > 0 : words !== "") kept.push(slice);
+      if (slice.openStart === slice.openEnd ? slice.size > 0 : words !== "") {
+        kept.push(slice);
+        keptSpans?.push({ from: from - inverse.from, to: to - inverse.from });
+      }
     }
   }
   if (tr.maybeStep(inverse).failed) return false;
@@ -1156,16 +1156,14 @@ function stepsOnto(tr: Transaction, steps: readonly Step[], change: StepMap | un
 /**
  * Takes back the editor's own steps of `recording`, newest first, each inverted and mapped over
  * every step after it, keeping what a collaborator's change after it put in (`takeBack`), and
- * puts the text in where `placeOf` says (`putOver`): `committed`, the composition's own, and after
- * it the keys the reader typed while ProseMirror still composed (`Composition.typed`), which the
- * browser put in right after the composed text, and whose reads are among the steps taken back.
- * The text joins the composition's undo event through its `"composition"` meta, as a key typed
- * right after a composition joins its undo step. An empty text, that of a cancelled composition
- * with no key typed meanwhile, goes nowhere: nothing is put in, so nothing of the selection the
- * composition began over is deleted, and that selection, mapped the same way, comes back with what
- * the composition replaced. Does nothing where a step taken back maps to nothing or no longer
- * applies, where `placeOf` finds no place for a text, or where, with no collaborator's change
- * among the steps, taking them back does not give the document from before the composition.
+ * puts its committed `text` in where `placeOf` says (`putOver`). The text joins the composition's
+ * undo event through its `"composition"` meta, as a key typed right after a composition joins its
+ * undo step. An empty text, that of a cancelled composition, goes nowhere: nothing is put in, so
+ * nothing of the selection the composition began over is deleted, and that selection, mapped the
+ * same way, comes back with what the composition replaced. Does nothing where a step taken back
+ * maps to nothing or no longer applies, where `placeOf` finds no place for a text, or where, with
+ * no collaborator's change among the steps, taking them back does not give the document from
+ * before the composition.
  *
  * Where no collaborator's change came in, one transaction takes the steps back and puts the text
  * in, and Undo takes back the composition and the repair together. After a cancelled composition
@@ -1228,10 +1226,9 @@ function stepsOnto(tr: Transaction, steps: readonly Step[], change: StepMap | un
 function repair(
   view: EditorView,
   recording: Recording,
-  committed: string,
+  text: string,
   ending: HostEnding | null = null
 ): void {
-  const text = committed + recording.composition.typed;
   const { before, meta } = recording;
   const shared = recording.composition.step;
   const replay = replayedWrites(recording.steps, shared !== null, ending?.write);
@@ -1245,8 +1242,9 @@ function repair(
   const mapping = new Mapping(steps.map(({ step }) => step.getMap()));
   const tr = view.state.tr;
   // The steps that put the host's writes in again, newest first, each as it applies after the
-  // step of `tr` at `at`, the one that took it back, and the host call it belongs to.
-  const writes: { at: number; step: Step; write: number }[] = [];
+  // step of `tr` at `at`, the one that took it back, and the host call it belongs to. `kept` holds
+  // offsets in a replacement's slice that belong to a collaborator, already kept by `takeBack`.
+  const writes: { at: number; kept: readonly Span[]; step: Step; write: number }[] = [];
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const { doc, step, write } = steps[index];
     if (doc === null) continue;
@@ -1257,12 +1255,18 @@ function repair(
       // An attribute of a node another change took out has nowhere to go back to.
       if (inverse === null && undo instanceof AttrStep) continue;
       const at = tr.steps.length;
-      if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps)) return;
+      const kept: Span[] | undefined = write !== undefined && replay.has(write) ? [] : undefined;
+      if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps, kept)) return;
       if (write === undefined || !replay.has(write)) continue;
       // A replace taken back puts their words back in after it, which are no part of the write.
       const end = tr.steps[at] instanceof ReplaceStep ? at + 1 : tr.steps.length;
       for (let made = at; made < end; made += 1)
-        writes.push({ at: made, step: tr.steps[made].invert(tr.docs[made]), write });
+        writes.push({
+          at: made,
+          kept: kept ?? [],
+          step: tr.steps[made].invert(tr.docs[made]),
+          write,
+        });
     }
   }
   if (!theirs && !tr.doc.eq(before.doc)) return;
@@ -1322,7 +1326,7 @@ function repair(
     // again. A copy: `tr` appends the map of each step put in again to its own maps as well.
     const again = new Mapping(tr.mapping.maps.slice());
     for (let index = writes.length - 1; index >= 0; index -= 1) {
-      const { at, step, write } = writes[index];
+      const { at, kept, step, write } = writes[index];
       const remap = again.slice(at + 1);
       const beforeWrite = tr.doc;
       let mapped = step.map(remap);
@@ -1331,11 +1335,25 @@ function repair(
         const from = remap.map(step.from, 1);
         mapped = new ReplaceStep(from, Math.max(from, remap.map(step.to, -1)), step.slice);
       }
+      const start = tr.steps.length;
       if (mapped === null || tr.maybeStep(mapped).failed) return;
-      const last = hostSteps.at(-1);
-      if (last?.write === write) last.steps.push(mapped);
-      else hostSteps.push({ before: beforeWrite, steps: [mapped], write });
       again.appendMap(mapped.getMap(), at);
+      if (mapped instanceof ReplaceStep) {
+        // The inverse of the take-back contains their text too. Remove that copy on the scratch
+        // transaction before publishing the replay; their kept text stays outside the host's Undo.
+        // Keep the full replacement's mirror, then map later writes over these removals as well.
+        for (let index = kept.length - 1; index >= 0; index -= 1) {
+          const span = kept[index];
+          const removed = tr.steps.length;
+          tr.delete(mapped.from + span.from, mapped.from + span.to);
+          for (let made = removed; made < tr.steps.length; made += 1)
+            again.appendMap(tr.steps[made].getMap());
+        }
+      }
+      const made = tr.steps.slice(start);
+      const last = hostSteps.at(-1);
+      if (last?.write === write) last.steps.push(...made);
+      else hostSteps.push({ before: beforeWrite, steps: made, write });
     }
   }
   if (place !== null) movePlace(place, tr.mapping.slice(first));
@@ -1436,10 +1454,24 @@ const COMPOSITION_INPUT: Readonly<Record<string, true>> = {
   insertFromComposition: true,
 };
 
-/** The events an act of the reader's on the editable begins with: a key, an edit the browser makes
- *  (`beforeinput`), and the paste, the cut and the drop ProseMirror makes itself. A composition
- *  begins with a `compositionstart`, which the plugin's own handler of it takes. */
-const ACTS = ["keydown", "beforeinput", "paste", "cut", "drop"] as const;
+/** The events an act of the reader's on the editable begins with: a key, a mouse press, an edit
+ *  the browser makes (`beforeinput`), and the paste, the cut and the drop ProseMirror makes itself.
+ *  A composition begins with a `compositionstart`, which the plugin's own handler of it takes. */
+const ACTS = ["keydown", "mousedown", "beforeinput", "paste", "cut", "drop"] as const;
+
+/** Keys that start no act outside a composition on their own. Escape has its own cancel route. */
+const COMPOSITION_KEYS: Readonly<Record<string, true>> = {
+  Escape: true,
+  Process: true,
+  Dead: true,
+  Shift: true,
+  Control: true,
+  Alt: true,
+  Meta: true,
+  CapsLock: true,
+  AltGraph: true,
+  Fn: true,
+};
 
 export const wholeTextInputPlugin = $prose(() => {
   // The composition being recorded, as its `compositionstart` made it, until the recording ends. A
@@ -1464,11 +1496,9 @@ export const wholeTextInputPlugin = $prose(() => {
   // (`asTheHost`), until that write ends. Its recorded changes supply the state before the write,
   // after any DOM read the host call flushed.
   let hostBegan: Composition | null = null;
-  // The character of the last key pressed outside a composition, which belongs to the next plain
-  // insert only, not to a lost composition's commit: with or without a modifier, since Option and
-  // AltGr type characters, and only an insert of that character reads it, which a shortcut such
-  // as Ctrl+Z does not send.
-  let typedKey: string | null = null;
+  // The key whose keydown ended a dropped composition is still read without input rules, as it
+  // was while ProseMirror composed. Only its next input uses this guard; every later act clears it.
+  let unruledKey = false;
   // The end of the composition that ended last, while it waits (`end`), until `finish` finishes
   // it. There is one at a time: a later end, composition or act finishes it first.
   let waiting: WaitingEnd | null = null;
@@ -1539,14 +1569,21 @@ export const wholeTextInputPlugin = $prose(() => {
   };
   /** Ends the composition `ending`, which the browser lost and sends no `compositionend` for, as
    *  at its end with `data` (`end`), and sends ProseMirror the `compositionend` the browser did
-   *  not, which this plugin's own handler leaves alone, so that ProseMirror composes no more. */
-  const endLost = (view: EditorView, ending: Composition, data: string): void => {
+   *  not, which this plugin's own handler leaves alone, so that ProseMirror composes no more.
+   *  Before an act, the event carries no text for a deferred input-rule pass: the repair runs the
+   *  composed text's rules itself, and that later pass would read the act's text instead. */
+  const endLost = (
+    view: EditorView,
+    ending: Composition,
+    data: string,
+    beforeAct = false
+  ): void => {
     end(view, ending, data);
     const { ownerDocument } = view.dom;
     const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
     endedHere = ending;
     try {
-      view.dom.dispatchEvent(new Ended("compositionend", { data }));
+      view.dom.dispatchEvent(new Ended("compositionend", { data: beforeAct ? "" : data }));
     } finally {
       endedHere = null;
     }
@@ -1624,9 +1661,9 @@ export const wholeTextInputPlugin = $prose(() => {
     // back, or into its step. A listener of the capture phase on the editable runs before every
     // listener ProseMirror adds there for the bubble phase, and so before the view's and each
     // plugin's `handleDOMEvents` and ProseMirror's own handlers, whatever the order of the plugins
-    // (`./caret-before-enter.ts`). An act while ProseMirror composes, a key or an edit the browser
-    // marks as part of a composition, and a `beforeinput` of a composition's input belong to a
-    // composition, the one that ended among them, and finish nothing.
+    // (`./caret-before-enter.ts`). A key or mouse press outside a dropped composition first commits
+    // its last update. Keys and edits the browser marks as part of a composition, and a
+    // `beforeinput` of a composition's input, belong to it and finish nothing.
     view(view) {
       // The host's writes, while ProseMirror composes, as `asTheHost` begins and ends each.
       const host = {
@@ -1645,6 +1682,26 @@ export const wholeTextInputPlugin = $prose(() => {
       hostListeners.add(host);
       const editable = view.dom;
       const beforeAnAct = (event: Event): void => {
+        if (event.type !== "beforeinput") unruledKey = false;
+        const ending = composition;
+        if (
+          view.composing &&
+          ending !== null &&
+          (restarted === ending || heldLineBreak === ending) &&
+          wholeTextInputKey.getState(view.state)?.composition === ending
+        ) {
+          const key = event as KeyboardEvent;
+          const outside =
+            event.type === "mousedown" ||
+            (event.type === "keydown" &&
+              !key.isComposing &&
+              key.keyCode !== 229 &&
+              COMPOSITION_KEYS[key.key] !== true);
+          if (outside) {
+            endLost(view, ending, lastUpdate, true);
+            unruledKey = event.type === "keydown";
+          }
+        }
         if (waiting === null || view.composing) return;
         const { inputType, isComposing } = event as Partial<InputEvent>;
         if (isComposing || (inputType !== undefined && COMPOSITION_INPUT[inputType] === true)) {
@@ -1688,9 +1745,9 @@ export const wholeTextInputPlugin = $prose(() => {
       handleDOMEvents: {
         beforeinput(view, event) {
           const { data } = event;
-          const key = typedKey;
-          typedKey = null;
-          if (event.inputType !== "insertText" || !data) return false;
+          const unruled = unruledKey;
+          unruledKey = false;
+          if (event.inputType !== "insertText" || data === null) return false;
           if (view.composing) {
             // Chromium loses a composition whose text holds a line break once ProseMirror draws
             // the blocks it split again, or one it started again after a write of the host's, and
@@ -1699,27 +1756,23 @@ export const wholeTextInputPlugin = $prose(() => {
             // beside the composition's own reads. So, for a composition this plugin records, the
             // insert is its commit: the plugin prevents the browser's edit, repairs the
             // composition as at its end, and sends ProseMirror the `compositionend` the browser
-            // did not. A commit of a composition started again carries the text of its last
-            // update, and follows no keydown of that character (`typedKey`); any other plain
-            // insert, as a key typed once Chromium dropped such a composition, is no commit of it,
-            // and is left to the browser and ProseMirror. ProseMirror reads that key as one of the
-            // composition's edits, so its repair, which takes back each of them, puts the key in
-            // again after the composition's text (`Composition.typed`).
+            // did not. A commit holding a line break is a commit of any recorded composition. A
+            // restarted or held composition takes any plain insert as its commit: an input method
+            // can commit a candidate no update carried. A typed key ended the dropped composition
+            // in the capture listener already and reaches this handler with ProseMirror no longer
+            // composing.
             const ending = composition;
-            if (ending === null) return false;
             if (
-              data === key ||
-              !(LINE_BREAK.test(data) || (restarted === ending && data === lastUpdate))
-            ) {
-              ending.typed += data;
+              ending === null ||
+              !(LINE_BREAK.test(data) || restarted === ending || heldLineBreak === ending)
+            )
               return false;
-            }
             if (wholeTextInputKey.getState(view.state)?.composition !== ending) return false;
             event.preventDefault();
             endLost(view, ending, data);
             return true;
           }
-          if (!LINE_BREAK.test(data)) return false;
+          if (!data || (!unruled && !LINE_BREAK.test(data))) return false;
           const { selection } = view.state;
           if (!canPutOver(selection)) return false;
           const { from, to } = selection;
@@ -1739,7 +1792,7 @@ export const wholeTextInputPlugin = $prose(() => {
           return true;
         },
         compositionstart(view) {
-          typedKey = null;
+          unruledKey = false;
           // Chromium starts a composition again, with no `compositionend` for the one it lost, once
           // ProseMirror draws again the blocks a growing composition split: ProseMirror still
           // composes, and the new composition goes on with the same words. The recording goes on
@@ -1759,7 +1812,6 @@ export const wholeTextInputPlugin = $prose(() => {
             composition = {
               history: step === null ? holdLocalCompositionStep(view, hostWrite) : null,
               step,
-              typed: "",
             };
             heldLineBreak = null;
             restarted = null;
@@ -1770,7 +1822,6 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         compositionupdate(_view, event) {
-          typedKey = null;
           // An update carries the whole text the composition holds at that point.
           if (composition === null) return false;
           lastUpdate = event.data;
@@ -1778,7 +1829,6 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         compositionend(view, event) {
-          typedKey = null;
           const ending = composition;
           const held = ending !== null && heldLineBreak === ending;
           const again = ending !== null && restarted === ending;
@@ -1801,13 +1851,6 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         keydown(view, event) {
-          typedKey =
-            !event.isComposing &&
-            event.keyCode !== 229 &&
-            (event.key.length === 1 ||
-              (event.key.length === 2 && (event.key.codePointAt(0) ?? 0) > 0xffff))
-              ? event.key
-              : null;
           // Once the browser has lost a composition whose text holds a line break, as Chromium
           // can when ProseMirror draws the split blocks again, the input method's cancel sends no
           // update, input or `compositionend`: ProseMirror stays composing, and the composition's
