@@ -113,10 +113,10 @@ type intakeTuning struct {
 	// awaitingSettings, when set, runs as Intake.Run begins to wait for its settings cache's first
 	// read (SettingsCache.Read), so a test knows the intake is waiting for it. Nil outside tests.
 	awaitingSettings atomic.Pointer[func()]
-	// settingsWaiting, when set, runs each time a SettingsCache built with this tuning
-	// (newSettingsCache, which startIntakes calls with it) blocks in Run's wait, told whether a
-	// retry of a read that failed is armed there, so a test reads that the cache is idle and what
-	// can wake it. Nil outside tests.
+	// settingsWaiting, when set, runs after each reload of a SettingsCache built with this tuning
+	// (newSettingsCache, which startIntakes calls with it), told whether that read requested a retry.
+	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
+	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger

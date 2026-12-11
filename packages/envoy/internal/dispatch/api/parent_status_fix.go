@@ -1,6 +1,6 @@
 package api
 
-// parent_status_fix.go is R25's fix: the one change, at boot with DISPATCH_PARENT_STATUS_RULE on,
+// parent_status_fix.go is R25's one-time release fix, with DISPATCH_PARENT_STATUS_RULE on,
 // of the pairs of a parent and a child that break R24 (parent_status_rule.go). It unlinks each
 // open issue from its done parent, then moves each not-started ancestor of an issue in work to
 // in_progress, the highest first. Each change is one write through the PATCH's write core
@@ -27,8 +27,10 @@ import (
 const parentStatusFixLease = "parent-status-fix"
 
 // parentStatusFixWait is how long a boot waits before it reads the fix's record again while
-// another process holds the lease, and parentStatusFixLogEvery is how often it says in its log
-// which lease it waits on.
+// another process holds the lease: a boot that waits costs the database two small reads a second,
+// the record's (parentStatusFixRecorded) and the lease's (duty.LeaseHeld), and answers at most
+// about a second after the record is written. parentStatusFixLogEvery is how often it says in its
+// log which lease it waits on. Both run on the server's poll clock (Deps.PollClock).
 const (
 	parentStatusFixWait     = time.Second
 	parentStatusFixLogEvery = 15 * time.Second
@@ -40,7 +42,7 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 
 // RunParentStatusFix runs R25's fix once per database, before the server takes any write.
 // deps needs Store, Docs and Events, as RunIssueAskRepair's do, and leases is the lease pool's
-// connection that the boot reserved for the fix.
+// connection reserved for the fix. Its wait for another process's fix runs on deps' PollClock.
 //
 // With on false it reads and writes nothing. With on true it returns once the fix's record
 // exists. While another process holds the lease, it waits a second and reads the record again,
@@ -65,6 +67,7 @@ func RunParentStatusFix(ctx context.Context, deps Deps, leases duty.Leases, on b
 		return err
 	}
 	pass := &parentStatusFixPass{server: s}
+	polls := s.pollClock()
 	var logged time.Time
 	for {
 		recorded, err := parentStatusFixRecorded(ctx, pool)
@@ -92,12 +95,12 @@ func RunParentStatusFix(ctx context.Context, deps Deps, leases duty.Leases, on b
 			// Another process took the lease between the read and the try, or the try failed and
 			// logged why: wait as for a lease that another process holds.
 		}
-		if now := time.Now(); now.Sub(logged) >= parentStatusFixLogEvery {
+		if now := polls.Now(); now.Sub(logged) >= parentStatusFixLogEvery {
 			slog.Info("dispatch: the boot waits for the parent status fix, which another process runs under its lease", "lease", parentStatusFixLease)
 			logged = now
 		}
-		if !waitFor(ctx, parentStatusFixWait) {
-			return ctx.Err()
+		if err := polls.Sleep(ctx, parentStatusFixWait); err != nil {
+			return err
 		}
 	}
 }

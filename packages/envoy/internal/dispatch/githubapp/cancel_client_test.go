@@ -409,7 +409,7 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake := startCancelGitHub(t)
 	clock := &testClock{now: time.Now().UTC().Truncate(time.Second)}
 	fake.change(func(f *cancelGitHub) { f.now = clock.Now })
-	cancel := fake.cancelClient(t)
+	cancel := fake.cancelClient(t, WithHTTPClient(fake.server.Client()))
 	cancel.client.now = clock.Now
 	ctx := t.Context()
 	const (

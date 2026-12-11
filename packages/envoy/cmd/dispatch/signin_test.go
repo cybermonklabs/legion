@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -54,7 +53,7 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openPeople: %v", err)
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	bound := fake.Now().Add(bootRepairPassTimeout)
@@ -132,7 +131,7 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	if err != nil {
 		t.Fatalf("openPeople: %v", err)
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}) {

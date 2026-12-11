@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,14 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
-// above every dashboard and API route, so each is answered whatever the router is doing. Go's
-// ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
-// over the router's "/", which is also what keeps a scrape of /metrics from falling through to
-// the SPA shell the router answers an unknown path with. /livez answers 204 and touches nothing:
-// it says only that the process answers, for a liveness or startup probe, which must not wait on
-// or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
-// so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
+// dispatchHandler mounts the four probes the process serves - /healthz, /readyz, /livez and
+// /metrics - above every dashboard and API route, so each is answered whatever the router is
+// doing. Go's ServeMux prefers the longer pattern, so each probe wins over the router's "/",
+// which also keeps a scrape of /metrics from falling through to the SPA shell the router answers
+// an unknown path with. /livez answers 204 and touches nothing: it says only that the process
+// answers, for a liveness or startup probe, which must not wait on or fail with Postgres, NATS or
+// the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
+// HTTP port can read it, and registry serves it.
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
@@ -34,15 +35,25 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, natsClient, publisher, fileStore, commit, announcer,
+		// kept for one release: decisions-step
+		decisions,
+		issuers, reads)
+	return refuseContentSniffing(routes.ServiceDescLink(mux))
+}
+
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+	// kept for one release: decisions-step
+	decisions *docs.DecisionStep,
+	issuers issuers, reads *gitHubReads) {
+	healthzPath.Handle(mux, healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	mux.HandleFunc("GET /readyz", readyzHandler(database))
-	mux.HandleFunc("GET /livez", livez)
-	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("/", handler)
-	return refuseContentSniffing(routes.ServiceDescLink(mux))
+	readyzPath.HandleFunc(mux, readyzHandler(database))
+	livezPath.HandleFunc(mux, livez)
+	metricsPath.Handle(mux, registry.Handler())
+	routerPath.Handle(mux, handler)
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -164,7 +175,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
 // ships a type migration takes no process of the previous build out of service. Nothing
 // here waits on the shared pool, and each probe bounds its own wait
-// (store.HealthProbeTimeout, files.healthTimeout), which records why a probe that answers late is
+// (store.HealthProbeTimeout, files.HealthTimeout), which records why a probe that answers late is
 // as bad as one that never answers. The database and file-store probes run side by side: each
 // takes up to two seconds, and one after the other they would take four, past the three-second
 // prober (the compose healthcheck and the deploy script). A probe that fails while the database is

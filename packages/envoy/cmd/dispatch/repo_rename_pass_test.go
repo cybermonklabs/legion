@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -49,7 +48,7 @@ func TestTheBootRenamePassWritesTheNewNameAndLogsItsSummary(t *testing.T) {
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
 	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if !renameRepositories(ctx, database.Pool, pairs, err) {
@@ -71,7 +70,7 @@ func TestTheBootRenamePassCountsAFailedReadOfThePairsAsAFailure(t *testing.T) {
 	ctx := store.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	renameRepositories(ctx, database.Pool, nil, errors.New("read the repository rename pairs: timeout"))
@@ -97,7 +96,7 @@ func TestTheBootRenamePassLogsLeftUnknownWhenItsCountFails(t *testing.T) {
 		t.Fatalf("drop ci_reconcile_passes: %v", err)
 	}
 	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if renameRepositories(ctx, database.Pool, pairs, err) {
@@ -123,7 +122,7 @@ func TestTheBootRenamePassLogsNoPairsOnceRepoProjectsIsDropped(t *testing.T) {
 		t.Fatalf("drop repo_projects: %v", err)
 	}
 	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	if !renameRepositories(ctx, database.Pool, pairs, err) {
