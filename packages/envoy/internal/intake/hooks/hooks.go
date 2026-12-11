@@ -1,10 +1,10 @@
 // Package hooks is the processor's hook list: the file the deployment gives it at the path
 // ENVOY_INTAKE_HOOK_LIST names (the key hooks.json of the ConfigMap envoy-intake-processor-hooks),
 // with each GitHub hook that delivers to webhook intake, its kind, its owner, its webhook id, for
-// the installation's one App its App id, and the Cipher profile entry that sweeps it (R12). It is
-// a setting and not code because the hooks of private repositories are no text for this public
-// repository, and because the App is the one the installation configures, whose name and id no
-// code fixes; its tests use example hooks.
+// the installation's one App its App id, installations and the Cipher profile entry that sweeps it
+// (R12). It is a setting and not code because the hooks of private repositories are no text for
+// this public repository, and because the App is the one the installation configures, whose name
+// and id no code fixes; its tests use example hooks.
 package hooks
 
 import (
@@ -55,7 +55,8 @@ type Hook struct {
 	// its positive int64 installation id: the installation an installation token's call goes under.
 	// The processor keeps its calls and backoff (the keys calls.<installation>.<loop> and
 	// backoff.<installation> of envoy_intake_state), and gives read grants to the accounts whose
-	// covered repositories it reads. Empty for a repository's or an organization's hook.
+	// covered repositories it reads. Required and nonempty for an App's entry; empty for a
+	// repository's or an organization's hook.
 	Installations map[string]int64 `json:"installations,omitempty"`
 }
 
@@ -82,13 +83,17 @@ func (l List) Lookup(id string) (Hook, bool) {
 
 // Parse reads a hook list file's bytes: one JSON object {"hooks": [<hook>, ...]}, each member under
 // its name and no other, and nothing after it but white space. It refuses an entry of a kind Kinds
-// does not name, an empty hook id or one over 32 bytes, an App's entry with no app_id or no profile,
-// or a non-positive installation id, naming the entry.
+// does not name, an empty hook id or one over 32 bytes, an App's entry with no app_id, no profile
+// or no installations, or an installation id that is not a positive int64, naming the entry.
 func Parse(data []byte) (List, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var file struct {
-		Hooks List `json:"hooks"`
+		Hooks []struct {
+			Hook
+			// Decode the map after the entry's identity, so type errors name the entry too.
+			Installations json.RawMessage `json:"installations"`
+		} `json:"hooks"`
 	}
 	if err := decoder.Decode(&file); err != nil {
 		return nil, fmt.Errorf("intake hooks: the hook list does not read as {\"hooks\": [{kind, owner, id, app_id, profile, installations}, ...]}: %w", err)
@@ -99,7 +104,12 @@ func Parse(data []byte) (List, error) {
 	if rest := bytes.TrimLeft(data[decoder.InputOffset():], " \t\r\n"); len(rest) > 0 {
 		return nil, fmt.Errorf("intake hooks: the hook list goes on after its one JSON object, at offset %d", len(data)-len(rest))
 	}
-	for i, hook := range file.Hooks {
+	var list List
+	if file.Hooks != nil {
+		list = make(List, len(file.Hooks))
+	}
+	for i, entry := range file.Hooks {
+		hook := entry.Hook
 		switch {
 		case !slices.Contains(Kinds(), hook.Kind):
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is of no kind a hook list names (%v)", i+1, hook, Kinds())
@@ -112,13 +122,22 @@ func Parse(data []byte) (List, error) {
 		case hook.Kind == App && hook.Profile == "":
 			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is an App's with no profile", i+1, hook)
 		}
-		for account, installation := range hook.Installations {
-			if installation <= 0 {
-				return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has a non-positive installation id for account %q: %d", i+1, hook, account, installation)
+		if len(entry.Installations) > 0 {
+			if err := json.Unmarshal(entry.Installations, &hook.Installations); err != nil {
+				return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has installations that are not a map of positive int64 ids: %w", i+1, hook, err)
 			}
 		}
+		if hook.Kind == App && len(hook.Installations) == 0 {
+			return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, is an App's with no installations", i+1, hook)
+		}
+		for account, installation := range hook.Installations {
+			if installation <= 0 {
+				return nil, fmt.Errorf("intake hooks: entry %d of the hook list, %s, has a non-positive id in installations for account %q: %d", i+1, hook, account, installation)
+			}
+		}
+		list[i] = hook
 	}
-	return file.Hooks, nil
+	return list, nil
 }
 
 // Load reads the hook list file at path (Parse).

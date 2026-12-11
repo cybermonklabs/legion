@@ -34,7 +34,7 @@ const (
 	intakeProcessorImage = "example.invalid/envoy-intake-processor@sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 	// intakeHookList is a hook list of one App entry, its webhook id and App id distinct, as the
 	// processor's own tests write them.
-	intakeHookList       = `{"hooks":[{"kind":"app","owner":"example-app","id":"1234","app_id":"5678","profile":"EXAMPLE_WEBHOOK_DELIVERIES"}]}`
+	intakeHookList       = `{"hooks":[{"kind":"app","owner":"example-app","id":"1234","app_id":"5678","profile":"EXAMPLE_WEBHOOK_DELIVERIES","installations":{"example-account":9012}}]}`
 	intakeNatsURL        = "nats://envoy-nats.envoy.svc.cluster.local:4222"
 	intakeNatsAudience   = "example-nats-audience"
 	intakeSecretsURL     = "https://secrets.internal.example"

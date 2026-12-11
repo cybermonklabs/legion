@@ -61,12 +61,12 @@ The file `ENVOY_INTAKE_HOOK_LIST` names is one JSON object, `{"hooks": [...]}`, 
 |`id`|GitHub's webhook id, as `X-GitHub-Hook-ID` carries it, 1 to 32 bytes (opaque nonempty string).|
 |`app_id`|The App's id, as `X-GitHub-Hook-Installation-Target-ID` carries it; required for an App's entry, and empty for any other.|
 |`profile`|The Cipher profile entry whose grant sweeps the hook; required for an App's entry.|
-|`installations`|For an App's entry, each account's login, as GitHub spells it, to its installation id, a whole number above 0.|
+|`installations`|Required and nonempty for an App's entry: each account's login, as GitHub spells it, to its positive `int64` installation id (1 through 9223372036854775807).|
 
 A deployment keeps the file in the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which `envoy-infra:gcp:Intake` mounts read-only at `/etc/envoy-intake/hooks.json` (`infra/README.md`, "gcp:Intake").
 `cmd/intake-hooks` lists the repository and organization hooks that deliver to intake in this format ([its README](../intake-hooks/README.md)).
 The App, its id, its installations and its profile entry are the installation's own, and no code names them: `legion-envoy` below is one deployment's profile entry, an example and no default.
-An entry of a kind the list does not name, an omitted, empty or over-32-byte webhook id, an App's entry with no `app_id` or no `profile`, or an installation id below 1 stops startup, naming the entry.
+An entry of a kind the list does not name, an omitted, empty or over-32-byte webhook id, an App's entry with no `app_id`, no `profile`, or missing, null or empty `installations`, or an installation id that is not a positive `int64` stops startup, naming the entry.
 
 ```json
 {

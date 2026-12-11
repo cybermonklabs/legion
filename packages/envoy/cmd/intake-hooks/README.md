@@ -79,7 +79,7 @@ Standard output is one JSON object, indented by two spaces, in the hook list's f
 
 Each entry names its `kind` (`repository` or `organization`), its `owner` (the repository's `<owner>/<name>` or the organization's login) and GitHub's webhook `id`.
 Standard error holds one line for each entry, its kind, owner and webhook id separated by tabs.
-The list the deployment applies adds the App's entry by hand: `kind` `app`, the App's slug as `owner`, its webhook id, `app_id`, the Cipher `profile` entry that sweeps it and the App's `installations`.
+The list the deployment applies adds the App's entry by hand: `kind` `app`, the App's slug as `owner`, its webhook id, `app_id`, the Cipher `profile` entry that sweeps it and the App's required, nonempty `installations` map from account logins to positive `int64` installation ids (1 through 9223372036854775807).
 `legion-envoy` is one deployment's App profile entry, an example and no default: each installation names its own.
 
 ## Local fake GitHub

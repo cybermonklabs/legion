@@ -20,6 +20,9 @@ func TestAHookIdOverItsCapRefusesTheList(t *testing.T) {
 					{Kind: Organization, Owner: "example-first", ID: "123", Profile: "example-first-hook"},
 					{Kind: kind, Owner: "example-owner", ID: strings.Repeat("7", size), AppID: "456", Profile: "example-hook"},
 				}
+				if kind == App {
+					entries[1].Installations = map[string]int64{"example-account": 1}
+				}
 				data, err := json.Marshal(map[string]any{"hooks": entries})
 				if err != nil {
 					t.Fatal(err)
@@ -31,7 +34,8 @@ func TestAHookIdOverItsCapRefusesTheList(t *testing.T) {
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), "entry 2") || !strings.Contains(err.Error(), entries[1].String()) {
+				if err == nil || !strings.Contains(err.Error(), "entry 2") ||
+					!strings.Contains(err.Error(), entries[1].String()) || !strings.Contains(err.Error(), "webhook id over 32 bytes") {
 					t.Errorf("Parse error = %v, want a refusal naming entry 2 and %s", err, entries[1])
 				}
 				if got != nil {
@@ -101,8 +105,14 @@ func TestAListWithNoWebhookIDIsRefusedWhole(t *testing.T) {
 					{Kind: Organization, Owner: "example-first", ID: "123", Profile: "example-first-hook"},
 					{Kind: kind, Owner: "example-owner", ID: row.id, AppID: "456", Profile: "example-hook"},
 				}
+				if kind == App {
+					entries[1].Installations = map[string]int64{"example-account": 1}
+				}
 				second := map[string]any{
 					"kind": kind, "owner": entries[1].Owner, "app_id": entries[1].AppID, "profile": entries[1].Profile,
+				}
+				if kind == App {
+					second["installations"] = entries[1].Installations
 				}
 				if !row.omitted {
 					second["id"] = row.id
@@ -119,7 +129,7 @@ func TestAListWithNoWebhookIDIsRefusedWhole(t *testing.T) {
 					return
 				}
 				if err == nil || !strings.Contains(err.Error(), "entry 2") ||
-					!strings.Contains(err.Error(), entries[1].String()) {
+					!strings.Contains(err.Error(), entries[1].String()) || !strings.Contains(err.Error(), "has no webhook id") {
 					t.Errorf("Parse error = %v, want a refusal naming entry 2 and %s", err, entries[1])
 				}
 				if got != nil {

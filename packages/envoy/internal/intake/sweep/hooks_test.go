@@ -41,8 +41,40 @@ func exampleList(t *testing.T, entries ...hooks.Hook) hooks.List {
 }
 
 // appEntry is hook's entry of a hook list file, written out with the format's member names.
-func appEntry(hook hooks.Hook) string {
-	return fmt.Sprintf(`{"kind": %q, "owner": %q, "id": %q, "app_id": %q, "profile": %q}`, hook.Kind, hook.Owner, hook.ID, hook.AppID, hook.Profile)
+func appEntry(t *testing.T, hook hooks.Hook) string {
+	t.Helper()
+	installations, err := json.Marshal(hook.Installations)
+	require.NoError(t, err)
+	return fmt.Sprintf(`{"kind": %q, "owner": %q, "id": %q, "app_id": %q, "profile": %q, "installations": %s}`, hook.Kind, hook.Owner, hook.ID, hook.AppID, hook.Profile, installations)
+}
+
+// A caller may change its fixtures without changing another caller's installation map.
+// This test stays serial because a broken helper would mutate the shared example Apps.
+func TestExampleAppHelpersKeepInstallationMapsIndependent(t *testing.T) {
+	want, err := json.Marshal(proctest.ExampleApps())
+	require.NoError(t, err)
+	wantList, err := json.Marshal(proctest.HookList())
+	require.NoError(t, err)
+	change := func(hook hooks.Hook) {
+		t.Helper()
+		require.NotEmpty(t, hook.Installations)
+		for account, id := range hook.Installations {
+			t.Cleanup(func() { hook.Installations[account] = id })
+			hook.Installations[account] = 0
+		}
+	}
+	for _, app := range proctest.ExampleApps() {
+		change(app.Hook)
+	}
+	for _, hook := range proctest.HookList() {
+		change(hook)
+	}
+	got, err := json.Marshal(proctest.ExampleApps())
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
+	gotList, err := json.Marshal(proctest.HookList())
+	require.NoError(t, err)
+	require.JSONEq(t, string(wantList), string(gotList))
 }
 
 // Every kind of hook the hook list can name has a sweep, or the processor refuses to start on a
@@ -126,8 +158,9 @@ func TestTheProcessorRefusesASecondAppOnItsHookList(t *testing.T) {
 // X-GitHub-Hook-Installation-Target-ID; the sweep's hook label, the lookup of a stored delivery's
 // hook and the sweep's lease take the webhook id; and none of them reads the App id in its place,
 // also where an entry's App id is another hook's webhook id (SecondApp's App id is FirstApp's
-// webhook id). An App entry with no app_id or no profile is refused, naming it, and so is an entry
-// that writes either id under a name the format does not have.
+// webhook id). An App entry with no app_id, no profile, or no installations is refused, naming it,
+// and so is an entry that writes either id under a name the format does not have. Installation ids
+// must be positive int64 values, decoded unchanged.
 func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 	t.Parallel()
 	first, second := proctest.FirstApp.Hook, proctest.SecondApp.Hook
@@ -139,7 +172,7 @@ func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 	t.Run("an App entry's id and app_id are read apart from the file its setting names", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "hooks.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"hooks": [`+appEntry(first)+`, `+appEntry(second)+`]}`), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(`{"hooks": [`+appEntry(t, first)+`, `+appEntry(t, second)+`]}`), 0o600))
 		list, err := hooks.Load(path)
 		require.NoError(t, err)
 		require.Equal(t, hooks.List{first, second}, list)
@@ -189,16 +222,51 @@ func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 		}
 	})
 
+	t.Run("an App entry's installations are read as the exact typed map", func(t *testing.T) {
+		t.Parallel()
+		list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(t, second) + `, ` +
+			`{"kind":"app","owner":"example-app-one","id":"500000001","app_id":"900000001","profile":"intake-example-app-one-hook",` +
+			`"installations":{"example-account":1,"other-account":9007199254740993,"largest-account":9223372036854775807}}]}`))
+		require.NoError(t, err)
+		want := first
+		want.Installations = map[string]int64{"example-account": 1, "other-account": 9007199254740993, "largest-account": 1<<63 - 1}
+		require.Equal(t, hooks.List{second, want}, list)
+	})
+
+	for name, installations := range map[string]string{
+		"missing":     "",
+		"null":        `, "installations": null`,
+		"empty":       `, "installations": {}`,
+		"string":      `, "installations": {"example-account": "1"}`,
+		"zero":        `, "installations": {"example-account": 0}`,
+		"negative":    `, "installations": {"example-account": -1}`,
+		"fraction":    `, "installations": {"example-account": 1.5}`,
+		"above int64": `, "installations": {"example-account": 9223372036854775808}`,
+		"below int64": `, "installations": {"example-account": -9223372036854775809}`,
+	} {
+		t.Run("refused installations: "+name, func(t *testing.T) {
+			t.Parallel()
+			entry := `{"kind":"app","owner":"example-app-one","id":"500000001","app_id":"900000001","profile":"intake-example-app-one-hook"` + installations + `}`
+			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(t, second) + `, ` + entry + `]}`))
+			require.Error(t, err, "the list was read with %s installations", name)
+			require.Contains(t, err.Error(), "installations", "the refusal names the map")
+			require.Contains(t, err.Error(), "entry 2", "the refusal names the entry's position")
+			require.Contains(t, err.Error(), first.String(), "the refusal names the entry")
+			require.NotContains(t, err.Error(), second.Owner, "the refusal names the well-formed entry")
+			require.Nil(t, list, "the refused list returned an accepted prefix")
+		})
+	}
+
 	for name, refused := range map[string]struct{ entry, names string }{
-		"an App entry with no app_id":                     {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "profile": "intake-example-app-one-hook"}`, names: "app_id"},
-		"an App entry with an empty app_id":               {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "app_id": "", "profile": "intake-example-app-one-hook"}`, names: "app_id"},
-		"an App entry with no profile":                    {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "app_id": "900000001"}`, names: "profile"},
-		"an entry whose webhook id is written as hook_id": {entry: `{"kind": "app", "owner": "example-app-one", "hook_id": "500000001", "app_id": "900000001", "profile": "intake-example-app-one-hook"}`, names: "hook_id"},
-		"an entry whose App id is written as appId":       {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "appId": "900000001", "profile": "intake-example-app-one-hook"}`, names: "appId"},
+		"an App entry with no app_id":                     {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "profile": "intake-example-app-one-hook", "installations": {"example-account": 1}}`, names: "app_id"},
+		"an App entry with an empty app_id":               {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "app_id": "", "profile": "intake-example-app-one-hook", "installations": {"example-account": 1}}`, names: "app_id"},
+		"an App entry with no profile":                    {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "app_id": "900000001", "installations": {"example-account": 1}}`, names: "profile"},
+		"an entry whose webhook id is written as hook_id": {entry: `{"kind": "app", "owner": "example-app-one", "hook_id": "500000001", "app_id": "900000001", "profile": "intake-example-app-one-hook", "installations": {"example-account": 1}}`, names: "hook_id"},
+		"an entry whose App id is written as appId":       {entry: `{"kind": "app", "owner": "example-app-one", "id": "500000001", "appId": "900000001", "profile": "intake-example-app-one-hook", "installations": {"example-account": 1}}`, names: "appId"},
 	} {
 		t.Run("refused: "+name, func(t *testing.T) {
 			t.Parallel()
-			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(second) + `, ` + refused.entry + `]}`))
+			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(t, second) + `, ` + refused.entry + `]}`))
 			require.Error(t, err, "the list was read with %s", name)
 			require.Contains(t, err.Error(), refused.names, "the refusal names what the entry lacks")
 			if refused.names == "app_id" || refused.names == "profile" {
@@ -221,7 +289,7 @@ func TestTheHookListRefusesAnUnknownKind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(proctest.FirstApp.Hook) + `, ` + entry + `]}`))
+			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(t, proctest.FirstApp.Hook) + `, ` + entry + `]}`))
 			require.Error(t, err, "the list was read with %s", name)
 			require.Contains(t, err.Error(), "example-enterprise", "the refusal names the entry")
 			require.NotContains(t, err.Error(), proctest.FirstApp.Hook.Owner, "the refusal names the well-formed entry")
@@ -249,9 +317,9 @@ func TestTheHookListRefusesAnUnknownKind(t *testing.T) {
 // (space, tab, carriage return and line feed) before and after it.
 func TestTheHookListRefusesAnythingAfterItsOneObject(t *testing.T) {
 	t.Parallel()
-	list := `{"hooks": [` + appEntry(proctest.FirstApp.Hook) + `]}`
+	list := `{"hooks": [` + appEntry(t, proctest.FirstApp.Hook) + `]}`
 	for name, data := range map[string]string{
-		"a second hook list":      list + "\n" + `{"hooks": [` + appEntry(proctest.SecondApp.Hook) + `]}`,
+		"a second hook list":      list + "\n" + `{"hooks": [` + appEntry(t, proctest.SecondApp.Hook) + `]}`,
 		"a second empty object":   list + "{}",
 		"a word after the object": list + " trailing",
 		"a stray closing brace":   list + "}",
