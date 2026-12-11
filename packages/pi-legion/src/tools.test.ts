@@ -194,7 +194,7 @@ function goldenDaemon(
       | {
           readonly status: number;
           readonly body: unknown;
-          readonly headers?: HeadersInit;
+          readonly headers?: Readonly<Record<string, string>>;
         }
     >
   >,
@@ -3593,7 +3593,7 @@ test("confirm pod release succeeds with the original records and a visible pause
     "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
     "Idle release, an update round and a launch cannot use this confirmation. " +
     "Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
-    "To preserve work on the disk, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\".";
+    'To preserve work on the disk, follow docs/kubernetes.md, "Carrying unpushed work out of an issue\'s pod".';
   const { posted, daemon } = goldenDaemon({
     [route]: {
       status: 200,
@@ -3611,13 +3611,7 @@ test("confirm pod release succeeds with the original records and a visible pause
     source: "dispatch://ACME-1115/ask/7",
   };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await tool.execute(
-      "",
-      input,
-      undefined,
-      undefined,
-      context("ses_controller")
-    );
+    const result = await tool.execute("", input, undefined, undefined, context("ses_controller"));
     expect(result.isError).toBeUndefined();
     expect(result.details).toEqual(records);
     expect(result.content).toEqual([

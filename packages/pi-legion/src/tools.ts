@@ -1214,7 +1214,7 @@ export function createLegionTool(deps: {
         "A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds a visible warning, not a refusal. " +
         "A stop still owed by a machine does not trigger the warning; neither kind lets idle release, an update round or a launch use the confirmation. " +
         "Only a later left-pod close may use it once the issue has left the workflow and no retro holds the pod. " +
-        "To preserve work, follow docs/kubernetes.md, \"Carrying unpushed work out of an issue's pod\". " +
+        'To preserve work, follow docs/kubernetes.md, "Carrying unpushed work out of an issue\'s pod". ' +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
