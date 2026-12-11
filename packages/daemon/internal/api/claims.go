@@ -35,12 +35,10 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
-	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
-	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
-	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
-	// after after in byte order, and whether more follow: the operator's keyset page.
-	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
+	// ShownClaimsPage is a keyset page of the same claims.
+	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
 	// none: the operator's request for one token.
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)

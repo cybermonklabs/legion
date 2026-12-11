@@ -2794,6 +2794,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	draining, endDrain := context.WithCancel(context.Background())
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
+	sup.dispatchProject = cfg.Project
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
@@ -4716,19 +4717,16 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	// The whole state shows the claims of every issue the daemon records, so it reads every claim
-	// of the project, in one statement through claims_project (store.EveryClaimOfProjectTx).
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	records := projectRecords{Store: s.records, project: s.project}
-	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against;
-	// a source a test builds by hand reads the wall clock.
+	// The clock used for the claim selection is the same clock the projection sees.
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	records := projectRecords{Store: s.records, project: s.project}
 	// What nothing will wake, judged before the projection and handed to it: an issue whose
 	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
 	// the daemon's own over the store, the gated steps and the released wakes, which
@@ -5039,13 +5037,13 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
+	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,

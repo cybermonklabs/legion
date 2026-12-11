@@ -263,6 +263,11 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if _, err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate through the session holds: %v", err)
 		}
+		if _, err := store.Pool().Exec(ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-301', 'LEGION-301', 'LEGION', 'open root', 'implementing', 1, 'in_progress', '1', 0)`); err != nil {
+			t.Fatal(err)
+		}
 
 		held := map[key]claim.Token{}
 		read, err := store.Pool().Query(ctx, `select project, kind, name, claim from claim_sessions`)
@@ -309,7 +314,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 			}
 		}
 
-		conflicts, err := store.SessionConflicts(ctx, "legion")
+		conflicts, err := store.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 		if err != nil {
 			t.Fatalf("read the session conflicts: %v", err)
 		}
@@ -362,7 +367,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 			where token = 'legion-LEGION-306-implementer'`); err != nil {
 			t.Fatalf("record what a rolled-back daemon let a claim register: %v", err)
 		}
-		added, err := store.HoldRecordedSessions(ctx, "legion")
+		added, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 		if err != nil {
 			t.Fatalf("hold the recorded names: %v", err)
 		}
@@ -372,10 +377,10 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if holder := holdOne(ctx, t, store, "legion", "legion-LEGION-399-implementer", supervise.Hold{Kind: supervise.HoldFileName, Name: "took.jsonl"}); holder != "legion-LEGION-306-implementer" {
 			t.Errorf("the rolled-back claim's file is held for %q after the backfill, want its own claim", holder)
 		}
-		if again, err := store.HoldRecordedSessions(ctx, "legion"); err != nil || again != 0 {
+		if again, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || again != 0 {
 			t.Errorf("the backfill run again held %d names, %v; want none: every recorded name is held", again, err)
 		}
-		conflicts, err = store.SessionConflicts(ctx, "legion")
+		conflicts, err = store.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 		if err != nil {
 			t.Fatalf("read the session conflicts: %v", err)
 		}
@@ -517,7 +522,7 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	recordAbandoningClaim(t, store, holder, "ses_current", abandoningFile("ses_current"), "ses_old", abandoningFile("ses_old"), false)
-	if _, err := store.HoldRecordedSessions(ctx, "legion"); err != nil {
+	if _, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil {
 		t.Fatalf("HoldRecordedSessions: %v", err)
 	}
 	current, old := supervise.RecordedHolds("ses_current", abandoningFile("ses_current")), supervise.RecordedHolds("ses_old", abandoningFile("ses_old"))
@@ -553,7 +558,7 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	if !released.IsZero() {
 		t.Fatalf("the refused claim write left the abandoned session released at %v", released)
 	}
-	if n, err := store.HoldRecordedSessions(ctx, "legion"); err != nil || n != 0 {
+	if n, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || n != 0 {
 		t.Fatalf("the boot after the refused release held %d names, %v; want none: the table still holds every name the claim records", n, err)
 	}
 
@@ -568,7 +573,7 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	if held != len(current) || !released.Equal(c.Abandoned.Released) {
 		t.Fatalf("after the release the claim holds %d names and marks ses_old released at %v; want %d and %v", held, released, len(current), c.Abandoned.Released)
 	}
-	if n, err := store.HoldRecordedSessions(ctx, "legion"); err != nil || n != 0 {
+	if n, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || n != 0 {
 		t.Fatalf("the boot after the release held %d names, %v; want none: the released session gives none", n, err)
 	}
 }
@@ -596,7 +601,7 @@ func TestTheBootHoldsNoNameOfAReleasedAbandonedSession(t *testing.T) {
 			ctx := context.Background()
 			store := migratedStore(t)
 			recordAbandoningClaim(t, store, holder, "ses_current", abandoningFile("ses_current"), "ses_old", abandoningFile("ses_old"), tc.released)
-			held, err := store.HoldRecordedSessions(ctx, "legion")
+			held, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 			if err != nil {
 				t.Fatalf("HoldRecordedSessions: %v", err)
 			}
@@ -615,7 +620,7 @@ func TestTheBootHoldsNoNameOfAReleasedAbandonedSession(t *testing.T) {
 			if holders, err := store.HoldSessions(ctx, "legion", other, old); err != nil || slices.ContainsFunc(holders, func(c claim.Token) bool { return c != other }) {
 				t.Fatalf("the other claim taking the released session's names = %v, %v; want them its own", holders, err)
 			}
-			conflicts, err := store.SessionConflicts(ctx, "legion")
+			conflicts, err := store.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 			if err != nil {
 				t.Fatalf("SessionConflicts: %v", err)
 			}
@@ -806,12 +811,17 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 			from generate_series(1, $1::int) as n) as seeded`, productionClaims); err != nil {
 		t.Fatalf("record %d claims: %v", productionClaims, err)
 	}
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'root', 'implementing', 0, 'in_progress', n::text, 0
+		from generate_series(1, $1::int) as n`, productionClaims); err != nil {
+		t.Fatalf("record the open roots: %v", err)
+	}
 	tracer := &statementTracer{delay: time.Millisecond}
 	traced := statementTracedStore(t, store, tracer)
 
 	// The first boot after a rollback holds every name.
 	started := time.Now()
-	held, err := traced.HoldRecordedSessions(ctx, "legion")
+	held, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 	firstTook, firstSent := time.Since(started), tracer.sent.Swap(0)
 	if err != nil || held != names {
 		t.Fatalf("the first hold held %d names, %v; want %d", held, err, names)
@@ -819,11 +829,11 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 
 	// Every boot after it holds nothing and reads every conflict.
 	started = time.Now()
-	again, err := traced.HoldRecordedSessions(ctx, "legion")
+	again, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil || again != 0 {
 		t.Fatalf("the steady hold held %d names, %v; want none", again, err)
 	}
-	conflicts, err := traced.SessionConflicts(ctx, "legion")
+	conflicts, err := traced.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil || len(conflicts) != 0 {
 		t.Fatalf("the conflict read answered %+v, %v; want none", conflicts, err)
 	}
@@ -833,10 +843,10 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	// The same steady step on the pool with no added delay: on a loopback it is the step's own cost,
 	// and against a database reached through a proxy that adds latency, the cost at that latency.
 	started = time.Now()
-	if _, err := store.HoldRecordedSessions(ctx, "legion"); err != nil {
+	if _, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SessionConflicts(ctx, "legion"); err != nil {
+	if _, err := store.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("a steady boot step on the database as LEGION_TEST_PG_DSN reaches it, with no added delay: %v", time.Since(started))
@@ -854,10 +864,10 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	tracer.sent.Store(0)
 	tracer.rows.Store(0)
 	started = time.Now()
-	if again, err := traced.HoldRecordedSessions(ctx, "legion"); err != nil || again != 0 {
+	if again, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || again != 0 {
 		t.Fatalf("the steady hold over the stale rows held %d names, %v; want none", again, err)
 	}
-	if conflicts, err := traced.SessionConflicts(ctx, "legion"); err != nil || len(conflicts) != 0 {
+	if conflicts, err := traced.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || len(conflicts) != 0 {
 		t.Fatalf("the conflict read over the stale rows answered %+v, %v; want none", conflicts, err)
 	}
 	staleTook, staleSent, staleRows := time.Since(started), tracer.sent.Load(), tracer.rows.Load()
@@ -872,7 +882,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	// choice is not asserted, since it follows the table's statistics; the plan is logged.
 	var kinds, recordedNamesOf []string
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		current, abandoned, _, err := recordedNames(ctx, tx, "legion")
+		current, abandoned, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 		for _, h := range sortedHolds(current, abandoned) {
 			kinds, recordedNamesOf = append(kinds, string(h.Kind)), append(recordedNamesOf, h.Name)
 		}
@@ -883,7 +893,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	t.Logf("the conflict read's plan over %d recorded names and %d rows:\n%s", len(kinds), names+stale,
 		explainPlan(t, store, conflictHoldersQuery, "legion", kinds, recordedNamesOf))
 	tuples := tuplesReadBy(t, store, func(one *Store) {
-		if conflicts, err := one.SessionConflicts(ctx, "legion"); err != nil || len(conflicts) != 0 {
+		if conflicts, err := one.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || len(conflicts) != 0 {
 			t.Fatalf("the counted conflict read answered %+v, %v; want none", conflicts, err)
 		}
 	})

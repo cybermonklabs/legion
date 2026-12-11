@@ -59,7 +59,7 @@ var _ supervise.Store = (*Store)(nil)
 // the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
 // start_at, null for every other task: a restart between the queue and the send still starts the
 // working copy first, and one after the start neither moves it again nor loses what moved.
-const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
+const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
@@ -86,7 +86,9 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, '')
+	coalesce(d.plan_task, ''), coalesce(d.branch, '')`
+
+const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -847,22 +849,77 @@ const ClaimsPageLimit = 1000
 // its own. A stored locator that does not validate refuses the whole read, naming the claim: a
 // daemon that loaded it would believe in a process it has no way to act on.
 //
-// Only the three answers that hold every claim the daemon records may call it: the boot (the
-// supervisor's machines and the stranded report), the operator's list asked with no parameter, and
-// the whole state and its view observed (EveryClaimOfProjectTx). Every other caller reads the
-// claims its answer names: one claim, one issue's or a set of issues' claims, one tree's live
-// claims or the project's live claims.
+// Only the boot calls this read. The supervisor-eviction change removes it when
+// boot restores live claims and reconstructs a retired claim on demand.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.EveryClaimOfProjectTx(ctx, tx, project)
 	})
 }
 
-// EveryClaimOfProjectTx is EveryClaimOfProject through tx's snapshot. The whole state and the
-// stranded report read it with their durable issue and outbox reads, so a claim's state and the
-// queued start that might wake it cannot come from two moments.
+// EveryClaimOfProjectTx is the boot read through its read-only transaction.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
 	return readClaims(ctx, tx, " where c.project = $1", project)
+}
+
+// shownRoots selects the roots whose retired claims remain in whole answers.
+const shownRoots = `select i.key from issues i
+	where i.project = $2 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
+	union all
+	select i.key from slots s cross join lateral (
+		select key, tree, project from issues where key = s.issue offset 0
+	) i where i.project = $2 and i.key = i.tree
+	union all
+	select i.key from issues i
+	where i.project = $2 and i.key = i.tree and i.linger_until > $3`
+
+// ShownClaims reads live claims and retired claims of open or lingering trees.
+func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+	return ReadOnly(ctx, s.pool, "read shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return s.ShownClaimsTx(ctx, tx, project, dispatchProject, now)
+	})
+}
+
+// ShownClaimsTx reads the shown claims through the caller's snapshot.
+func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
+		query := `select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
+			union all (` + claimSelect + ` where c.project = $1 and c.retired and c.tree in (` + shownRoots + `))) shown
+			order by token collate "C"`
+		return queryClaims(ctx, tx, query, project, dispatchProject, now)
+	})
+}
+
+// ShownClaimsPage reads a keyset page of the same claims in byte order.
+func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject string, now time.Time, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	if limit < 1 || limit > ClaimsPageLimit {
+		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
+	}
+	claims, err := ReadOnly(ctx, s.pool, "read a page of shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
+			query := `with live_claims as materialized (
+				select * from claims where project = $1 and not retired
+			), roots as materialized (
+				select distinct key from (` + shownRoots + `) selected_roots
+			) select * from ((` + claimColumns + ` from live_claims c
+				left join pending_task_deliveries d on d.claim_token = c.token
+				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
+				union all (` + claimColumns + ` from roots r
+				cross join lateral (
+					select * from claims where tree = r.key and project = $1 and retired offset 0
+				) c left join pending_task_deliveries d on d.claim_token = c.token
+				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
+				order by token collate "C" limit $5`
+			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
+		})
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(claims) > limit {
+		return claims[:limit], true, nil
+	}
+	return claims, false, nil
 }
 
 // LiveClaims reads every claim of project that is not retired, with its pending delivery, in token
@@ -986,31 +1043,13 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	if storetext.Changes(issue) || storetext.Changes(tree) || session == "" {
 		return supervise.Claim{}, false, nil
 	}
-	return firstClaim(s.readClaimsOnly(ctx, "read the claim of a session on "+issue,
-		" where c.issue = $1 and c.project = $2 and c.tree = $3 and md5(c.session) = md5($4) and c.session = $4 and c.session <> ''",
-		issue, project, tree, session))
-}
-
-// ClaimsPage is one page of the claims of project, in byte order of their tokens (the order of
-// Go's <, and of claims_project's "C" collation): at most limit claims whose token sorts after
-// after, the first page with the empty token, and whether more follow. limit runs from 1 to
-// ClaimsPageLimit; any other is refused. It reads limit+1 rows through claims_project, so the
-// answer says whether another page follows without a second statement.
-func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	if limit < 1 || limit > ClaimsPageLimit {
-		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
-	}
-	claims, err := ReadOnly(ctx, s.pool, "read a page of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, claimSelect+` where c.project = $1 and c.token > $2 collate "C" order by c.project, c.token collate "C" limit $3`,
-			project, string(after), limit+1)
+	claims, err := ReadOnly(ctx, s.pool, "read the claim of a session on "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		return queryClaims(ctx, tx, `with issue_claims as materialized (
+			select * from claims where issue = $1 and project = $2
+		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
+			where c.tree = $3 and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
-	if err != nil {
-		return nil, false, err
-	}
-	if len(claims) > limit {
-		return claims[:limit], true, nil
-	}
-	return claims, false, nil
+	return firstClaim(claims, err)
 }
 
 // readClaimsOnly is readClaims in a read-only transaction of its own, named what.

@@ -644,7 +644,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
-		"internal/store Store.ClaimsPage 1":       func() error { _, _, err := nowStore.ClaimsPage(ctx, "alpha", "", ClaimsPageLimit); return err },
+		"internal/store Store.ShownClaimsPage 1": func() error {
+			_, _, err := nowStore.ShownClaimsPage(ctx, "alpha", "ALPHA", sweepAt, "", ClaimsPageLimit)
+			return err
+		},
 		"internal/store Store.GrantClaim 1": func() error {
 			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
 			return err

@@ -2539,7 +2539,8 @@ No migration turns a per-claim Sandbox or locator into an issue pod's, and nothi
    Set `controller: operator` and boot the build that ran it once.
    It stops the controller its earlier boot launched, logging `controller: stopping the controller an earlier boot under controller: daemon launched; this
    daemon leaves the controller to its operator`:
-   the stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim, so `legion claims list` shows `legion-<project>-controller` `retired`.
+   The stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim.
+   Read the retired claim by token as described under [Switching back](#daemon-launched-controller).
    That removes the controller Sandbox of either earlier layout, the per-claim one and the one owning a `tree` template, both of which the census refuses.
    In the cluster each of these boots is a configuration change of its own through the deploy path.
 
@@ -3767,6 +3768,9 @@ A note of its own says which, so a role asked which build it runs is answered wh
 The two numbers can differ, and the answer shows both.
 A role reporting which plugin build it runs reports what that call answers, never the version at the plugin's path on the image (`/opt/legion/pi-legion`): a relaunch installs the plugin pair fresh under the agent's state home and loads it with `--extension`, so the path on the image reads an older version on every pod made from an older image.
 `read_build` reads no project state.
+
+An unfiltered `legion claims list` shows live claims and retired claims of open or lingering trees.
+The token- and issue-keyed operator reads also answer retired claims whose trees have ended.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ("The disk dies with its pod" below, `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
@@ -12279,11 +12283,21 @@ Wakes reach it as they reach the operator's controller: the daemon publishes eac
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
 At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it is retired already:
-its Sandbox is released and the claim retires (`legion claims list` shows it `retired`), logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
+its Sandbox is released and the claim retires, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
 leaves the controller to its operator`.
 Then, whether it stopped the claim at this boot or found it retired, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
 controller an earlier boot under controller: daemon launched; this daemon leaves the controller to
 its operator`; a record naming another session, the operator's controller's once it has registered, or none, is left as it is.
+An unfiltered `legion claims list` does not show a retired controller, because that claim has no tree.
+To read it, set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to the operator-token file, and `PROJECT_TOKEN` to the project token.
+With shell tracing off, send the token-keyed request:
+
+```sh
+printf 'Authorization: Bearer %s' "$(cat "$OPERATOR_TOKEN_FILE")" |
+  curl -fsS -H @- "$DAEMON_URL/legion/v1/operator/claims?token=legion-$PROJECT_TOKEN-controller"
+```
+
+The answer's `claims` array holds the controller claim and its state.
 The file store left a residual here — a controller whose session died with its volume, switched back before its fresh launch registered, left the record naming a dead session the switch back would not end
 — and the table closes it: a session outlives the pod and the volume it ran on, so the claim this daemon stops still records the session the record names.
 A daemon that cannot stop the claim refuses to boot, naming it (`stop legion-<project>-controller, …`), with the record untouched;
@@ -12312,13 +12326,13 @@ A revert that cannot be avoided goes in this order:
    Do not skip this boot: only this release ends the stopped controller's registration.
    It also releases the controller's Sandbox and volume itself, which the earlier release's orphan sweep would otherwise do at its first boot:
    that sweep counts no retired claim as known, so it takes a retired claim's Sandbox as readily as one whose row is gone.
-   The boot is done when `legion claims list` shows `legion-<project>-controller` `retired`.
+   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
 2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
 
 3. Read the row, then delete it.
-   `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`; `legion claims list` shows it.
+   `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
    Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `retired`.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).

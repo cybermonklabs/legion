@@ -433,7 +433,7 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 // handles read the newest from here on.
 func (r *owedWriteRig) boot() {
 	r.t.Helper()
-	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject); err != nil {
+	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, owedProject, time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
 	logs := &syncBuffer{}

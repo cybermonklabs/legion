@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -165,21 +166,19 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	}
 }
 
-// The operator's page of claims is one statement through claims_project, with the project and the
-// page's token range in its condition, reading no claim of another project and none at or before
-// the page's cursor (the first page reads limit+1 rows in order; a page near the project's end may
-// read the rest of it and sort, which PostgreSQL finds cheaper on 2,500 claims), and says whether
-// more follow; its pages put end to end are every claim of the project in Go's byte order, which
-// the operator's list answers in, where the database's own collation could order them otherwise.
+// Pages of shown claims preserve byte order and report whether more follow.
+// Every root in this fixture is open, so its retired claims are shown too.
 func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newPlanFixture(t, pgplan.ProjectFixture)
+	f := newPlanFixture(t, pgplan.ProjectFixture, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select distinct tree, tree, 'LEGION', tree, 'implementing', 0, 'in_progress', tree, 0 from claims where project = 'legion';
+		analyze issues`)
 	var all []claim.Token
 	after, pages := claim.Token(""), 0
 	for {
 		f.meter.Reset()
-		page, more, err := f.st.ClaimsPage(ctx, "legion", after, ClaimsPageLimit)
+		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,15 +187,9 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		if len(statements) != 1 {
 			t.Fatalf("page %d sent %d statements, want one", pages, len(statements))
 		}
-		pgplan.Require(t, "a page", statements[0], "claims",
-			scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: int64(pgplan.ProjectLegion - len(all))}))
-		for _, measured := range statements[0].Measured {
-			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
-				if !strings.Contains(scan.IndexCond, "token") {
-					t.Errorf("page %d, %s plan: the scan's condition %q holds no token range", pages, measured.Form, scan.IndexCond)
-				}
-			}
-		}
+		pgplan.Require(t, "a page", statements[0], "claims", scans(
+			pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
+			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion}))
 		all = append(all, tokensOf(page)...)
 		if !more {
 			break
@@ -211,7 +204,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		t.Errorf("the pages put end to end hold %d claims, want the project's %d in byte order", len(all), len(want))
 	}
 	for _, limit := range []int{0, ClaimsPageLimit + 1} {
-		if _, _, err := f.st.ClaimsPage(ctx, "legion", "", limit); err == nil {
+		if _, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", limit); err == nil {
 			t.Errorf("a page of %d claims was answered, want it refused", limit)
 		}
 	}
@@ -226,7 +219,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 				'idle', 0, 0, 0, 0 from generate_series(1, `+strconv.Itoa(c.claims)+`) as n`, "analyze claims")
 		got, after := 0, claim.Token("")
 		for {
-			page, more, err := exact.st.ClaimsPage(ctx, "legion", after, ClaimsPageLimit)
+			page, more, err := exact.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +238,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0),
 		('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, "analyze claims")
-	every, err := order.st.EveryClaimOfProject(ctx, "legion")
+	every, err := order.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +247,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	var paged []claim.Token
 	after = ""
 	for {
-		page, more, err := order.st.ClaimsPage(ctx, "legion", after, 1)
+		page, more, err := order.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The state, observed view, stranded report and unfiltered operator claim list read live claims
+  and retired claims of open or lingering trees, rather than every retired claim in the project.
+  Token- and issue-keyed operator reads still return the claims they name. An unfiltered list no
+  longer includes a retired controller claim; the operator can read it by token.
+time: 2026-12-11T05:52:53Z
+custom:
+  Issue: INFRA-8885

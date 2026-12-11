@@ -23,7 +23,7 @@ changed	internal/record Postgres.SessionOfTree 1	internal/record Postgres.Sessio
 changed	internal/store PodRecords.ClaimBySession 1	internal/store PodRecords.ClaimBySession 1
 changed	internal/store PodRecords.ClaimInReleaseBySession 1	internal/store PodRecords.ClaimInReleaseBySession 1
 changed	internal/store Store.ClaimOfProjectTx 1	internal/store Store.ClaimsTx 1
-changed	internal/store Store.ClaimsPage 1	internal/store Store.Claims 1
+changed	internal/store Store.ShownClaimsPage 1	internal/store Store.Claims 1
 changed	internal/store Store.GrantClaim 1	internal/store Store.Claims 1
 changed	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1
 changed	internal/store Store.IssueClaimsTx 1	internal/store Store.ClaimsTx 1

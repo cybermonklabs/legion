@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -114,7 +115,7 @@ import (
 // second run answers UPDATE 0 and a token that names none of them moves nothing.
 func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	return store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project)
+		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -130,7 +131,7 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 
 // suspendSessionConflicts is the boot's second step (holdRecordedSessions).
 func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
-	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project)
+	conflicts, err := s.supervisor.store.SessionConflicts(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
 	if err != nil {
 		return err
 	}

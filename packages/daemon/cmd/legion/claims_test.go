@@ -142,11 +142,11 @@ func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (su
 	return supervise.Claim{}, false, nil
 }
 
-func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
+func (s *memoryClaims) ShownClaims(context.Context) ([]supervise.Claim, error) {
 	return s.supervised(), nil
 }
 
-func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+func (s *memoryClaims) ShownClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
 	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
 	if len(page) > limit {
 		return page[:limit], true, nil

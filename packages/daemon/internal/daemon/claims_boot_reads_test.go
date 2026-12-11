@@ -65,11 +65,7 @@ func countReads(reads []claimsRead, key string) int {
 	return n
 }
 
-// The stranded report names the claims main names, read in one statement of every claim of the
-// project (store.EveryClaimOfProjectTx, the inventory's project kind, through claims_project), over
-// the claims TestABootNamesTheClaimsNothingWillWake records beside the project's history of 10,000
-// retired claims of other issues and trees; no other statement of the report reads every claim of
-// the project or a page of them, and each is a line of the inventory.
+// The stranded report reads shown claims once, not the project's retired history.
 func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,11 +128,11 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 		}
 	}
 	reads := claimsReads(t, trace.since(0))
-	if every := countReads(reads, "internal/store Store.EveryClaimOfProjectTx 1"); every != 1 {
-		t.Errorf("the report read every claim of the project in %d statements, want one", every)
+	if shown := countReads(reads, "internal/store Store.ShownClaimsTx 1"); shown != 1 {
+		t.Errorf("the report read shown claims in %d statements, want one", shown)
 	}
-	if project := projectReads(reads); len(project) != 1 {
-		t.Errorf("the report's reads of every claim of the project, a page of them or the whole database = %v, want the one", project)
+	if project := projectReads(reads); len(project) != 0 {
+		t.Errorf("the report made whole-project claims reads: %v", project)
 	}
 }
 

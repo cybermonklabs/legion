@@ -8,8 +8,9 @@
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
 # the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
-# (claims_live), project and project-page (claims_project), boot-database (one statement over the
-# table, once a boot), and migration (the send of a migrations.Migration's SQL, which applies an
+# (claims_live), shown (claims_live or claims_live_issue_prefix and claims_tree, with indexed roots), project
+# (claims_project, boot only), boot-database (one statement over the table, boot census only),
+# and migration (the send of a migrations.Migration's SQL, which applies an
 # embedded migration: no read at run time, so no plan row holds it, and migration time and its
 # tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
 # this list to the statements and the migration sends the source sends; the plan rows of
@@ -24,7 +25,7 @@ internal/record Postgres.HolderClaims 1 changed issues
 internal/record Postgres.HolderClaimsOfIssue 1 changed issues
 internal/record Postgres.IssueClaims 1 same issue
 internal/record Postgres.ProjectClaims 1 changed issues
-internal/record Postgres.RecentClaimIssues 1 same boot-database
+internal/record Postgres.RecentClaimIssues 1 changed shown
 internal/record Postgres.RoleHolders 1 same issue
 internal/record Postgres.SessionClaim 1 same token
 internal/record Postgres.SessionClaimsTree 1 changed session
@@ -51,7 +52,6 @@ internal/store Store.ClaimRole 1 same token
 internal/store Store.ClaimStatesIn 1 same issue
 internal/store Store.ClaimStep 1 same token
 internal/store Store.ClaimUnretired 1 same token
-internal/store Store.ClaimsPage 1 changed project-page
 internal/store Store.ConfirmPodRelease 1 changed issue
 internal/store Store.EndLivePausePodHold 1 same issue
 internal/store Store.EveryClaimOfProjectTx 1 changed project
@@ -76,6 +76,8 @@ internal/store Store.PutClaimStep 1 same token
 internal/store Store.ReadClaim 1 same token
 internal/store Store.RecordClaimsTx 1 changed live
 internal/store Store.ReleasedOwnersWithNoBackstop 1 changed live
+internal/store Store.ShownClaimsPage 1 changed shown
+internal/store Store.ShownClaimsTx 1 changed shown
 internal/store Store.StoredClaimMayRun 1 same token
 internal/store Store.StoredClaimMayRunIn 1 same token
 internal/store Store.TakeDeliveryWake 1 same token
@@ -105,7 +107,7 @@ internal/store recordDecline 1 changed issue
 internal/store recordDecline 2 changed issue
 internal/store recordDecline 3 changed issue
 internal/store recordDecline 4 changed issue
-internal/store recordedNames 1 same project
+internal/store recordedNames 1 changed shown
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue
 internal/store tellKeptDecisions 1 same token
