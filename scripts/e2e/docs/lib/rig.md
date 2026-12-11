@@ -77,6 +77,12 @@ Each item below names a function, then what it does.
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).
   It fails while no line matches, so it is also the poll that waits for one
 
+- `report_address LOG PATTERN`
+
+  prints the address a process that bound port 0 itself reported, as `HOST:PORT`:
+  the word right after the first match of the extended regex PATTERN in LOG, which ends at the space before it (`'Listening for client connections on '` for natsd, whose host is a loopback address it claimed, never 127.0.0.1 on Linux).
+  It fails while no line matches, so it is also the poll that waits for one
+
 - `port_answers PORT`
 
   succeeds when something accepts a connection on `127.0.0.1:PORT`, through bash's own `/dev/tcp`.

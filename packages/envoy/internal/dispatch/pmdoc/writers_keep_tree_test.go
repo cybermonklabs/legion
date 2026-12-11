@@ -108,6 +108,30 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	}
 }
 
+// An upload of an italic space then a bold x, its two delimiter runs written fused, is taken and
+// stores the italic mark on the space alone and the bold mark on x alone. The row "an italic space
+// before bold x" of TestBothWritersKeepTheEditorsTreeForBothReaders writes that tree in all three
+// writers and reads each writing back in both readers.
+func TestAnUploadOfAnItalicSpaceThenABoldXStoresBothMarks(t *testing.T) {
+	t.Parallel()
+	const markdown = "*&#32;***&#120;**\n"
+	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: " ", Marks: []Mark{emphasis}},
+		{Type: "text", Text: "x", Marks: []Mark{strong}},
+	}}}}
+	got, err := ParseForWrite(markdown, nil)
+	if err != nil {
+		t.Fatalf("ParseForWrite(%q): %v", markdown, err)
+	}
+	if !got.Equal(want) {
+		g, _ := got.JSON()
+		w, _ := want.JSON()
+		t.Fatalf("ParseForWrite(%q)\n got: %s\nwant: %s", markdown, g, w)
+	}
+}
+
 // spreadWant is what a test asserts of the spread one item reads back with
 // (itemHoldingBlockAfterContainer).
 type spreadWant int
@@ -747,6 +771,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"a bold space before italic More", "X*More*\n", "strong", "__&#32;__*More*\n", "__&#x20;__*More*\n"},
 		{"a bold space between italic words", "*Zed*X*More*\n", "strong", "*Zed*__&#32;__*More*\n", "*Zed*__&#x20;__*More*\n"},
 		{"an italic space before bold More", "X**More**\n", "emphasis", "_&#32;_**More**\n", "_&#x20;_**More**\n"},
+		{"an italic space before bold x", "X**x**\n", "emphasis", "_&#32;_**x**\n", "_&#x20;_**x**\n"},
 		{"an italic space after bold Zed", "**Zed**X\n", "emphasis", "**Zed**_&#32;_\n", "**Zed**_&#x20;_\n"},
 	} {
 		add(writerTreeRow{name: space.name, goWrites: space.goWrites, proofWrites: space.proofWrites},
@@ -792,6 +817,33 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		goWrites:    "*Use&#32;****Ctrl****&#32;****C****&#32;to copy*\n",
 		proofWrites: "*Use **Ctrl** **C** to copy*\n",
 	}, "*Use **Ctrl** **C** to copy*\n")
+
+	// A transaction can set an attention mark's marker to `_`, which Parse normalizes to `*`.
+	// Build these runs directly so each writer receives the marker attributes the editor holds.
+	bold := func(value, marker string) *Node {
+		return textNode(value, []Mark{{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some(marker)}}}})
+	}
+	italic := func(value, marker string) *Node {
+		return textNode(value, []Mark{{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some(marker)}}}})
+	}
+	for _, input := range []struct {
+		name  string
+		nodes []*Node
+	}{
+		{"italic Zed (`_`) then a bold space (`*`)", []*Node{italic("Zed", "_"), bold(" ", "*")}},
+		{"bold Zed (`_`) then an italic space (`*`) and More", []*Node{bold("Zed", "_"), italic(" ", "*"), textNode("More", nil)}},
+		{"a bold space (`*`) before italic More (`_`)", []*Node{bold(" ", "*"), italic("More", "_")}},
+		{"an italic space (`*`) before bold More (`_`)", []*Node{italic(" ", "*"), bold("More", "_")}},
+		{"a bold space (`*`) between italic Zed (`*`) and italic More (`_`)", []*Node{italic("Zed", "*"), bold(" ", "*"), italic("More", "_")}},
+		{"a bold space (`*`) between italic Zed (`_`) and italic More (`*`)", []*Node{italic("Zed", "_"), bold(" ", "*"), italic("More", "*")}},
+		{"an italic space (`*`) between bold Zed (`*`) and bold More (`_`)", []*Node{bold("Zed", "*"), italic(" ", "*"), bold("More", "_")}},
+	} {
+		add(writerTreeRow{name: input.name}, "X\n", func(t *testing.T, doc *Node) {
+			t.Helper()
+			path := wordPath(t, doc, "X")
+			path[len(path)-2].Children = input.nodes
+		})
+	}
 
 	// A paragraph's final run of hard breaks, put in as nodes, as a transaction puts them in and an
 	// imported or a collaborator's document can hold them, since a second Shift+Enter at a
