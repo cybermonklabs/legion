@@ -663,6 +663,10 @@ func (r *statusRecorder) CIJob(context.Context, string, string, string) (dispatc
 	return dispatch.CIJob{}, nil
 }
 
+func (r *statusRecorder) ForwardMerges(context.Context, string, string, string, string) (dispatch.ForwardMergeAnswer, error) {
+	panic("the architect API does not read forward merges")
+}
+
 var _ dispatch.Client = (*statusRecorder)(nil)
 
 func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {

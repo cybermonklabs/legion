@@ -2,14 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/store/testdata"
@@ -212,7 +210,8 @@ func queuedRows(t *testing.T, store *Store) []fixBesideStepsRow {
 
 // The migration fixBesideStepsVersion adds what a fix beside the other steps of a task is recorded
 // in: plan_tasks.fixes_ci and fixes_settled, task_fixes and ci_failures, the fix's check and
-// bindings on step_starts, the fix and copies of a pending delivery, and three new outbox kinds.
+// bindings on step_starts, and the fix and copies of a pending delivery; its three outbox kinds are
+// record.OutboxKind constants with no store row.
 // It retains the commit columns that the step-commits migration already supplied. Over a store
 // the release before migrated, it settles positive-generation tasks off, leaves empty fix
 // tables, and keeps every queued row unchanged.
@@ -223,8 +222,7 @@ func queuedRows(t *testing.T, store *Store) []fixBesideStepsRow {
 // the review's start, the hold of each new reason is a plain hold whose task stays held with no
 // reason, as the release before holds the task of a plain hold, so its retry releases both
 // (record.Postgres.ReleaseTask), no pending delivery names a fix, and the schema is the release
-// before's, its outbox kind registry among it. The roll-forward's Migrate
-// then applies the migration again.
+// before's. The roll-forward's Migrate then applies the migration again.
 //
 // The control is a kept subtest: the same way back without its delete of the ci-failed notices
 // leaves notices the frozen notice decoder refuses, so the decoders can see the rows the way back
@@ -285,12 +283,6 @@ func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
 			if got := rowsAsText(t, store, read.query); !reflect.DeepEqual(got, read.want) {
 				t.Errorf("%s after the way back = %v, want %v", read.what, got, read.want)
 			}
-		}
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('fix_job_read', 'LEGION-208', '{}', 0, now(), '')`)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "outbox_kind_fkey" {
-			t.Errorf("a fix_job_read row after the way back = %v, want the release before's kind foreign key to refuse it", err)
 		}
 
 		if _, err := store.Migrate(ctx); err != nil {
@@ -383,16 +375,8 @@ func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
 		if edited == block {
 			t.Fatalf("the way back holds no delete of the ci_news rows to take out:\n%s", block)
 		}
-		// The foreign key would refuse deleting a kind that the retained row still references.
-		// Leave its registry row too, so the older decoder meets the control's queued row.
-		var kept []string
-		for _, line := range strings.Split(edited, "\n") {
-			if !strings.HasPrefix(line, "delete from outbox_kinds ") {
-				kept = append(kept, line)
-			}
-		}
 		store := fixBesideStepsStore(t)
-		runFixBesideStepsWayBack(t, store, strings.Join(kept, "\n"))
+		runFixBesideStepsWayBack(t, store, edited)
 		left := 0
 		for _, row := range queuedRows(t, store) {
 			if row.kind != "ci_news" {

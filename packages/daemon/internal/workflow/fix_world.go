@@ -79,7 +79,7 @@ func BesideFixTask(world FixWorld) (string, error) {
 		return "", err
 	}
 	standing.lines += besideStepSentence(at.engine.unboundFacts(issue, at.w, place, at.fix))
-	return task(issue, standing, report, at.pr, ""), nil
+	return task(issue, standing, report, at.pr, "")
 }
 
 // fixWorldAt is what the writers of a fix world's tasks read: an engine of the world's runtime and

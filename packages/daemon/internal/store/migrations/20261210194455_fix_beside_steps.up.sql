@@ -1,7 +1,8 @@
 -- 20261210194455_fix_beside_steps.up.sql — the fixes that run beside a task's other steps.
 -- Records whether a task's run takes fixes, each fix and CI failure, the check of a fix's step,
 -- the fix a step runs beside and its push branch, and the adoption of a fix's pending delivery.
--- Adds the outbox kinds that read a failed job, tell steps of CI and delete branches beside fixes.
+-- Its outbox kinds, which read a failed job, tell steps of CI and delete branches beside fixes,
+-- are Go constants alone.
 --
 -- plan_tasks.fixes_ci says the task's run takes a fix when a check that a CI job runs fails at the
 -- task's head (record.PlanTask.FixesCI). fixes_settled says its first plan selected that value,
@@ -38,10 +39,10 @@
 -- The kind fix_job_read reads a fix's failed job from Dispatch before the fix starts
 -- (record.FixJobRead), ci_news tells a step of a task a CI report or a change of Dispatch's state
 -- (record.CINews), and beside_branches_delete deletes the branches beside a fix on GitHub
--- (record.BesideBranchesDelete). Each kind is a row of outbox_kinds, which OutboxKinds introduced
--- in place of outbox_kind_check. These insertions preserve every other migration's rows, and
--- the way back deletes only these three rows. issues.hold_reason has no check, so the hold
--- reasons fix and ci need no schema.
+-- (record.BesideBranchesDelete). Each kind is a record.OutboxKind constant with no store row, as
+-- 20261207062440_drop_outbox_kinds makes every kind, so this migration writes no kind and its way
+-- back removes none. issues.hold_reason has no check, so the hold reasons fix and ci need no
+-- schema.
 --
 -- There is no down file: migrations here are forward-only. The way back is the transaction
 -- that ends this header (migrations.WayBack), run with every daemon of the database stopped
@@ -68,11 +69,14 @@
 -- message, which keeps its role and its body, the sentence the six were written beside. It takes
 -- the fix that owns a merge forward off the pull request's record of it and off each earlier
 -- landing it keeps, and leaves every other member and each landing in its order. Four
--- statements take the rows of every project: the kind rows removed below cannot be removed while
--- any outbox row references them, a pending delivery of a fix goes with the columns that name it,
--- and the reason check written again below refuses fix and ci on any task, so the task statement
--- takes those reasons off the tasks of every project. The delete of a pending delivery reads the
--- column through the row's JSON, so a later run, which finds the column dropped, deletes nothing.
+-- statements take the rows of every project: the two deletes of the fix's outbox kinds, since the
+-- way back of 20261207062440_drop_outbox_kinds, which a rollback past that migration runs after
+-- this one, adds outbox_kind_fkey again over every row of every project and refuses a row of a
+-- kind its list does not hold; the delete of a pending delivery of a fix, which goes with the
+-- columns that name it; and the task statement, since the reason check written again below
+-- refuses fix and ci on any task, so it takes those reasons off the tasks of every project. The
+-- delete of a pending delivery reads the column through the row's JSON, so a later run, which
+-- finds the column dropped, deletes nothing.
 -- An issue held for its fix or for its checks is a plain hold after the block, and its task stays
 -- held, with no reason, as the release before holds the task of a plain hold, so a retry of the
 -- release before releases both (record's ReleaseTask refuses a task that is not held). Each
@@ -104,7 +108,6 @@
 -- alter table plan_tasks drop column if exists fixes_ci, drop column if exists fixes_settled;
 -- alter table plan_tasks drop constraint plan_tasks_hold_reason_check;
 -- alter table plan_tasks add constraint plan_tasks_hold_reason_check check (hold_reason in ('', 'escalated', 'children'));
--- delete from outbox_kinds where kind in ('fix_job_read', 'ci_news', 'beside_branches_delete');
 -- delete from schema_version where version = 20261210194455;
 -- commit;
 alter table plan_tasks add column fixes_ci boolean not null default false,
@@ -145,6 +148,3 @@ alter table step_starts add column fix_check text not null default '',
 alter table pending_task_deliveries add column fix int not null default 0,
   add column fix_from text not null default '', add column move_to text not null default '';
 alter table pending_task_deliveries add column fix_branch text not null default '';
-
-insert into outbox_kinds (kind) values ('fix_job_read'), ('ci_news'), ('beside_branches_delete')
-  on conflict do nothing;

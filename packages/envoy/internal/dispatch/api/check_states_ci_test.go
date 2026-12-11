@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -171,16 +172,16 @@ func (r *ciRecordRig) expiresAt(owner, repo string, number int, sha string) time
 
 // stateCheckBlock is a `before_merge` check of ACME-1 that CI proves where its `ci_check`, as given,
 // names a run, and that holds results.
-func stateCheckBlock(id, ciCheck string, results ...model.CheckResult) model.CheckBlock {
-	return model.CheckBlock{BlockID: id, IssueKey: "ACME-1", ArtifactID: "verification", Text: "The unit tests pass.",
+func stateCheckBlock(id, ciCheck string, results ...displaymodel.CheckResult) displaymodel.CheckBlock {
+	return displaymodel.CheckBlock{BlockID: id, IssueKey: "ACME-1", ArtifactID: "verification", Text: "The unit tests pass.",
 		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break a unit test.", CICheck: ciCheck, Version: 1, Results: results}
 }
 
 // placedResult is a result a role recorded against check id at sha, placed at the head's basis
 // as the results route places one that stands there.
-func placedResult(id, role, verdict, sha string) model.CheckResult {
+func placedResult(id, role, verdict, sha string) displaymodel.CheckResult {
 	moved := false
-	return model.CheckResult{ID: "result-" + id + "-" + role, IssueKey: "ACME-1", CheckIssueKey: "ACME-1", CheckArtifactID: "verification",
+	return displaymodel.CheckResult{ID: "result-" + id + "-" + role, IssueKey: "ACME-1", CheckIssueKey: "ACME-1", CheckArtifactID: "verification",
 		CheckBlockID: id, CheckVersion: 1, Role: role, CommitSHA: sha, Verdict: verdict, CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
 		CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved}
 }
@@ -198,7 +199,7 @@ type ciStateWant struct {
 // results route's own rule for one subject (subjectState), the read's derived result placed at
 // the head as the route places it (deriveCIResults) and the check's recorded results as they are.
 // A check the read answered nothing for is an ordinary one, whose recorded results alone decide it.
-func stateOfCheck(check model.CheckBlock, head checkStateHead, answer checkStateCI, proved bool) ciStateWant {
+func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer checkStateCI, proved bool) ciStateWant {
 	placed := check
 	placed.Results = slices.Clone(check.Results)
 	var ci *model.CheckCI
@@ -278,8 +279,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	r := newCIRecordRig(t)
 	const owner, repo = "acme", "widgets"
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	unit := func(results ...model.CheckResult) []model.CheckBlock {
-		return []model.CheckBlock{stateCheckBlock("k3", "acme-unit", results...)}
+	unit := func(results ...displaymodel.CheckResult) []displaymodel.CheckBlock {
+		return []displaymodel.CheckBlock{stateCheckBlock("k3", "acme-unit", results...)}
 	}
 	readFailed := ciStateWant{state: model.PassStandsUnknown, reason: model.PassSubjectReasonReadFailed, ciCase: "read_failed", proved: true}
 	no := func(reason, ciCase string) ciStateWant {
@@ -299,7 +300,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		name    string
 		sha     string
 		prs     []checkStatePullRequest
-		checks  []model.CheckBlock
+		checks  []displaymodel.CheckBlock
 		write   func(sha string)
 		reader  *cistore.Reader
 		want    map[string]ciStateWant
@@ -404,7 +405,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	}
 	rows = append(rows,
 		row{name: "two names past 2,048 runes that share their first 2,048", prs: current(50),
-			checks: []model.CheckBlock{stateCheckBlock("k-long-a", failedName), stateCheckBlock("k-long-b", passedName)},
+			checks: []displaymodel.CheckBlock{stateCheckBlock("k-long-a", failedName), stateCheckBlock("k-long-b", passedName)},
 			write: func(sha string) {
 				for _, id := range []uint64{130, 131} {
 					object := long[id]
@@ -420,14 +421,14 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			},
 			want: map[string]ciStateWant{"k-long-a": no(model.PassSubjectReasonFail, "failure"), "k-long-b": yes}, settles: true},
 		row{name: "a ci_check padded with blanks, and one of blanks alone", prs: current(51),
-			checks: []model.CheckBlock{
+			checks: []displaymodel.CheckBlock{
 				stateCheckBlock("k-padded", "  acme-unit  "),
 				stateCheckBlock("k-blank", "   ", placedResult("k-blank", "tester", "pass", ciRecordSHA(51))),
 			},
 			write: func(sha string) { r.webhook(owner, repo, 51, sha, "acme-unit", 510, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-padded": yes, "k-blank": {state: model.PassStandsYes, roles: []string{"tester"}}}, settles: true},
 		row{name: "two blocks that name one job, one holding a recorded result", prs: current(52),
-			checks: []model.CheckBlock{
+			checks: []displaymodel.CheckBlock{
 				stateCheckBlock("k-recorded", "acme-unit", placedResult("k-recorded", "tester", "fail", ciRecordSHA(52))),
 				stateCheckBlock("k-sibling", "acme-unit"),
 			},

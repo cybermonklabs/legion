@@ -10,7 +10,7 @@
 -- fires nothing.
 --
 -- Its own migration, so the transaction holds issues' SHARE ROW EXCLUSIVE alone, for the catalog
--- write, which the census admits as catalog-only. The census answers 0.
+-- write.
 create trigger check_states_owe_issue_tree after update of repo, parent_key, project_key on issues
   for each row when ((old.repo, old.parent_key, old.project_key) is distinct from (new.repo, new.parent_key, new.project_key))
   execute function check_states_owe_issue_tree();

@@ -228,6 +228,13 @@ That `dispatch-pr-head-cleanup-after-<check>.json` is labeled with its actual te
 With both set, `prerequisites` validates the record before any service, broker request or model request.
 The live phase runs no Go build/run/install, module resolution, Bun install/build/pack, npm install or mise install.
 It still unpacks the supplied plugin packs and uses the existing `omp plugin install <local directory>` and `plugin list --json` mechanics.
+The exact record contains thirteen outputs, including five repository Go programs and the raw NATS server.
+Prebuilt startup invokes the attested `loopbackhost` executable with `-owner "$$"` for the driver's PID.
+It stops before NATS on claim failure.
+The raw server binds the claimed host with `-a`, and every NATS client URL uses that host.
+Ordinary startup still builds and claims through `packages/envoy/scripts/lib/nats-host.sh`.
+After services stop, cleanup attempts release through that helper before removing the workspace.
+Release is best effort, with the existing dead-owner recovery if a claim remains.
 With `LEGION_E2E_PREBUILT_INPUTS` absent, all original inline build and installation paths remain.
 
 Keep a separate record for each arm.
@@ -250,6 +257,7 @@ Output paths and the record live outside the checkout, except `dependencies`, wh
 | `envoy-listener` | Executable built from this arm's `packages/envoy/cmd/listener` |
 | `envoy-dispatch` | Executable built from this arm's `packages/envoy/cmd/dispatch` |
 | `dev-oidc-issuer` | Executable built from this arm's `packages/envoy/cmd/dev-oidc-issuer` |
+| `loopbackhost` | Executable built from this arm's `packages/envoy/internal/testnats/cmd/loopbackhost` |
 | `nats-server` | Executable of the module/version this arm's `packages/envoy/go.mod` requires |
 | `dependencies` | This arm's checkout after `bun install --frozen-lockfile --ignore-scripts`, including root and every workspace's `node_modules` |
 | `claude-envoy` | Plugin directory built with this arm's pinned Bun, including `dist/envoy-channel.js` and `legion/` |
@@ -264,7 +272,9 @@ Identity takes three steps of `lib/built-from.sh <root> <step> <record> <fixture
 `--check-inputs` runs in `prerequisites` and refuses any difference from the record.
 The effective tree starts at the production commit and includes every declared fixture copy from the independently supplied fixture revision.
 Each step reconstructs that tree in a temporary Git index and refuses any other source change.
-Recording and checking retain the existing Go VCS revision/modified check for all four Go programs; a VCS stamp alone cannot identify a second edit to an already dirty tree.
+Recording and checking retain the existing Go VCS revision/modified check for all five repository Go programs.
+A VCS stamp alone cannot identify a second edit to an already dirty tree or prove the executable's main package.
+The producer must build the actual `loopbackhost` package, not relabel another program.
 They also hold the NATS executable's module/version build information to this arm's `packages/envoy/go.mod`, the installed Bun to `.bun-version`, and Claude Code's `--version` to this arm's `packages/daemon/docker/claude-code/package.json`.
 Oh My Pi is held to its release archive: the archive's digest must equal `ARG OMP_SHA256`, and the `omp` output's bytes must equal the archive's one `<dir>/bin/omp`.
 Its CLI version is recorded as observed and never compared with the fork's tag, which holds more than the version the CLI prints.
@@ -332,6 +342,8 @@ go -C "$root/packages/envoy" build -buildvcs=true -o "$out/envoy-dispatch" ./cmd
 built envoy-dispatch "$out/envoy-dispatch"
 go -C "$root/packages/envoy" build -buildvcs=true -o "$out/dev-oidc-issuer" ./cmd/dev-oidc-issuer
 built dev-oidc-issuer "$out/dev-oidc-issuer"
+go -C "$root/packages/envoy" build -buildvcs=true -o "$out/loopbackhost" ./internal/testnats/cmd/loopbackhost
+built loopbackhost "$out/loopbackhost"
 nats_version=$(go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
 GOBIN="$out/nats-bin" go -C "$root/packages/envoy" install "github.com/nats-io/nats-server/v2@$nats_version"
 built nats-server "$out/nats-bin/nats-server"
@@ -366,6 +378,8 @@ GOTOOLCHAIN=local bash "$root/scripts/e2e/lib/built-from.sh" "$root" --check-inp
 
 Before releasing the Job outputs, exercise the native mismatch controls.
 An output digest changed in a copy of the record must be refused.
+An old twelve-output record without `loopbackhost`, or a record with an extra output, must be refused.
+A missing, relative, non-executable or changed `loopbackhost` output must be refused before live work.
 A record with the other arm's `legion` path and its correct byte hash must still be refused by the original VCS stamp check.
 An output whose `source_tree` names another tree, a changed fixture blob, fixture revision, prepared tree or production revision, and a changed recorded tool pin or observed version must be refused before live work.
 So must an `omp-archive` whose digest is not `ARG OMP_SHA256`, and an `omp` output that is not that archive's `bin/omp`.
@@ -417,7 +431,9 @@ The provisioned checkout must be a self-contained frozen install whose ignored f
 Its tracked and fixture files must have the modes a fresh worktree gets on the checker's host: a mode difference refuses, so correct the provisioning, never the validator.
 `scripts/red-at-base.test.sh` drives that staging and the unchanged `--check-inputs` on scratch repositories, with no model.
 
-The narrow existing checks for these seams are `claude-backend-choices.test.ts` (host choices, default NATS lifecycle, Claude Code and Oh My Pi reuse/fallback, routes and step-models reading), `install-plugin-profile.test.ts` (default pinned/explicit Oh My Pi selection, isolated local plugin installation and listing, and input refusals), and `claude-backend-bun-pin.test.ts` (refusal of an unpinned Bun before the rig).
-They cover the ordinary helper paths; the actual provisioned mismatch controls and real named runtime are still required for the prebuilt path.
+The narrow existing checks include `claude-backend-choices.test.ts` for credential routing and prebuilt claim refusals.
+They also include `install-plugin-profile.test.ts` for plugin selection, installation and input refusals, and `claude-backend-bun-pin.test.ts` for early Bun-pin refusal.
+`scripts/red-at-base.test.sh` covers thirteen-output attestation and staging refusals, not actual claimant ownership.
+The actual provisioned mismatch controls and real named runtime remain required for the prebuilt path.
 Run `bash -n` and the repository-pinned ShellCheck on the edited shell files, those named behavior tests, and `.github/scripts/select-e2e-proofs.test.sh` for the existing manifest contract.
 Do not replace those checks with a source-text or mock-echo test.

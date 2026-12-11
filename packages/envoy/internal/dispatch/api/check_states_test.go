@@ -353,7 +353,7 @@ func marksOf(t *testing.T, database *store.Store, issue string) int {
 // checkStateMark is one row of check_states_owed.
 type checkStateMark struct {
 	id       int64
-	failures int
+	failures int64
 	dueIn    time.Duration
 	dueAt    time.Time
 }

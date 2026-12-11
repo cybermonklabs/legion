@@ -1555,9 +1555,10 @@ jq -n --arg production "$prebuilt_base" --arg fixture "$prebuilt_head" '
    fixtures: ($ARGS.positional | map({path: .})), outputs: {}}' --args "${fixtures[@]}" >"$prepared"
 bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" --prepare-inputs "$prepared" "$prebuilt_head" >/dev/null
 source_tree="$(jq -er .source_tree "$prepared")"
-# The four Go programs, one build of the origin copied to four paths, with its VCS stamp.
+# The five repository Go outputs share one stamped fixture build. It is attestation data only,
+# never executed as a claimant and not a proof of address ownership.
 env -u GOFLAGS GOWORK=off GOTOOLCHAIN=local GOPROXY=off go -C "$origin" build -buildvcs=true -o "${outputs}/legion" ./cmd/program
-for program in envoy-listener envoy-dispatch dev-oidc-issuer; do
+for program in envoy-listener envoy-dispatch dev-oidc-issuer loopbackhost; do
   cp -- "${outputs}/legion" "${outputs}/${program}"
 done
 # nats-server: a stdlib-only module of the pinned path and version, from a module proxy of files.
@@ -1603,6 +1604,7 @@ built legion "${outputs}/legion"
 built envoy-listener "${outputs}/envoy-listener"
 built envoy-dispatch "${outputs}/envoy-dispatch"
 built dev-oidc-issuer "${outputs}/dev-oidc-issuer"
+built loopbackhost "${outputs}/loopbackhost"
 built nats-server "${outputs}/nats-bin/nats-server"
 built dependencies "$origin"
 built claude-envoy "${outputs}/claude-envoy"
@@ -1721,6 +1723,58 @@ prebuilt_checkout_before="$(tree_snapshot "$prebuilt_repo")"
 readonly origin_before prebuilt_checkout_before
 
 # ---- the prebuilt cases -----------------------------------------------------------------------------------
+# The complete fixture remains valid above. Mutate only the new claimant input in copies of its
+# record, then run the real validator. These are attestation refusals, not address-ownership tests.
+cp -- "${outputs}/loopbackhost" "${outputs}/loopbackhost-not-executable"
+chmod 0644 "${outputs}/loopbackhost-not-executable"
+for mode in --record-inputs --check-inputs; do
+  for change in twelve-outputs extra-output relative missing non-executable source-tree digest; do
+    [[ $change != digest || $mode == --check-inputs ]] || continue
+    case_name="prebuilt: ${mode} refuses the loopbackhost input with ${change}"
+    case $change in
+    twelve-outputs)
+      filter='del(.outputs.loopbackhost)'
+      why="has no schema 1 prebuilt-input contract with every output ${mode} needs"
+      ;;
+    extra-output)
+      filter='.outputs.unexpected = .outputs.loopbackhost'
+      why="has no schema 1 prebuilt-input contract with every output ${mode} needs"
+      ;;
+    relative)
+      filter='.outputs.loopbackhost.path = "loopbackhost"'
+      why='loopbackhost needs an absolute output path'
+      ;;
+    missing)
+      filter='.outputs.loopbackhost.path += ".missing"'
+      why='loopbackhost output is missing:'
+      ;;
+    non-executable)
+      filter='.outputs.loopbackhost.path += "-not-executable"'
+      why='loopbackhost is not an executable output:'
+      ;;
+    source-tree)
+      filter='.outputs.loopbackhost.source_tree = "another-tree"'
+      why='loopbackhost was built from source tree another-tree, not this arm'
+      ;;
+    digest)
+      filter='.outputs.loopbackhost.sha256 = "changed-digest"'
+      why='loopbackhost output digest does not match its provisioned record'
+      ;;
+    esac
+    refused="${scratch}/prebuilt-loopbackhost-refused.json"
+    jq "$filter" "$record" >"$refused"
+    refused_sum="$(sha256sum <"$refused")"
+    status=0
+    GOTOOLCHAIN=local bash "${origin}/scripts/e2e/lib/built-from.sh" "$origin" "$mode" \
+      "$refused" "$prebuilt_head" >"${scratch}/loopbackhost-refused.out" 2>"${scratch}/loopbackhost-refused.err" || status=$?
+    [[ $status != 0 ]] || fail "expected ${mode} to refuse ${change}"
+    grep -qF "$why" "${scratch}/loopbackhost-refused.err" ||
+      fail "expected ${mode} to refuse ${change} with: ${why}"
+    [[ $(sha256sum <"$refused") == "$refused_sum" ]] || fail 'a refused record changed'
+    expect_prebuilt_nothing_left
+  done
+done
+
 case_name='prebuilt: an e2e line reads GREEN on copies of the origin'"'"'s ignored files and a copy of the record that names its worktree'
 run_prebuilt "$(list prebuilt-staged "e2e $stand_in staged,probe $staged_files")" \
   LEGION_E2E_PREBUILT_INPUTS="$record" LEGION_E2E_PREBUILT_FIXTURE_REF="$prebuilt_head"

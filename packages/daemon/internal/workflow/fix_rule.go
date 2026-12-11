@@ -808,7 +808,11 @@ func (e *Engine) moveFromHold(ctx context.Context, tx pgx.Tx, s TaskScope, targe
 	if _, err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
 		return err
 	}
-	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, pr), StartReason: reason, StepWaitFrom: from, StartMovedBack: true}); err != nil {
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return err
+	}
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: from, StartMovedBack: true}); err != nil {
 		return err
 	}
 	return e.queueMovedNews(ctx, tx, issue)

@@ -29,11 +29,11 @@
 -- update (20261130131126): a skipped update writes nothing, closed_at included.
 --
 -- Three added nullable columns with no default, a function and a trigger: each statement changes
--- the catalog alone and reads no row, so the census admits the migration as catalog-only. The
--- alter takes ACCESS EXCLUSIVE on pull_request_heads to the commit, blocking reads as well as
--- writes until then; no statement scans or rewrites the table. The release before this one
--- neither reads nor writes the columns, and a write of it that closes a pull request sets
--- closed_at through the trigger, so it serves beside this one unchanged. The census answers 0.
+-- the catalog alone and reads no row. The alter takes ACCESS EXCLUSIVE on pull_request_heads to
+-- the commit, blocking reads as well as writes until then; no statement scans or rewrites the
+-- table. The release before this one neither reads nor writes the columns, and a write of it that
+-- closes a pull request sets closed_at through the trigger, so it serves beside this one
+-- unchanged.
 alter table pull_request_heads
   add column closed_at timestamptz,
   add column opened_at timestamptz,

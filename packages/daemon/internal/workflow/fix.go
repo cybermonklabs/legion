@@ -191,7 +191,7 @@ func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record
 	// start raises, so it speaks them, in the words a running fix's message carries.
 	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(fixing, fix, facts.Branch, facts.FixDir, w.Branch)
 	standing.lines = sentences + standing.lines
-	return task(fixing, standing, record.PhaseRow{}, pr, ""), nil
+	return task(fixing, standing, record.PhaseRow{}, pr, "")
 }
 
 // alsoFailedSentence is the sentence a fix's task says of another check whose failure at head the

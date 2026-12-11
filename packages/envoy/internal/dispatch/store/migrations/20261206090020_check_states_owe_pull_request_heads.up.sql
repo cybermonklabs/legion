@@ -16,7 +16,7 @@
 -- title, the URL or the times of a read.
 --
 -- Its own migration, so the transaction holds pull_request_heads' SHARE ROW EXCLUSIVE alone, for
--- the catalog write, which the census admits as catalog-only. The census answers 0.
+-- the catalog write.
 create trigger check_states_owe_head_insert after insert on pull_request_heads
   for each row execute function check_states_owe_head();
 create trigger check_states_owe_head_update after update on pull_request_heads

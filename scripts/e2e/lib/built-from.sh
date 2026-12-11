@@ -49,7 +49,7 @@ if [ -n "$mode" ]; then
   root=$(realpath -e -- "$root")
   record=$(cat "$manifest")
   output_names='["claude", "claude-envoy", "dependencies", "dev-oidc-issuer", "envoy-dispatch",
-    "envoy-listener", "legion", "nats-server", "omp", "omp-archive", "pi-envoy", "pi-legion"]'
+    "envoy-listener", "legion", "loopbackhost", "nats-server", "omp", "omp-archive", "pi-envoy", "pi-legion"]'
   jq -e --argjson names "$output_names" --arg mode "$mode" '
     .schema == 1 and (.fixtures | type == "array") and
     (if $mode == "--prepare-inputs" then (.outputs // {} | type == "object")
@@ -114,7 +114,7 @@ if [ -n "$mode" ]; then
   # files they name, so a copy that splits or keeps them reads the same. The dependencies output is
   # the installed checkout, including root AND workspace node_modules; only VCS metadata is omitted.
   declare -A digests=()
-  for name in legion envoy-listener envoy-dispatch dev-oidc-issuer nats-server dependencies claude-envoy pi-envoy pi-legion claude omp-archive omp; do
+  for name in legion envoy-listener envoy-dispatch dev-oidc-issuer loopbackhost nats-server dependencies claude-envoy pi-envoy pi-legion claude omp-archive omp; do
     path=$(jq -er --arg name "$name" '.outputs[$name].path | strings | select(startswith("/"))' <<<"$record") ||
       refuse "$name needs an absolute output path"
     built_tree=$(jq -r --arg name "$name" '.outputs[$name].source_tree // empty' <<<"$record")
@@ -150,7 +150,7 @@ if [ -n "$mode" ]; then
   done
 
   binaries=()
-  for name in legion envoy-listener envoy-dispatch dev-oidc-issuer; do
+  for name in legion envoy-listener envoy-dispatch dev-oidc-issuer loopbackhost; do
     binaries+=("$(jq -r --arg name "$name" '.outputs[$name].path' <<<"$record")")
   done
   # Preserve the original Go VCS stamp/modified check as well as the recorded tree and digests.

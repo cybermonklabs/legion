@@ -3,63 +3,45 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// laterKind stands for an outbox kind another migration registers before the fix migration.
-// The upgrade and way back must preserve both its row in outbox_kinds and its queued work.
-const laterKind = "merge_holds_changed"
-
-// queueKind queues one outbox row of kind for issue, and answers the error the insert met.
-func queueKind(store *Store, kind, issue string) error {
-	_, err := store.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, '{}'::jsonb, 0, now(), '')`, kind, issue)
-	return err
-}
-
-// The fix migration registers its own kinds without rewriting another migration's list. A kind
-// already registered, with queued work, survives both the upgrade and this migration's way back.
-func TestTheFixMigrationKeepsEveryKindAnotherMigrationAdded(t *testing.T) {
+// The fix migration writes no list of kinds: the store takes a row of any kind
+// (20261207062440_drop_outbox_kinds), so the fix's kinds are constants of record.OutboxKind alone.
+// A row of another release's kind (laterReleasesKind) queued before the migration survives it, the
+// store then takes a row of each of the fix's kinds with no row registering it, and the way back
+// deletes the rows of the fix's kinds alone, leaving each row of the other kind.
+func TestTheFixMigrationKeepsAnotherKindsRowsAndTakesItsOwnKindsUnregistered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, fixBesideStepsVersion-1)
-	if _, err := store.Pool().Exec(ctx, `insert into outbox_kinds (kind) values ($1) on conflict do nothing`, laterKind); err != nil {
-		t.Fatalf("register another migration's kind: %v", err)
-	}
-	if err := queueKind(store, laterKind, "LEGION-208"); err != nil {
-		t.Fatalf("queue a %s row before the fix migration: %v", laterKind, err)
+	if err := queueRowOfKind(store, laterReleasesKind); err != nil {
+		t.Fatalf("queue a %s row before the fix migration: %v", laterReleasesKind, err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
-			t.Fatalf("the fix migration on a database that registers %s failed with SQLSTATE %s: %v", laterKind, pgErr.Code, err)
+			t.Fatalf("the fix migration over a queued %s row failed with SQLSTATE %s: %v", laterReleasesKind, pgErr.Code, err)
 		}
-		t.Fatalf("the fix migration on a database that registers %s: %v", laterKind, err)
+		t.Fatalf("the fix migration over a queued %s row: %v", laterReleasesKind, err)
 	}
 
-	if got := rowsAsText(t, store, `select kind from outbox order by id`); len(got) != 1 || got[0] != laterKind {
-		t.Fatalf("the outbox after the fix migration = %v, want the waiting %s row", got, laterKind)
+	if got := rowsAsText(t, store, `select kind from outbox order by id`); len(got) != 1 || got[0] != laterReleasesKind {
+		t.Fatalf("the outbox after the fix migration = %v, want the waiting %s row", got, laterReleasesKind)
 	}
-	for _, kind := range []string{laterKind, "fix_job_read", "ci_news", "beside_branches_delete"} {
-		if err := queueKind(store, kind, "LEGION-208"); err != nil {
+	for _, kind := range []string{laterReleasesKind, "fix_job_read", "ci_news", "beside_branches_delete"} {
+		if err := queueRowOfKind(store, kind); err != nil {
 			t.Errorf("queue a %s row after the fix migration: %v", kind, err)
 		}
 	}
 
-	if _, err := store.Pool().Exec(ctx, `delete from outbox`); err != nil {
-		t.Fatalf("empty the outbox before the way back: %v", err)
-	}
 	runFixBesideStepsWayBack(t, store, wayBackOf(t, fixBesideStepsVersion, fixBesideStepsRelease))
-	if err := queueKind(store, laterKind, "LEGION-208"); err != nil {
-		t.Errorf("queue a %s row after the way back: %v, want it taken: the way back takes out the fix's kinds alone", laterKind, err)
-	}
-	for _, kind := range []string{"fix_job_read", "ci_news", "beside_branches_delete"} {
-		if err := queueKind(store, kind, "LEGION-208"); !refusedForItsKind(err) {
-			t.Errorf("queue a %s row after the way back = %v, want the foreign key's refusal, SQLSTATE 23503", kind, err)
-		}
+	if got := rowsAsText(t, store, `select kind from outbox order by id`); !slices.Equal(got, []string{laterReleasesKind, laterReleasesKind}) {
+		t.Errorf("the outbox after the way back = %v, want the two %s rows: the way back deletes the rows of the fix's kinds alone", got, laterReleasesKind)
 	}
 }

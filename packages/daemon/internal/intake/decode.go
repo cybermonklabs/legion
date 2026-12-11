@@ -573,8 +573,9 @@ func isIssueEvent(typ string) bool {
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
 // close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a check's state, a result's record and retraction,
-// a pull request reaching the issue or leaving it, and a deploy. An event of any other type is no fact.
+// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
+// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
+// type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
@@ -668,7 +669,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -1572,7 +1573,7 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	if !ok {
 		return nil, nil, "number is absent or not a pull request number"
 	}
-	if subject != githubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks" {
+	if subject != GitHubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks" {
 		return nil, nil, fmt.Sprintf("number %d is not the pull request its subject names", number)
 	}
 	headSHA, ok := rawString(raw, "sha")

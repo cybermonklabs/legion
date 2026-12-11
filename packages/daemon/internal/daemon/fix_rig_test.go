@@ -345,7 +345,7 @@ func (r *fixRig) publishPullRequest(action, head string, updated time.Time, more
 	if err != nil {
 		r.t.Fatalf("encode the %s payload: %v", action, err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), r.number)
+	subject := fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), r.number)
 	id := r.publish(subject, "github", fmt.Sprintf("pr-%d-%s-%s", r.number, action, head[:8]), string(payload))
 	r.fact("sent", "the pull_request %s of #%d at %s, updated_at %s, on %s, event %s", action, r.number, head, updated.Format(time.RFC3339), subject, id)
 	return id
@@ -363,7 +363,7 @@ func (r *fixRig) publishPush(from, to string) string {
 	if err != nil {
 		r.t.Fatalf("encode the push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", r.subjectRepo(), claim.IssueBranch(r.key))
+	subject := fmt.Sprintf("%s.push.branch.%s", r.githubSubjectPrefix(), claim.IssueBranch(r.key))
 	id := r.publish(subject, "github", fmt.Sprintf("push-%d-%s", r.number, to[:8]), string(payload))
 	r.fact("sent", "the push of %s onto %s on %s, event %s", to, from, subject, id)
 	return id
@@ -383,7 +383,7 @@ func (r *fixRig) publishReview(state, head, footer string) string {
 	if err != nil {
 		r.t.Fatalf("encode the review payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), r.number)
+	subject := fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), r.number)
 	id := r.publish(subject, "github", fmt.Sprintf("review-%d-%s", r.number, head[:8]), string(payload))
 	r.fact("sent", "the review App's %s of #%d at %s, footer %q, event %s", state, r.number, head, strings.TrimSpace(footer), id)
 	return id

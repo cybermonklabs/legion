@@ -116,7 +116,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 					t.Errorf("%s answered the %ss %v by meaning; a search of the present reads no %s window", row.target, kind, hits, kind)
 				}
 			}
-			w.served.detached.wait()
+			w.served.detached.Wait()
 			if record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record); record.Shape != row.shape {
 				t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, row.shape)
 			}
@@ -199,7 +199,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 			if !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 				t.Errorf("%s answered %v, want %v", row.target, answer.hits, row.want)
 			}
-			served.detached.wait()
+			served.detached.Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
 			embedded := slices.Contains(searchStepNames(record.Steps), searchStepEmbed)
 			if record.Shape != row.shape || embedded != (row.shape != searchShapeKeyword) {
@@ -728,7 +728,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 
 	until := time.Now().Add(time.Hour)
 	arguments := func(project string, projects []string, end *time.Time) []any {
-		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit}
+		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, viewer: everyProjectViewer}
 		return searchMeaningQueryArguments(subject, queryVector(), fixture.embedder.Identity())
 	}
 	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
@@ -803,7 +803,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	}
 
 	control := mainAt4975Statements(0).meaningEvery
-	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, every) {
+	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, withoutViewer(every)) {
 		problems, tested := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 		explaintest.RequireControlFails(t, "main's meaningEvery at 497581c7, "+plan.mode+" plan", "the control",
 			"a statement that reads comment or document windows from one that does not", plan.plan, func(tb testing.TB) {

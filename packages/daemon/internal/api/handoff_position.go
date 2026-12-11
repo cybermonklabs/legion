@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
@@ -109,8 +110,10 @@ func (p completionPosition) completed(role claim.Role, token claim.Token, id str
 
 // handoffPosition reads the task of completing, the claim of role that completes or that asks
 // what it owes, and, if named, the production check opened at checkOpenedAt. An unrecorded issue
-// is a position with no issue and no error.
-func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
+// is a position with no issue and no error. Where claimSnapshot is non-nil and no check is named,
+// it also reads the stored claim of completing into claimSnapshot through the same transaction, so
+// the claim and the issue it completes are read at one moment.
+func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time, claimSnapshot *supervise.Claim) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -126,43 +129,11 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
 			}
 		}
-		rows, err := s.records.Phases(ctx, tx, key)
+		pos, err := s.completionStanding(ctx, tx, issue, completing, role)
 		if err != nil {
 			return err
 		}
-		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), branch: claim.IssueBranch(key),
-			rows: rows}
-		counts := record.ImplementerCounts(rows)
-		if stored != nil {
-			task, ok := completingTask(*issue, stored, rows, completing)
-			if !ok {
-				pos.noStep = true
-			} else {
-				merging, merges := stored.MergingTask()
-				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
-				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
-				// A completion of a plan of several tasks is keyed and judged where its task
-				// stands, by the rule the workflow reads its copy of the issue for that task with
-				// (workflow's scopeStanding, over record.StandingOfTask), on the line that task
-				// walks, read from the plan as the workflow reads it (walkOfTask): a task whose
-				// agent runs no step, a late report, a step that waits or a stopped task among
-				// them, stands where its own place puts it. The merger's owed completion in
-				// verifying reaches the workflow rather than being refused as a finished task's,
-				// by the case of record.StandingOfTask that holds it. An issue whose plan holds
-				// one task is keyed and judged where it stands itself, as before tasks, wherever
-				// its task stands.
-				if len(stored.Tasks) > 1 {
-					standing := *issue
-					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
-					pos.issue = &standing
-				}
-			}
-		}
-		pos.pass = counts.Pass
+		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
 		if !pos.noStep {
 			prs, err := s.records.TaskPullRequestRows(ctx, tx, key)
 			if err != nil {
@@ -183,19 +154,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				return err
 			}
 		}
-		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
-			return err
-		}
-		// A fix runs its task's first implementation step again, so it is the implementer's work
-		// and no other role's. The fix is the completing task's (record.RunningFixOf), none for a
-		// completion of no task of the plan.
-		if role == claim.RoleImplementer && !pos.noStep {
-			if pos.fix, err = record.RunningFixOf(ctx, tx, s.records, issue, pos.task); err != nil {
+		if row, place, found := pos.roleRowFound(role); row.StepTask != "" {
+			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, place, pos.steps); err != nil {
 				return err
 			}
 		}
-		if row, place, found := pos.roleRowFound(role); row.StepTask != "" {
-			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, place, pos.steps); err != nil {
+		if claimSnapshot != nil && checkOpenedAt == nil {
+			if *claimSnapshot, err = store.ClaimTx(ctx, tx, completing); err != nil {
 				return err
 			}
 		}
@@ -203,6 +168,82 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		return nil
 	})
 	return position, err
+}
+
+// selectCompletion supplies the phase a completion by role is of and the run of any no-phase retro
+// c serves. The phase is phase.Of's, with at itself as the architect's fallback, never overridden
+// by the retro. An implementer whose task's fix runs (record.RunningFixOf, fix) completes
+// implementing, the phase of the step the fix runs again. The run is exactly servedRetroRun's: a
+// retained marker can outlast a report, whereas its retained-entry fallback requires an open
+// retro. These describe the call, not permission to complete. The completion route uses the
+// grant's role and the record the stored role. Both read c, at, retro and fix from one snapshot.
+func selectCompletion(role claim.Role, at phase.Phase, c *supervise.Claim, token claim.Token, retro *record.RunRetro, fix *record.TaskFix) (phase.Phase, uint64) {
+	of := phase.Of(role, at)
+	if of == "" {
+		of = at
+	}
+	if fix != nil {
+		of = phase.Implementing
+	}
+	return of, servedRetroRun(*c, token, retro)
+}
+
+// completionStanding is the position of a completion by the claim completing, of role, of issue,
+// read through tx: issue's phases rows, the plan of its generation, the newest retro after a close
+// (record.Store.NewestRetroAfterClose), the task of the plan the completion is of
+// (completingTask), where the completion is keyed and judged, and, for the implementer, the fix of
+// that task that runs beside the issue's step (record.RunningFixOf), none for a completion of no
+// task of the plan: a fix runs its task's first implementation step again, so it is the
+// implementer's work and no other role's. Its caller reads issue through the same tx. It is the one
+// owner of the retro and fix reads that completion selection needs (selectCompletion), so every
+// caller reads them once in the same snapshot. It reads no tree root, pull request or check.
+func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, role claim.Role) (completionPosition, error) {
+	key := issue.Key
+	rows, err := s.records.Phases(ctx, tx, key)
+	if err != nil {
+		return completionPosition{}, err
+	}
+	stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return completionPosition{}, err
+	}
+	pos := completionPosition{issue: issue, recorded: issue, branch: claim.IssueBranch(key), rows: rows}
+	counts := record.ImplementerCounts(rows)
+	if stored != nil {
+		task, ok := completingTask(*issue, stored, rows, completing)
+		if !ok {
+			pos.noStep = true
+		} else {
+			merging, merges := stored.MergingTask()
+			pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			// A completion of a plan of several tasks is keyed and judged where its task
+			// stands, by the rule the workflow reads its copy of the issue for that task with
+			// (workflow's scopeStanding, over record.StandingOfTask), on the line that task
+			// walks, read from the plan as the workflow reads it (walkOfTask): a task whose
+			// agent runs no step, a late report, a step that waits or a stopped task among
+			// them, stands where its own place puts it. The merger's owed completion in
+			// verifying reaches the workflow rather than being refused as a finished task's,
+			// by the case of record.StandingOfTask that holds it. An issue whose plan holds
+			// one task is keyed and judged where it stands itself, as before tasks, wherever
+			// its task stands.
+			if len(stored.Tasks) > 1 {
+				standing := *issue
+				standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
+				pos.issue = &standing
+			}
+		}
+	}
+	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
+		return completionPosition{}, err
+	}
+	if role == claim.RoleImplementer && !pos.noStep {
+		if pos.fix, err = record.RunningFixOf(ctx, tx, s.records, issue, pos.task); err != nil {
+			return completionPosition{}, err
+		}
+	}
+	pos.pass = counts.Pass
+	return pos, nil
 }
 
 // completingTask is the task of stored, the plan of issue's run, whose step the claim completing

@@ -1,0 +1,11 @@
+-- 20261210230405_pull_request_heads_ci_expiry.down.sql
+--
+-- The rollback an operator runs by hand, outside a transaction: DROP INDEX CONCURRENTLY refuses to
+-- run inside one, and no runner applies a rollback script. Nothing depends on the index, so it can
+-- be dropped on its own with any release serving: a release that carries 20261210230405 reads the
+-- same due heads without it, more slowly (cireconcile's dueHeadsQuery). The drop takes SHARE
+-- UPDATE EXCLUSIVE on pull_request_heads, which no read or write of the table waits on, and waits
+-- for every transaction that holds a lock on the table. It leaves the migration's version row, so
+-- no boot builds the index again; 20261210230405_pull_request_heads_ci_expiry.up.sql's statement,
+-- run by hand, does.
+drop index concurrently if exists pull_request_heads_ci_expiry;

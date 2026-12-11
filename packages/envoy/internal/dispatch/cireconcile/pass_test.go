@@ -669,6 +669,61 @@ func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	}
 }
 
+// Where a pass's read of a head whose CI still runs lands decides whether the head is stamped.
+// Beside a listener that marks records, a head has a marked record of ci-ok's run 1, finished, and
+// an unmarked record of its run runningRunID in progress under the other spelling of the
+// repository's name, and GitHub still lists that run in progress. The look before the read
+// (cistore's CarriesHead) answers the head uncarried, since the settler's fold holds the run in
+// progress and neither record is one the listener asks a read of, so the pass reads the head's
+// check runs once and writes what GitHub answered under the name GitHub gives the repository. Where
+// the unmarked record is under that name, the read lands in it, which stays unmarked, and the head
+// is left unread to read again. Where the marked record is, the read writes the running run into
+// it, a marked record that waits on an end, which the listener asks reads of, and the head is
+// stamped. The control is a look that folds nothing, which stamps both heads with no read.
+func TestAReadOfAHeadWhoseRunStillRunsIsStampedOnlyWhereItLandsInAMarkedRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// marked and unmarked are the owner and name the marked record of the finished run and the
+		// unmarked record of the running run are keyed under.
+		marked, unmarked [2]string
+		stamped          bool
+	}{
+		{"the unmarked record under GitHub's name", [2]string{rowOwner, rowName}, [2]string{gitHubOwner, gitHubName}, false},
+		{"the marked record under GitHub's name", [2]string{gitHubOwner, gitHubName}, [2]string{rowOwner, rowName}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.besideAListenerThatMarksRecords()
+			pull := head(312)
+			h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+			h.putRecordAt(row.marked[0], row.marked[1], pull, h.marked(h.completedRecord()))
+			h.putRecordAt(row.unmarked[0], row.unmarked[1], pull, h.runningRecord())
+			h.github.setCheckRuns(gitHubRepository, pull.sha, unfinished(atHead(gitHubRepository, pull.sha,
+				checkRun(runningRunID, "ci-ok", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))))
+
+			from := h.github.count()
+			h.pass()
+
+			if asked := len(h.github.sincePath(from, runsOf(pull))); asked != 1 {
+				t.Errorf("the pass read the check runs of the head whose finished marked record hides a running run %d times, want once", asked)
+			}
+			landed := h.stateAt(gitHubRepository, pull.number, pull.sha)
+			if landed == nil || landed.Webhook != row.stamped || landed.Checks["ci-ok"].CheckRunID != runningRunID || landed.Checks["ci-ok"].Status != "in_progress" {
+				t.Errorf("the record under GitHub's name after the read is %+v, want run %d in progress, marked %t", landed, runningRunID, row.stamped)
+			}
+			want := ""
+			if row.stamped {
+				want = pull.sha
+			}
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != want {
+				t.Errorf("the head is stamped read at %q after the read, want %q", read, want)
+			}
+		})
+	}
+}
+
 // githubActionsApp is GitHub Actions' own App id, which its check suites carry.
 const githubActionsApp = 15368
 

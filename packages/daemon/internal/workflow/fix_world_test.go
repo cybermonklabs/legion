@@ -64,8 +64,8 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		beside = task(issue, at, report, pr, "")
-		return nil
+		beside, err = task(issue, at, report, pr, "")
+		return err
 	})
 
 	world := FixWorld{Issue: "LEGION-208", Title: "root", Repository: statesRepo, Generation: 1, Workspace: workspace,

@@ -121,13 +121,16 @@ capture's own):
                                 GitHub, the stand-in ghstandin below, for the commit of a result
                                 recorded at that pull request's head (write 83)
 
-artifact.digest and both forms of check.state_changed have no captured pair here.
-No Dispatch at the head writes artifact.digest: its row builds the whole event in Go from
-packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent (hash_gate_test.go).
-The check-state check form and set form are built from the shared contract fixture
+artifact.digest has no pair here: no Dispatch at the head writes it. Its row builds the whole event
+in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent
+(hash_gate_test.go), and serves that event as both the envelope and the feed's answer; that row is
+no capture.
+check.state_changed has no pair here either: no Dispatch of this source writes it. Its row builds
+the whole event in Go from the check form of
 packages/contracts/fixtures/dispatch-events/check-state-changed.json through checkStateEvent
-(decode_check_state_test.go). Each row serves its event in the envelope and as the feed's answer;
-these rows are no captures.
+(decode_check_state_test.go), in an Envoy envelope of the digest's shape (checkStatePair,
+dispatch_readback_rig_test.go), and serves that event as both the envelope and the feed's answer;
+that row is no capture either.
 
 The key each divergent stored row changes: the stored event is the captured feed answer with its
 `seq` changed and with this one key changed, which decodes to one more field of the fact:
@@ -136,6 +139,7 @@ The key each divergent stored row changes: the stored event is the captured feed
   artifact.changes_requested                   payload.reason         DispatchArtifact.Reason
   artifact.version                             payload.version.number DispatchArtifact.Version
   artifact.digest (Go-built)                   payload.version        DispatchArtifact.Version
+  check.state_changed (Go-built)               payload.head           DispatchCheckState.Head
   ask.opened                                   payload.author         DispatchAskOpened.AuthorSession
   ask.opened, ask.answered, ask.resolved restored
                                                payload.id             DispatchAskRestored.Ask
@@ -151,8 +155,6 @@ The key each divergent stored row changes: the stored event is the captured feed
   issue.claimed                                payload.claim.actor    DispatchClaim.ClaimedBy
   issue.released                               the stored release's `claim` is null, against a
                                                delivered copy whose `claim` names a holder
-  check.state_changed check form (Go-built)    payload.state          DispatchCheckState.State
-  check.state_changed set form (Go-built)      payload.serial         DispatchCheckState.Serial
   result.recorded                              payload.verdict        DispatchResultChanged.Verdict
   result.retracted                             payload.result_id      DispatchResultChanged.ResultID
   issue.pull_request_attribution_changed, deploy.recorded

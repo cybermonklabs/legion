@@ -639,26 +639,37 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 	return pair
 }
 
-// digestPair builds the artifact.digest pair from its shared contract fixture rather than a
-// capture: no Dispatch at the head writes artifact.digest, so its event is packages/contracts'
-// hash-gate fixture in the event's envelope (hashGateEvent), event 9041 of ACME-7 at sequence 41,
-// and the Envoy envelope carries that event on the subject Dispatch's publisher would name it by.
+// digestPair is a pair of the read-back that is no capture (checkStatePair is the other): no
+// Dispatch at the head writes artifact.digest, so its event is packages/contracts' hash-gate
+// fixture in the event's envelope (hashGateEvent), event 9041 of ACME-7 at sequence 41, and the
+// Envoy envelope carries that event on the subject Dispatch's publisher would name it by.
 func digestPair(t *testing.T) capturedPair {
 	t.Helper()
 	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
 	event := hashGateEvent(t, "artifact-digest.json", 41, "2026-11-27T18:00:01.5Z", dispatch.Actor{Kind: "system", ID: "digest-fill"})
-	return sharedContractPair(t, subject, event)
+	envelope := editedJSON(t, envelopeJSON(t, "dispatch-9041", "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair := pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
 }
 
-// sharedContractPair wraps a shared contract's Dispatch event in its Envoy envelope, with the
-// event's id and the subject Dispatch's publisher would name it by.
-func sharedContractPair(t *testing.T, subject string, event []byte) capturedPair {
+// checkStatePair is the other pair of the read-back that is no capture: no Dispatch of this source
+// writes check.state_changed, so its event is the check form of packages/contracts'
+// check-state-changed fixture in the event's envelope (checkStateEvent), event 941 of ACME-1 at
+// sequence 41, and the Envoy envelope carries that event on the subject Dispatch's publisher would
+// name it by, in the shape digestPair's has.
+func checkStatePair(t *testing.T) capturedPair {
 	t.Helper()
-	pair := pairOf(t, event, nil)
-	pair.subject = subject
-	pair.envelope = editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
-		fields["topic"] = pair.subject
+	const subject = "notifications.dispatch.issue.ACME-1.check.state_changed"
+	fixture := readCheckStateChangedFixture(t)
+	event := checkStateEvent(t, fixture, "ACME-1", 41, fixture.CheckForm)
+	envelope := editedJSON(t, envelopeJSON(t, "dispatch-941", "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
 	})
+	pair := pairOf(t, event, envelope)
+	pair.subject = subject
 	return pair
 }
 

@@ -37,8 +37,8 @@ const liveRepo = "acme/widgets"
 // the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, serves the event log a test seeds of an issue
-// (logEvents) to the daemon's read of it after a cursor, recording each such read (logReads), and
-// takes the record of each step the daemon
+// (logEvents) to the daemon's read of it after a cursor, recording each such read (issueLogReads),
+// and takes the record of each step the daemon
 // writes (putStep), the rating a retro gave the plan (putRating), the experiment and the variant of
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
@@ -335,8 +335,9 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 	}
 }
 
-// logReads is every read of key's separately seeded cursor log (serveLog), as key>after, in order.
-func (b *liveDispatch) logReads(key string) []string {
+// issueLogReads is every read of key's separately seeded cursor log (serveLog), as key>after, in
+// order.
+func (b *liveDispatch) issueLogReads(key string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var reads []string
@@ -362,17 +363,17 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// The read of an issue's event log after a cursor, which every boot makes (servedBootCall), is
-	// answered from the log the test seeded, before servedBootCall answers it as an empty log.
-	// A fed issue reads its stored events (logAfter); otherwise the separately seeded cursor log
-	// is served (serveLog). A read by id is always answered from the stored events (readEvent).
+	// answered from the log the test fed (feed, logAfter) or seeded (logEvents, serveLog), before
+	// servedBootCall answers it as an empty log. A read by id is always answered from the stored
+	// events (readEvent).
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
 		if b.feeds(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
-		} else {
-			b.serveLog(key, req, w)
+			return
 		}
+		b.serveLog(key, req, w)
 		return
 	}
 	// A document's approval the test showed (approve), as Dispatch answers it with no hash-gate
