@@ -135,12 +135,12 @@ fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
-# The service: it writes its pid and then waits, so its arguments and its children's can be read while
-# it runs. It writes the pid last, from the program it then waits in, and execs nothing after: inside
-# an exec Linux reads /proc/<pid>/environ as empty until it has laid out the new program's
-# environment (create_elf_tables in fs/binfmt_elf.c), so a pid written before an exec can be read in
-# that gap. It waits in bash's own read, on a fifo it holds open at both ends, for at most 600 s. It is
-# given the descriptor a held start hands over and never binds a port itself.
+# The service: it writes its pid and then waits, so its arguments can be read while it runs. It
+# writes the pid last, from the program it then waits in, and execs nothing after: inside an exec
+# Linux reads /proc/<pid>/environ as empty until it has laid out the new program's environment
+# (create_elf_tables in fs/binfmt_elf.c), so a pid written before an exec can be read in that gap.
+# It waits in bash's own read, on a fifo it holds open at both ends, for at most 600 s. It is given
+# the descriptor a held start hands over and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
