@@ -68,12 +68,6 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			}
 			b, _ := json.Marshal(fixture.Configurations)
 			json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)})
-		case "/repos/acme/widgets/actions/workflows/cache-upload.yaml/runs":
-			json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []workflowRun{fixture.Upload.Run}})
-		case "/repos/acme/widgets/actions/runs/102/attempts/1/jobs":
-			fmt.Fprint(w, `{"jobs":[{"id":99,"name":"upload"}]}`)
-		case "/repos/acme/widgets/actions/jobs/99/logs":
-			fmt.Fprint(w, fixture.Upload.Log)
 		default:
 			for _, id := range []string{"1", "3", "6", "7", "8"} {
 				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/60"+id+"/zip" {
