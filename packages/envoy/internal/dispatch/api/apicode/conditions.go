@@ -403,8 +403,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
-	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
+	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.

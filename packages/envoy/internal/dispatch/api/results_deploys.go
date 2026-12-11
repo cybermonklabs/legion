@@ -269,6 +269,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 		compared.deployReason = "read_failed"
 		return compared
 	}
+	var commitRepo *string
+	if scope := c.server.ciRepoScope(check); scope != "" {
+		repo, commitRepo = &scope, &scope
+	}
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}
 	}
@@ -288,7 +292,9 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	for _, deploy := range answer.deploys {
 		if deploy.Program == compared.program {
 			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey})
+			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
+				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
+			})
 			return compared
 		}
 	}

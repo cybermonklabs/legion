@@ -97,6 +97,13 @@ type doneByChecksOptions struct {
 	// Dispatch's (scratchDispatch.base), such as a proxy's in front of it; nil is the scratch
 	// Dispatch's own address.
 	dispatchURL func(scratch string) string
+	// githubURL optionally routes the existing GitHub stand-in beside another repository's.
+	// Both Dispatch and the daemon use this address.
+	githubURL func(primary string) string
+	// seedStagedDocuments seeds initial documents with DISPATCH_TEST_CREATE_STAGED=1, then
+	// restarts the scratch Dispatch without it so all daemon reads and writes run on the
+	// real staged schema.
+	seedStagedDocuments bool
 }
 
 // doneByChecksIssueSpec is one issue a run makes, in Dispatch and in the daemon's store: its title,
@@ -157,12 +164,20 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		t.Fatal(err)
 	}
 	standIn := newDoneByChecksGitHub(t)
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
+	githubURL := standIn.url
+	if options.githubURL != nil {
+		githubURL = options.githubURL(githubURL)
+	}
+	var dispatchEnv []string
+	if options.seedStagedDocuments {
+		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+	}
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in
 	// here. That stand-in holds the pull requests, and the rig merges each itself (mergeOf), so the
 	// stepRecordsGitHub holds none.
 	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
-		github: &stepRecordsGitHub{t: t, url: standIn.url}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
+		github: &stepRecordsGitHub{t: t, url: githubURL}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
 		standIn: standIn}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -187,6 +202,13 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
+	}
+	if options.seedStagedDocuments {
+		r.dispatch.stop()
+		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
+			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
+		})
+		r.dispatch.start()
 	}
 	if made[0].Key != doneByChecksIssue {
 		t.Fatalf("Dispatch made the project's first issue %q, want %s", made[0].Key, doneByChecksIssue)

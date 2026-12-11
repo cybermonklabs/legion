@@ -1504,6 +1504,7 @@ go_test(
         "reply_quote_delivery_test.go",
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
+        "repository_applicability_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",

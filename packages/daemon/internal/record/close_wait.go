@@ -1,13 +1,18 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // CloseFacts is what an issue's close is judged on, read in one transaction (workflow's
@@ -21,8 +26,12 @@ type CloseFacts struct {
 	// every basis of a read that names no repository of its own.
 	Repo string
 	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first
-	// merge. A read decides a check only where it holds this merge.
+	// merge. Unscoped checks retain this snapshot; scoped checks select from Merges.
 	Merge Merge
+	// Merges are the merged pull requests of this issue's actual set, not another issue's.
+	// Scoped checks select their repository's newest merge independently of Merge.
+	Merges  []Merge
+	Renames ghrepo.Renames
 	// Entered is the issue's newest entry into verifying, the stored wait's `entered`: a read
 	// counts only where it began after it. Zero before the issue's first entry.
 	Entered time.Time
@@ -50,6 +59,69 @@ type CloseFacts struct {
 	// OpenChange says that a next change of the issue has started and has neither merged nor
 	// ended.
 	OpenChange bool
+}
+
+// CloseCheckFacts reads the repository-specific merges used by close and look decisions.
+// It reads no set for unscoped checks, whose primary-snapshot behavior is unchanged.
+func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
+	facts := CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
+	scoped := false
+	for _, check := range checks {
+		if strings.TrimSpace(check.CIRepo) != "" {
+			scoped = true
+			break
+		}
+	}
+	if !scoped {
+		return facts, nil
+	}
+	sets, err := records.PullRequestSetsOf(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return CloseFacts{}, err
+	}
+	for _, pull := range sets[issue.Key] {
+		if IssueMerged(&pull) {
+			facts.Merges = append(facts.Merges, pull.MergeSnapshot())
+		}
+	}
+	return facts, nil
+}
+
+// CheckMerge is the merge a check must prove. Unscoped checks retain the recorded primary
+// snapshot. Explicit scope selects only that repository's newest actual merge; an invalid
+// repository or an unordered set of merges supplies no authority.
+func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
+	scope := strings.TrimSpace(check.CIRepo)
+	if scope == "" {
+		return f.Merge, true
+	}
+	scope = ghconfig.RepositoryName(scope)
+	if _, err := ghrepo.Parse("check repository", scope); err != nil {
+		return Merge{}, false
+	}
+	var newest Merge
+	if f.Renames.Same(scope, f.Merge.Repo) {
+		newest = f.Merge
+	}
+	for _, merge := range f.Merges {
+		if !f.Renames.Same(scope, merge.Repo) || merge.Number == newest.Number && f.Renames.Same(merge.Repo, newest.Repo) {
+			continue
+		}
+		if newest.Merged() && (newest.MergedAt.IsZero() || merge.MergedAt.IsZero()) {
+			return Merge{}, false
+		}
+		if !newest.Merged() || merge.MergedAt.After(newest.MergedAt) || merge.MergedAt.Equal(newest.MergedAt) && merge.Number > newest.Number {
+			newest = merge
+		}
+	}
+	return newest, newest.Merged()
+}
+
+func (f CloseFacts) basisRepository(basis dispatch.CheckBasis) string {
+	if basis.Repo == "" {
+		return f.Repo
+	}
+	return basis.Repo
 }
 
 // CloseWait is what an issue's close waits for. Done is true only where nothing is listed and
@@ -152,9 +224,9 @@ type CheckWait struct {
 
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
-// AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
-// only where another attributed pull request supplies the before_merge subjects and none names
-// that head: the close takes only its before_merge checks' answers. Children is each child of the
+// AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>),
+// supplementing an unscoped before_merge check whose current subjects do not name that head
+// in its actual repository. Children is each child of the
 // issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
 // the Verification document's newest approval and what it approved, nil where the issue has no
 // Verification document. MergeAncestry is positive directed evidence collected by the daemon,
@@ -332,8 +404,8 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
-//   - A before_merge check: its subject whose basis.commit is the newest merge's final head, else
-//     the check in the read at that head (atMergeHead), which names that head as its one basis.
+//   - A before_merge check: its subject at the selected repository's final head, else, for the
+//     primary head alone, the check in atMergeHead, whose named basis must hold that head.
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
@@ -346,8 +418,9 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 		if !named {
 			return CheckWait{}, false
 		}
-		if basis.Branch == f.Merge.Base {
-			return CloseCheckOf(check), sameCommit(basis.MergeCommit, f.Merge.SHA)
+		merge, _ := f.CheckMerge(check)
+		if basis.Branch == merge.Base {
+			return CloseCheckOf(check), sameCommit(basis.MergeCommit, merge.SHA)
 		}
 		return CloseCheckOf(check), true
 	case dispatch.CheckBeforeMerge:
@@ -356,22 +429,15 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 	return CheckWait{}, false
 }
 
-// mergeBranchBasis is the branch basis of check in the repository of the issue's newest merge: on
-// the merge's base branch where onBase is set, and otherwise the first, which for a default_branch
-// check is the repository's default branch, the one branch Dispatch compares such a check with. A
-// basis that names no repository is of the issue's own. It answers false where no such basis is
-// named, and where the merge's repository, base branch or commit is not known: no reader invents
-// one.
+// mergeBranchBasis selects a branch of the check's actual repository and merge.
+// A basis with no repository belongs to the issue's own repository.
 func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (dispatch.CheckBasis, bool) {
-	if f.Merge.Repo == "" || f.Merge.Base == "" || f.Merge.SHA == "" {
+	merge, known := f.CheckMerge(check)
+	if !known || merge.Repo == "" || merge.Base == "" || merge.SHA == "" {
 		return dispatch.CheckBasis{}, false
 	}
 	for _, basis := range check.ComparedWith {
-		repo := basis.Repo
-		if repo == "" {
-			repo = f.Repo
-		}
-		if basis.Kind != dispatch.CheckBasisBranch || !strings.EqualFold(repo, f.Merge.Repo) || onBase && basis.Branch != f.Merge.Base {
+		if basis.Kind != dispatch.CheckBasisBranch || !f.Renames.Same(f.basisRepository(basis), merge.Repo) || onBase && basis.Branch != merge.Base {
 			continue
 		}
 		return basis, true
@@ -389,20 +455,21 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 	if !named || basis.MergeCommit == "" {
 		return basis, false
 	}
-	if sameCommit(basis.MergeCommit, f.Merge.SHA) {
+	merge, _ := f.CheckMerge(check)
+	if sameCommit(basis.MergeCommit, merge.SHA) {
 		return basis, true
 	}
 	for _, proof := range ancestry {
-		if strings.EqualFold(proof.Repo, f.Merge.Repo) && proof.Base == f.Merge.Base &&
-			sameCommit(proof.RecordedMerge, f.Merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
+		if f.Renames.Same(proof.Repo, merge.Repo) && proof.Base == merge.Base &&
+			sameCommit(proof.RecordedMerge, merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
 			return basis, true
 		}
 	}
 	return basis, false
 }
 
-// LookTarget is the first accepted after_merge basis of a counted answer, or the recorded merge.
-// It changes only the normal look's target, never the merge or production check's identity.
+// LookTarget is the first accepted after_merge basis in the recorded merge's repository,
+// or the recorded merge itself. A source check never retargets the primary production check.
 // The caller checks the read's time before passing its already-decoded answer.
 func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	var target string
@@ -412,7 +479,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 			if !counts {
 				return f.Merge.SHA
 			}
-			if target == "" {
+			if target == "" && f.Renames.Same(f.basisRepository(basis), f.Merge.Repo) {
 				target = basis.MergeCommit
 			}
 		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
@@ -425,22 +492,21 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	return target
 }
 
-// checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of
-// the issue's newest merged pull request, which is the subject of the results read whose
-// basis.commit is that head, and where no subject names it, the check in the read at that head,
-// whose one basis names it. It answers false where neither read holds that head.
+// checkAtMergeHead reads the selected repository's final head in its actual repository.
+// Only the primary snapshot may use its named-head supplement; a source pass cannot replace it.
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
-	if f.Merge.Head == "" {
+	merge, known := f.CheckMerge(check)
+	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
 	for _, subject := range check.PassStands.Subjects {
-		if sameCommit(subject.Basis.Commit, f.Merge.Head) {
+		if sameCommit(subject.Basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
 			atHead := check
 			atHead.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
 			return CloseCheckOf(atHead), true
 		}
 	}
-	if atMergeHead == nil {
+	if atMergeHead == nil || !sameCommit(merge.Head, f.Merge.Head) || !f.Renames.Same(merge.Repo, f.Merge.Repo) {
 		return CheckWait{}, false
 	}
 	for _, read := range atMergeHead.Checks {
@@ -448,7 +514,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 			continue
 		}
 		for _, basis := range read.ComparedWith {
-			if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
+			if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, merge.Head) {
 				return CloseCheckOf(read), true
 			}
 		}

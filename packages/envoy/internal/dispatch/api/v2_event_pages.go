@@ -96,7 +96,7 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	pages, err := s.readIssueEventPagesV2(r.Context(), s.requestReader(r), query, before)
+	pages, err := s.readIssueEventPagesV2(r.Context(), query, before)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -104,11 +104,11 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The requesting reader is passed as on readOwnerEventsV2. In that reader's current path it
-// affects only payload hydration (attachAskEventFields), not event membership or these four
-// fields. This projection therefore performs no reader-dependent payload or graph reads.
+// The requesting reader affects only payload hydration (attachAskEventFields) in
+// readOwnerEventsV2, not event membership or these four fields. This projection therefore
+// performs no reader-dependent payload or graph reads.
 // The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
-func (s *server) readIssueEventPagesV2(ctx context.Context, _ model.Actor, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)

@@ -255,6 +255,7 @@ go_test(
         "one_answer_test.go",
         "openapi_document_e2e_test.go",
         "operating_limits_test.go",
+        "ordinary_ci_repo_settlement_test.go",
         "outbox_load_steps_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",

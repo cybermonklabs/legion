@@ -66,6 +66,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -229,6 +230,7 @@ go_test(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/pods",

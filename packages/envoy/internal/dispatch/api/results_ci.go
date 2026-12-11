@@ -498,16 +498,10 @@ type provedCI struct {
 	scope string
 }
 
-// ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
-// with (R3): that of the trimmed `ci_repo` of a check CI proves that carries one (ciRepoScopeOf),
-// and "" for every other check. The read sets check.CI for exactly the checks CI proves
-// (deriveCIResults), so the `ci_repo` of an ordinary check, one whose `ci_check` is missing or
-// breaks a rule of a check CI proves, scopes nothing.
+// ciRepoScope is a check's repository applicability, independent of CI derivation.
+// Invalid nonempty scope stays nonempty, so it never falls back to every repository.
 func (s *server) ciRepoScope(check displaymodel.CheckBlock) string {
-	if check.CI == nil {
-		return ""
-	}
-	return s.ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
+	return s.ciRepoScopeOf(strings.TrimSpace(check.CIRepo))
 }
 
 // ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
@@ -720,6 +714,9 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
 		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
 	}
+	// Keep the repository that actually produced this result, including on a named read
+	// whose comparison has no head subjects. Reuse the CI answer's retained name.
+	result.CommitRepo = &answer.Repo
 	return answer, &result
 }
 

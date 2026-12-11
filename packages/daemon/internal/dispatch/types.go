@@ -481,11 +481,13 @@ type IssueResults struct {
 // where none is, and whether a pass of it stands there. Subject is "" where the block names none,
 // which reads as CheckSubjectCode, and Program is "" where it names none. Its results are read by
 // the ids that decide its answer (PassStands.Results), so the list of every result is not kept.
+// CIRepo is repository applicability for ordinary and CI-derived checks, as Dispatch wrote it.
 type CheckBlock struct {
 	BlockID         string       `json:"block_id"`
 	ArtifactID      string       `json:"artifact_id"`
 	When            string       `json:"when"`
 	CICheck         string       `json:"ci_check,omitempty"`
+	CIRepo          string       `json:"ci_repo,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`

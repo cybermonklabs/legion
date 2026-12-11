@@ -325,7 +325,11 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return nil, "", "", err
 		}
 		if read.ReadAt.After(stored.Entered) {
-			target = (record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}).LookTarget(answer)
+			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+			if err != nil {
+				return nil, "", "", err
+			}
+			target = facts.LookTarget(answer)
 		}
 	}
 	return checks, unread, target, nil
@@ -413,9 +417,10 @@ const checkTaskLead = "Production check of "
 // hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
 // diagnostic.
 //
-// target is the merge production must carry and the after_merge result basis; "" keeps the
-// recorded merge. default_branch results still use the recorded merge. The production check's
-// identity and the recorded pull request and merge named in the task stay unchanged.
+// target is the merge production must carry and the unscoped after_merge result basis; ""
+// keeps the recorded merge. Unscoped default_branch results still use the recorded merge.
+// Scoped checks use their own repository's applicable merge. The production check's identity
+// and the recorded pull request and merge named in the task stay unchanged.
 //
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
 // so (viewSentence), as every phase task of the issue does. This text is the one place the look
@@ -462,6 +467,20 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		basis := merge
 		if block.When == dispatch.CheckAfterMerge {
 			basis = target
+		}
+		if strings.TrimSpace(block.CIRepo) != "" {
+			basis = ""
+			for _, compared := range block.ComparedWith {
+				if compared.Kind == dispatch.CheckBasisBranch && compared.MergeCommit != "" {
+					basis = compared.MergeCommit
+					break
+				}
+			}
+			if basis == "" {
+				fmt.Fprintf(&text, "\nCheck %s, when %s: Dispatch names no applicable merge in %s. Read its checks again before recording a result.",
+					block.BlockID, block.When, block.CIRepo)
+				continue
+			}
 		}
 		fmt.Fprintf(&text, "\nCheck %s, when %s: record its result at %s.", block.BlockID, block.When, resultCommit(block, basis))
 	}

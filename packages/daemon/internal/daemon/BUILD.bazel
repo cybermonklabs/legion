@@ -739,6 +739,7 @@ go_test(
         "repository_preparation_test.go",
         "repository_refresh_test.go",
         "repository_rename_test.go",
+        "repository_scoped_checks_test.go",
         "restart_spelling_test.go",
         "restore_normalize_test.go",
         "resume_at_send_test.go",
