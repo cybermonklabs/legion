@@ -74,7 +74,7 @@ test("the resume stand-in dates actual replies on its logical listener clock wit
   const { base, requests } = serveStandin(
     cleanup,
     (_url, body) => Response.json({ received: body }, { headers: { "x-preserved": "yes" } }),
-    () => ({ Date: new Date(now).toUTCString() })
+    { responseHeaders: () => ({ Date: new Date(now).toUTCString() }) }
   );
   const first = await fetch(`${base}/first`, { method: "POST", body: '{"number":1}' });
   expect(first.headers.get("date")).toBe(new Date(now).toUTCString());
@@ -101,7 +101,7 @@ test("a held stand-in reply reads the listener clock when the actual reply compl
       await settled("the held stand-in handler to be released", held.promise);
       return Response.json({ complete: true });
     },
-    () => ({ Date: at })
+    { responseHeaders: () => ({ Date: at }) }
   );
   cleanup.push(async () => held.resolve());
   const response = fetch(`${base}/held`);

@@ -9,8 +9,7 @@
 // bump that changes one is fixed here once.
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
@@ -26,6 +25,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { childTempEnv, linkOmpNatives } from "./omp-natives";
+import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
@@ -63,6 +63,15 @@ function paneEvidence(home: string): string | undefined {
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
  * a case writes none of them.
+ *
+ * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
+ * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
+ * neither its natives nor an extension a case writes there. It is under os.tmpdir() when that
+ * holds no '?' or '\', else under its closest ancestor that holds neither, else under this
+ * package's .cache/test-omp, else /tmp; the case fails naming what each base answered when none
+ * takes one (`ompScratch`, test-paths.ts). A base on
+ * another filesystem than the natives cache takes symlinks to it in place of hardlinks
+ * (omp-natives.ts's `linkTree`).
  */
 export async function ompRoot(
   binary: string,
@@ -74,7 +83,7 @@ export async function ompRoot(
   readonly sessions: string;
   readonly root: string;
 }> {
-  const root = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const root = ompScratch(prefix);
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
@@ -114,14 +123,19 @@ export function serveStandin(
     body: Record<string, unknown>,
     request: globalThis.Request
   ) => Response | Promise<Response>,
-  responseHeaders?: () => Readonly<Record<string, string>>
+  options?: {
+    readonly idleTimeout?: number;
+    readonly responseHeaders?: () => Readonly<Record<string, string>>;
+  }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
+  const { responseHeaders, ...serveOptions } = options ?? {};
   const server = Bun.serve({
     port: 0,
     // An address of its own, out of reach of a client of another test that still dials this port
     // at 127.0.0.1 (`loopbackHost`); the clients' URLs are built from `base` below.
     hostname: loopbackHost(),
+    ...serveOptions,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       // A body that is no JSON object is refused by name, and is neither recorded nor handed to
@@ -1829,7 +1843,7 @@ export async function runLegionPane(
         ...deliveryFor(url.pathname, body, sessionID),
       });
     },
-    options.responseHeaders
+    options.responseHeaders ? { responseHeaders: options.responseHeaders } : undefined
   );
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
