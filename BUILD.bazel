@@ -1119,6 +1119,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
+        "//packages/envoy/modelreplay/cifold:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",

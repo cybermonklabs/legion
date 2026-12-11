@@ -60,7 +60,16 @@
         { "name": "readAnswered", "kind": "witness" },
         { "name": "crashBetweenPublishAndMark", "kind": "witness" },
         { "name": "rerunOnOneSHA", "kind": "witness" },
-        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" }
+        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" },
+        { "name": "foldAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/cifold",
+          "run": "^TestTheFoldAgreesWithTheCIFoldModel$"
+        }
       ],
       "faults": [
         {
@@ -92,6 +101,31 @@
           "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
           "violates": "settlementGroupsSafe",
           "stage": "exhaustive"
+        },
+        {
+          "name": "go-lower-id-replaces-completed",
+          "patch": "tests/models/ci-fold/faults/go-lower-id-replaces-completed.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-live-legacy-restore-removed",
+          "patch": "tests/models/ci-fold/faults/go-live-legacy-restore-removed.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-legacy-only-restore",
+          "patch": "tests/models/ci-fold/faults/go-legacy-only-restore.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-equal-source-metadata-clears-held",
+          "patch": "tests/models/ci-fold/faults/go-equal-source-metadata-clears-held.patch",
+          "violates": "foldAgrees"
+        },
+        {
+          "name": "go-display-confirmation-noop",
+          "patch": "tests/models/ci-fold/faults/go-display-confirmation-noop.patch",
+          "violates": "foldAgrees"
         }
       ],
       "depths": {
