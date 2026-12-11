@@ -173,7 +173,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	if _, err := Backup(ctx, nc, dir, []string{bus.InterestBucket}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("setup: backup: %v", err)
 	}
-	archive, err := readArchive(filepath.Join(dir, bus.InterestBucket))
+	archive, source, err := readArchiveSource(filepath.Join(dir, bus.InterestBucket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	const limit = 4 * time.Second
 	var out bytes.Buffer
 	start := time.Now()
-	_, err = restoreOne(ctx, nc, &out, bus.InterestBucket, filepath.Join(dir, bus.InterestBucket), archive, limit)
+	_, err = restoreOne(ctx, nc, &out, bus.InterestBucket, filepath.Join(dir, bus.InterestBucket), archive, source, limit)
 	took := time.Since(start)
 	t.Logf("restoreOne with a %s limit took %s: %v\n%s", limit, took, err, out.String())
 	var unknown *writerhold.Unknown

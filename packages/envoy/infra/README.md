@@ -4475,9 +4475,16 @@ no snapshot runs under the released grant. It snapshots each bucket's stream thr
 archive's sha256, the manifest's path and the manifest's sha256 in its done entry. A directory that
 already holds a manifest is refused. A backup that
 fails leaves the hub unchanged. `restore --from DIR` validates that manifest first,
-before any hold is set, then, for each bucket, deletes its stream and restores it; a restore cut
-part way runs once more from its first chunk after the cut's leftover stream is deleted, and a
-second cut stops the command, naming the bucket and both errors, with no partial stream left.
+before any hold is set, then re-hashes each bucket's DATA and metadata against it before deleting
+that bucket's stream and restoring it. Once the data restore returns, the restored records must
+verify against the original archive, immediately and again in the shared postcheck, within fixed
+server-time and serving-leader-tenure bounds ([restore verification](docs/nats-hub.md)).
+Only individual expiry permits absence; snapshot-start message counts are not a content proof.
+A verification failure preserves the restored data as unverified and stops before later archives;
+it never enters the cut-rerun/delete-leftover path or prints that bucket as successfully restored.
+A cut during data transfer, before a data restore answers, still runs once more from its first
+chunk after the cut's leftover stream is deleted; a second cut stops the command, naming the bucket
+and both errors, with no partial stream left.
 Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited
 on for the restore's request bound, 30 s. If no answer comes in that time, the command reads the
 stream: when it is absent, the delete landed and the restore continues. When it is still there,

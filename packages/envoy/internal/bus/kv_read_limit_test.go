@@ -238,7 +238,7 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 // leader that serves once the script is spent: "lost" holds the reply for RequestTimeout on clock,
 // or until done closes, and then answers nats.ErrTimeout, as a read the server lost does,
 // "leaderless" answers a three-copy stream with no leader yet, "unserved" one whose new leader is
-// named and takes no write yet (no LeaderSince, leaderNotServing), and "missing" answers
+// named and takes no write yet (no LeaderSince, LeaderNotServing), and "missing" answers
 // nats.ErrStreamNotFound, as a member that has not applied a create does. No server is behind it.
 // clock is the wall clock when nil, and done, when nil, never closes; began, when not nil, has the
 // moment on clock each read began. The count is atomic because a read the wait abandons at its

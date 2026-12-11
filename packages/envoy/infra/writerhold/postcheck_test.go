@@ -118,24 +118,15 @@ func createStream(t *testing.T, nc *nats.Conn, config jetstream.StreamConfig) {
 	require.NoError(t, streams.Request(t.Context(), nc, fmt.Sprintf(natsserver.JSApiStreamCreateT, config.Name), config, nil), "create %s", config.Name)
 }
 
-// TestHoldThePostcheck shows the postcheck per stream incarnation and per operation, its commands
-// run under exactly natsgrant.Operator(OperatorPhaseHeld): a CAS write
-// to the selection bucket whose answer is dropped, then read back from its record and so counted,
-// passes on a kept stream; a recreated copied bucket passes with a new created and its own one
-// write; and a restored one passes on the archive's last_seq and message count plus its one write
-// after the restore, its created not compared. A V1 restore keeps the archive's created
-// (stream.go:9622-9623); on nats-server 2.15.1 the snapshot is the V2 archive, whose restore sets a
-// new created, and the row measures that. Control: a restore check that compares created stops the
-// correct restore: on 2.15.1 the one that demands step 1's created, while one that demands a new
-// created passes it here. Control: one write by another raw
-// client, in each case, stops the command naming the stream. The row fails if the postcheck
-// compares a restored stream's created, or stops comparing last_seq and the message count with
-// what the command states.
+// TestHoldThePostcheck exercises kept and recreated streams under the exact held grant. A kept
+// CAS write whose answer was lost counts after read-back, and a recreated stream has a new
+// created and exactly its stated writes. A raw client's extra write stops either operation.
+// Restored streams use the real archive verifier in buckets' TestBucketRestoreVerifiesRecordsAgainInPostcheck
+// and heldstore's production restore tests; these codec-free tests also compile on 2.10.29.
 func TestHoldThePostcheck(t *testing.T) {
 	ctx := t.Context()
 	selection := kvStreamPrefix + bus.SessionConsumersBucket
 	interests := kvStreamPrefix + bus.InterestBucket
-	roles := kvStreamPrefix + bus.RoleClaimBucket
 	hub := startGrantHub(t)
 	_, js, legacy := hub.admin(t)
 	seedProtected(t, legacy)
@@ -144,7 +135,7 @@ func TestHoldThePostcheck(t *testing.T) {
 		require.NoError(t, err)
 		return kv
 	}
-	selectionKV, interestsKV, rolesKV := bucket(bus.SessionConsumersBucket), bucket(bus.InterestBucket), bucket(bus.RoleClaimBucket)
+	selectionKV, interestsKV := bucket(bus.SessionConsumersBucket), bucket(bus.InterestBucket)
 	var expected uint64
 	for _, key := range []string{"a", "b", "c"} {
 		revision, err := selectionKV.PutString("session."+key, "v1")
@@ -154,15 +145,8 @@ func TestHoldThePostcheck(t *testing.T) {
 		}
 		_, err = interestsKV.PutString(key, "v1")
 		require.NoError(t, err)
-		_, err = rolesKV.PutString(key, "v1")
-		require.NoError(t, err)
 	}
 	held := hub.operator(t, natsgrant.OperatorPhaseHeld)
-	// The backup of the roles bucket, taken outside the hold, before step 1.
-	backup := snapshotStream(t, held, roles)
-	require.Equal(t, ArchiveState{LastSeq: 3, Messages: 3}, backup.ArchiveState)
-	_, err := rolesKV.PutString("d", "after the backup")
-	require.NoError(t, err)
 
 	prepare := hub.operator(t, natsgrant.OperatorPhasePrepare)
 	step1, err := ReadProtectedStreams(ctx, prepare, nil)
@@ -194,35 +178,16 @@ func TestHoldThePostcheck(t *testing.T) {
 	deleteStream(t, held, interests)
 	createStream(t, held, interestsConfig.CachedInfo().Config)
 	holdBarrier(t, held, bus.InterestBucket)
-	// The roles bucket restored from its backup, its reading taken right after the restore, and
-	// its barrier record written.
-	deleteStream(t, held, roles)
-	restoreStream(t, held, roles, backup)
-	restoredInfo, found, err := streams.StreamInfo(ctx, held, roles)
-	require.NoError(t, err)
-	require.True(t, found, "%s after its restore", roles)
-	restored := ArchiveState{LastSeq: restoredInfo.State.LastSeq, Messages: restoredInfo.State.Msgs}
-	holdBarrier(t, held, bus.RoleClaimBucket)
-
 	changes := map[string]Change{
 		selection: {Kind: ChangeKept, Writes: 1, Replaced: 1},
 		interests: {Kind: ChangeRecreated, Writes: 1},
-		roles:     {Kind: ChangeRestored, Writes: 1, Archive: backup.ArchiveState, Restored: restored},
 	}
 	after, err := Postcheck(ctx, held, step1, changes)
 	require.NoError(t, err)
 	require.NotEqual(t, readingOfStream(t, step1, interests).Created, readingOfStream(t, after, interests).Created, "the recreated bucket's created")
-	// On 2.15.1 the restore gives the stream a new created: the snapshot is the V2 archive
-	// (stream.go:9477), whose restore, stream_backup.go's RestoreStreamV2, sets no created time.
-	// That is the control for comparing no created of a restored stream: a check demanding step
-	// 1's created, as the kept check does, would stop this correct restore, and one demanding a new
-	// created would stop the same restore on 2.10.29, whose V1 restore keeps the archive's.
-	require.NotEqual(t, readingOfStream(t, step1, roles).Created, readingOfStream(t, after, roles).Created, "the restored bucket's created on 2.15.1")
-	t.Logf("the postcheck passed: %s kept, last_seq %d; %s recreated, created %s, last_seq %d; %s restored, created %s (step 1's %s), last_seq %d, %d messages, from the archive's %+v",
+	t.Logf("the postcheck passed: %s kept, last_seq %d; %s recreated, created %s, last_seq %d",
 		selection, readingOfStream(t, after, selection).LastSeq,
-		interests, readingOfStream(t, after, interests).Created.Format(time.RFC3339Nano), readingOfStream(t, after, interests).LastSeq,
-		roles, readingOfStream(t, after, roles).Created.Format(time.RFC3339Nano), readingOfStream(t, step1, roles).Created.Format(time.RFC3339Nano),
-		readingOfStream(t, after, roles).LastSeq, readingOfStream(t, after, roles).Messages, backup.ArchiveState)
+		interests, readingOfStream(t, after, interests).Created.Format(time.RFC3339Nano), readingOfStream(t, after, interests).LastSeq)
 
 	// Control: one write by another raw client stops the command naming the stream, in each case,
 	// taken in the reverse of the order the postcheck reads the streams, so each refusal is the
@@ -232,7 +197,6 @@ func TestHoldThePostcheck(t *testing.T) {
 		kv     nats.KeyValue
 		want   string
 	}{
-		{roles, rolesKV, "its 3 right after the restore plus the command's 1 writes after it is 4"},
 		{interests, interestsKV, "the command states 1 writes to the stream it created"},
 		{selection, selectionKV, "plus the command's 1 writes"},
 	} {

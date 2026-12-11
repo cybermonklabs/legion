@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/jsm.go/api"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/internal/restoreverify"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
@@ -31,8 +32,8 @@ type Manifest struct {
 }
 
 // Archive is one bucket's archive in a backup: the stream it is a snapshot of, the sha256 of its
-// data file and of jsm.go's meta file (backup.json), and the stream's state the snapshot recorded,
-// which a restore of it must reproduce.
+// data file and of jsm.go's meta file (backup.json), and the stream's snapshot-start state.
+// Restore keeps its last sequence exactly and verifies its physical records with individual expiry.
 type Archive struct {
 	Stream     string `json:"stream"`
 	SHA256     string `json:"sha256"`
@@ -41,11 +42,11 @@ type Archive struct {
 	Messages   uint64 `json:"messages"`
 }
 
-// snapshotMeta is the part of jsm.go's backup.json the manifest records: the stream's name and
-// state at the snapshot.
+// snapshotMeta is the part of jsm.go's backup.json used by the manifest and verification.
 type snapshotMeta struct {
 	Config struct {
-		Name string `json:"name"`
+		Name   string        `json:"name"`
+		MaxAge time.Duration `json:"max_age"`
 	} `json:"config"`
 	State struct {
 		Msgs    uint64 `json:"messages"`
@@ -180,24 +181,33 @@ func backupCovers(d holdrecord.Done, buckets []string) error {
 // readArchive reads the archive in bucketDir: its files' sha256 and the state its meta file holds,
 // the meta file read once, its sha256 that of the bytes decoded.
 func readArchive(bucketDir string) (Archive, error) {
+	archive, _, err := readArchiveSource(bucketDir)
+	return archive, err
+}
+
+// readArchiveSource hashes the full DATA and the metadata bytes it decodes. Its Source's MaxAge
+// comes from those same metadata bytes, never from a restored stream's configuration.
+func readArchiveSource(bucketDir string) (Archive, restoreverify.Source, error) {
 	data, err := jsm.SnapshotDataPath(bucketDir)
 	if err != nil {
-		return Archive{}, err
+		return Archive{}, restoreverify.Source{}, err
 	}
 	sum, err := fileSHA256(data)
 	if err != nil {
-		return Archive{}, err
+		return Archive{}, restoreverify.Source{}, err
 	}
 	metaPath := filepath.Join(bucketDir, jsm.SnapshotMetaFile)
 	raw, err := os.ReadFile(metaPath)
 	if err != nil {
-		return Archive{}, err
+		return Archive{}, restoreverify.Source{}, err
 	}
 	var meta snapshotMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
+		return Archive{}, restoreverify.Source{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
-	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}, nil
+	archive := Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs}
+	source := restoreverify.Source{Stream: archive.Stream, Data: data, SHA256: sum, LastSeq: archive.LastSeq, MaxAge: meta.Config.MaxAge}
+	return archive, source, nil
 }
 
 // bytesSHA256 is raw's sha256, in hex.
@@ -282,32 +292,49 @@ var restoreStart = 60 * time.Second
 // restoreRuns is how many times a restore of one bucket is run before it stops: 2, its one rerun.
 const restoreRuns = 2
 
-// restoreAll restores each of buckets from dir/<bucket> on nc, each with restoreOne, a restore
-// JetStream cannot place yet made again within bound. Each bucket's change states the archive and
-// the stream's own reading right after its restore (writerhold.Change.Restored), which restoreOne
-// has already found equal to the archive. A restore that stops is a *writerhold.Left naming what
-// the command left: each bucket restored before it, and the stopped one's stream deleted, or
-// perhaps left when its delete did not complete (leftoverRemains).
+// restoreAll re-hashes each archive's DATA and metadata against the validated manifest immediately
+// before restoring that bucket. Each restore verifies its records immediately and passes that same
+// verifier to Postcheck. A verification failure preserves the restored data and stops the run.
 func restoreAll(ctx context.Context, nc *nats.Conn, stdout io.Writer, dir string, m *Manifest, buckets []string, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
 	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
 	var left []string
-	for _, bucket := range buckets {
+	for i, bucket := range buckets {
 		archive := m.Buckets[bucket]
-		restored, err := restoreOne(ctx, nc, stdout, bucket, filepath.Join(dir, bucket), archive, bound)
+		bucketDir := filepath.Join(dir, bucket)
+		got, source, err := readArchiveSource(bucketDir)
+		if err == nil && got != archive {
+			err = fmt.Errorf("%s's archive no longer matches its validated manifest", bucket)
+		}
 		if err != nil {
+			if len(left) == 0 {
+				return nil, nil, err
+			}
+			left = append(left, "not started: "+strings.Join(buckets[i:], ", "))
+			return nil, nil, &writerhold.Left{What: strings.Join(left, ", "), Err: err}
+		}
+		restored, err := restoreOne(ctx, nc, stdout, bucket, bucketDir, archive, source, bound)
+		if err != nil {
+			var changed *writerhold.Left
 			var remains *leftoverRemains
-			if errors.As(err, &remains) {
+			switch {
+			case errors.As(err, &changed):
+				left = append(left, changed.What)
+			case errors.As(err, &remains):
 				left = append(left, "KV_"+bucket+" perhaps left, its restore stopped and its delete did not complete")
-			} else {
+			default:
 				left = append(left, "KV_"+bucket+" deleted, its restore stopped")
+			}
+			if i+1 < len(buckets) {
+				left = append(left, "not started: "+strings.Join(buckets[i+1:], ", "))
 			}
 			return nil, nil, &writerhold.Left{What: strings.Join(left, ", "), Err: err}
 		}
 		left = append(left, "KV_"+bucket+" restored")
-		fmt.Fprintf(stdout, "restored %s: %d messages to seq %d\n", bucket, archive.Messages, archive.LastSeq)
+		fmt.Fprintf(stdout, "restored %s: %d messages to seq %d\n", bucket, restored.Msgs, restored.LastSeq)
 		changes["KV_"+bucket] = writerhold.Change{Kind: writerhold.ChangeRestored,
 			Archive:  writerhold.ArchiveState{LastSeq: archive.LastSeq, Messages: archive.Messages},
-			Restored: writerhold.ArchiveState{LastSeq: restored.LastSeq, Messages: restored.Msgs}}
+			Restored: writerhold.ArchiveState{LastSeq: restored.LastSeq, Messages: restored.Msgs},
+			Verify:   restored.verifier.Verify}
 		outputs["sha256."+bucket] = archive.SHA256
 	}
 	return changes, outputs, nil
@@ -323,9 +350,12 @@ func restoreAll(ctx context.Context, nc *nats.Conn, stdout io.Writer, dir string
 // JetStream refuses to place (a peer still offline after the hold's restart) stores
 // nothing and is sent again (writerhold.RetryPlacementUntil), the runs sharing one placement limit
 // of bound; the limit passing is UNKNOWN naming the restore and the code, and no cut: no run
-// follows and no leftover is searched for, since the server stored nothing. A restored stream whose
-// state is not the archive's stops it too. It returns the restored stream's state it read.
-func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bucketDir string, archive Archive, bound time.Duration) (streamState, error) {
+// follows and no leftover is searched for, since the server stored nothing. Once the data restore
+// returns, its last sequence must equal the archive's and its records must verify against source.
+// Neither failure enters the cut-rerun or deleteLeftover path: the restored data stays in place,
+// named as restored but unverified in a *writerhold.Left. source was re-hashed against the manifest
+// immediately before this call.
+func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bucketDir string, archive Archive, source restoreverify.Source, bound time.Duration) (streamState, error) {
 	stream := "KV_" + bucket
 	if err := deleteNow(ctx, nc, stream, "delete "+stream+" before its restore"); err != nil {
 		return streamState{}, remainsAfter(err)
@@ -341,12 +371,23 @@ func restoreOne(ctx context.Context, nc *nats.Conn, stdout io.Writer, bucket, bu
 		err := writerhold.RetryPlacementUntil(ctx, placement, "restore "+stream, stdout, func() error {
 			var err error
 			state, err = startRestore(ctx, nc, stdout, stream, bucketDir)
+			if err == nil {
+				state.verifier = restoreverify.Start(nc, source)
+			}
 			return err
 		})
 		if err == nil {
-			if state.LastSeq != archive.LastSeq || state.Msgs != archive.Messages {
-				errs = append(errs, fmt.Errorf("run %d restored %d messages to seq %d, and the archive holds %d to seq %d", run, state.Msgs, state.LastSeq, archive.Messages, archive.LastSeq))
-				break
+			var verifyErr error
+			if state.LastSeq != archive.LastSeq {
+				verifyErr = fmt.Errorf("run %d restored last_seq %d, and the archive's is %d", run, state.LastSeq, archive.LastSeq)
+			} else {
+				_, verifyErr = state.verifier.Verify(ctx)
+			}
+			if verifyErr != nil {
+				return state, &writerhold.Left{
+					What: fmt.Sprintf("%s restored but unverified; restore answered %d messages to seq %d; no stream id confirmed", stream, state.Msgs, state.LastSeq),
+					Err:  fmt.Errorf("restore %s: %w", bucket, verifyErr),
+				}
 			}
 			return state, nil
 		}
@@ -444,9 +485,10 @@ func restoreRun(ctx context.Context, nc *nats.Conn, stream, bucketDir string) (s
 	return notified.Load(), state, err
 }
 
-// streamState is the part of a restored stream's state restoreOne compares.
+// streamState is a restore's answer and the verifier begun when that restore returned.
 type streamState struct {
 	Msgs, LastSeq uint64
+	verifier      *restoreverify.Verifier
 }
 
 // restoreRequest bounds each request a restore sends and waits on: each of jsm.go's (restoreRun)

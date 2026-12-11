@@ -16,7 +16,7 @@ import (
 // hasLeader reads stream within ctx and reports whether it names a leader then: the fact a start
 // that answered must leave behind, read from one answer so that the row does not itself wait for
 // it (rowRead). It reads the name alone, not whether that leader takes a write yet
-// (leaderNotServing): a read a member other than the leader answers names the leader with no
+// (LeaderNotServing): a read a member other than the leader answers names the leader with no
 // LeaderSince, so one read cannot tell, and each row's write after it is what shows the leader
 // serves.
 func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream string) bool {
@@ -62,7 +62,7 @@ func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream
 // A start's wait for a stream's leader does not end on a read that names the new leader before that
 // leader takes a write: nats-server names it from its election on and stores a write only once it
 // has applied its first entry as leader, which a read reports as Cluster.LeaderSince
-// (leaderNotServing). A start that ended its wait on the name handed its caller a stream that
+// (LeaderNotServing). A start that ended its wait on the name handed its caller a stream that
 // dropped the first publish with no answer. Here the first two reads name n1 with no LeaderSince,
 // and the wait must read until the third, which carries it. So must a start's check of a stream it
 // finds (leaderless).
@@ -84,7 +84,7 @@ func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 	}
 	// A stream of one copy has no Raft node and reports no LeaderSince: its named member serves.
 	unserved.Config.Replicas = 1
-	if short := leaderNotServing(unserved); short != "" {
+	if short := LeaderNotServing(unserved); short != "" {
 		t.Fatalf("a one-copy stream named with its member reads as %q, want serving: a wait on it would last to the hang guard", short)
 	}
 }

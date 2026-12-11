@@ -500,7 +500,7 @@ func Copies(cluster *natsgo.ClusterInfo) int {
 
 // leaderServes reports whether cluster names a leader that takes a write, for a group of copies
 // copies. nats-server names a group's new leader before that leader takes a write, and reports
-// LeaderSince only once it does (bus's leaderNotServing gives the server lines), so a group of
+// LeaderSince only once it does (bus's LeaderNotServing gives the server lines), so a group of
 // more than one copy has a serving leader only with LeaderSince set; one copy has no Raft node,
 // reports none, and its named member serves.
 func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {

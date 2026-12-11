@@ -1,6 +1,7 @@
 package streamset_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -367,4 +368,36 @@ func TestADeclaredMessageTTLIsNoDriftAndItsAbsenceARaise(t *testing.T) {
 	d := limitOf(t, streamset.Drift(stream, info), "allow_msg_ttl")
 	require.Equal(t, streamset.Difference{Setting: "allow_msg_ttl", Want: "true", Got: "false", Raise: true}, d)
 	require.Empty(t, streamset.Lowerings(stream, info))
+}
+
+// An Info decoded from a STREAM.INFO answer keeps the answer's top-level ts, the server's clock
+// when it gathered the info, which nats.go v1.55.0's StreamInfo drops, beside every field nats.go
+// decodes and config.allow_msg_schedules. An answer with no ts decodes to a zero TimeStamp, which
+// a reader that needs the server's time refuses. The control is nats.go's own StreamInfo, which
+// decodes the same answer without it.
+func TestAnInfoKeepsTheAnswersServerTime(t *testing.T) {
+	t.Parallel()
+	const answer = `{"config":{"name":"KV_roles","allow_msg_schedules":true},"created":"2026-01-02T03:04:05Z",` +
+		`"state":{"last_seq":7},"cluster":{"leader":"n1","leader_since":"2026-01-02T03:04:06Z"},"ts":"2026-01-02T03:04:07.123456789Z"}`
+	var info streamset.Info
+	require.NoError(t, json.Unmarshal([]byte(answer), &info))
+	require.Equal(t, time.Date(2026, 1, 2, 3, 4, 7, 123456789, time.UTC), info.TimeStamp)
+	require.Equal(t, "KV_roles", info.Config.Name)
+	require.Equal(t, uint64(7), info.State.LastSeq)
+	require.True(t, info.AllowMsgSchedules)
+	require.Equal(t, "n1", info.Cluster.Leader)
+
+	var none streamset.Info
+	require.NoError(t, json.Unmarshal([]byte(`{"config":{"name":"KV_roles"}}`), &none))
+	require.True(t, none.TimeStamp.IsZero(), "an answer with no ts decoded the time %s", none.TimeStamp)
+	for _, malformed := range []string{
+		`{"config":{"name":"KV_roles"},"ts":"not a server time"}`,
+		`{"config":{"name":"KV_roles"},"ts":42}`,
+	} {
+		require.Error(t, json.Unmarshal([]byte(malformed), &none), "malformed ts must not become an unverified zero time")
+	}
+
+	var plain nats.StreamInfo
+	require.NoError(t, json.Unmarshal([]byte(answer), &plain))
+	require.Equal(t, info.StreamInfo, plain, "the embedded StreamInfo is nats.go's own decode")
 }

@@ -6,7 +6,10 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "heldstore_test",
     timeout = "eternal",  # keep
-    srcs = ["heldstore_test.go"],
+    srcs = [
+        "heldstore_test.go",
+        "postcheck_archive_test.go",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -24,6 +27,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
+        "@com_github_nats_io_jsm_go//:jsm_go",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nuid//:nuid",
     ],
