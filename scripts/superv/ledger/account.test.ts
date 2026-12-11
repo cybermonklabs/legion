@@ -122,3 +122,19 @@ test('clips agent work at the end of the joined step', () => {
   expect(result.buckets.agent_work).toBe(1);
   expect(result.buckets.handoff_wait).toBe(2);
 });
+
+test('unestablished required-set intervals remain unknown instead of becoming CI or idle wake', () => {
+  const facts:Facts={...base,heads:[{checks_started_at:t(0),checks_settled_at:t(2),checks_state:'complete',ciIntervals:[{from:t(0),to:t(2),state:'pending',reason:'observed workflow'},{from:t(2),to:t(4),state:'unknown',reason:'required set not established'}]}],turns:[{session:'s',started_at:t(0),ended_at:t(1),made:false}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.ci_wait).toBe(2);
+  expect(result.buckets.unknown).toBe(2);
+  expect(result.buckets.idle_wake).toBe(2);
+  expect(result.unknownReasons).toContain('required set not established');
+  expect(result.unknownReasons).not.toContain('no source covers these hours');
+});
+
+test('observed slot wait outranks an unknown CI interval', () => {
+  const facts:Facts={...base,slots:[{from:t(1),to:t(2)}],heads:[{checks_started_at:null,checks_settled_at:null,ciIntervals:[{from:t(1),to:t(2),state:'unknown',reason:'status history unreadable'}]}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.slot_wait).toBe(1);
+});

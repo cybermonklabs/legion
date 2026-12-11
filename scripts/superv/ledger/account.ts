@@ -6,7 +6,7 @@ export interface Facts {
   statuses: {status:string;from:string;to:string | null}[];
   turns: {session:string;started_at:string;ended_at:string;made:boolean;phaseTask?:boolean;phaseTaskRole?:string;calls?:{started_at:string;ended_at:string;class:ToolClass}[]}[];
   sessions: {id:string;title:string | null}[];
-  heads: {checks_started_at:string | null;checks_settled_at:string | null;checks_state?:'pending' | 'complete' | 'unknown' | 'none'}[] | null;
+  heads: {checks_started_at:string | null;checks_settled_at:string | null;checks_state?:'pending' | 'complete' | 'unknown' | 'none';ciIntervals?:{from:string;to:string;state:'pending' | 'unknown';reason:string}[]}[] | null;
   headsReason?:string;
   asks: {opened_at:string;answered_at:string | null}[];
   slots: {from:string;to:string | null}[] | null;
@@ -40,6 +40,7 @@ export function account(issue: string, facts: Facts, now: Date) {
   const spans: Span[] = [];
   const classSpans: {from:number;to:number;class:ToolClass}[] = [];
   const slotUnknown:{from:number;to:number;includesSlotless:boolean}[] = [];
+  const ciUnknown=(facts.heads ?? []).flatMap(head => (head.ciIntervals ?? []).filter(span => span.state === 'unknown').map(span => ({from:millis(span.from),to:millis(span.to),reason:span.reason})));
   const slotless:{from:number;to:number}[] = [];
   const slotKeeping:{from:number;to:number}[] = [];
   const keepsSlot=(role:string) => ['planner','implementer','tester','reviewer'].includes(role);
@@ -77,7 +78,10 @@ export function account(issue: string, facts: Facts, now: Date) {
     if (Number.isFinite(a) && Number.isFinite(b) && b > a) spans.push({from:a,to:b,bucket});
   };
   for (const slot of facts.slots ?? []) push('slot_wait',slot.from,slot.to);
-  for (const head of facts.heads ?? []) if (head.checks_started_at && (head.checks_settled_at || head.checks_state === 'pending')) push('ci_wait',head.checks_started_at,head.checks_settled_at);
+  for (const head of facts.heads ?? []) {
+    if (head.ciIntervals) for (const interval of head.ciIntervals) { if (interval.state === 'pending') push('ci_wait',interval.from,interval.to); }
+    else if (head.checks_started_at && (head.checks_settled_at || head.checks_state === 'pending')) push('ci_wait',head.checks_started_at,head.checks_settled_at);
+  }
   for (const ask of facts.asks) push('person_wait',ask.opened_at,ask.answered_at);
   for (let index=0;index<sorted.length;index++) {
     const step = sorted[index];
@@ -115,14 +119,15 @@ export function account(issue: string, facts: Facts, now: Date) {
   }
   const off = facts.statuses.filter(status => status.status === 'backlog' || status.status === 'icebox').map(status => ({from:millis(status.from),to:status.to ? millis(status.to) : end}));
   const bounds = new Set<number>([start,end]);
-  for (const span of [...spans,...off,...reworkSpans,...classSpans,...slotUnknown,...slotless,...slotKeeping]) { bounds.add(Math.max(start,Math.min(end,span.from))); bounds.add(Math.max(start,Math.min(end,span.to))); }
+  for (const span of [...spans,...off,...reworkSpans,...classSpans,...slotUnknown,...ciUnknown,...slotless,...slotKeeping]) { bounds.add(Math.max(start,Math.min(end,span.from))); bounds.add(Math.max(start,Math.min(end,span.to))); }
   const points = [...bounds].sort((a,b) => a-b);
   const precedence: Bucket[] = ['slot_wait','ci_wait','idle_wake','agent_work','person_wait','handoff_wait','unknown'];
   let clock = 0;
   let rework = 0;
   const causes = new Set<string>();
-  let slotUnknownHours=0,slotIdleEvidenceHours=0;
+  let slotUnknownHours=0,slotIdleEvidenceHours=0,uncoveredHours=0;
   const slotUnknownSpans:{from:string;to:string;idleWake:boolean}[] = [];
+  const suiteReasons=new Set<string>();
   for (let i=0;i+1<points.length;i++) {
     const from=points[i],to=points[i+1];
     if (to <= from || off.some(span => span.from <= from && span.to >= to)) continue;
@@ -131,7 +136,11 @@ export function account(issue: string, facts: Facts, now: Date) {
     const inSlotless=slotless.some(span => span.from <= from && span.to >= to);
     const inKeeping=slotKeeping.some(span => span.from <= from && span.to >= to);
     const uncertain=slotUnknown.some(span => span.from <= from && span.to >= to && (span.includesSlotless || !inSlotless || inKeeping));
-    const bucket = uncertain ? 'unknown' : precedence.find(name => spans.some(span => span.bucket === name && span.from <= from && span.to >= to)) ?? 'unknown';
+    const uncertainCi=ciUnknown.filter(span => span.from <= from && span.to >= to);
+    const observedSlot=spans.some(span => span.bucket === 'slot_wait' && span.from <= from && span.to >= to);
+    const bucket = observedSlot ? 'slot_wait' : uncertain || uncertainCi.length ? 'unknown' : precedence.find(name => spans.some(span => span.bucket === name && span.from <= from && span.to >= to)) ?? 'unknown';
+    if (bucket === 'unknown') for (const span of uncertainCi) suiteReasons.add(span.reason);
+    if (bucket === 'unknown' && !uncertain && !uncertainCi.length) uncoveredHours+=hours;
     if (uncertain) {
       slotUnknownHours+=hours;
       const idleWake=spans.some(span => span.bucket === 'idle_wake' && span.from <= from && span.to >= to);
@@ -153,6 +162,7 @@ export function account(issue: string, facts: Facts, now: Date) {
     if (matching.length) { rework += hours; const previous=reworkByBucket[bucket]; if (typeof previous === 'number') reworkByBucket[bucket]=previous+hours; for (const item of matching) causes.add(item.cause); }
   }
   if (slotUnknownHours > 0) unknownReasons.push('slot state');
-  if ((buckets.unknown as number) > slotUnknownHours) unknownReasons.push('no source covers these hours');
+  unknownReasons.push(...suiteReasons);
+  if (uncoveredHours > 0) unknownReasons.push('no source covers these hours');
   return {buckets,agentClasses,reworkByBucket,rework,reworkCauses:[...causes],reworkOpen,slotUnknownHours,slotIdleEvidenceHours,slotUnknownSpans,clock,unknownReasons};
 }
