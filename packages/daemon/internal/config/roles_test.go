@@ -422,25 +422,107 @@ func TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsF
 	}
 }
 
-// The deployment a plan is judged against carries the names of the operator's pod volumes under
-// the kubernetes runtime, whose every issue pod carries them beside the volumes of its slots, and
-// none under tmux, which builds no pod (plan.Deployment.PodVolumes).
-func TestTheDeploymentCarriesTheOperatorsPodVolumesUnderKubernetesAlone(t *testing.T) {
+// A plan role cannot take the physical slot volume of an operator volume the loader accepted.
+// A different role remains runnable beside that same volume.
+func TestTheLoadedDeploymentReservesOperatorVolumesFromPlanRoles(t *testing.T) {
+	t.Parallel()
 	const volumes = "    pod:\n      volumes:\n" +
-		"        - name: gh-cache\n          config_map: {name: legion-cache}\n" +
-		"        - name: state-implementer-2\n          config_map: {name: legion-state}\n"
+		"        - name: gh-cache\n          config_map: {name: legion-cache}\n"
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+volumes), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation of runtime.kubernetes.pod.volumes: %v", err)
 	}
-	if got, want := cfg.Deployment().PodVolumes, []string{"gh-cache", "state-implementer-2"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("Deployment().PodVolumes under kubernetes = %v, want %v", got, want)
+	for _, tc := range []struct {
+		name, role string
+		refused    bool
+	}{
+		{"colliding_role", "cache", true},
+		{"noncolliding_role", "prober", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := plan.Plan{
+				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: tc.role}}}},
+				Roles: []plan.PlanRole{{Name: tc.role, Type: plan.TypeTesting}},
+			}
+			got := plan.Validate(p, cfg.Deployment())
+			if !tc.refused {
+				if len(got) != 0 {
+					t.Fatalf("Validate refused the noncolliding role: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("Validate = %+v, want one physical-slot collision refusal", got)
+			}
+			for _, word := range []string{"gh-cache", "role cache", "slot"} {
+				if !strings.Contains(got[0].Reason, word) {
+					t.Errorf("refusal %q does not identify %q", got[0].Reason, word)
+				}
+			}
+		})
 	}
-	cfg, err = LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation under tmux: %v", err)
+}
+
+// Boot and config check reserve the slot volumes and adjacent GitHub directories of numbered
+// agents without needing the agent's role in the deployment. The number starts at 2; a volume
+// with no slot prefix and a GitHub directory name under a pod runtime reserve neither path.
+func TestTheBootRefusesASettingWithTheShapeOfANumberedAgentsName(t *testing.T) {
+	t.Parallel()
+	pods := strings.ReplaceAll(kubernetesFile, `private_key_command: "exit 1"`, "private_key: test-key")
+	volume := func(name string) string {
+		return pods + "    pod:\n      volumes:\n        - name: " + name + "\n          config_map: {name: legion-cache}\n"
 	}
-	if got := cfg.Deployment().PodVolumes; got != nil {
-		t.Errorf("Deployment().PodVolumes under tmux = %v, want none", got)
+	role := func(file, name string) string {
+		return "roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n" + file
+	}
+	for _, tc := range []struct {
+		name, file string
+		refused    []string
+	}{
+		{"a_kubernetes_state_implementer_2", volume("state-implementer-2"),
+			[]string{podKey + ".volumes[0].name", "state-implementer-2", `agent "implementer-2"`}},
+		{"b_kubernetes_state_implementer_3", volume("state-implementer-3"),
+			[]string{"state-implementer-3", `agent "implementer-3"`}},
+		{"c_kubernetes_state_prober_2_without_a_role", volume("state-prober-2"),
+			[]string{"state-prober-2", `agent "prober-2"`}},
+		{"d_kubernetes_launcher_implementer_2", volume("launcher-implementer-2"),
+			[]string{"launcher-implementer-2", `agent "implementer-2"`}},
+		{"d_kubernetes_private_implementer_2", volume("private-implementer-2"),
+			[]string{"private-implementer-2", `agent "implementer-2"`}},
+		{"d_kubernetes_gh_implementer_2", volume("gh-implementer-2"),
+			[]string{"gh-implementer-2", `agent "implementer-2"`}},
+		{"d_kubernetes_agent_secrets_key_implementer_2", volume("agent-secrets-key-implementer-2"),
+			[]string{"agent-secrets-key-implementer-2", `agent "implementer-2"`}},
+		{"e_kubernetes_state_implementer_1", volume("state-implementer-1"), nil},
+		{"f_kubernetes_cache_2_without_a_slot_prefix", volume("cache-2"), nil},
+		{"g_tmux_checker_2_gh", role(minimalFile, "checker-2-gh"),
+			[]string{"roles.checker-2-gh", "agent checker-2", "GitHub directory"}},
+		{"h_kubernetes_checker_2_gh", role(pods, "checker-2-gh"), nil},
+		{"i_tmux_checker_1_gh", role(minimalFile, "checker-1-gh"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, tc.file)
+			for name, load := range map[string]func(string, func(string) string) (Config, error){
+				"Load": Load, "LoadForValidation": LoadForValidation,
+			} {
+				t.Run(name, func(t *testing.T) {
+					_, err := load(path, noEnv)
+					if len(tc.refused) == 0 {
+						if err != nil {
+							t.Fatalf("%s refused the setting: %v", name, err)
+						}
+						return
+					}
+					if err == nil {
+						t.Fatalf("%s took the setting, want a refusal naming %v", name, tc.refused)
+					}
+					for _, word := range tc.refused {
+						if !strings.Contains(err.Error(), word) {
+							t.Errorf("%s refusal %q does not name %q", name, err, word)
+						}
+					}
+				})
+			}
+		})
 	}
 }

@@ -1694,6 +1694,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveRoles(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := checkNumberedAgentSettings(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}

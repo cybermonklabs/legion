@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -317,6 +318,41 @@ func typeList(types []plan.Type) string {
 		words[i] = string(t)
 	}
 	return strings.Join(words, ", ")
+}
+
+// checkNumberedAgentSettings reserves every numbered agent's slot volumes under pod runtimes
+// and its adjacent GitHub directory under tmux, even when no deployment role has that name:
+// an issue's plan can define the role later, and a single step can need a numbered agent.
+func checkNumberedAgentSettings(cfg Config) error {
+	if cfg.Runtime.Kubernetes != nil {
+		for i, volume := range cfg.Runtime.Kubernetes.Pod.Volumes {
+			for _, prefix := range claim.SlotVolumePrefixes {
+				agent, ok := strings.CutPrefix(volume.Name, prefix+"-")
+				if !ok || !claim.IsNumberedAgentName(agent) {
+					continue
+				}
+				field := fmt.Sprintf("%s.volumes[%d].name", podKey, i)
+				namedAgent := "agent"
+				// The known slot prefix can make a volume longer than the role grammar permits.
+				// Print both names only when the agent fits that grammar and holds no token's run.
+				if roleWordShape(agent) {
+					field += " " + strconv.Quote(volume.Name)
+					namedAgent += " " + strconv.Quote(agent)
+				}
+				return fmt.Errorf("%s is a slot volume for the numbered %s; Kubernetes refuses a pod with two volumes of one name: rename the volume",
+					field, namedAgent)
+			}
+		}
+	} else {
+		for _, role := range cfg.Roles {
+			agent, ok := strings.CutSuffix(string(role.Name), claim.GHDirSuffix)
+			if ok && claim.IsNumberedAgentName(agent) {
+				return fmt.Errorf("%s.%s is the name of the GitHub directory the tmux runtime keeps for the numbered agent %s beside its files: give the role another name",
+					rolesKey, role.Name, agent)
+			}
+		}
+	}
+	return nil
 }
 
 // Deployment is what a plan is judged against: the roles a step of a plan may name, Legion's own

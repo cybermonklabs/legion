@@ -74,6 +74,53 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 	}
 }
 
+// A numbered slot volume's refusal prints hyphenated names, including a volume longer than the
+// role grammar, only when its agent holds no token-shaped run. The boundary on either side of
+// each run detector is checked through both loaders, not just the formatter's guard.
+func TestANumberedSlotVolumeRefusalNamesOnlySafeIdentifiers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, agent string
+		shown       bool
+	}{
+		{"seven_hex_digits", "a1a1a1a-2", true},
+		{"eight_hex_digits", strings.Repeat("a1", 4) + "-2", false},
+		{"nine_letters_and_digits", "prober123-2", true},
+		{"ten_letters_and_digits", "prober1234-2", false},
+		{"fifteen_letters", strings.Repeat("p", 15) + "-2", true},
+		{"sixteen_letters", strings.Repeat("p", 16) + "-2", false},
+		{"longest_agent", strings.Repeat("probe-", 4) + "prober-2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			volume := claim.SlotVolume(claim.SlotVolumeAgentSecretsKey, claim.Agent(tc.agent))
+			body := kubernetesFile + "    pod:\n      volumes:\n        - name: " + volume + "\n          config_map: {name: overlays}\n"
+			path := writeConfigFile(t, body)
+			for name, load := range map[string]func(string, func(string) string) (Config, error){
+				"Load": Load, "LoadForValidation": LoadForValidation,
+			} {
+				t.Run(name, func(t *testing.T) {
+					_, err := load(path, noEnv)
+					if err == nil || !strings.Contains(err.Error(), podKey+".volumes[0].name") || !strings.Contains(err.Error(), "slot volume") {
+						t.Fatalf("%s = %v, want a numbered slot volume refusal naming its field", name, err)
+					}
+					if tc.shown {
+						for _, word := range []string{`"` + volume + `"`, `agent "` + tc.agent + `"`} {
+							if !strings.Contains(err.Error(), word) {
+								t.Errorf("refusal %q does not name %q", err, word)
+							}
+						}
+						return
+					}
+					holdsNoPiece(t, err, tc.agent)
+					if strings.Contains(err.Error(), volume) {
+						t.Errorf("refusal %q prints the credential-shaped volume name", err)
+					}
+				})
+			}
+		})
+	}
+}
+
 // A token pasted where a role's name or a type goes is named by its line, its place or its field,
 // never as written. Two shapes fit the role grammar (claim.IsRoleName, `^[a-z][a-z0-9-]{0,31}$`): a
 // 32-hex API key that starts with a letter, and a short lower-case base36 token; each reader

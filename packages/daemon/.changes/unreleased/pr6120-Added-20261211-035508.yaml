@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Boot and `legion config check` now refuse pod volumes named for a numbered agent's slot,
+  using any of the launcher, private, state, gh or agent-secrets-key prefixes and a number
+  from 2, even when the deployment defines no such role.
+  Under tmux they also refuse role names such as `checker-2-gh` that would take a numbered
+  agent's GitHub directory, and `register_plan` refuses a plan that defines such a role,
+  even at one step. Pod runtimes permit these GitHub-directory role names.
+  Rename a refused volume and its volume mounts, or give the role another name.
+time: 2026-12-11T03:55:08Z
+custom:
+  Issue: pr6120

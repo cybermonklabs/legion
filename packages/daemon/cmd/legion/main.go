@@ -274,11 +274,7 @@ func pluginsLine(cfg config.Config) string {
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
 // top level — in the words boot logs it with: what the key would have been refused for, and what
 // to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
+// since such a key is ignored and never refused.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -332,9 +328,8 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		applyLinkedPlugins(&cfg)
 	}
 	var checked daemon.CheckedNATS
-	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, err = daemon.CheckStart(cfg, os.LookupEnv)
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
@@ -351,7 +346,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
 	}
 	fmt.Fprintln(stdout, ok)
-	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
+	for _, warning := range cfg.Warnings {
 		fmt.Fprintln(stdout, warning)
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {

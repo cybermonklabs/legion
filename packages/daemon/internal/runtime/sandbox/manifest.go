@@ -234,21 +234,6 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	return names
 }
 
-// Boot checks cannot know future plans' numbered agents, so operator volumes matching
-// `<prefix>-<agent>` could collide with a slot volume when a pod is built.
-func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
-	for _, prefix := range claim.SlotVolumePrefixes {
-		agent, ok := strings.CutPrefix(name, prefix+"-")
-		if !ok {
-			continue
-		}
-		if _, numbered := claim.NumberedAgentRole(agent, roles); numbered {
-			return prefix, claim.Agent(agent)
-		}
-	}
-	return "", ""
-}
-
 // Operator mounts may be neither at, under, nor above any of these paths. AgentSecretsExchangeDir is
 // reserved only when exchange is set so deployments without an exchange audience keep it.
 func legionMountPaths(exchange bool) []string {
