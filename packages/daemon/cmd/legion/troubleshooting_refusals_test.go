@@ -245,8 +245,14 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 // refusalsNoFixtureDrives is every row of that table no fixture can drive, and why. None is a
 // refusal the configuration's own read makes, which is all `legion config check` runs.
 var refusalsNoFixtureDrives = map[string]string{
-	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
-		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
+	"state lock <path> is held by <PROJECT> (pid <n>)": "`legion start` acquires the state lock after configuration is read; " +
+		"`legion config check` takes no lock. TestASecondDaemonOnOneStateDirectoryIsRefused exercises the refusal",
+	"control path <path> is not a socket": "`legion start` creates the control endpoint after configuration is read; " +
+		"`legion config check` opens no socket. TestAControlPathThatIsNotASocketIsNotRemoved exercises the refusal",
+	"control socket path <path> exceeds <n> bytes": "`legion start` checks the control socket path after configuration is read; " +
+		"`legion config check` opens no socket. TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore exercises the refusal",
+	"write daemon identity at <path>: …": "`legion start` writes the identity after configuration is read; " +
+		"`legion config check` writes no identity. TestIdentitySyncFailureDoesNotPublishTheSidecar exercises an identity write failure",
 	"project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>": "`legion start` prints it " +
 		"once its boot opened the store and another live daemon holds the project on that database: `legion config check` opens no store",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
