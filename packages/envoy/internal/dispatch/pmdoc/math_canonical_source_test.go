@@ -1825,29 +1825,41 @@ func TestMathKeptFormulaSourcesSurviveEachWriteAndTheNextRead(t *testing.T) {
 }
 
 // mathFenceEndingRow is a math fence that a creating build reads as a display formula, that
-// formula's source, and the dollar fence both writers write it as.
+// formula's source, and the dollar fence each writer writes it as: Written is Go's, and the
+// browser's too where BrowserWritten is empty.
 type mathFenceEndingRow struct {
-	Markdown string `json:"markdown"`
-	Source   string `json:"source"`
-	Written  string `json:"written"`
+	Markdown       string `json:"markdown"`
+	Source         string `json:"source"`
+	Written        string `json:"written"`
+	BrowserWritten string `json:"browser_written,omitempty"`
 }
 
 // mathFenceEndingRows end a math fence's last line with an LF, a CR LF, or a CR LF after a CR:
 // the formula holds none of that line ending, a CR LF taken off whole, and every CR before it.
-// The last two are fences whose CR LF the browser's reader took off whole and Go's reader did not.
+// A body line also ends at a lone CR: a quote, a spread list item and a quote inside a footnote
+// definition take their prefix after it as after an LF, and leave the formula's CR unchanged.
 func mathFenceEndingRows() []mathFenceEndingRow {
 	verbs := "|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%"
 	return []mathFenceEndingRow{
-		{"```math\na\nb\n```\n", "a\nb", "$$\na\nb\n$$\n"},
-		{"```math\na\r\nb\r\n```\n", "a\r\nb", "$$\na\r\nb\n$$\n"},
-		{"```math\na\r\r\n```\n", "a\r", "$$\na\r\n$$\n"},
-		{"```math\n%c\nb\\verb}\\!%%}\r\n```\n", "%c\nb\\verb}\\!%%}", "$$\n%c\nb\\verb}\\!%%}\n$$\n"},
-		{"```math\n" + verbs + "\r\n```\n", verbs, "$$\n" + verbs + "\n$$\n"},
+		{"```math\na\nb\n```\n", "a\nb", "$$\na\nb\n$$\n", ""},
+		{"```math\na\r\nb\r\n```\n", "a\r\nb", "$$\na\r\nb\n$$\n", ""},
+		{"```math\na\r\r\n```\n", "a\r", "$$\na\r\n$$\n", ""},
+		{"```math\n%c\nb\\verb}\\!%%}\r\n```\n", "%c\nb\\verb}\\!%%}", "$$\n%c\nb\\verb}\\!%%}\n$$\n", ""},
+		{"```math\n" + verbs + "\r\n```\n", verbs, "$$\n" + verbs + "\n$$\n", ""},
+		{"> ```math\n> a\r> b\n> ```\n", "a\rb", "> $$\n> a\r> b\n> $$\n", ""},
+		{"> ```math\n> a\r\n> b\n> ```\n", "a\r\nb", "> $$\n> a\r\n> b\n> $$\n", ""},
+		{"- Item\n\n  ```math\n  a\r  b\n  ```\n", "a\rb", "- Item\n\n  $$\n  a\r  b\n  $$\n", "* Item\n\n  $$\n  a\r  b\n  $$\n"},
+		{"- Item\n\n  ```math\n  a\r\n  b\n  ```\n", "a\r\nb", "- Item\n\n  $$\n  a\r\n  b\n  $$\n", "* Item\n\n  $$\n  a\r\n  b\n  $$\n"},
+		{"Text[^a].\n\n[^a]: Note.\n\n    > ```math\n    > a\r    > b\n    > ```\n\nBelow.\n", "a\rb",
+			"Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > a\r    > b\n    > $$\n\nBelow.\n", ""},
+		{"Text[^a].\n\n[^a]: Note.\n\n    > ```math\n    > a\r\n    > b\n    > ```\n\nBelow.\n", "a\r\nb",
+			"Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > a\r\n    > b\n    > $$\n\nBelow.\n", ""},
 	}
 }
 
 // A creating build reads each math fence as a display formula without its last line ending, and
-// writes it as a dollar fence that reads back as the same source.
+// writes it as a dollar fence that reads back as the same source. Every container removes its
+// prefix after each body line ending, a lone CR as well as a CR LF.
 func TestMathFenceFormulaHoldsNoneOfItsLastLineEnding(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	defer CreateStagedForTest()()

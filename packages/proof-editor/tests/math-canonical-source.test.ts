@@ -500,18 +500,26 @@ test("a display formula's carriage returns read back in a typed block, a spread 
 });
 
 // Go's shared math fences: a creating build reads each as a display formula without its last line
-// ending, a CR LF taken off whole and every CR before it kept, as Go's reader reads it, writes it as
-// the same dollar fence Go writes, and reads that back as the same source.
+// ending, a CR LF taken off whole and every CR before it kept. Quotes, spread list items and quotes
+// inside footnotes take their prefixes after a lone CR as after an LF. Each formula is written as
+// the same dollar fence Go writes, except a list's bullet marker, and reads back as the same source.
 test("a math fence's formula holds none of its last line ending, as Go's does", async () => {
   const engine = await creatingEngine();
-  for (const { markdown, source, written } of mathCanonicalData.fence_endings) {
+  for (const { markdown, source, written, browser_written } of mathCanonicalData.fence_endings) {
     const doc = engine.parseMarkdown(markdown);
     expect([markdown, formulaSources(doc, "math_block")]).toEqual([markdown, [source]]);
-    expect([markdown, engine.serializeMarkdown(doc)]).toEqual([markdown, written]);
+    const output = engine.serializeMarkdown(doc);
+    expect([markdown, output]).toEqual([markdown, browser_written ?? written]);
     expect([written, formulaSources(engine.parseMarkdown(written), "math_block")]).toEqual([
       written,
       [source],
     ]);
+    if (output !== written) {
+      expect([output, formulaSources(engine.parseMarkdown(output), "math_block")]).toEqual([
+        output,
+        [source],
+      ]);
+    }
   }
 });
 

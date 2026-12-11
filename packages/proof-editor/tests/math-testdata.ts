@@ -61,7 +61,12 @@ export interface MathCanonicalData {
     formulas: string[];
   }[];
   cell_verb_arguments: MathCellVerbArgumentRow[];
-  fence_endings: { markdown: string; source: string; written: string }[];
+  fence_endings: {
+    markdown: string;
+    source: string;
+    written: string;
+    browser_written?: string;
+  }[];
   kept_formula_texts: {
     markdown: string;
     formulas: string[];

@@ -25,10 +25,10 @@ import (
 // ending, so that ending is written as a line feed, but for a CR LF after a carriage return the text
 // ends in, which stays a CR LF for the parse to take off whole (fencedMathText). Which lines a formula
 // holds, where it closes and which blocks hold it are read from the line-feed copy, so the text
-// answered reads the blocks LineFeeds' copy reads: the parse ends a dollar fence's line at a lone
-// carriage return too (lastLineColumns), and a math fence's text ends before its last line ending.
-// readFrontmatter is whether the text's reader reads a closed front-matter block opening it
-// (parseMarkdown), whose lines hold no formula.
+// answered reads the blocks LineFeeds' copy reads: the parse ends each display formula's line at
+// a lone carriage return too (lastLineColumns), and a math fence's text ends before its last line
+// ending. readFrontmatter is whether the text's reader reads a closed front-matter block opening
+// it (parseMarkdown), whose lines hold no formula.
 //
 // A text with no carriage return is answered as it is, with no copy. One read in a grammar that
 // reads no math, or holding neither a dollar fence nor a math fence that grammar reads as a formula,

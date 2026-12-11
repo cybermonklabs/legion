@@ -39,11 +39,11 @@ func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]so
 	return []*Node{{Type: "text", Text: value}}
 }
 
-// fencedMathText is the source of the formula a math fence reads as: fencedCodeText without the
-// CR its last line's CR LF leaves, since goldmark ends that line only at the LF fencedCodeText
-// drops, while the browser editor's parser takes a code fence's last line ending off whole
-// (mdast-util-from-markdown's exitcodefenced). Any other CR stays. A code block keeps its text as
-// fencedCodeText reads it.
+// fencedMathText is the source of the formula a math fence reads as: fencedCodeText without a
+// final CR. fencedCodeText drops only the last LF, leaving the CR of a CR LF or a lone CR that
+// ended the last line; a formula holds none of that line ending, as the browser editor's parser
+// reads a code fence's text (mdast-util-from-markdown's exitcodefenced). Any other CR stays. A code
+// block keeps its text as fencedCodeText reads it.
 func fencedMathText(code *ast.FencedCodeBlock, source []byte) []*Node {
 	text := fencedCodeText(code, source)
 	if len(text) == 0 || !strings.HasSuffix(text[0].Text, "\r") {
