@@ -502,7 +502,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
 // definition.
-test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
+test("an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();
@@ -538,8 +538,13 @@ test("an approval request's chevron opens Hand this question to and Define, and 
       await expect(option).toBeFocused();
     };
     await grab();
+    // The card's Approve and Request changes stand in place of the action, so no action asks
+    // back, and the menu keeps Ask back.
     await expectMenu(page, card, [
-      [["hand-on", "Hand this question to…", "a"]],
+      [
+        ["ask-back", "Ask back", "b"],
+        ["hand-on", "Hand this question to…", "a"],
+      ],
       [["define", "Define selected words", "d"]],
     ]);
 

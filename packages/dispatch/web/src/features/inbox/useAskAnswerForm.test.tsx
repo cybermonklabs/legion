@@ -8,10 +8,11 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
+import { actionAsksBack, answerBesideAskBack } from "../../__tests__/split-action";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
@@ -1520,22 +1521,28 @@ function openApproval(): Ask {
 
 // The pick is the reader's draft as their words are, and both belong to the ask: a card drawn
 // again for it (another row and back in the reading column, which draws its card by the ask's
-// id) draws both, so its action answers, and one press sends the answer, never the words as a
-// question back.
-for (const { name, ask, pick, box, selected } of [
+// id) draws both, so its send answers, and one press sends the answer, never the words as a
+// question back. An approval's pick is the card's own Request changes, which makes the box the
+// reason the request needs and its send Send request for changes: the card drawn again draws that
+// reason and that send, with nothing picked again.
+for (const { name, ask, choose, pick, box, send, selected } of [
   {
     ask: () => answeredAsk({ answer: null, state: "open" }),
     box: ASK_FORM_WORDS.your_answer,
+    choose: "radio",
     name: "a question with Other picked",
     pick: ASK_FORM_WORDS.other,
     selected: [] as string[],
+    send: ASK_FORM_WORDS.answer,
   },
   {
     ask: openApproval,
     box: ASK_FORM_WORDS.reason_required,
+    choose: "button",
     name: "an approval with Request changes picked",
     pick: "Request changes",
     selected: ["Request changes"],
+    send: ASK_APPROVAL_WORDS.send_changes,
   },
 ]) {
   test(`a card drawn again draws the reader's pick beside their words: ${name}`, async () => {
@@ -1547,7 +1554,7 @@ for (const { name, ask, pick, box, selected } of [
     const first = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
     try {
       const card = within(first.view.container);
-      await user.click(await card.findByRole("radio", { name: new RegExp(`^${pick}`) }));
+      await user.click(await card.findByRole(choose, { name: new RegExp(`^${pick}`) }));
       await user.click(card.getByLabelText(box));
       await user.paste("Split the migration first.");
     } finally {
@@ -1556,9 +1563,11 @@ for (const { name, ask, pick, box, selected } of [
     const again = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
     try {
       const card = within(again.view.container);
-      expect(await card.findByRole("radio", { name: new RegExp(`^${pick}`) })).toBeChecked();
-      expect(card.getByLabelText(box)).toHaveValue("Split the migration first.");
-      await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+      if (choose === "radio") {
+        expect(await card.findByRole("radio", { name: new RegExp(`^${pick}`) })).toBeChecked();
+      }
+      expect(await card.findByLabelText(box)).toHaveValue("Split the migration first.");
+      await user.click(card.getByRole("button", { name: send }));
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       expect(answerAsk.mock.calls[0]?.[1]).toEqual(
         expect.objectContaining({ selected, text: "Split the migration first." })
@@ -1628,7 +1637,8 @@ test("a card drawn again for an edit that dropped the picked option picks none, 
 });
 
 // With words in the box beside the dropped option, the card holds the action as after a refused
-// edit: Answer, refused, so the words are sent neither as an answer nor as a question back.
+// edit: the split button's action reads Answer, refused, beside the line's own Ask back, so a
+// press of the action sends the words neither as an answer nor as a question back.
 test("a card drawn again for an edit that dropped the picked option holds the action over the reader's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1645,9 +1655,8 @@ test("a card drawn again for an edit that dropped the picked option holds the ac
     const card = within(again.view.container);
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
     expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    const { action } = answerBesideAskBack(again.view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
     await userEvent.setup().click(action);
     expect(answerAsk).not.toHaveBeenCalled();
     expect(posted).not.toHaveBeenCalled();
@@ -1799,8 +1808,9 @@ test("an answer refused because the question changed keeps the pick the edit sti
 });
 
 // An edit that no longer offers the option the reader picked leaves nothing picked, and the reader
-// decides again: until they pick or edit, the action reads Answer and refuses, so neither Answer
-// nor Ask back sends their words in one press.
+// decides again: until they pick or edit, the split button's action reads Answer and refuses,
+// beside the line's own Ask back, so no one press of the action sends their words, as an answer
+// or as a question back.
 test("an answer refused because the question dropped its pick holds the action until the reader picks again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1821,9 +1831,8 @@ test("an answer refused because the question dropped its pick holds the action u
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).not.toBeChecked();
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    const { action } = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -1843,8 +1852,9 @@ test("an answer refused because the question dropped its pick holds the action u
 });
 
 /** Draws `open` on a card whose answer of Ship and "Ship it today." Dispatch refuses because the
- *  question was edited to drop Ship, and waits until the card holds the action for it: Answer,
- *  refused. Gives back the card, its answer and comment mocks, and the client to clear. */
+ *  question was edited to drop Ship, and waits until the card holds the action for it: the split
+ *  button's action reads Answer, refused, beside the line's own Ask back. Gives back the card,
+ *  its answer and comment mocks, and the client to clear. */
 async function heldAfterAnEdit() {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1862,41 +1872,39 @@ async function heldAfterAnEdit() {
   await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
   const card = within(view.container);
   expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
-  expect(card.getByRole("button", { name: ASK_FORM_WORDS.answer })).toHaveAttribute(
-    "aria-disabled",
-    "true"
-  );
+  expect(answerBesideAskBack(view.container).action).toHaveAttribute("aria-disabled", "true");
   return { answerAsk, card, client, open, posted, view };
 }
 
-/** Whitespace does not change the answer being held; a real edit gives the words back to the
- * reader, so the action asks back again. */
+/** Whitespace does not change the answer being held: the split button's action stays Answer,
+ *  refused, beside the line's own Ask back, and Ctrl+Enter in the box sends nothing. A real edit
+ *  gives the words back to the reader, so the action asks back again, and the line draws no
+ *  second Ask back. */
 async function heldThroughWhitespace(
-  card: ReturnType<typeof within>,
+  container: HTMLElement,
   answerAsk: ReturnType<typeof answerAskAnswers>,
   posted: ReturnType<typeof answerIssueComments>,
   priorAnswers: number
 ): Promise<void> {
   const user = userEvent.setup();
-  const box = card.getByLabelText("Your answer");
+  const box = within(container).getByLabelText("Your answer");
   await user.click(box);
   for (const key of [" ", "{Enter}"]) {
     await user.keyboard(key);
-    const answer = card.getByRole("button", { name: "Answer" });
-    expect(answer).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: "Ask back" })).toBeNull();
+    const { action } = answerBesideAskBack(container);
+    expect(action).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(answerAsk).toHaveBeenCalledTimes(priorAnswers);
     expect(posted).not.toHaveBeenCalled();
   }
   await user.keyboard(" changed");
-  expect(card.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+  actionAsksBack(container);
 }
 
 test("a pick held after an edit stays held over trailing whitespace until the words change", async () => {
-  const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
+  const { answerAsk, client, posted, view } = await heldAfterAnEdit();
   try {
-    await heldThroughWhitespace(card, answerAsk, posted, 1);
+    await heldThroughWhitespace(view.container, answerAsk, posted, 1);
   } finally {
     writesOf(client).clear();
     view.unmount();
@@ -1916,7 +1924,7 @@ test("an old-format answer draft stays held over trailing whitespace until the w
   const client = signedInClient();
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
   try {
-    await heldThroughWhitespace(within(view.container), answerAsk, posted, 0);
+    await heldThroughWhitespace(view.container, answerAsk, posted, 0);
   } finally {
     writesOf(client).clear();
     view.unmount();
@@ -1924,15 +1932,15 @@ test("an old-format answer draft stays held over trailing whitespace until the w
 });
 
 // What lets a held pick go is the reader's own act: a pick, or a change of the words. The same
-// words written back - a field that writes its text again, say - are no act, so the action stays
-// held and one press still sends nothing.
+// words written back - a field that writes its text again, say - are no act, so the split
+// button's action stays Answer and held, beside the line's own Ask back, and one press of it
+// still sends nothing.
 test("a held pick stays held when the same words are written back, and a press sends nothing", async () => {
-  const { answerAsk, card, client, open, posted, view } = await heldAfterAnEdit();
+  const { answerAsk, client, open, posted, view } = await heldAfterAnEdit();
   try {
     act(() => setAnswerDraft(open.id, "Ship it today."));
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    const { action } = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
     await userEvent.setup().click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -1980,8 +1988,9 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
 });
 
 // An edit that gives a question with no options its first options refuses the answer the reader
-// wrote in words. Their words are an answer, never a question back, so the action holds at Answer,
-// refused, until they pick one of the new options or change their words: one press sends nothing.
+// wrote in words. Their words are an answer, never a question back, so the split button's action
+// holds at Answer, refused, beside the line's own Ask back, until they pick one of the new options
+// or change their words: one press of the action sends nothing.
 test("an answer in words refused because the question gained options holds the action, and sends nothing", async () => {
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const edited: Ask = {
@@ -2004,9 +2013,8 @@ test("an answer in words refused because the question gained options holds the a
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: "Ship" })).not.toBeChecked();
     expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    const { action } = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -2134,8 +2142,9 @@ test("a kept answer seeds no option the edited question dropped, and the held ac
 
 // A draft the build before this one kept holds the reader's words and no pick, since that build
 // kept none. After a reload into this build the card cannot know what the reader had picked, so it
-// holds the action as after an edit: Answer, refused, until they pick or edit, and the words are
-// never sent as a question back in one press.
+// holds the action as after an edit: the split button's action reads Answer, refused, beside the
+// line's own Ask back, until they pick or edit, and no one press of the action sends the words as
+// a question back.
 test("an answer draft an older build kept, with words and no pick, holds the action until the reader picks", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -2152,9 +2161,8 @@ test("an answer draft an older build kept, with words and no pick, holds the act
     const user = userEvent.setup();
     const card = within(view.container);
     expect(await card.findByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    const { action } = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
     await user.click(action);
     expect(answerAsk).not.toHaveBeenCalled();
     expect(posted).not.toHaveBeenCalled();

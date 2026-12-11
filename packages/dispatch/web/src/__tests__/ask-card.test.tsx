@@ -42,6 +42,7 @@ import {
   answerIssueComments,
 } from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
+import { splitControl } from "./split-action";
 import { userOnFakeClock } from "./user";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1049,11 +1050,14 @@ test("AskCard's modified Enter sends a question back with no option picked, and 
   }
 });
 
-// An approval request is answered with Approve or Request changes: until one is picked, its
-// action asks back too.
-test("AskCard asks back on an approval request until Approve or Request changes is picked", async () => {
+// An approval request is answered by the card's own Approve and Request changes, buttons beside
+// one note box, so its split button draws no action and none asks back: the reader's question
+// about the request goes from the menu's Ask back, as one question back on the request, and
+// approves nothing.
+test("AskCard's approval request asks back from its menu, beside its Approve and Request changes buttons", async () => {
   const user = userEvent.setup();
   const replyCalls: CreateCommentInput[] = [];
+  const answerCalls: AnswerAskInput[] = [];
   const input = ask({
     kind: "approval",
     options: [{ label: "Approve" }, { label: "Request changes" }],
@@ -1063,20 +1067,25 @@ test("AskCard asks back on an approval request until Approve or Request changes 
     replyCalls.push(replyInput);
     return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
   });
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await view.findByRole("radio", { name: "Approve" });
-    await user.click(view.getByLabelText("Ask a question back"));
+    await view.findByRole("button", { name: "Approve" });
+    expect(view.getByRole("button", { name: "Request changes" })).toBeTruthy();
+    expect(view.queryByRole("radio", { name: "Approve" })).not.toBeInTheDocument();
+    expect(splitControl(view.container).querySelector("[data-ask-action]")).toBeNull();
+    await user.click(view.getByLabelText("Note (optional)"));
     await user.paste("Which version should I read?");
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "More actions" }));
+    await user.click(await view.findByRole("menuitem", { name: "Ask back" }));
     await waitFor(() =>
       expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which version should I read?" }])
     );
-
-    await user.click(view.getByRole("radio", { name: "Approve" }));
-    expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+    expect(answerCalls).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -1253,25 +1262,18 @@ test("an approval-kind ask names its kind in the card's head and has one reason 
   try {
     const card = view.getByTestId("ask-ask-1");
     // The card's head names the kind once, where the body's first line said "Approval
-    // requested" (dispatch://INFRA-6758; the design's Part 2, 9.2 row 1, and c-fixes row 13).
+    // requested" (the design's Part 2, 9.2 row 1, and c-fixes row 13).
     expect(within(card).getByText("Approval request")).toBeTruthy();
     expect(within(card).queryByText("Approval requested")).not.toBeInTheDocument();
-    // The card answers an approval with its own two controls and no option rows
-    // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    // The card answers an approval with its own two controls and no option rows (the design's
+    // Part 2, 9.2 row 10d).
     await view.findByRole("button", { name: "Approve" });
     expect(within(card).getByRole("button", { name: "Request changes" })).toBeTruthy();
     expect(within(card).queryByRole("radio", { name: "Other" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("radio", { name: "Approve" })).not.toBeInTheDocument();
-    expect(view.getByLabelText("Note (optional)")).toHaveAttribute(
-      "placeholder",
-      "Note (optional)"
-    );
-    // With neither Approve nor Request changes picked, the box holds a question back, and its
-    // name says so as its placeholder does: it is a reason only once Request changes asks for one.
-    expect(view.getByLabelText("Ask a question back")).toHaveAttribute(
-      "placeholder",
-      "Ask a question back"
-    );
+    // The card's one box takes the note Approve sends: it is a reason only once Request changes
+    // asks for one.
+    expect(view.getByLabelText("Note (optional)")).toBeInTheDocument();
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
   } finally {
     view.unmount();

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { splitControl } from "../../__tests__/split-action";
 import { api } from "../../api/client";
 import type {
   AnswerAskInput,
@@ -393,16 +394,39 @@ test("a drag across a settled ask's question and options quotes their words into
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and its action asks back", async () => {
+// An approval request is answered by the card's own Approve and Request changes, so its split
+// button draws no action, and so no action that asks back: its menu keeps Ask back, which sends
+// the box as a question back on the request, never an answer that approves it.
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and it holds Ask back, which sends a question back", async () => {
   const user = userEvent.setup();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const answered = answerAskAnswers();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
     await screen.findByRole("button", { name: "Approve" });
-    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    expect(card().queryByRole("radio", { name: "Approve" })).toBe(null);
+    expect(splitControl(view.container).querySelector("[data-ask-action]")).toBe(null);
     expect(await menuGroups(user)).toEqual([
-      [{ key: "a", label: "Hand this question to…" }],
+      [
+        { key: "b", label: "Ask back" },
+        { key: "a", label: "Hand this question to…" },
+      ],
       [{ key: "d", label: "Define selected words" }],
     ]);
+    await user.keyboard("{Escape}");
+
+    await user.click(card().getByLabelText("Note (optional)"));
+    await user.paste("Which version should I read?");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({
+      ask_id: "ask-1",
+      body: "Which version should I read?",
+    });
+    expect(answered).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

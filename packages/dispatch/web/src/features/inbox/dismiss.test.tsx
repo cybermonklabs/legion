@@ -205,12 +205,15 @@ test("the open thread's Dismiss sends the row's own id and drawn version and tak
 });
 
 // A row's id is its thread's kind, whatever type the row is drawn as: a Comment row and an
-// approval's thread row are each a `reply:` id, which the dismiss route takes.
+// approval's thread row are each a `reply:` id, which the dismiss route takes. Beside the column
+// a row holds no Dismiss of its own, so each row's thread is opened and its head's Dismiss
+// pressed.
 test("Dismiss on a Comment row and on an approval's thread row sends each row's reply: id", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 1 });
-  // The approval's thread row reads its ask for its body, which no assertion here needs.
+  // The approval's thread row reads its ask for its body, which no assertion here needs: until
+  // that read lands the column draws the thread's own head, with its Dismiss.
   restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {})));
   renderInbox(
     seeded([
@@ -227,9 +230,11 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
       ?.getAttribute("aria-label");
   expect(kindOf("reply:a1")).toBe("Approval");
   expect(kindOf("reply:c1")).toBe("Comment");
-  await user.click(dismissOf("reply:c1"));
+  await user.click(document.querySelector('[data-inbox-row="reply:c1"] time') as HTMLElement);
+  await user.click(await headDismiss("reply:c1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-  await user.click(dismissOf("reply:a1"));
+  await user.click(document.querySelector('[data-inbox-row="reply:a1"] time') as HTMLElement);
+  await user.click(await headDismiss("reply:a1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
   expect(dismissed.mock.calls.map(([body]) => body)).toEqual([
     { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },

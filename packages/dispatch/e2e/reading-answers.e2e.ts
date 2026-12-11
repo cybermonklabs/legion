@@ -162,14 +162,20 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
   // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
   // parameter, since the reading column writes the row it selects into it the moment it opens
   // (`?item=`). At this project's width the Inbox draws that column, which opens the selected
-  // thread under its subject line: a heading, not a control, so its references are links.
+  // thread with its root as the thread's first turn: words the reader reads, not a control, so
+  // its references are links. The root turn is read inside the selected thread alone, where no
+  // other turn or row repeats its words.
   await page.goto("/replies");
   await expect(page).toHaveURL(
     (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
   );
   for (const [index, forms] of groups.entries()) {
-    await selectRow(page, replyRowId(roots[index] ?? ""));
-    const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
+    const root = roots[index] ?? "";
+    await selectRow(page, replyRowId(root));
+    const subject = inboxPane(page)
+      .locator(`[data-inbox-thread="${root}"]`)
+      .locator(`[data-inbox-thread-turn="${root}"]`);
+    await expect(subject).toHaveCount(1);
     await expectReadsReferences(subject, world, "link", forms);
   }
 });

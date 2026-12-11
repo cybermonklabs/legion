@@ -23,6 +23,7 @@ import {
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
+import { answerBesideAskBack } from "../../__tests__/split-action";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
@@ -340,7 +341,8 @@ test("words typed after a bodyless answer lands survive leaving and returning to
 
 // The reader moves to another row once the answer has landed and comes back before the Inbox's
 // read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
-// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
+// outlives the card, keeps its split button's action at Answer and held, never an offer to ask
+// back on an answered ask; the line's own Ask back stands beside it.
 test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
@@ -357,9 +359,9 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     expect(send.textContent).toBe("Answer");
     act(() => setAnswerVisible(false));
     act(() => setAnswerVisible(true));
-    const again = view.getByRole("button", { name: "Answer" });
+    const { action: again } = answerBesideAskBack(view.container);
     expect(again).not.toBe(send);
-    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
+    expect(heldNotDisabled(again as HTMLButtonElement, "Answer")).toBe(true);
     await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
