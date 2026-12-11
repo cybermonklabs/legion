@@ -76,6 +76,74 @@ func TestDatabaseRightsCommandIsOffline(t *testing.T) {
 	t.Logf("inventory_sha256=%s migration_set_digest=%s", hex.EncodeToString(hash[:]), digest)
 }
 
+// Serving, versions and end-sessions require the exact serving declaration. The real migrate
+// and database-rights commands still work without it, using only their own configuration.
+func TestDatabaseCommandsRequireOnlyTheirOwnRoleConfiguration(t *testing.T) {
+	t.Parallel()
+	binary := buildBroker(t)
+	f := newCommandAuthorityFixture(t)
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"BROKER_DATABASE_URL=" + f.servingURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_SECRETS_PREFIX=" + testSecretsPrefix,
+		"BROKER_MEMORY_SECRETS_FILE=" + writeTempFile(t, "secrets.json", []byte(`{"secrets":[]}`)),
+		"BROKER_SIGNIN=off",
+	}
+	for _, command := range []struct {
+		name string
+		args []string
+		exit int
+	}{
+		{name: "serving", exit: 1},
+		{name: "versions", args: []string{versionsCommand}, exit: 2},
+		{name: "end-sessions", args: []string{endSessionsCommand, "ada@example.com"}, exit: 1},
+	} {
+		for _, role := range []struct {
+			name  string
+			value string
+			set   bool
+		}{
+			{name: "missing"},
+			{name: "empty", set: true},
+			{name: "migration role", value: "cipher_migrate", set: true},
+			{name: "login role", value: "broker", set: true},
+			{name: "padded role", value: " cipher_serving ", set: true},
+			{name: "uppercase role", value: "CIPHER_SERVING", set: true},
+		} {
+			t.Run(command.name+"/"+role.name, func(t *testing.T) {
+				commandEnv := append([]string(nil), env...)
+				if role.set {
+					commandEnv = append(commandEnv, "BROKER_DATABASE_SERVING_ROLE="+role.value)
+				}
+				ran := runAtStart(t, "broker "+command.name, binary, commandEnv, command.args...)
+				if ran.exit != command.exit || !strings.Contains(ran.stderr, "BROKER_DATABASE_SERVING_ROLE") || ran.stdout != "" || strings.Contains(ran.stderr, "listening") {
+					t.Fatalf("broker %s with serving role %q (set %t): exit=%d stdout=%q stderr=%q; want exit %d naming BROKER_DATABASE_SERVING_ROLE before serving", command.name, role.value, role.set, ran.exit, ran.stdout, ran.stderr, command.exit)
+				}
+			})
+		}
+	}
+	t.Run("migrate needs no serving declaration", func(t *testing.T) {
+		out, err := migrationCommand(t, binary, f.migrateURL, migrateCommand).CombinedOutput()
+		if exitCodeOf(t, err) != 0 || !strings.Contains(string(out), "migrate: all migrations applied") {
+			t.Fatalf("migrate without BROKER_DATABASE_SERVING_ROLE: %v\n%s", err, out)
+		}
+	})
+	t.Run("database-rights needs no serving declaration", func(t *testing.T) {
+		ran := runAtStart(t, "broker database-rights", binary, []string{"PATH=" + os.Getenv("PATH")}, databaseRightsCommand)
+		want, err := store.DatabaseRightsJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ran.exit != 0 || ran.stderr != "" || !bytes.Equal([]byte(ran.stdout), want) {
+			t.Fatalf("database-rights without BROKER_DATABASE_SERVING_ROLE: exit=%d stdout=%q stderr=%q", ran.exit, ran.stdout, ran.stderr)
+		}
+	})
+}
+
 // commandAuthorityFixture uses the shared native-cluster lifecycle, rather than
 // cloning a database on a server whose roles other test binaries also use.
 type commandAuthorityFixture struct {
@@ -579,6 +647,7 @@ func serveUntilExitOrListening(t *testing.T, binary, databaseURL string) *broker
 	secrets := writeTempFile(t, "secrets.json", []byte(`{"secrets":[]}`))
 	broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + secrets,
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0", "BROKER_LISTEN_ADDR=127.0.0.1:0",
 	}})

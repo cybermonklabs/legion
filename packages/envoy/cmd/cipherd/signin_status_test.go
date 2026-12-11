@@ -453,6 +453,7 @@ func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantE
 	t.Helper()
 	env := append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL="+databaseURL,
+		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL="+publicURL,
 	)

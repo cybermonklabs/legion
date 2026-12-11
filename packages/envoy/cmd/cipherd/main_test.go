@@ -87,8 +87,9 @@ func signInClientSecretFile(t *testing.T) string {
 const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 
 // productionEnv is the configuration every broker needs besides its addresses and database: the
-// namespace it serves, and, unless env names a store of its own (BROKER_SECRETS_STORE, such as the
-// memory store), the AWS store's key every secret there is on, which another store refuses; and
+// serving role declaration, the namespace it serves, and, unless env names a store of its own
+// (BROKER_SECRETS_STORE, such as the memory store), the AWS store's key every secret there is on,
+// which another store refuses; and
 // the four settings a person signs in to its approval page with, which it refuses to start
 // without. env is the rest of the start's environment. It also empties KUBERNETES_SERVICE_HOST,
 // which Kubernetes sets in every container: a test run in a pod would otherwise hand it to each
@@ -102,6 +103,7 @@ func productionEnv(t *testing.T, env []string) []string {
 		store = nil
 	}
 	return append(store,
+		"BROKER_DATABASE_SERVING_ROLE=cipher_serving",
 		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
 		"BROKER_SIGNIN_ISSUER="+testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,
@@ -389,6 +391,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	cfg, err := config.Load(func(name string) string {
 		return map[string]string{
 			"BROKER_DATABASE_URL":              "postgres://unused",
+			"BROKER_DATABASE_SERVING_ROLE":     "cipher_serving",
 			"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
 			"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.example/credentials/machine",
 			"BROKER_SERVICES":                  "example-service=system:serviceaccount:example:example-sa example-service=system:serviceaccount:example:another-sa",
@@ -450,6 +453,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	cfg, err := config.Load(func(name string) string {
 		return map[string]string{
 			"BROKER_DATABASE_URL":                     "postgres://unused",
+			"BROKER_DATABASE_SERVING_ROLE":            "cipher_serving",
 			"BROKER_PUBLIC_URL":                       "https://secrets.internal.example",
 			"BROKER_MACHINE_LOGIN_URL":                "https://dispatch.example/credentials/machine",
 			"BROKER_SECRETS_PREFIX":                   "example/agent-secrets/",

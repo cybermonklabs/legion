@@ -83,6 +83,11 @@ type Config struct {
 	// placeholder is refused, as BROKER_DATABASE_PASSWORD itself is. A URL holding an "@" after its
 	// user name and password is refused by the store, naming this variable alone (store.Open).
 	DatabaseURL string
+	// BROKER_DATABASE_SERVING_ROLE: the serving role boundary, required to be exactly
+	// cipher_serving for serving, versions and end-sessions. This declaration selects no
+	// database role and grants no privilege; the database checks enforce the serving rights.
+	// Commands that read only database configuration do not require it.
+	DatabaseServingRole string
 	// DatabaseIAM is whether the broker signs in to DatabaseURL with RDS IAM auth tokens: the URL
 	// names a user and an RDS endpoint host, pgx finds no password for it, and it verifies that
 	// host.
@@ -2802,6 +2807,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
 		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
+		DatabaseServingRole:       getenv("BROKER_DATABASE_SERVING_ROLE"),
 		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
 		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
 		DispatchSignIn:            dispatchSignIn,
@@ -2838,6 +2844,9 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppFieldRequesters:  gitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:     gitHubAppFieldSecrets,
 		UppercaseNamesOff:         uppercaseNamesOff,
+	}
+	if cfg.DatabaseServingRole != "cipher_serving" {
+		return Config{}, fmt.Errorf("BROKER_DATABASE_SERVING_ROLE must be cipher_serving, got %q", cfg.DatabaseServingRole)
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.

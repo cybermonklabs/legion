@@ -70,6 +70,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 func validEnv() map[string]string {
 	return map[string]string{
 		"BROKER_DATABASE_URL":              "postgres://x",
+		"BROKER_DATABASE_SERVING_ROLE":     "cipher_serving",
 		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
 		"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.internal.example/credentials/machine",
 		"BROKER_SECRETS_PREFIX":            "example/agent-secrets/",
@@ -87,6 +88,54 @@ func TestLoadRequiresDatabaseURL(t *testing.T) {
 	_, err := Load(env(e))
 	if err == nil || !strings.Contains(err.Error(), "BROKER_DATABASE_URL") {
 		t.Fatalf("expected BROKER_DATABASE_URL refusal, got %v", err)
+	}
+}
+
+func TestLoadRequiresTheExactDatabaseServingRole(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		set   bool
+	}{
+		{name: "missing"},
+		{name: "empty", set: true},
+		{name: "migration role", value: "cipher_migrate", set: true},
+		{name: "login role", value: "broker", set: true},
+		{name: "padded role", value: " cipher_serving ", set: true},
+		{name: "uppercase role", value: "CIPHER_SERVING", set: true},
+		{name: "whitespace", value: " \t", set: true},
+		{name: "serving role", value: "cipher_serving", set: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := validEnv()
+			delete(e, "BROKER_DATABASE_SERVING_ROLE")
+			if row.set {
+				e["BROKER_DATABASE_SERVING_ROLE"] = row.value
+			}
+			cfg, err := Load(env(e))
+			if row.value != "cipher_serving" {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_DATABASE_SERVING_ROLE") {
+					t.Fatalf("Load with serving role %q (set %t) = %v, want a refusal naming BROKER_DATABASE_SERVING_ROLE", row.value, row.set, err)
+				}
+				return
+			}
+			if err != nil || cfg.DatabaseServingRole != "cipher_serving" {
+				t.Fatalf("Load with cipher_serving = (%q, %v), want the exact serving role", cfg.DatabaseServingRole, err)
+			}
+		})
+	}
+}
+
+func TestLoadDatabaseDoesNotReadTheServingRole(t *testing.T) {
+	const databaseURL = "postgres://x"
+	cfg, err := LoadDatabase(func(name string) string {
+		if name != "BROKER_DATABASE_URL" {
+			t.Fatalf("LoadDatabase read %s, want only BROKER_DATABASE_URL", name)
+		}
+		return databaseURL
+	})
+	if err != nil || cfg.DatabaseURL != databaseURL || cfg.DatabaseServingRole != "" {
+		t.Fatalf("LoadDatabase without BROKER_DATABASE_SERVING_ROLE = (database %q, serving role %q, %v), want the database alone", cfg.DatabaseURL, cfg.DatabaseServingRole, err)
 	}
 }
 

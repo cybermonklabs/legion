@@ -48,8 +48,9 @@ var settingRoles = map[string]settingRole{
 	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
 	"BROKER_LEASE_TEST_SECONDS":   givesNone("a removed setting, refused when set"),
 
-	"BROKER_DATABASE_URL": givesNone("the database's URL"),
-	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
+	"BROKER_DATABASE_URL":          givesNone("the database's URL"),
+	"BROKER_DATABASE_SERVING_ROLE": givesNone("declares the serving role boundary and grants no Kubernetes account role or database privilege"),
+	"BROKER_SIGNIN":                givesNone("the person sign-in's switch"),
 
 	"BROKER_LISTEN_ADDR":                   givesNone("a listen address"),
 	"BROKER_METRICS_LISTEN_ADDR":           givesNone("a listen address"),
