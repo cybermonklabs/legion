@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs the witness classes on one process, two processes, or two exact builds, keeping loss
 # records even when their preservation assertion fails. This is a Job's command, not a Job
-# launcher. Needs a Linux build Job (or Linux host), go, bun/bunx, git, tar, GNU coreutils/findutils,
-# PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network
-# access to the public origin and package/browser downloads, and disk for two builds.
-# --source-commit selects the actual runtime source. Only the approved harness/fixture set
-# is overlaid from --harness-commit. See docs/dispatch-witness-classes.md.
+# launcher. Needs a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU
+# coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system
+# libraries, network access to the public origin and package/browser downloads, and disk for the
+# reconstructed source, caches and both builds; the caller selects source, harness and optional
+# build-B commits. --source-commit selects the actual runtime source. Only the approved
+# harness/fixture set is overlaid from --harness-commit. See docs/dispatch-witness-classes.md.
 set -euo pipefail
 
 dispatch_witness_usage() {

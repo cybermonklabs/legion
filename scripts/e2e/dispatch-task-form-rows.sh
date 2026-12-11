@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Runs the task-form and drawing rows, progress-rule fixtures, writer comparisons and Go
 # excerpt rows that the production check repeats, from this checkout, never a deployed server.
-# Needs a Linux build Job (or Linux host), go, bun/bunx, git, jq, tar, GNU coreutils/findutils,
+# Needs a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils,
 # PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network
-# access to the public origin and package/browser downloads, and enough disk for two builds.
+# access to the public origin and package/browser downloads, and disk for the checkout, caches
+# and pinned builds; --rows writers or all requires --writers-base: main at the pull request's
+# merge base for a pull request run, the merge's first parent for a production rerun.
 # The Job only checks out the tested commit and invokes this driver; deployment values stay
 # outside this repository. See docs/dispatch-task-form-rows.md for inputs and evidence.
 set -euo pipefail
