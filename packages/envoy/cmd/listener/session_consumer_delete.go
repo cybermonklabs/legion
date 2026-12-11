@@ -248,5 +248,8 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			break
 		}
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
 	m.rewrites.ask(sessionID)
 }
