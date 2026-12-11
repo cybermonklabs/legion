@@ -6,4 +6,6 @@
 -- reviewer's answer to a round it left undecided only when it was submitted more than a bounded
 -- clock skew after this time (workflow's reviewersAnswer and answerSkew). A row written before this
 -- column holds the zero time, which reads back as no time.
+--
+-- It carries no way back.
 alter table phases add column completed_at timestamptz not null default '0001-01-01 00:00:00+00';
