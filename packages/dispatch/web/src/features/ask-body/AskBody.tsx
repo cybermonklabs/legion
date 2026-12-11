@@ -947,14 +947,16 @@ export function AskBody({
       )}
       {/* Whose turn it is where it is not the reader's own, and who last handed the question on
           (`AskTurnLine`). */}
-      <AskTurnLine
-        agentNames={agentNames}
-        ask={displayedAsk}
-        handOn={menu.handOn}
-        marks={marks}
-        turnHolder={turnHolder}
-        viewer={viewer}
-      />
+      <div className="contents" data-ask-turn-region="">
+        <AskTurnLine
+          agentNames={agentNames}
+          ask={displayedAsk}
+          handOn={menu.handOn}
+          marks={marks}
+          turnHolder={turnHolder}
+          viewer={viewer}
+        />
+      </div>
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}

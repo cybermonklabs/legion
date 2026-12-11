@@ -174,18 +174,21 @@ export function AskCard({
   useEffect(() => {
     const scroller = article?.closest<HTMLElement>("[data-inbox-pane-scroller]");
     const content = scroller?.firstElementChild;
+    const header = article?.querySelector<HTMLElement>("[data-ask-header]");
+    const turn = article?.querySelector<HTMLElement>("[data-ask-turn-region]");
     const thread = article?.querySelector<HTMLElement>("[data-ask-answer-thread]");
     const form = article?.querySelector<HTMLElement>("[data-ask-answer-form]");
     if (
-      !article ||
       !scroller ||
       !(content instanceof HTMLElement) ||
+      !header ||
+      !turn ||
       !thread ||
       !form ||
       !answerRoom
     )
       return;
-    return keepAnswerPlace(scroller, content, article, thread, form, answerRoom);
+    return keepAnswerPlace(scroller, content, header, turn, thread, form, answerRoom);
   }, [article, answerRoom]);
   // The elements whose places say whether the card is near the screen: an open card's own, and a
   // settled card's record and thread (`settledRef` below), since a settled card draws no element of

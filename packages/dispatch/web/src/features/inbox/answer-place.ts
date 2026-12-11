@@ -1,16 +1,18 @@
 import { moveTheBox } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 
-/** Holds the answer form in the reading column while the card changes above it. */
+/** Holds the answer form in place as its thread or turn line changes. */
 export function keepAnswerPlace(
   scroller: HTMLElement,
   content: HTMLElement,
-  card: HTMLElement,
+  header: HTMLElement,
+  turn: HTMLElement,
   thread: HTMLElement,
   form: HTMLElement,
   spacer: HTMLElement
 ): () => void {
   let top = 0;
+  let headerBottom = 0;
   let visible = false;
   let readerActing = false;
   let releaseAction = 0;
@@ -18,6 +20,7 @@ export function keepAnswerPlace(
     const port = scroller.getBoundingClientRect();
     const answer = form.getBoundingClientRect();
     top = answer.top - port.top;
+    headerBottom = header.getBoundingClientRect().bottom - port.top + scroller.scrollTop;
     visible = answer.bottom > port.top + scroller.clientTop && answer.top < port.bottom;
   };
   const check = () => {
@@ -27,7 +30,10 @@ export function keepAnswerPlace(
     }
     if (theReaderIsScrolling()) return;
     const port = scroller.getBoundingClientRect();
-    const moved = form.getBoundingClientRect().top - port.top - top;
+    // Question changes belong to the reader; do not undo them when a later reply arrives.
+    const headerMoved =
+      header.getBoundingClientRect().bottom - port.top + scroller.scrollTop - headerBottom;
+    const moved = form.getBoundingClientRect().top - port.top - top - headerMoved;
     if (visible && moved !== 0) {
       // A short card has no scroll range. Add only the room the correction needs, after the
       // answer, so neither the answer nor the thread changes its own layout.
@@ -54,11 +60,24 @@ export function keepAnswerPlace(
   thread.addEventListener("click", readerAction, true);
   thread.addEventListener("keydown", readerAction, true);
   take();
-  const changes = new MutationObserver(check);
-  changes.observe(card, { attributes: true, childList: true, characterData: true, subtree: true });
   const sizes = new ResizeObserver(check);
   sizes.observe(thread);
-  sizes.observe(card);
+  for (const element of turn.children) sizes.observe(element);
+  const changes = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.target !== turn) continue;
+      for (const node of record.removedNodes) {
+        if (node instanceof Element) sizes.unobserve(node);
+      }
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) sizes.observe(node);
+      }
+    }
+    check();
+  });
+  const options = { attributes: true, childList: true, characterData: true, subtree: true };
+  changes.observe(thread, options);
+  changes.observe(turn, options);
   scroller.addEventListener("scroll", take, { passive: true });
   const releaseScroll = watchTheReadersScroll((scrolled) => {
     if (scrolled) take();

@@ -10,17 +10,22 @@ afterEach(() => {
   resized = undefined;
 });
 
-function column(contentHeight = 1000) {
+function column(contentHeight = 1000, withTurn = true) {
   let growth = 0;
+  let headerGrowth = 0;
   let formGrowth = 0;
   let scroll = 0;
   const scroller = document.createElement("div");
   const content = document.createElement("div");
   const card = document.createElement("article");
+  const header = document.createElement("div");
+  const turn = document.createElement("div");
+  const turnLine = document.createElement("p");
   const thread = document.createElement("div");
   const form = document.createElement("form");
   const spacer = document.createElement("div");
-  card.append(thread, form);
+  if (withTurn) turn.append(turnLine);
+  card.append(header, turn, thread, form);
   content.append(card, spacer);
   scroller.append(content);
   document.body.append(scroller);
@@ -40,6 +45,7 @@ function column(contentHeight = 1000) {
     },
   });
   scroller.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
+  header.getBoundingClientRect = () => ({ bottom: 250 + headerGrowth - scroll }) as DOMRect;
   content.getBoundingClientRect = () =>
     ({
       bottom:
@@ -67,7 +73,7 @@ function column(contentHeight = 1000) {
       observed.clear();
     }
   } as typeof ResizeObserver;
-  const stop = keepAnswerPlace(scroller, content, card, thread, form, spacer);
+  const stop = keepAnswerPlace(scroller, content, header, turn, thread, form, spacer);
   return {
     stop,
     scroll: () => scroll,
@@ -75,13 +81,25 @@ function column(contentHeight = 1000) {
       growth += amount;
       resized?.();
     },
+    growHeader(amount: number) {
+      growth += amount;
+      headerGrowth += amount;
+    },
     growAboveThread(amount: number) {
       growth += amount;
-      if (observed.has(card)) resized?.();
+      if (observed.has(turnLine)) resized?.();
+    },
+    addTurn(amount: number) {
+      growth += amount;
+      turn.append(turnLine);
     },
     growWithAttribute(amount: number) {
       growth += amount;
       card.setAttribute("data-reflow", "changed");
+    },
+    growTurnWithAttribute(amount: number) {
+      growth += amount;
+      turnLine.setAttribute("data-reflow", "changed");
     },
     growInsideForm(amount: number) {
       formGrowth += amount;
@@ -113,6 +131,17 @@ test("a reply above an answer keeps it on screen", () => {
   }
 });
 
+test("a reply after a question change uses the reader's new answer position", () => {
+  const c = column();
+  try {
+    c.growHeader(49);
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
+  } finally {
+    c.stop();
+  }
+});
+
 test("a waiting line above the thread does not move the answer", () => {
   const c = column();
   try {
@@ -123,14 +152,42 @@ test("a waiting line above the thread does not move the answer", () => {
   }
 });
 
-test("an attribute-driven change above the form keeps the answer in place", async () => {
+test("a newly rendered turn line and its later growth keep the answer still", async () => {
+  const c = column(1000, false);
+  try {
+    c.addTurn(22);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(c.scroll()).toBe(22);
+    c.growAboveThread(8);
+    expect(c.scroll()).toBe(30);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a waiting line attribute change keeps the answer in place", async () => {
+  const c = column();
+  try {
+    c.growTurnWithAttribute(22);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(c.scroll()).toBe(22);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a question or header change does not move the reader", async () => {
   const c = column();
   try {
     c.growWithAttribute(22);
     const frame = Promise.withResolvers<void>();
     requestAnimationFrame(() => frame.resolve());
     await frame.promise;
-    expect(c.scroll()).toBe(22);
+    expect(c.scroll()).toBe(0);
   } finally {
     c.stop();
   }

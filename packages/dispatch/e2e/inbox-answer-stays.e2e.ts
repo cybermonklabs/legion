@@ -1,5 +1,16 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
 import { createAsk, createComment, createIssue, createProject } from "./api";
+import {
+  badgeOf,
+  keptRewrite,
+  openSurface,
+  QUESTION,
+  REWRITTEN,
+  rewriteRule,
+  seedProject,
+  seedSurface,
+} from "./ask-card";
+import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
@@ -214,3 +225,89 @@ for (const width of [1280, 390]) {
     }
   });
 }
+
+// SLOW(>=2s): let Rewrite land, then show and hide the original wording.
+test("rewriting and toggling the original wording leave the reader's place alone @firefox @webkit", async ({
+  page,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const longer = `${REWRITTEN} ${"The audit reads every ledger row before the move starts. ".repeat(6)}`;
+  await setModelRules([
+    rewriteRule(await keptRewrite(seeded.askId, (question) => question.replace(QUESTION, longer))),
+  ]);
+  const hand = await openSurface(page, "reading pane", seeded);
+  const badge = badgeOf(hand.frame);
+  await hand.grab();
+  const questionBefore = await hand.question.evaluate(
+    (element) => element.getBoundingClientRect().top
+  );
+  await page.keyboard.press("r");
+  await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+  await frameAndTask(page);
+  const questionAfter = await hand.question.evaluate(
+    (element) => element.getBoundingClientRect().top
+  );
+  const badgeBefore = await badge.evaluate((element) => element.getBoundingClientRect().top);
+  await badge.click();
+  await expect(badge).toHaveText("Original");
+  await frameAndTask(page);
+  const badgeOriginal = await badge.evaluate((element) => element.getBoundingClientRect().top);
+  await badge.click();
+  await expect(badge).toHaveText("Rewritten");
+  await frameAndTask(page);
+  const badgeBack = await badge.evaluate((element) => element.getBoundingClientRect().top);
+  await hand.grab();
+  await page.keyboard.press("w");
+  await expect(badge).toHaveText("Original");
+  await frameAndTask(page);
+  const badgeKeyboard = await badge.evaluate((element) => element.getBoundingClientRect().top);
+  console.log(
+    `rewrite-place question=${questionBefore}->${questionAfter} badge=${badgeBefore}->${badgeOriginal}->${badgeBack}`
+  );
+  expect
+    .soft(Math.abs(questionAfter - questionBefore), "the question stays at the reader's place")
+    .toBeLessThanOrEqual(1);
+  expect
+    .soft(
+      Math.abs(badgeOriginal - badgeBefore),
+      "the badge stays under the pointer on the first press"
+    )
+    .toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(badgeBack - badgeOriginal),
+    "the badge stays under the pointer on the second press"
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(badgeKeyboard - badgeBack),
+    "the badge stays at the reader's place when w is pressed in the list"
+  ).toBeLessThanOrEqual(1);
+});
+
+// SLOW(>=2s): rewrite a question, then wait for a session's thread reply.
+test("a later reply preserves Answer after a rewrite @firefox @webkit", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const longer = `${REWRITTEN} The audit reads the ledger before the move.`;
+  await setModelRules([
+    rewriteRule(await keptRewrite(seeded.askId, (question) => question.replace(QUESTION, longer))),
+  ]);
+  const hand = await openSurface(page, "reading pane", seeded);
+  await hand.grab();
+  await page.keyboard.press("r");
+  await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(hand.question).toContainText(longer);
+  await frameAndTask(page);
+  const pane = inboxPane(page);
+  const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
+  await expect(answer).toBeInViewport();
+  const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  const text = "The release ledger is ready.";
+  await createComment(seeded.issueKey, { ask_id: seeded.askId, body: text }, asSession());
+  await expect(pane.getByText(text, { exact: true })).toBeVisible();
+  await frameAndTask(page);
+  const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  console.log(`reply-after-rewrite-place answer=${before}->${after}`);
+  expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
+});
