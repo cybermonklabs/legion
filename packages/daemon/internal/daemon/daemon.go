@@ -615,7 +615,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	cancelBoot()
 	if remaining <= 0 {
 		st.Close()
-		return context.DeadlineExceeded
+		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
 	migrationCtx, cancelMigration := context.WithTimeout(store.WithTransactionTracking(ctx), migrationTimeout)
 	applied, err := st.Migrate(migrationCtx)

@@ -13,7 +13,7 @@ import (
 
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, false)
+	measureProjectOutboxStatements(t, outboxIndexConsumer, false)
 }
 
 func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
@@ -47,7 +47,7 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 
 func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, true)
+	measureProjectOutboxStatements(t, outboxHolderConsumer, true)
 }
 
 func TestHolderClaimsOfIssueDoesNotReadAnotherProjectsStart(t *testing.T) {

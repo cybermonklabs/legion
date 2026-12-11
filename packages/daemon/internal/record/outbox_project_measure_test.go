@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,115 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
+
+type outboxCapturedCase struct {
+	name       string
+	holder     bool
+	statements []*pgplan.Statement
+	policies   []outboxStatementPlan
+	err        error
+}
+
+type outboxRelationCount struct {
+	name  string
+	count int64
+}
+
+type outboxPlanCapture struct {
+	cases            []outboxCapturedCase
+	version          string
+	rows             int
+	relations        []outboxRelationCount
+	instrumentFailed bool
+}
+
+type outboxPlanCache struct {
+	mu      sync.Mutex
+	seen    uint64
+	built   bool
+	capture *outboxPlanCapture
+}
+
+// A repeated consumer begins a new go test run (-count or -cpu). Distinct consumers share one
+// capture even when -parallel=1.
+func (c *outboxPlanCache) load(consumer uint64, build func() *outboxPlanCapture) *outboxPlanCapture {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen&consumer != 0 {
+		c.seen, c.built, c.capture = 0, false, nil
+	}
+	c.seen |= consumer
+	if !c.built {
+		c.built = true
+		c.capture = build()
+	}
+	return c.capture
+}
+
+var sharedOutboxPlanCache outboxPlanCache
+
+const (
+	outboxIndexConsumer uint64 = 1 << iota
+	outboxMeasureConsumer
+	outboxHolderConsumer
+)
+
+func TestOutboxPlanCacheBuildsOnce(t *testing.T) {
+	t.Parallel()
+	var cache outboxPlanCache
+	var builds atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			result := cache.load(uint64(1)<<i, func() *outboxPlanCapture {
+				builds.Add(1)
+				return &outboxPlanCapture{}
+			})
+			if result == nil {
+				t.Error("the plan capture is missing")
+			}
+		})
+	}
+	wg.Wait()
+	if got := builds.Load(); got != 1 {
+		t.Fatalf("built %d plan captures, want one", got)
+	}
+}
+
+func TestOutboxPlanCacheRebuildsForNextRun(t *testing.T) {
+	t.Parallel()
+	var cache outboxPlanCache
+	var builds int
+	build := func() *outboxPlanCapture {
+		builds++
+		return &outboxPlanCapture{}
+	}
+	cache.load(1, build)
+	cache.load(2, build)
+	cache.load(1, build)
+	if builds != 2 {
+		t.Fatalf("built %d plan captures over two runs, want two", builds)
+	}
+}
+
+func TestOutboxPlanCacheKeepsFailedCaptureForAllConsumers(t *testing.T) {
+	t.Parallel()
+	var cache outboxPlanCache
+	var builds int
+	failed := func() *outboxPlanCapture {
+		builds++
+		return nil
+	}
+	if cache.load(outboxIndexConsumer, failed) != nil || cache.load(outboxMeasureConsumer, failed) != nil || builds != 1 {
+		t.Fatalf("failed capture was rebuilt or replaced within one run: builds=%d", builds)
+	}
+	if cache.load(outboxIndexConsumer, func() *outboxPlanCapture {
+		builds++
+		return &outboxPlanCapture{}
+	}) == nil || builds != 2 {
+		t.Fatalf("next run did not rebuild the failed capture: builds=%d", builds)
+	}
+}
 
 type outboxPlanChoice uint8
 
@@ -95,11 +206,53 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 // fixture's cardinality can be raised to the production outbox count for the build-Job run.
 func TestMeasureProjectOutboxStatements(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, false)
+	measureProjectOutboxStatements(t, outboxMeasureConsumer, false)
 }
 
-func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
+func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bool) {
 	t.Helper()
+	capture := sharedOutboxPlanCache.load(consumer, func() *outboxPlanCapture { return captureProjectOutboxStatements(t) })
+	if capture == nil {
+		t.Fatal("the shared outbox plan capture failed")
+	}
+	if len(capture.cases) != 16 {
+		t.Fatalf("captured %d outbox cases, want 16", len(capture.cases))
+	}
+	if capture.instrumentFailed {
+		t.Error("the shared outbox plan capture reported an instrumentation failure")
+	}
+	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one notice, two held starts, one pause, two issues and two slots; LEGION_OUTBOX_PLAN_ROWS=%d", capture.version, capture.rows-3)
+	for _, relation := range capture.relations {
+		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
+	}
+	selected := 0
+	for _, tc := range capture.cases {
+		if holderOnly && !tc.holder {
+			continue
+		}
+		selected++
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err != nil {
+				t.Fatal(tc.err)
+			}
+			if len(tc.statements) != len(tc.policies) {
+				t.Fatalf("captured %d outbox statements, want %d", len(tc.statements), len(tc.policies))
+			}
+			for i, statement := range tc.statements {
+				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
+				requireOutboxStatement(t, tc.name, statement, tc.policies[i], int64(capture.rows))
+			}
+		})
+	}
+	if holderOnly && selected != 1 {
+		t.Errorf("selected %d holder cases, want one", selected)
+	}
+	t.Logf("fixture total outbox rows: %d", capture.rows)
+}
+
+func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
+	t.Helper()
+	t.Log("building the shared outbox fixture")
 	ctx := context.Background()
 	n := 50000
 	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
@@ -160,14 +313,18 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 		seed.Close()
 		t.Fatal(err)
 	}
-	t.Logf("PostgreSQL: %s; fixture source: generate_series plus one notice, two held starts, one pause, two issues and two slots; LEGION_OUTBOX_PLAN_ROWS=%d", version, n)
+	capture := &outboxPlanCapture{version: version, rows: n + 3}
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
-		t.Logf("relation=%s count=%d source=fixture", relation, count)
+		if relation == "outbox" && count != int64(capture.rows) {
+			seed.Close()
+			t.Fatalf("fixture holds %d outbox rows, want %d", count, capture.rows)
+		}
+		capture.relations = append(capture.relations, outboxRelationCount{name: relation, count: count})
 	}
 	seed.Close()
 	st, err := store.Open(ctx, pgplan.Copy(t, template))
@@ -237,26 +394,15 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 			return e
 		}, []outboxStatementPlan{project, primary}},
 	}
-	if holderOnly {
-		cases = []outboxPlanCase{holder}
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			meter := pgplan.New(t, "outbox", openWrite)
-			inTx(t, st, func(tx pgx.Tx) {
-				if err := tc.call(meter.Tx(tx)); err != nil {
-					t.Fatal(err)
-				}
-			})
-			statements := meter.Statements()
-			if len(statements) != len(tc.statements) {
-				t.Fatalf("captured %d outbox statements, want %d", len(statements), len(tc.statements))
-			}
-			for i, statement := range statements {
-				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
-				requireOutboxStatement(t, tc.name, statement, tc.statements[i], int64(n)+3)
-			}
+	for i, tc := range cases {
+		meter := pgplan.New(t, "outbox", openWrite)
+		err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+			return tc.call(meter.Tx(tx))
+		})
+		capture.cases = append(capture.cases, outboxCapturedCase{
+			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
 	}
-	t.Logf("fixture total outbox rows: %d", n+3)
+	capture.instrumentFailed = t.Failed()
+	return capture
 }
