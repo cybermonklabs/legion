@@ -2932,6 +2932,15 @@ It checks that the initdb and postgres of /usr/lib/postgresql/18/bin print 18, a
 It writes `create_main_cluster = false` before the install, so apt starts no cluster: the tests make each cluster themselves from those programs, and a cluster apt started would serve nothing and only hold memory beside the service.
 Legs 3 to 5 run no package that starts such a cluster, so they skip the step.
 
+## Why envoy-go legs 1 and 2 allow unprivileged user namespaces
+
+Legs 1 and 2 run the offline tests of the broker's `database-rights` command, in cmd/cipherd and internal/cipher/store.
+Each runs the real command through `unshare -r -n` (internal/cmdtest's Offline), in a user and network namespace of its own with no route out.
+Before it runs the command, Offline runs a dial of a listener outside the namespace through the same wrapper and fails unless a network error refuses it; a host that refuses the namespace fails the test, which never skips.
+The runner's AppArmor refuses unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`), as daemon-go and the machine-watch test find (ci-job-daemon-go.yaml, ci-job-test.yaml).
+The step lifts that restriction and then makes such a namespace once, so a runner that still refuses one fails at this step, named, rather than in a test.
+Legs 3 to 5 run neither package, so they skip the step.
+
 ## Why envoy's Go tests run in legs
 
 A go test step lasts as long as its longest package, or as its packages' sum over the runner's

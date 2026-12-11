@@ -51,8 +51,12 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // and removes it after, as Main does:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
-// left behind (removeBuildsOfEndedProcesses).
+// left behind (removeBuildsOfEndedProcesses). A copy of the test binary that Offline started runs
+// no test: it makes Offline's dial (offlineDial) and exits with its status.
 func Run(run func() int) int {
+	if address := os.Getenv(offlineDialEnv); address != "" {
+		return offlineDial(address)
+	}
 	removeBuildsOfEndedProcesses()
 	dir, release, err := makeProcessDir()
 	if err != nil {

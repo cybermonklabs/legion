@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cmdtest.go",
         "constexpr.go",
+        "offline.go",
         "sweep_other.go",
         "sweep_unix.go",
         "tempdir.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ] + select({

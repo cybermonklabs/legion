@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
-	"github.com/sjawhar/envoy/internal/testport"
 )
 
 func TestMain(m *testing.M) {
@@ -187,33 +185,13 @@ func TestDatabaseRightsCommandMatchesTheMigrationPolicy(t *testing.T) {
 
 // offlineDatabaseRights runs binary's database-rights command as an offline command runs and
 // answers what it wrote to stdout, failing the test unless it exited 0 and wrote nothing to
-// stderr. Its environment holds HOME, PATH and three addresses it must never use:
-// BROKER_DATABASE_URL, HTTP_PROXY and HTTPS_PROXY each name a loopback listener of the test's own,
-// which must take no connection. Where an unprivileged user may make a network namespace
-// (`unshare -r -n true` succeeds), the command runs in one of its own, with no interface up, so a
-// connection to any address fails it; where one may not, as on a runner whose AppArmor refuses
-// unprivileged user namespaces, the listener alone is the proof. No container runtime is needed.
+// stderr. It runs with no database URL, in a network namespace of its own (cmdtest.Offline), whose
+// wrapper is first shown to refuse a dial of an address outside it; a host that cannot make the
+// namespace fails the test. No container runtime is needed.
 func offlineDatabaseRights(t *testing.T, binary string) []byte {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	address := listener.Addr().String()
-	command := []string{binary, "database-rights"}
-	if exec.CommandContext(t.Context(), "unshare", "-r", "-n", "true").Run() == nil {
-		command = append([]string{"unshare", "-r", "-n"}, command...)
-	}
-	t.Logf("database-rights runs as %q", command)
-	cmd := exec.CommandContext(t.Context(), command[0], command[1:]...)
-	cmd.Env = []string{
-		"HOME=" + t.TempDir(),
-		"PATH=" + os.Getenv("PATH"),
-		"BROKER_DATABASE_URL=postgres://offline@" + address + "/offline",
-		"HTTP_PROXY=http://" + address,
-		"HTTPS_PROXY=http://" + address,
-	}
+	cmd := cmdtest.Offline(t, binary, "database-rights")
+	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	data, err := cmd.Output()
@@ -223,33 +201,7 @@ func offlineDatabaseRights(t *testing.T, binary string) []byte {
 	if stderr.Len() != 0 {
 		t.Fatalf("offline command wrote stderr: %s", &stderr)
 	}
-	if n := acceptedBeforeMarker(t, listener); n != 0 {
-		t.Fatalf("offline database-rights opened %d connections to the addresses its environment names", n)
-	}
 	return data
-}
-
-// acceptedBeforeMarker counts the connections listener's queue holds ahead of one the test opens
-// now. A connection the command opened was queued before the command exited, so ahead of the
-// marker, and the queue hands connections out in the order they arrived: nothing waits on time.
-func acceptedBeforeMarker(t *testing.T, listener net.Listener) int {
-	t.Helper()
-	marker, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer marker.Close()
-	for count := 0; ; count++ {
-		accepted, err := listener.Accept()
-		if err != nil {
-			t.Fatal(err)
-		}
-		from := accepted.RemoteAddr().String()
-		accepted.Close()
-		if from == marker.LocalAddr().String() {
-			return count
-		}
-	}
 }
 
 func TestTheServingRoleCannotChangeAuditOrItsTrigger(t *testing.T) {

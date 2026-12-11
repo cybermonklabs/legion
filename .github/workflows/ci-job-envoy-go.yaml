@@ -179,6 +179,14 @@ jobs:
           done
           # The unit step's pg_config, initdb and postgres are 18's: pgcluster reads pg_config --bindir.
           echo "$bin" >> "$GITHUB_PATH"
+      # Legs 1 and 2 run the broker's offline database-rights tests in a network namespace of their own.
+      # why: .github/ci-notes/ci.md#why-envoy-go-legs-1-and-2-allow-unprivileged-user-namespaces
+      - name: Allow unprivileged user namespaces for the offline database-rights tests
+        if: matrix.leg == 1 || matrix.leg == 2
+        timeout-minutes: 1
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          unshare --user --map-root-user --net true
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
