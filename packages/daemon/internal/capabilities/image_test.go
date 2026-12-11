@@ -825,11 +825,10 @@ func TestReadModelFallback(t *testing.T) {
 // since every caller makes it an Image's Launch, which a check runs through sh.
 func scriptedOmp(t *testing.T, version, help string, code int) string {
 	t.Helper()
-	quoted := func(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }
 	omp := filepath.Join(t.TempDir(), "omp")
 	script := "#!/bin/sh\ncase \"$*\" in\n" +
-		"--version) printf '%s\\n' " + quoted(version) + "; exit " + strconv.Itoa(code) + " ;;\n" +
-		"--help) printf '%s\\n' " + quoted(help) + "; exit " + strconv.Itoa(code) + " ;;\n" +
+		"--version) printf '%s\\n' " + shellprefix.Literal(version) + "; exit " + strconv.Itoa(code) + " ;;\n" +
+		"--help) printf '%s\\n' " + shellprefix.Literal(help) + "; exit " + strconv.Itoa(code) + " ;;\n" +
 		"*) echo \"fake omp: unexpected argv: $*\" >&2; exit 64 ;;\nesac\n"
 	if err := os.WriteFile(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

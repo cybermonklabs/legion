@@ -237,14 +237,15 @@ func liveSetup(repo ghrepo.Repository) []string {
 // is its last field, git_without_helper_error, which runs to the end of the line. Every other
 // field is one the setup script writes, once; any other is refused.
 func parseSetupMarker(line string) (setupMarker, error) {
-	head, controlError, found := strings.Cut(line, " git_without_helper_error=")
-	if !found {
-		return setupMarker{}, fmt.Errorf("setup marker %q has no git_without_helper_error", line)
-	}
-	record, fields, err := setupMarkerFields(head)
+	record, fields, err := setupMarkerFields(line)
 	if err != nil {
 		return setupMarker{}, fmt.Errorf("setup marker %q: %w", line, err)
 	}
+	if len(fields) == 0 || fields[len(fields)-1][0] != "git_without_helper_error" {
+		return setupMarker{}, fmt.Errorf("setup marker %q has no git_without_helper_error", line)
+	}
+	controlError := fields[len(fields)-1][1]
+	fields = fields[:len(fields)-1]
 	if len(fields) != 10 || !strings.HasPrefix(record, "setup:") {
 		return setupMarker{}, fmt.Errorf("setup marker %q is not one setup record", line)
 	}
@@ -343,21 +344,25 @@ func parseSetupMarker(line string) (setupMarker, error) {
 // space that looks like a field of its own.
 var setupMarkerPathFields = map[string]bool{"cwd": true, "git_from": true}
 
-// setupMarkerFields splits a setup marker's head into its record, which ends at the first space,
+// setupMarkerFields splits a setup marker into its record, which ends at the first space,
 // and its name=value fields, one space apart. A path field's value is read by its length
-// (setupMarkerPathFields), so it holds any byte and ends exactly where the script said; every
-// other value ends at the next space. So a field after a path, known or not, is a field of its
+// (setupMarkerPathFields), so it holds any byte and ends exactly where the script said. Only after
+// those framed paths are consumed does git_without_helper_error take the line's whole remainder;
+// every other value ends at the next space. A field after a path, known or not, is a field of its
 // own, which parseSetupMarker refuses when it does not know the name, and a path field the script
 // did not write by its length is refused here.
-func setupMarkerFields(head string) (record string, fields [][2]string, err error) {
-	record, rest, found := strings.Cut(head, " ")
+func setupMarkerFields(line string) (record string, fields [][2]string, err error) {
+	record, rest, found := strings.Cut(line, " ")
 	if !found {
-		return head, nil, nil
+		return line, nil, nil
 	}
 	for {
 		name, after, found := strings.Cut(rest, "=")
 		if !found || name == "" || strings.Contains(name, " ") {
 			return "", nil, fmt.Errorf("malformed field %q", rest)
+		}
+		if name == "git_without_helper_error" {
+			return record, append(fields, [2]string{name, after}), nil
 		}
 		var value string
 		if setupMarkerPathFields[name] {

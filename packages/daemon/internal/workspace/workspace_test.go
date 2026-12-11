@@ -619,12 +619,23 @@ type tokenProbe struct {
 }
 
 func (p *tokenProbe) Run(ctx context.Context, command Command) (Result, error) {
-	tokens, err := filepath.Glob(filepath.Join(p.dir, "provisioning-credential-*", "token"))
-	if err != nil {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	tokenPresent := false
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("provisioning-credential-*", entry.Name()); !matched {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p.dir, entry.Name(), "token")); err == nil {
+			tokenPresent = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+	}
 	p.mu.Lock()
-	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), len(tokens) > 0))
+	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), tokenPresent))
 	p.mu.Unlock()
 	return p.Runner.Run(ctx, command)
 }

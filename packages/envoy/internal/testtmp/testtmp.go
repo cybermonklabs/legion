@@ -11,8 +11,8 @@
 // reads a path prefix: nothing outside packages/envoy may import
 // github.com/sjawhar/envoy/internal/..., and nothing outside packages/daemon may import
 // github.com/sjawhar/legion/daemon/internal/..., so neither module can reach the other's copy.
-// Change one copy and change the other, except the paragraph of Dir's comment naming the sites
-// that keep a directory of their own, which each module writes for itself.
+// Change one copy and change the other, except the per-module paragraphs in Dir's, Without's and
+// WithoutAccepting's comments, which each module writes for itself.
 //
 // Without and WithoutAccepting give a directory whose path holds none of the characters a test's
 // tool cannot take in a path, for a machine whose TMPDIR holds one.

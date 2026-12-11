@@ -1712,7 +1712,17 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	if !strings.Contains(logged.String(), "Claude Code stopped reading its input: sending SIGTERM to Claude Code") {
 		t.Errorf("the bridge did not end Claude Code:\n%s", logged)
 	}
-	if left, _ := filepath.Glob(filepath.Join(tmp, "legion-claude-*")); len(left) > 0 {
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("legion-claude-*", entry.Name()); matched {
+			left = append(left, filepath.Join(tmp, entry.Name()))
+		}
+	}
+	if len(left) > 0 {
 		t.Errorf("the bridge left %q in TMPDIR", left)
 	}
 }

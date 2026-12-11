@@ -153,8 +153,8 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 		t.Fatalf("OMP received %v; the enrollment frames are the shim's alone", frameTypes(frames))
 	}
 	r.stop(t)
-	if raw, _ := os.ReadFile(filepath.Join(keyDir, "renew.log")); strings.Count(string(raw), "renew ") != 1 {
-		t.Fatalf("renew.log %q, want exactly one renewer", raw)
+	if after, err := os.ReadFile(filepath.Join(keyDir, "renew.log")); err != nil || !slices.Equal(after, raw) {
+		t.Fatalf("renew.log %q (%v), want exactly the one renewer already recorded in %q", after, err, raw)
 	}
 }
 

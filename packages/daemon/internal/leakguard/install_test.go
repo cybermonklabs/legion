@@ -967,7 +967,7 @@ func TestAMemberIsNeverWrittenThroughWhatARoleLeftAtItsPath(t *testing.T) {
 			t.Run(tc.name+" at "+at.name, func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "leak-check")
 				target := filepath.Join(t.TempDir(), "target")
-				err := beforeTheFirstWrite(t, filepath.Join(filepath.Dir(dir), ".leak-check-install-*"), func(staging string) (string, error) {
+				err := beforeTheFirstWrite(t, filepath.Dir(dir), ".leak-check-install-*", func(staging string) (string, error) {
 					path := filepath.Join(staging, at.path)
 					return path, tc.plant(path, target)
 				}, "the install beside "+tc.name, func() error {

@@ -2183,8 +2183,8 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			if tc.cache.healthAsked != tc.health || tc.cache.tarAsked != tc.tars || len(clock.waits) != 0 {
 				t.Errorf("StreamCache asked /healthz %d and /tar %d times and waited %v, want %d, %d and no wait", tc.cache.healthAsked, tc.cache.tarAsked, clock.waits, tc.health, tc.tars)
 			}
-			if packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*")); err != nil || len(packs) != 0 {
-				t.Errorf("StreamCache unpacked %q (%v), want nothing", packs, err)
+			if packs, err := os.ReadDir(filepath.Join(gitDir, "objects", "pack")); (err != nil && !errors.Is(err, os.ErrNotExist)) || len(packs) != 0 {
+				t.Errorf("StreamCache unpacked %v (%v), want nothing", packs, err)
 			}
 			assertNoGitHubTransfer(t, run)
 		})

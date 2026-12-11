@@ -1000,8 +1000,15 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
-	left, err := filepath.Glob(filepath.Join(c.defaultDir, "secrets", "*-system-prompt.md"))
-	if err != nil || len(left) != 0 {
+	secrets := filepath.Join(c.defaultDir, "secrets")
+	entries, err := os.ReadDir(secrets)
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("*-system-prompt.md", entry.Name()); matched {
+			left = append(left, filepath.Join(secrets, entry.Name()))
+		}
+	}
+	if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(left) != 0 {
 		t.Errorf("prompt files left once both runs ended: %q (%v), want none", left, err)
 	}
 }

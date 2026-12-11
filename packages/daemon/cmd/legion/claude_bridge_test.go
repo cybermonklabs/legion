@@ -283,9 +283,26 @@ esac
 		_ = p.stdin.Close()
 	})
 	p.await("its inbox open and Claude Code ready", func() bool {
-		sockets, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))
-		_, err := os.Stat(ready)
-		return err == nil && len(sockets) > 0
+		entries, err := os.ReadDir(p.tmp)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		inboxOpen := false
+		for _, entry := range entries {
+			if matched, _ := filepath.Match("legion-claude-*", entry.Name()); !matched {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(p.tmp, entry.Name(), "inbox.sock")); err == nil {
+				inboxOpen = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		_, err = os.Stat(ready)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return err == nil && inboxOpen
 	})
 	return p
 }
@@ -342,6 +359,15 @@ func (p *claudeBridgeProcess) exit(after string) (*os.ProcessState, []string) {
 	case <-time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second)):
 		p.t.Fatalf("the bridge did not exit after %s by 30s before the test binary's deadline:\n%s", after, p.logged())
 	}
-	left, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*"))
+	entries, err := os.ReadDir(p.tmp)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("legion-claude-*", entry.Name()); matched {
+			left = append(left, filepath.Join(p.tmp, entry.Name()))
+		}
+	}
 	return p.cmd.ProcessState, left
 }

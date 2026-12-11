@@ -32,8 +32,8 @@ import (
 // interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi. Every
 // path the test hands Oh My Pi sits under testbin.OMPDir rather than the caller's TMPDIR: Bun,
 // which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
-// pinned Oh My Pi loads neither its natives nor a plugin. cybermonklabs/oh-my-pi#46 fixes the
-// natives; a plugin under such a path still cannot load, and its error then names Bun's limit.
+// pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
+// load, and its error then names Bun's limit.
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
 	// TMPDIR at its directory).
@@ -220,8 +220,8 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 // checkout's node_modules: it is the checkout or below it, or one of the two has no real absolute
 // path to compare by, which refuses it as well. Each is resolved as the kernel resolves it, its
 // symlinks first and then what is left of a relative path against the real working directory, so
-// a relative checkout (TestTheRealPluginsOnTheRealOhMyPi names it from the package directory), a
-// symlink into the checkout, or a checkout reached through one, counts.
+// a relative TMPDIR passed as dir, a symlink into the checkout, or a checkout reached through one,
+// counts.
 func outsideCheckout(checkout, dir string) error {
 	wd, err := os.Getwd()
 	if err == nil {

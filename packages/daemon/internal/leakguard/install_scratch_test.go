@@ -74,7 +74,13 @@ func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
 		if swapped != nil || err != nil {
 			t.Fatalf("the swap answered %v and the install %v, want both nil", swapped, err)
 		}
-		if left, _ := filepath.Glob(filepath.Join(out, ".leak-check-install-*.replaced")); len(left) != 1 {
+		var left []string
+		for _, name := range entriesOf(t, out) {
+			if matched, _ := filepath.Match(".leak-check-install-*.replaced", name); matched {
+				left = append(left, name)
+			}
+		}
+		if len(left) != 1 {
 			t.Fatalf("the moved-out scratch holds %v, want the one aside the install could not remove", left)
 		}
 		stillFifo(t, scratch)
@@ -118,9 +124,17 @@ func TestInstallServedRemovesNothingALinkInTheOldInstallNames(t *testing.T) {
 	}
 	// The aside keeps the locked directory, which the test's own cleanup could not remove.
 	t.Cleanup(func() {
-		left, _ := filepath.Glob(filepath.Join(scratch, ".leak-check-install-*.replaced", "locked"))
-		for _, dir := range left {
-			_ = os.Chmod(dir, 0o755)
+		entries, err := os.ReadDir(scratch)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		for _, entry := range entries {
+			if matched, _ := filepath.Match(".leak-check-install-*.replaced", entry.Name()); !matched {
+				continue
+			}
+			if err := os.Chmod(filepath.Join(scratch, entry.Name(), "locked"), 0o755); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Error(err)
+			}
 		}
 	})
 	if _, err := install(t, dir, theTag, body); err != nil {
@@ -185,13 +199,14 @@ func bothEnds(t *testing.T, path string) func() {
 	return func() { _ = fifo.Close() }
 }
 
-// beforeTheFirstWrite calls write, what it is, which makes a directory pattern matches and then
-// writes into it by programfile.Write, and calls plant with that directory before the first of
-// those writes: it holds syscall.ForkLock for writing, which Write takes for reading, from before
-// write starts until the directory is there and plant has returned. plant answers the path it
-// planted at. It answers what write answered, by returnsWithoutAWriter, so a write that waits on a
-// fifo planted there fails the test by name and is ended and joined before any later test runs.
-func beforeTheFirstWrite(t *testing.T, pattern string, plant func(dir string) (string, error), what string, write func() error) error {
+// beforeTheFirstWrite calls write, what it is, which makes a directory under parent whose basename
+// matches pattern and then writes into it by programfile.Write, and calls plant with that directory
+// before the first of those writes: it holds syscall.ForkLock for writing, which Write takes for
+// reading, from before write starts until the directory is there and plant has returned. plant
+// answers the path it planted at. It answers what write answered, by returnsWithoutAWriter, so a
+// write that waits on a fifo planted there fails the test by name and is ended and joined before
+// any later test runs.
+func beforeTheFirstWrite(t *testing.T, parent, pattern string, plant func(dir string) (string, error), what string, write func() error) error {
 	t.Helper()
 	type planting struct {
 		path string
@@ -202,13 +217,24 @@ func beforeTheFirstWrite(t *testing.T, pattern string, plant func(dir string) (s
 	go func() {
 		defer syscall.ForkLock.Unlock()
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			if made, _ := filepath.Glob(pattern); len(made) == 1 {
+			entries, err := os.ReadDir(parent)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				planted <- planting{err: err}
+				return
+			}
+			var made []string
+			for _, entry := range entries {
+				if matched, _ := filepath.Match(pattern, entry.Name()); matched {
+					made = append(made, filepath.Join(parent, entry.Name()))
+				}
+			}
+			if len(made) == 1 {
 				path, err := plant(made[0])
 				planted <- planting{path, err}
 				return
 			}
 		}
-		planted <- planting{err: errors.New("nothing matched " + pattern + " within 10s")}
+		planted <- planting{err: errors.New("nothing matched " + pattern + " under " + parent + " within 10s")}
 	}()
 	// The planter answers within its own 10s poll whatever it finds, so the wait here ends.
 	plantingOnce := sync.OnceValue(func() planting { return <-planted })

@@ -2150,7 +2150,13 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	head := fixture.Run(repository, "git", "rev-parse", "HEAD")
 	// jj must read the commit from the pack: the patched mapping reads the variable as it opens a
 	// pack, and a loose copy of the commit is read with no pack opened at all.
-	packs, err := filepath.Glob(filepath.Join(repository, ".git", "objects", "pack", "*.pack"))
+	entries, err := os.ReadDir(filepath.Join(repository, ".git", "objects", "pack"))
+	var packs []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("*.pack", entry.Name()); matched {
+			packs = append(packs, entry.Name())
+		}
+	}
 	if err != nil || len(packs) != 1 {
 		t.Fatalf("git repack -ad left the packs %v (%v), want exactly one", packs, err)
 	}

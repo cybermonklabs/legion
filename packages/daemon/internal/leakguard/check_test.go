@@ -231,8 +231,7 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 			if err := os.WriteFile(outside, []byte(kept), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			copies := filepath.Join(base, "leak-check-*")
-			err := beforeTheFirstWrite(t, copies, func(dir string) (string, error) {
+			err := beforeTheFirstWrite(t, base, "leak-check-*", func(dir string) (string, error) {
 				path := filepath.Join(dir, ManifestFiles[0])
 				return path, tc.plant(outside, path)
 			}, "the private copy beside "+tc.name, func() error {
@@ -245,7 +244,13 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 			if got, err := os.ReadFile(outside); err != nil || string(got) != kept {
 				t.Errorf("%s holds %q (%v) after the refused copy, want %q", outside, got, err, kept)
 			}
-			if left, _ := filepath.Glob(copies); left != nil {
+			var left []string
+			for _, name := range entriesOf(t, base) {
+				if matched, _ := filepath.Match("leak-check-*", name); matched {
+					left = append(left, name)
+				}
+			}
+			if left != nil {
 				t.Errorf("the refused copy left %v", left)
 			}
 		})
