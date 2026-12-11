@@ -187,6 +187,7 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	}
 	response, err := b.base.RoundTrip(out)
 	returned.Store(true)
+	stage, usedLocalTCPPort := trace.stage(), trace.usedLocalTCPPort()
 	entry := bootRequest{ID: id, Phase: "offered", Operation: bootOperation(out.URL.Path), Caller: b.caller,
 		Process: b.process, Source: b.source, Session: b.session, Key: b.key, Start: start, End: time.Now(), Deadline: deadline}
 	if response != nil {
@@ -202,7 +203,7 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 		side := bootDiagnosticErrorSide(in.Context(), err, caller)
 		b.diagnostics.record(bootDiagnostic{Component: "transport", Operation: "round-trip", Side: side,
 			Direction: "caller-to-broker", RequestID: id, Caller: b.caller, Process: b.process,
-			Context: bootDiagnosticContext(in.Context()), Stage: trace.stage(), UsedLocalTCPPort: trace.usedLocalTCPPort()}, err)
+			Context: bootDiagnosticContext(in.Context()), Stage: stage, UsedLocalTCPPort: usedLocalTCPPort}, err)
 		if b.failed != nil {
 			b.failed(err)
 		}
