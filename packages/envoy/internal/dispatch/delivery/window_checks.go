@@ -141,7 +141,7 @@ func windowChecksOfCopy(copied CopiedHead) windowChecks {
 	newest := make(map[string]int, len(copied.Checks))
 	for i := range copied.Checks {
 		check := &copied.Checks[i]
-		if held, found := newest[check.Name]; !found || check.CheckRunID > copied.Checks[held].CheckRunID {
+		if held, found := newest[check.Name]; !found || check.ID > copied.Checks[held].ID {
 			newest[check.Name] = i
 		}
 	}
@@ -159,7 +159,7 @@ func windowChecksOfCopy(copied CopiedHead) windowChecks {
 	}
 	statuses := make([]windowStatus, len(copied.Statuses))
 	for i, status := range copied.Statuses {
-		statuses[i] = windowStatus{Context: status.Context, State: status.State, CreatedAt: status.CreatedAt.UTC().Format(time.RFC3339Nano)}
+		statuses[i] = windowStatus{Context: status.Context, State: string(status.State), CreatedAt: status.CreatedAt.UTC().Format(time.RFC3339Nano)}
 	}
 	return windowView(runs, 0, failed, cancelled, statuses)
 }
@@ -167,11 +167,11 @@ func windowChecksOfCopy(copied CopiedHead) windowChecks {
 // windowRunOfCopy classifies a completed run by the contract's conclusion classes, as the
 // listener's render.classify does. An incomplete run belongs to neither failure group.
 func windowRunOfCopy(check *CopiedCheck) (windowCheckRun, windowRunClass) {
-	run := windowCheckRun{Name: check.Name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion}
-	if check.Status != string(cievidence.RunCompleted) {
+	run := windowCheckRun{Name: check.Name, ID: uint64(check.ID), Conclusion: string(check.Conclusion)}
+	if check.Status != cievidence.RunCompleted {
 		return run, windowRunNeither
 	}
-	switch cievidence.Conclusion(check.Conclusion).Class() {
+	switch check.Conclusion.Class() {
 	case cievidence.ClassFail:
 		return run, windowRunFailed
 	case cievidence.ClassCancelled:

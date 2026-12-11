@@ -28,7 +28,7 @@ func TestAnUnresolvedOnlyRevisionRevokesTheCopiedRunsResolvedState(t *testing.T)
 	rig.awaitDurableSettled(t, cievidence.DispatchDurable)
 	copied := rig.copiedRun(t, head)
 	if !copied.Unresolved {
-		t.Errorf("revision 2 was committed and acknowledged but run %d remains resolved; intake's retained observation is unresolved: %+v", copied.CheckRunID, copied)
+		t.Errorf("revision 2 was committed and acknowledged but run %d remains resolved; intake's retained observation is unresolved: %+v", copied.ID, copied)
 	}
 	if copied.Seq != run.Seq {
 		t.Errorf("copied source sequence is %d, want unresolved observation's %d", copied.Seq, run.Seq)

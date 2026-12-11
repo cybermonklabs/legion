@@ -248,8 +248,8 @@ func (s *server) readCIRecords(ctx context.Context, heads []delivery.CIHead, nam
 // and the slug of the App that made it.
 func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 	return ciRun{
-		id: check.CheckRunID, name: check.Name, status: check.Status, conclusion: check.Conclusion,
-		completedAt: check.CompletedAt, htmlURL: check.URL, title: check.OutputTitle, summary: check.OutputSummary,
+		id: check.ID, name: check.Name, status: string(check.Status), conclusion: string(check.Conclusion),
+		completedAt: check.CompletedAt, htmlURL: check.URL, title: check.Output.Title, summary: check.Output.Summary,
 		appSlug: check.AppSlug,
 	}
 }

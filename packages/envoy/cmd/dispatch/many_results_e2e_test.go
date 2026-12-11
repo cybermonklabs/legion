@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -554,11 +555,11 @@ func seedCopyOfEachHead(t *testing.T, ctx context.Context, conn *pgx.Conn, heads
 		}
 		result, err := delivery.ApplyCIHeadRevision(ctx, tx, delivery.CIHeadRevision{
 			Head: delivery.CIHeadOf(head.Repo, head.HeadSHA), Revision: 1, Settled: true, Complete: true, RevisionAt: at,
-			Checks: []delivery.CopiedCheck{{
-				AppID: 15368, CheckRunID: int64(i + 1), AppSlug: "github-actions", WorkflowEvent: "pull_request",
+			Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{
+				AppID: 15368, ID: int64(i + 1), AppSlug: "github-actions", WorkflowEvent: "pull_request",
 				Name: "checks", Status: "completed", Conclusion: "success", StartedAt: at.Add(-time.Minute), CompletedAt: at,
 				URL: head.URL + "/checks",
-			}},
+			}}},
 		}, eachObservationWritten[delivery.CopiedCheck], eachObservationWritten[delivery.CopiedStatus])
 		if err != nil {
 			t.Fatalf("apply the copy's revision of %s@%s: %v", head.Repo, head.HeadSHA, err)

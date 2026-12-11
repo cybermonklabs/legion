@@ -55,8 +55,8 @@ func (c *windowTestCI) Head(ctx context.Context, q store.Queryer, head CIHead) (
 // windowGreenRecord is the copied evidence that the fixture supplies for a head whose checks
 // the test does not otherwise specify.
 var windowGreenRecord = []CopiedCheck{
-	{AppID: 15368, Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
-	{AppID: 15368, Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
+	{CheckRun: cievidence.CheckRun{AppID: 15368, Name: "CodeQL", ID: 2, Status: "completed", Conclusion: "success"}},
+	{CheckRun: cievidence.CheckRun{AppID: 15368, Name: "ci-ok", ID: 1, Status: "completed", Conclusion: "success"}},
 }
 
 func (c *windowTestCI) seed(ctx context.Context, pool *store.Pool, repo string, pull map[string]any) error {

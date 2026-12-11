@@ -173,7 +173,7 @@ func TestACICheckResultIsReadFromIntakesRecord(t *testing.T) {
 	summary := strings.Repeat("é", 2500)
 	passed := completedRun(42, ciCheckRun, "success")
 	passed.AppID, passed.AppSlug, passed.CompletedAt = 4242, "other-ci", completed
-	passed.URL, passed.OutputTitle, passed.OutputSummary = "https://ci.example/runs/42", "Tests", summary
+	passed.URL, passed.Output.Title, passed.Output.Summary = "https://ci.example/runs/42", "Tests", summary
 	writeCIRecord(t, rig.database, ciRecordRepo, headCommit, completedRun(41, ciCheckRun, "failure"), passed)
 
 	check := rig.read(t, issue)

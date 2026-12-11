@@ -443,7 +443,7 @@ func (c *CIRecords) Failed(head string, names ...string) {
 	for _, name := range append([]string{"ci-ok"}, names...) {
 		if !slices.ContainsFunc(checks, func(check delivery.CopiedCheck) bool { return check.Name == name }) {
 			c.next++
-			checks = append(checks, delivery.CopiedCheck{AppID: 15368, Name: name, CheckRunID: c.next})
+			checks = append(checks, delivery.CopiedCheck{CheckRun: cievidence.CheckRun{AppID: 15368, Name: name, ID: c.next}})
 		}
 	}
 	revision := held.Revision + 1

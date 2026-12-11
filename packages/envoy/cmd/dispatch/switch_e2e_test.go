@@ -8,13 +8,13 @@ package main
 // grants, takes intake's revisions as intake's publisher sent them and answers `dispatch results`
 // from what its consumer copied.
 //
-// It reuses the running-server rig of ci_parity_e2e_test.go (revisionsRig), the reader's own
-// proof: the revisions stream and Dispatch's durable as the topology table declares them, and
-// Dispatch's grant (natsgrant.Dispatch). The revisions are the messages intake's revisions
-// publisher sent, as the recorder beside the file pulled them from a durable on intake's stream
-// (recordedRevisionsFile); the test publishes each through the rig's admin connection, its payload
-// byte for byte on the subject it was recorded on. Nothing but the process's own consumer writes
-// the copy's tables (ci_heads, ci_head_checks, ci_head_statuses).
+// It reuses the running-server rig of ci_revisions_rig_e2e_test.go (revisionsRig), the rig of the
+// reader's own proof: the revisions stream and Dispatch's durable as the topology table declares
+// them, and Dispatch's grant (natsgrant.Dispatch). The revisions are the messages intake's
+// revisions publisher sent, as the recorder beside the file pulled them from a durable on intake's
+// stream (recordedRevisionsFile); the test publishes each through the rig's admin connection, its
+// payload byte for byte on the subject it was recorded on. Nothing but the process's own consumer
+// writes the copy's tables (ci_heads, ci_head_checks, ci_head_statuses).
 
 import (
 	"bytes"
@@ -88,8 +88,8 @@ const switchPullRequest = 7
 
 // switchVerification is the Verification document of the issue
 // TestTheBuiltServerSendsNoReadRequestFromTheResultsRead reads: gate, a check CI proves, whose run is
-// the go-checks of ci_parity_e2e_test.go's revisions (revisionRunName), with a negative control and
-// no run, as a check CI proves must have, and before merge by default.
+// the go-checks of ci_revisions_rig_e2e_test.go's revisions (revisionRunName), with a negative
+// control and no run, as a check CI proves must have, and before merge by default.
 const switchVerification = "# Verification\n\n:::check{#gate ci_check=\"" + revisionRunName +
 	"\" negative_control=\"Break one test and watch go-checks fail.\"}\nThe go-checks run passes at the head.\n:::\n"
 
@@ -117,21 +117,21 @@ var deletedLoopLines = []string{
 
 // TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest starts the server with NATS, a
 // throwaway App key and DISPATCH_GITHUB_API_BASE at a GitHub stand-in that records every request,
-// on the running-server rig of ci_parity_e2e_test.go (revisionsRig, startRevisionsRig). The issue's
-// Verification document holds gate and go, two checks CI proves (recordedVerification); its open
-// pull request, #8044 of cybermonklabs/legion at recordedHead, is stored attributed to it by the
-// writer every intake stores a head with (delivery.UpsertPullRequestHead). The test then publishes
-// every message of the recording of intake's revisions publisher (recordedRevisionsFile), in the
-// file's order, each payload byte for byte on the subject it was recorded on, as intake published
-// it: revisions of three heads of cybermonklabs/legion. Once the process's consumer holds each head
-// at its newest recorded revision (awaitHeadAt), and the gated head as that revision holds it
-// (wantRecordedRevision), `dispatch results --issue <key>` shows gate failed at that head and go
-// passed there, by ci. The stand-in took no request while the command ran and none ever of a
-// commit's check runs, check suites or statuses. It answers a commit's check runs and statuses at
-// each of the three heads with GitHub's own recorded answers (recordedGitHubAnswers), which show
-// the same two conclusions at the gated head, so a server that reads the checks from GitHub answers
-// the same and fails on the count alone. The process logged no line of a CI reconcile pass or of a
-// webhook redelivery sweep.
+// on the running-server rig of ci_revisions_rig_e2e_test.go (revisionsRig, startRevisionsRig). The
+// issue's Verification document holds gate and go, two checks CI proves (recordedVerification);
+// its open pull request, #8044 of cybermonklabs/legion at recordedHead, is stored attributed to it
+// by the writer every intake stores a head with (delivery.UpsertPullRequestHead). The test then
+// publishes every message of the recording of intake's revisions publisher (recordedRevisionsFile),
+// in the file's order, each payload byte for byte on the subject it was recorded on, as intake
+// published it: revisions of three heads of cybermonklabs/legion. Once the process's consumer holds
+// each head at its newest recorded revision (awaitHeadAt), and the gated head as that revision
+// holds it (wantRecordedRevision), `dispatch results --issue <key>` shows gate failed at that head
+// and go passed there, by ci. The stand-in took no request while the command ran and none ever of
+// a commit's check runs, check suites or statuses. It answers a commit's check runs and statuses
+// at each of the three heads with GitHub's own recorded answers (recordedGitHubAnswers), which
+// show the same two conclusions at the gated head, so a server that reads the checks from GitHub
+// answers the same and fails on the count alone. The process logged no line of a CI reconcile pass
+// or of a webhook redelivery sweep.
 //
 // The delivery reconcile runs every second here, before, during and after the read, and its pass
 // sends GitHub nothing in this setup: the head is stored as read now (checked_at) under this
@@ -407,8 +407,8 @@ func readRequestKeys(t *testing.T, rig *revisionsRig) []string {
 }
 
 // switchServer is the server of this file's tests and what they read it through: the
-// running-server rig of ci_parity_e2e_test.go (revisionsRig) with its process, and the GitHub
-// stand-in's record of every request (recordedGitHub).
+// running-server rig of ci_revisions_rig_e2e_test.go (revisionsRig) with its process, and the
+// GitHub stand-in's record of every request (recordedGitHub).
 type switchServer struct {
 	rig      *revisionsRig
 	process  *dispatchProcess
@@ -417,11 +417,12 @@ type switchServer struct {
 
 // startSwitchServer starts the server of this file's tests: a GitHub stand-in that answers the
 // App's installation and token and, for every other request, answer (startRecordedGitHub); the
-// running-server rig of ci_parity_e2e_test.go with Dispatch's durable on the revisions stream; and
-// the server built from this checkout on it, as the Dispatch NATS user under Dispatch's grant, with
-// a throwaway App key, DISPATCH_GITHUB_API_BASE at the stand-in and the delivery reconcile every
-// second. before, where not nil, runs once the rig's NATS server and database exist and before the
-// server starts. It returns once the server's revisions reader has bound its durable.
+// running-server rig of ci_revisions_rig_e2e_test.go with Dispatch's durable on the revisions
+// stream; and the server built from this checkout on it, as the Dispatch NATS user under
+// Dispatch's grant, with a throwaway App key, DISPATCH_GITHUB_API_BASE at the stand-in and the
+// delivery reconcile every second. before, where not nil, runs once the rig's NATS server and
+// database exist and before the server starts. It returns once the server's revisions reader has
+// bound its durable.
 func startSwitchServer(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool, before func(rig *revisionsRig)) *switchServer {
 	t.Helper()
 	github, requests := startRecordedGitHub(t, answer)
@@ -613,7 +614,7 @@ func wantRecordedRevision(t *testing.T, rig *revisionsRig, recorded []recordedRe
 	type runKey struct{ app, id int64 }
 	checks := map[runKey]delivery.CopiedCheck{}
 	for _, check := range copied.Checks {
-		checks[runKey{check.AppID, check.CheckRunID}] = check
+		checks[runKey{check.AppID, check.ID}] = check
 	}
 	runs := 0
 	for _, run := range rev.Record.CheckRuns {

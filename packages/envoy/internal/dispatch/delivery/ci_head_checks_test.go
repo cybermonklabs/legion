@@ -1,15 +1,8 @@
 package delivery
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
-	"os"
-	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -20,15 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ci_head_checks_test.go holds the reader of intake's CI evidence revisions (ci_head_checks.go) to
@@ -38,496 +26,10 @@ import (
 // rows commit, applies two revisions of one head one after the other, acknowledges, counts and logs
 // a message that is no revision and writes nothing of it, and logs its counts each hour. Each test
 // runs on a NATS account and a database of its own, with the stream and the durable made as the
-// declaration makes them (declaredCIRevisions), and publishes each revision as intake does: its
-// recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
+// declaration makes them (testnats.CIRevisionsInterim), and publishes each revision as intake does:
+// its recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
 
-// declaredCIRevisions is the revisions stream and Dispatch's durable on it as the topology table
-// declares them, every setting a test's stream and durable are made with. It is an interim fixture
-// of that declaration, not a second source: the table's one source, topology.Declared() of
-// github.com/sjawhar/envoy/topology, is not on this change's base, and whichever of this change and
-// that package merges second replaces this helper with topology.Declared() and removes these
-// values. The stream: every head's subject, interest retention, so a revision stays until each of
-// its consumers acknowledges it, file storage, DiscardNew, so a full stream refuses a publication
-// rather than drop a stored revision, no age limit, a two-minute duplicate window and a finite byte
-// limit. The durable: explicit acknowledgement on every head's subject, a two-minute
-// acknowledgement wait and no redelivery limit. Replicas are 1, all the test's one server holds.
-func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
-	return natsgo.StreamConfig{
-		Name:       cievidence.RevisionsStream,
-		Subjects:   []string{cievidence.RevisionsSubjects},
-		Retention:  natsgo.InterestPolicy,
-		Storage:    natsgo.FileStorage,
-		Discard:    natsgo.DiscardNew,
-		MaxAge:     0,
-		Duplicates: 2 * time.Minute,
-		MaxBytes:   64 << 20,
-		Replicas:   1,
-	}, natsgo.ConsumerConfig{
-		Durable:       cievidence.DispatchDurable,
-		AckPolicy:     natsgo.AckExplicitPolicy,
-		DeliverPolicy: natsgo.DeliverAllPolicy,
-		FilterSubject: cievidence.RevisionsSubjects,
-		AckWait:       2 * time.Minute,
-	}
-}
-
-// ciRevisionsRig is one test's revisions stream, on the test's own NATS account, its database, and
-// the test's own JetStream context, which makes the stream and durables, publishes and reads them.
-type ciRevisionsRig struct {
-	pool *store.Pool
-	ctx  context.Context
-	url  string
-	conn *natsgo.Conn
-	js   natsgo.JetStreamContext
-}
-
-// newCIRevisionsStream makes the declared stream (declaredCIRevisions) and no durable.
-func newCIRevisionsStream(t *testing.T) *ciRevisionsRig {
-	t.Helper()
-	pool, ctx := deliveryTestPool(t)
-	url := testnats.URL(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	stream, _ := declaredCIRevisions()
-	if _, err := js.AddStream(&stream); err != nil {
-		t.Fatalf("make the revisions stream: %v", err)
-	}
-	return &ciRevisionsRig{pool: pool, ctx: ctx, url: url, conn: conn, js: js}
-}
-
-// newCIRevisionsRig makes the declared stream and Dispatch's durable on it (declaredCIRevisions).
-func newCIRevisionsRig(t *testing.T) *ciRevisionsRig {
-	t.Helper()
-	rig := newCIRevisionsStream(t)
-	rig.addDurable(t, cievidence.DispatchDurable)
-	return rig
-}
-
-// addDurable makes a durable named name in the declared shape, as provisioning makes Dispatch's.
-func (rig *ciRevisionsRig) addDurable(t *testing.T, name string) {
-	t.Helper()
-	_, durable := declaredCIRevisions()
-	durable.Durable = name
-	if _, err := rig.js.AddConsumer(cievidence.RevisionsStream, &durable); err != nil {
-		t.Fatalf("make the durable %s: %v", name, err)
-	}
-}
-
-// publish publishes rev as intake does, its contract's text on its head's subject, and answers its
-// stream sequence.
-func (rig *ciRevisionsRig) publish(t *testing.T, rev cievidence.Revision) uint64 {
-	t.Helper()
-	data, err := cievidence.EncodeRevision(rev)
-	if err != nil {
-		t.Fatalf("encode revision %d of %s: %v", rev.Seq, rev.Head(), err)
-	}
-	return rig.publishOn(t, cievidence.HeadSubject(rev.Head()), data)
-}
-
-// publishOn publishes data on subject and answers its stream sequence.
-func (rig *ciRevisionsRig) publishOn(t *testing.T, subject string, data []byte) uint64 {
-	t.Helper()
-	ack, err := rig.js.Publish(subject, data)
-	if err != nil {
-		t.Fatalf("publish on %s: %v", subject, err)
-	}
-	return ack.Sequence
-}
-
-// recordedCIRevision is one fixture message's subject, exact payload and decoded contract.
-type recordedCIRevision struct {
-	subject  string
-	data     []byte
-	revision cievidence.Revision
-}
-
-// readRecordedCIRevision reads lineNumber of the committed recording: one JSON object with only
-// subject and data, the payload's standard base64. The contract decodes the original payload;
-// replay publishes those same bytes, not an encoding of the decoded revision.
-func readRecordedCIRevision(t *testing.T, lineNumber int) recordedCIRevision {
-	t.Helper()
-	const path = "testdata/ci-revisions.jsonl"
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	lines := bytes.Split(data, []byte("\n"))
-	if lineNumber < 1 || lineNumber > len(lines) {
-		t.Fatalf("%s has no line %d", path, lineNumber)
-	}
-	var given struct {
-		Subject *string `json:"subject"`
-		Data    *string `json:"data"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(lines[lineNumber-1]))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&given); err != nil {
-		t.Fatalf("%s:%d is no object {subject, data}: %v", path, lineNumber, err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		t.Fatalf("%s:%d holds more than the one object {subject, data}: %v", path, lineNumber, err)
-	}
-	if given.Subject == nil || given.Data == nil {
-		t.Fatalf("%s:%d must hold both subject and data", path, lineNumber)
-	}
-	payload, err := base64.StdEncoding.DecodeString(*given.Data)
-	if err != nil {
-		t.Fatalf("%s:%d data is no standard base64: %v", path, lineNumber, err)
-	}
-	revision, err := cievidence.DecodeRevision(*given.Subject, payload)
-	if err != nil {
-		t.Fatalf("%s:%d is no revision of %s: %v", path, lineNumber, *given.Subject, err)
-	}
-	return recordedCIRevision{subject: *given.Subject, data: payload, revision: revision}
-}
-
-// stream is the revisions stream as the server holds it.
-func (rig *ciRevisionsRig) stream(t *testing.T) *natsgo.StreamInfo {
-	t.Helper()
-	info, err := rig.js.StreamInfo(cievidence.RevisionsStream)
-	if err != nil {
-		t.Fatalf("read the revisions stream: %v", err)
-	}
-	return info
-}
-
-// durable is the durable name as the server holds it.
-func (rig *ciRevisionsRig) durable(t *testing.T, name string) *natsgo.ConsumerInfo {
-	t.Helper()
-	info, err := rig.js.ConsumerInfo(cievidence.RevisionsStream, name)
-	if err != nil {
-		t.Fatalf("read the durable %s: %v", name, err)
-	}
-	return info
-}
-
-// awaitDurableSettled waits for the durable name to hold nothing pending and nothing waiting for
-// its acknowledgement: every message delivered and acknowledged.
-func (rig *ciRevisionsRig) awaitDurableSettled(t *testing.T, name string) {
-	t.Helper()
-	testwait.Until(t, "the durable "+name+" to hold every message delivered and acknowledged", func() (string, bool) {
-		info := rig.durable(t, name)
-		return fmt.Sprintf("%d pending, %d awaiting acknowledgement", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
-	})
-}
-
-// ciReader is one process's reader of the revisions on a test's database: its connection, whose
-// inboxes are under the reader's prefix (natsgrant.DispatchCIRevisionsInbox), its fake clock, which
-// its hour's line and its waits run on and whose Now reads the wall clock (clocktest.Held), its
-// metrics registry, its log, one JSON object a line, and what it did with each message, in order
-// (handled), which outcomes is handed too while it has room, for a wait that takes a channel.
-type ciReader struct {
-	reader   *CIRevisions
-	conn     *natsgo.Conn
-	clock    *clocktest.Fake
-	registry *metrics.Registry
-	logs     *logtest.Buffer
-	handled  testwait.Stream[ciRevisionHandled]
-	outcomes chan ciRevisionHandled
-}
-
-// startCIReader starts a reader on pool, binding the durable durable gives at each bind, or the
-// production name where durable is nil, and stops it when the test ends.
-func (rig *ciRevisionsRig) startCIReader(t *testing.T, pool *store.Pool, durable func() string) *ciReader {
-	t.Helper()
-	conn, err := natsgo.Connect(rig.url, natsgo.Name(t.Name()+"/ci-revisions"), natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
-	r := &ciReader{conn: conn, clock: clocktest.Held(), registry: metrics.New(), logs: &logtest.Buffer{}, outcomes: make(chan ciRevisionHandled, 16)}
-	r.reader = NewCIRevisions(conn, pool, refs.Renames{}, r.registry, r.clock, slog.New(slog.NewJSONHandler(r.logs, nil)))
-	if durable != nil {
-		r.reader.durable = durable
-	}
-	r.reader.handled = func(handled ciRevisionHandled) {
-		r.handled.Add(handled)
-		select {
-		case r.outcomes <- handled:
-		default:
-		}
-	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(rig.ctx))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.reader.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the reader's Run to return once its context ended", done)
-		conn.Close()
-	})
-	return r
-}
-
-// next waits for what the reader did with its next message, and fails the test where it is not
-// want.
-func (r *ciReader) next(t *testing.T, want ciRevisionOutcome, what string) ciRevisionHandled {
-	t.Helper()
-	handled := r.took(t, what)
-	if handled.outcome != want {
-		t.Fatalf("%s: the reader's outcome is %s (%+v), want %s", what, ciRevisionOutcomeNames[handled.outcome], handled, ciRevisionOutcomeNames[want])
-	}
-	return handled
-}
-
-// took waits for the reader to be done with its next message, whatever it did with it, for a row
-// whose judge of the outcome is another record of it.
-func (r *ciReader) took(t *testing.T, what string) ciRevisionHandled {
-	t.Helper()
-	return testwait.Next(t, what, &r.handled, func(ciRevisionHandled) bool { return true })
-}
-
-// line waits for the reader's next line whose message is msg, and answers it decoded.
-func (r *ciReader) line(t *testing.T, msg string) map[string]any {
-	t.Helper()
-	logged := testwait.Next(t, "the reader's line "+msg, r.logs.Stream(), func(line string) bool {
-		decoded, ok := decodedLine(line)
-		return ok && decoded["msg"] == msg
-	})
-	decoded, _ := decodedLine(logged)
-	return decoded
-}
-
-// lines is every line of the reader's log so far whose message is msg, decoded.
-func (r *ciReader) lines(t *testing.T, msg string) []map[string]any {
-	t.Helper()
-	var matched []map[string]any
-	for _, line := range logtest.JSONLines(t, r.logs.String()) {
-		if line["msg"] == msg {
-			matched = append(matched, line)
-		}
-	}
-	return matched
-}
-
-// hour moves the reader's clock past the end of the hour its line counts, once that hour's end is
-// armed, and answers the line it logs.
-func (r *ciReader) hour(t *testing.T) map[string]any {
-	t.Helper()
-	r.clock.AwaitArmed(t, "the end of the reader's hour", 1)
-	r.clock.Advance(time.Hour)
-	return r.line(t, ciRevisionsHourLine)
-}
-
-// notRevisions is what the reader's counter of messages that were no revision holds.
-func (r *ciReader) notRevisions(t *testing.T) int64 {
-	t.Helper()
-	series := ciNotARevisionSeries.FindStringSubmatch(string(r.registry.Text(ciNotARevisionMetric)))
-	if series == nil {
-		return 0
-	}
-	count, err := strconv.ParseInt(series[1], 10, 64)
-	if err != nil {
-		t.Fatalf("read %s: %v", ciNotARevisionMetric, err)
-	}
-	return count
-}
-
-// ciNotARevisionSeries is the one series of envoy_dispatch_ci_not_a_revision_total as /metrics
-// serves it: no label.
-var ciNotARevisionSeries = regexp.MustCompile(`(?m)^envoy_dispatch_ci_not_a_revision_total (\d+)$`)
-
-// decodedLine is line, one JSON object, decoded, and whether it was one.
-func decodedLine(line string) (map[string]any, bool) {
-	var decoded map[string]any
-	return decoded, json.Unmarshal([]byte(line), &decoded) == nil
-}
-
-// wantHourCounts fails the test for each count of the hour's line that is not want's, naming it.
-func wantHourCounts(t *testing.T, line map[string]any, want [ciRevisionOutcomes]int) {
-	t.Helper()
-	for outcome, name := range ciRevisionOutcomeNames {
-		if got, _ := line[name].(float64); int(got) != want[outcome] {
-			t.Errorf("the hour's line %s counts %v %s, want %d: %v", ciRevisionsHourLine, line[name], name, want[outcome], line)
-		}
-	}
-}
-
-// ciTestStart is the moment every test run's times are counted from: GitHub's start of a run.
-var ciTestStart = time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC)
-
-// ciTestHead is the head of acme/widgets whose commit is n, written as 40 hex digits.
-func ciTestHead(n int) cievidence.Head {
-	return cievidence.Head{Owner: "acme", Repo: "widgets", SHA: fmt.Sprintf("%040x", n)}
-}
-
-// ciKeyOf is head's key in the copy.
-func ciKeyOf(head cievidence.Head) CIHead {
-	return CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
-}
-
-// ciTestRun is check run id of go-checks, of GitHub Actions' App, at status with conclusion,
-// started a minute after ciTestStart unless it is queued and completed five minutes after unless it
-// is not completed, as the record took it at its sequence seq.
-func ciTestRun(id int64, status cievidence.RunStatus, conclusion cievidence.Conclusion, seq uint64) cievidence.CheckRun {
-	run := cievidence.CheckRun{
-		ID: id, AppID: 15368, AppSlug: "github-actions", Name: "go-checks", Status: status, Conclusion: conclusion,
-		URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), CheckSuiteID: 9100 + id, WorkflowEvent: "pull_request",
-		Output: cievidence.Output{Title: "go-checks " + string(status), Summary: "The checks of run " + strconv.FormatInt(id, 10) + "."},
-		Seq:    seq,
-	}
-	if status != cievidence.RunQueued {
-		run.StartedAt = ciTestStart.Add(time.Minute)
-	}
-	if status == cievidence.RunCompleted {
-		run.CompletedAt = ciTestStart.Add(5 * time.Minute)
-	}
-	return run
-}
-
-// ciTestStatus is the status id of context deploy/preview, in state, created at createdAt.
-func ciTestStatus(id int64, state cievidence.StatusState, createdAt time.Time) cievidence.Status {
-	return cievidence.Status{
-		ID: id, Context: "deploy/preview", State: state, CreatedAt: createdAt,
-		TargetURL: fmt.Sprintf("https://preview.example/%d", id), Description: "Preview " + string(state),
-		CreatorLogin: "deploy-bot", CreatorID: 4000 + id,
-	}
-}
-
-// ciTestRevision is revision seq of head, carrying its one change, with runs and statuses.
-func ciTestRevision(head cievidence.Head, seq uint64, runs []cievidence.CheckRun, statuses ...cievidence.Status) cievidence.Revision {
-	return cievidence.Revision{
-		Seq: seq, LowestSeq: seq, Settled: true, Complete: true,
-		Record: cievidence.Record{Head: head, CheckRuns: runs, Statuses: statuses},
-	}
-}
-
-// copied is what the copy holds of head, its checks of go-checks among it.
-func (rig *ciRevisionsRig) copied(t *testing.T, head cievidence.Head) CopiedHead {
-	t.Helper()
-	copies, err := ReadCIHeadCopies(rig.ctx, rig.pool, []CIHead{ciKeyOf(head)}, []string{"go-checks"})
-	if err != nil {
-		t.Fatalf("read the copy of %s: %v", head, err)
-	}
-	return copies[ciKeyOf(head)]
-}
-
-// copiedRun is the one check of the copy's head, failing the test where the copy holds another
-// number of them.
-func (rig *ciRevisionsRig) copiedRun(t *testing.T, head cievidence.Head) CopiedCheck {
-	t.Helper()
-	copied := rig.copied(t, head)
-	if len(copied.Checks) != 1 {
-		t.Fatalf("the copy holds %d checks of %s, want 1: %+v", len(copied.Checks), head, copied.Checks)
-	}
-	return copied.Checks[0]
-}
-
-// copiedStatuses is each status the copy holds of head, by its context.
-func (rig *ciRevisionsRig) copiedStatuses(t *testing.T, head cievidence.Head) map[string]CopiedStatus {
-	t.Helper()
-	key := ciKeyOf(head)
-	rows, err := rig.pool.Query(rig.ctx, `
-		select context, state, target_url, description, created_at, status_id, creator_login, coalesce(creator_id, 0), revision
-		from ci_head_statuses where repo = $1 and head_sha = $2`, key.Repo, key.HeadSHA)
-	if err != nil {
-		t.Fatalf("read the statuses of %s: %v", head, err)
-	}
-	defer rows.Close()
-	statuses := map[string]CopiedStatus{}
-	for rows.Next() {
-		var status CopiedStatus
-		if err := rows.Scan(&status.Context, &status.State, &status.TargetURL, &status.Description, &status.CreatedAt,
-			&status.StatusID, &status.CreatorLogin, &status.CreatorID, &status.Revision); err != nil {
-			t.Fatalf("read the statuses of %s: %v", head, err)
-		}
-		statuses[status.Context] = status
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the statuses of %s: %v", head, err)
-	}
-	return statuses
-}
-
-// headRows is how many rows ci_heads holds.
-func (rig *ciRevisionsRig) headRows(t *testing.T) int {
-	t.Helper()
-	var count int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from ci_heads`).Scan(&count); err != nil {
-		t.Fatalf("count the copy's heads: %v", err)
-	}
-	return count
-}
-
-// wantCopiedRun fails the test for each field of got, a check of the copy, that is not run's, as
-// the copy keeps each of them, or whose unresolved state or revision is not the one given.
-func wantCopiedRun(t *testing.T, got CopiedCheck, run cievidence.CheckRun, unresolved bool, revision int64) {
-	t.Helper()
-	wantRead := "none"
-	if run.Read != nil {
-		wantRead = fmt.Sprintf("%d at %s", run.Read.Boundary, run.Read.ReadAt.UTC().Format(time.RFC3339Nano))
-	}
-	gotRead := "none"
-	if got.Read != nil {
-		gotRead = fmt.Sprintf("%d at %s", got.Read.Boundary, got.Read.ReadAt.UTC().Format(time.RFC3339Nano))
-	}
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"check-run id", got.CheckRunID, run.ID},
-		{"App id", got.AppID, run.AppID},
-		{"App slug", got.AppSlug, run.AppSlug},
-		{"name", got.Name, run.Name},
-		{"status", got.Status, string(run.Status)},
-		{"conclusion", got.Conclusion, string(run.Conclusion)},
-		{"start", got.StartedAt.UTC(), run.StartedAt.UTC()},
-		{"completion", got.CompletedAt.UTC(), run.CompletedAt.UTC()},
-		{"URL", got.URL, run.URL},
-		{"check-suite id", got.CheckSuiteID, run.CheckSuiteID},
-		{"workflow event", got.WorkflowEvent, run.WorkflowEvent},
-		{"output title", got.OutputTitle, run.Output.Title},
-		{"output summary", got.OutputSummary, run.Output.Summary},
-		{"record sequence", got.Seq, run.Seq},
-		{"read point", gotRead, wantRead},
-		{"unresolved", got.Unresolved, unresolved},
-		{"revision", got.Revision, revision},
-	} {
-		if field.got != field.want {
-			t.Errorf("the copy's run %d has the %s %v, want %v", got.CheckRunID, field.name, field.got, field.want)
-		}
-	}
-}
-
-// wantCopiedStatus fails the test for each field of got, a status of the copy, that is not
-// status's, as the copy keeps each of them, or whose revision is not revision.
-func wantCopiedStatus(t *testing.T, got CopiedStatus, status cievidence.Status, revision int64) {
-	t.Helper()
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"context", got.Context, status.Context},
-		{"state", got.State, string(status.State)},
-		{"target URL", got.TargetURL, status.TargetURL},
-		{"description", got.Description, status.Description},
-		{"created_at", got.CreatedAt.UTC(), status.CreatedAt.UTC()},
-		{"status id", got.StatusID, status.ID},
-		{"creator login", got.CreatorLogin, status.CreatorLogin},
-		{"creator id", got.CreatorID, status.CreatorID},
-		{"revision", got.Revision, revision},
-	} {
-		if field.got != field.want {
-			t.Errorf("the copy's status of %s has the %s %v, want %v", got.Context, field.name, field.got, field.want)
-		}
-	}
-}
-
-// wantHeadAt fails the test where the copy's head is not held at revision with the flags given.
-func wantHeadAt(t *testing.T, copied CopiedHead, revision int64, settled, complete bool) {
-	t.Helper()
-	if !copied.Known || !copied.Held || copied.Revision != revision || copied.Settled != settled || copied.Complete != complete {
-		t.Errorf("the copy's head is known %t, held %t, at revision %d, settled %t, complete %t; want it held at revision %d, settled %t, complete %t",
-			copied.Known, copied.Held, copied.Revision, copied.Settled, copied.Complete, revision, settled, complete)
-	}
-}
-
-// TestARevisionIsStoredInIntakesSourceOrder: R1. One run of a head moves through its states in
+// TestARevisionIsStoredInIntakesSourceOrder: One run of a head moves through its states in
 // intake's revisions, each stored as the revision holds it: queued, in progress, completed. A later
 // revision of a new record series, which intake started after its record of the head expired,
 // carries the run in progress again, from a webhook GitHub sent late: the contract's order puts
@@ -625,7 +127,7 @@ func TestAnEqualObservationKeepsItsNewSeriesSequence(t *testing.T) {
 	}
 }
 
-// TestAnOlderObservationNeverMovesACheckBack: R1. Revision 1 holds a run of a head completed with a
+// TestAnOlderObservationNeverMovesACheckBack: Revision 1 holds a run of a head completed with a
 // failure. Intake's record of the head then expires, and a later revision of the new record series
 // carries the same run completed with a pass, an observation GitHub made before the failure and
 // sent late. Neither completed observation settles the other by the contract's order, so the copy
@@ -649,7 +151,7 @@ func TestAnOlderObservationNeverMovesACheckBack(t *testing.T) {
 	wantCopiedRun(t, rig.copiedRun(t, head), failed, true, 2)
 }
 
-// TestARedeliveredRevisionWritesNothingNew: R1. Revisions 1 and 2 of a head are applied. Revision 2
+// TestARedeliveredRevisionWritesNothingNew: Revisions 1 and 2 of a head are applied. Revision 2
 // then comes again, as NATS delivers a revision again whose acknowledgement it never had, and so
 // does revision 1: neither is newer than the head's stored revision, so each writes no row, which
 // keeps the transaction id that last wrote it (xmin), and each is acknowledged.
@@ -698,28 +200,39 @@ func (rig *ciRevisionsRig) rowVersions(t *testing.T, head cievidence.Head) strin
 	return versions
 }
 
-// holdBeforeCommit holds the transaction a statement of which runs on its pool just before that
-// transaction's commit is sent, until release is closed, and closes held as it holds it: the
-// transaction's rows are written and not yet committed.
-type holdBeforeCommit struct {
-	once    sync.Once
-	held    chan struct{}
-	release chan struct{}
+// holdAtCommit holds the transaction a statement of which runs on its pool at that transaction's
+// commit, until release is closed, and closes held as it holds it: just before the commit is sent,
+// the transaction's rows written and not yet committed, or, where afterCommit is set, once the
+// commit has gone through, before its caller has the commit's answer.
+type holdAtCommit struct {
+	afterCommit bool
+	once        sync.Once
+	held        chan struct{}
+	release     chan struct{}
 }
 
-func (h *holdBeforeCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == "commit" {
-		h.once.Do(func() {
-			close(h.held)
-			<-h.release
-		})
+func (h *holdAtCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.afterCommit && data.SQL == "commit" {
+		h.hold()
 	}
 	return ctx
 }
 
-func (h *holdBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (h *holdAtCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if h.afterCommit && data.Err == nil && data.CommandTag.String() == "COMMIT" {
+		h.hold()
+	}
+}
 
-// TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit: R1. The reader's transaction of a revision is
+// hold closes held and waits for release, the first time it is called.
+func (h *holdAtCommit) hold() {
+	h.once.Do(func() {
+		close(h.held)
+		<-h.release
+	})
+}
+
+// TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit: The reader's transaction of a revision is
 // held once its rows are written, just before its commit. Meanwhile no reader of the database sees
 // the head, and the durable holds the revision delivered and unacknowledged, which a reader whose
 // connection has reached the server would have acknowledged; once the commit goes through, the
@@ -727,7 +240,7 @@ func (h *holdBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 func TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newCIRevisionsRig(t)
-	hold := &holdBeforeCommit{held: make(chan struct{}), release: make(chan struct{})}
+	hold := &holdAtCommit{held: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(hold.release) })
 	reader := rig.startCIReader(t, storetest.Traced(t, rig.pool, hold, nil), nil)
 	// Registered after the reader's stop, so it runs first: a reader held at its commit returns
@@ -757,7 +270,7 @@ func TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit(t *testing.T) {
 	}
 }
 
-// TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead: R1. A revision of a head whose record holds
+// TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead: A revision of a head whose record holds
 // no check run makes the head held, at its revision, with no run of any name: intake holds the head
 // and no run of that name. A head no revision reached is not held, whether a results read enrolled
 // it or the copy has never heard of it. A head whose record holds statuses and no check run holds
@@ -805,7 +318,7 @@ func TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead(t *testing.T) {
 	}
 }
 
-// TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes: R1, R6. The reader stores the fixture's
+// TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes: The reader stores the fixture's
 // exact payload and keeps each run's App id and slug, check-run and check-suite ids, workflow event,
 // name, status, conclusion, start and completion times, URL, output title and summary, unresolved
 // state, record sequence and read point, and the run's and head's revision. The chosen revision
@@ -845,7 +358,7 @@ func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 	}
 	byID := make(map[[2]int64]CopiedCheck, len(copied.Checks))
 	for _, check := range copied.Checks {
-		byID[[2]int64{check.AppID, check.CheckRunID}] = check
+		byID[[2]int64{check.AppID, check.ID}] = check
 	}
 	for _, run := range rev.Record.CheckRuns {
 		check, ok := byID[[2]int64{run.AppID, run.ID}]
@@ -864,7 +377,7 @@ func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 	}
 }
 
-// TestAStatusIsStoredInGitHubsCreatedAtOrder: R1. Two statuses of one context arrive in two
+// TestAStatusIsStoredInGitHubsCreatedAtOrder: Two statuses of one context arrive in two
 // revisions of its head, and the copy keeps the newer by GitHub's created_at, whatever its state:
 // a newer pending status replaces an older success, and a newer success an older failure. Of two
 // statuses created at one moment, the higher status id is the newer.
@@ -896,7 +409,7 @@ func TestAStatusIsStoredInGitHubsCreatedAtOrder(t *testing.T) {
 	}
 }
 
-// TestAnOlderStatusNeverMovesAContextBack: R1. Revision 1 holds a context's failure. A later
+// TestAnOlderStatusNeverMovesAContextBack: Revision 1 holds a context's failure. A later
 // revision of a new record series carries an older success of the same context, created before
 // the failure: the copy keeps the failure, as revision 1 wrote it, and a newer failure stays a
 // failure.
@@ -915,7 +428,7 @@ func TestAnOlderStatusNeverMovesAContextBack(t *testing.T) {
 	wantCopiedStatus(t, rig.copiedStatuses(t, head)["deploy/preview"], failure, 1)
 }
 
-// TestARecordedRevisionKeepsEveryFieldOfAStatus: R1. The reader stores the fixture's success
+// TestARecordedRevisionKeepsEveryFieldOfAStatus: The reader stores the fixture's success
 // and then pending status, keeping each context's state, target URL, description, created_at,
 // status id, creator login and creator id, and its revision. Each decoded status names a creator,
 // so dropping either creator field cannot pass on an empty value in the fixture.
@@ -1004,7 +517,7 @@ func (h heldTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return h.conn.QueryRow(ctx, sql, args...)
 }
 
-// TestTwoConsumersOfOneHeadKeepTheNewestRevision: R1. Two processes read the durable. The head's
+// TestTwoConsumersOfOneHeadKeepTheNewestRevision: Two processes read the durable. The head's
 // row stands at revision 1. The first process's reader is held with revision 2 once it has read the
 // head's stored revision under the lock of its row. The second process's reader then takes revision
 // 3 and waits for that lock behind the first. Once the first is let go, it writes revision 2 and
@@ -1086,31 +599,69 @@ func refuseCIHead(t *testing.T, ctx context.Context, pool *store.Pool, head CIHe
 	}
 }
 
-// TestEachHourLogsTheConsumersRevisionCounts: R1, R7. In one hour the reader applies a revision,
-// takes the same revision again, which is not newer and writes nothing, takes a message on a head's
+// TestEachHourLogsTheConsumersRevisionCounts: The reader logs one line ci_revisions_hour
+// for each span it counts over. At the hour's end: in one hour the reader applies a revision, takes
+// the same revision again, which is not newer and writes nothing, takes a message on a head's
 // subject that is no revision, and fails to write a revision of another head, which the database
-// refuses. At the hour's end it logs one line ci_revisions_hour that counts one of each.
+// refuses; at the hour's end it logs one line that counts one of each. At a stop: the reader's
+// context ends while a revision is still in its hand, its commit gone through and the write held
+// before it returns, so the revision is not yet acknowledged; once the write is let go, the reader
+// acknowledges the revision and Run returns, and the one line it logged, of the part of the hour
+// before the stop, counts the revision applied.
 func TestEachHourLogsTheConsumersRevisionCounts(t *testing.T) {
 	t.Parallel()
-	rig := newCIRevisionsRig(t)
-	refused := ciTestHead(92)
-	refuseCIHead(t, rig.ctx, rig.pool, ciKeyOf(refused))
-	reader := rig.startCIReader(t, rig.pool, nil)
-	head := ciTestHead(91)
-	rev := ciTestRevision(head, 1, []cievidence.CheckRun{ciTestRun(911, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)})
-	rig.publish(t, rev)
-	reader.took(t, "the revision")
-	rig.publish(t, rev)
-	reader.took(t, "the same revision again")
-	rig.publishOn(t, cievidence.HeadSubject(head), []byte(`{}`))
-	reader.took(t, "the message that is no revision")
-	rig.publish(t, ciTestRevision(refused, 1, nil))
-	reader.took(t, "the revision whose write the database refuses")
+	t.Run("at the hour's end", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIRevisionsRig(t)
+		refused := ciTestHead(92)
+		refuseCIHead(t, rig.ctx, rig.pool, ciKeyOf(refused))
+		reader := rig.startCIReader(t, rig.pool, nil)
+		head := ciTestHead(91)
+		rev := ciTestRevision(head, 1, []cievidence.CheckRun{ciTestRun(911, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)})
+		rig.publish(t, rev)
+		reader.took(t, "the revision")
+		rig.publish(t, rev)
+		reader.took(t, "the same revision again")
+		rig.publishOn(t, cievidence.HeadSubject(head), []byte(`{}`))
+		reader.took(t, "the message that is no revision")
+		rig.publish(t, ciTestRevision(refused, 1, nil))
+		reader.took(t, "the revision whose write the database refuses")
 
-	wantHourCounts(t, reader.hour(t), [ciRevisionOutcomes]int{ciRevisionApplied: 1, ciRevisionNotNewer: 1, ciNotARevision: 1, ciRevisionFailed: 1})
+		wantHourCounts(t, reader.hour(t), [ciRevisionOutcomes]int{ciRevisionApplied: 1, ciRevisionNotNewer: 1, ciNotARevision: 1, ciRevisionFailed: 1})
+	})
+	t.Run("at a stop with a revision in hand", func(t *testing.T) {
+		t.Parallel()
+		rig := newCIRevisionsRig(t)
+		hold := &holdAtCommit{afterCommit: true, held: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(hold.release) })
+		reader := rig.startCIReader(t, storetest.Traced(t, rig.pool, hold, nil), nil)
+		// Registered after the reader's stop, so it runs first: a reader held after its commit
+		// returns from Run only once the hold is let go.
+		t.Cleanup(release)
+		rig.publish(t, ciTestRevision(ciTestHead(93), 1, []cievidence.CheckRun{ciTestRun(931, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)}))
+		testwait.Receive(t, "the reader's commit of the revision to go through", hold.held)
+
+		reader.stop()
+		if err := reader.conn.Flush(); err != nil {
+			t.Fatalf("flush the reader's connection: %v", err)
+		}
+		if info := rig.durable(t, cievidence.DispatchDurable); info.NumAckPending != 1 || info.NumPending != 0 {
+			t.Fatalf("once the reader's context ended the durable holds %d messages awaiting acknowledgement and %d pending, want the revision delivered and unacknowledged, still in the reader's hand",
+				info.NumAckPending, info.NumPending)
+		}
+		release()
+		reader.next(t, ciRevisionApplied, "the revision in hand at the stop, once its write is let go")
+		testwait.Receive(t, "the reader's Run to return once the revision in hand is done with", reader.returned)
+
+		lines := reader.lines(t, ciRevisionsHourLine)
+		if len(lines) != 1 {
+			t.Fatalf("the stopped reader logged %d lines %s, want one, of the part of the hour before its stop: %v", len(lines), ciRevisionsHourLine, lines)
+		}
+		wantHourCounts(t, lines[0], [ciRevisionOutcomes]int{ciRevisionApplied: 1})
+	})
 }
 
-// TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt: R1. The revisions stream, as the
+// TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt: The revisions stream, as the
 // declaration makes it, has no age limit, refuses a publication when full rather than drop a stored
 // revision, and keeps each revision until its consumers acknowledge it (interest retention). A
 // revision published while no reader runs stays on the stream, pending on the durable; once the
@@ -1147,7 +698,7 @@ func TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt(t *testing.
 	})
 }
 
-// TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped: R1. Between revisions 1 and 2 of one
+// TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped: Between revisions 1 and 2 of one
 // head, the durable takes a message that is no revision: in each row one of the server's own
 // answer to a JetStream API request ($JS.API.INFO) whose reply subject was a subject of the stream,
 // the JSON object {} on the head's subject, and bytes that are not JSON there. The reader writes
@@ -1236,7 +787,7 @@ func TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped(t *testing.T) {
 	}
 }
 
-// TestTheFirstRevisionOfAnAskedHeadIsLogged: R2, R7. A results read enrolled a head, and the
+// TestTheFirstRevisionOfAnAskedHeadIsLogged: A results read enrolled a head, and the
 // backfill asked intake for it ten minutes ago. The reader's first revision of that head logs one
 // line ci_head_backfilled with the repository, the head, the revision number, its complete flag
 // and the time since the ask. Its next revision logs none, and neither does the first revision of
@@ -1247,7 +798,7 @@ func TestTheFirstRevisionOfAnAskedHeadIsLogged(t *testing.T) {
 	asked, unasked := ciTestHead(121), ciTestHead(122)
 	askedAt := time.Now().Add(-10 * time.Minute)
 	enrollCIHeads(t, rig.ctx, rig.pool, askedAt.Add(-time.Hour), ciKeyOf(asked), ciKeyOf(unasked))
-	if err := MarkCIHeadsAsked(rig.ctx, rig.pool, []CIHead{ciKeyOf(asked)}, askedAt); err != nil {
+	if _, err := markCIHeadAsked(rig.ctx, rig.pool, ciKeyOf(asked), askedAt); err != nil {
 		t.Fatalf("record the ask of %s: %v", asked, err)
 	}
 	reader := rig.startCIReader(t, rig.pool, nil)
@@ -1275,7 +826,7 @@ func TestTheFirstRevisionOfAnAskedHeadIsLogged(t *testing.T) {
 	}
 }
 
-// TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade: R1. The stream holds no durable of
+// TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade: The stream holds no durable of
 // Dispatch's. The reader logs the durable's name at ERROR, makes no consumer, and binds again a
 // minute later; once provisioning has made the durable, that bind takes the revision waiting on it.
 func TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade(t *testing.T) {
@@ -1301,7 +852,7 @@ func TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade(t *testing.T) {
 	}
 }
 
-// TestALostDurableIsBoundAgainUnderTheNameItsFunctionThenGives: R1. The reader takes a revision
+// TestALostDurableIsBoundAgainUnderTheNameItsFunctionThenGives: The reader takes a revision
 // from the durable its name function gives. Provisioning then makes a replacement in the declared
 // shape, the function's selection moves to it, and the first durable is deleted. With no restart,
 // the reader binds the replacement and takes the next revision from it.

@@ -21,18 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// ci_head_checks.go is the reader of the revisions Envoy's webhook intake publishes of each head's
-// CI record (cievidence.RevisionsStream), which writes each into Dispatch's copy (ci_head_copy.go)
-// in intake's source order. It pulls from Dispatch's durable on the stream, which provisioning makes
-// as the topology table declares it, and makes, changes and deletes no consumer and no stream: a
-// durable it cannot bind is logged and bound again a minute later, and a durable lost while it is
-// bound is bound again under the name its name function then gives, with no restart. Every process
-// of the server runs it, with no lease: two revisions of one head apply one after the other under
-// the lock of the head's row (ApplyCIHeadRevision). Each message is decoded by the contract's own
-// revision type and ordered by the contract's own order of observations, so Dispatch keeps no copy
-// of either. In the same transaction it records the merge window's checks of each open pull
-// request whose head a settled revision is (CIRevisions.Apply).
-
 // ciRevisionsDurableName is the name of the durable the reader binds, read at each bind: the
 // contract's fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
 func ciRevisionsDurableName() string { return cievidence.DispatchDurable }
@@ -104,7 +92,10 @@ type ciRevisionHandled struct {
 	outcome   ciRevisionOutcome
 }
 
-// CIRevisions is the reader of intake's CI evidence revisions (Run). NewCIRevisions makes one.
+// CIRevisions is the reader of intake's CI evidence revisions (Run). Every process of the server
+// runs one, with no lease: two revisions of one head apply one after the other under the lock of
+// the head's row (ApplyCIHeadRevision). It makes, changes and deletes no consumer and no stream:
+// provisioning makes its durable as the topology table declares it.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
 	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
@@ -199,14 +190,19 @@ func (r *CIRevisions) WithMergeWindow(repos []string, check mergewindow.Approval
 // durable's name and made again after the rebind wait (ciRevisionsRebindAfter, or RebindAfter's).
 // A pull that fails once bound, a durable deleted among the causes, ends that binding, and Run
 // binds again at once under the name the function then gives. It returns once ctx has ended and
-// the message in hand is done with.
+// the message in hand is done with. The hour's loop runs on ctx, and Run logs the part of the hour
+// since its last line (CIHourCounts.LogTheRest) only once its reads have returned, so that line
+// counts the message that was still in hand when ctx ended.
 func (r *CIRevisions) Run(ctx context.Context) {
-	hours := make(chan struct{})
+	hourDone := make(chan struct{})
 	go func() {
-		defer close(hours)
+		defer close(hourDone)
 		r.hour.Run(ctx, r.clock, func() *slog.Logger { return r.logger })
 	}()
-	defer func() { <-hours }()
+	defer func() {
+		<-hourDone
+		r.hour.LogTheRest()
+	}()
 	js, err := r.conn.JetStream(natsgo.MaxWait(ciRevisionsRequestWait))
 	if err != nil {
 		r.logger.Error("dispatch: CI revisions: open JetStream on the reader's connection; the reader reads nothing", "error", err)
@@ -454,7 +450,6 @@ func (r *CIRevisions) ack(msg *natsgo.Msg, streamSeq uint64) {
 	}
 }
 
-// done counts outcome in the hour's counts and hands it to handled, where a test set it.
 func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevisionOutcome) {
 	r.hour.Add(int(outcome), 1)
 	if r.handled != nil {
@@ -464,24 +459,16 @@ func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevision
 
 // ciHeadRevisionOf is rev as the copy stores it: its head keyed under its repository's canonical
 // name (CIHeadOf), its number and flags, at, its stream time, as the time of the head's newest
-// revision, and each check run and status of its record.
+// revision, and each check run and status of its record as the contract holds it.
 func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Time) CIHeadRevision {
 	head := rev.Head()
 	checks := make([]CopiedCheck, len(rev.Record.CheckRuns))
 	for i, run := range rev.Record.CheckRuns {
-		checks[i] = CopiedCheck{
-			AppID: run.AppID, CheckRunID: run.ID, AppSlug: run.AppSlug, CheckSuiteID: run.CheckSuiteID,
-			WorkflowEvent: run.WorkflowEvent, Name: run.Name, Status: string(run.Status), Conclusion: string(run.Conclusion),
-			StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, URL: run.URL, OutputTitle: run.Output.Title,
-			OutputSummary: run.Output.Summary, Unresolved: run.Unresolved, Seq: run.Seq, Read: run.Read,
-		}
+		checks[i] = CopiedCheck{CheckRun: run}
 	}
 	statuses := make([]CopiedStatus, len(rev.Record.Statuses))
 	for i, status := range rev.Record.Statuses {
-		statuses[i] = CopiedStatus{
-			Context: status.Context, State: string(status.State), TargetURL: status.TargetURL, Description: status.Description,
-			CreatedAt: status.CreatedAt, StatusID: status.ID, CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID,
-		}
+		statuses[i] = CopiedStatus{Status: status}
 	}
 	return CIHeadRevision{
 		Head: CIHeadOf(renames.Canonical(head.Owner+"/"+head.Repo), head.SHA), Revision: int64(rev.Seq),
@@ -498,7 +485,7 @@ func ciHeadRevisionOf(renames refs.Renames, rev cievidence.Revision, at time.Tim
 // Two observations that neither settles keep the stored observation, marked unresolved, so the
 // results read derives no pass from it.
 func ciCheckByContract(stored, incoming CopiedCheck) (CopiedCheck, bool) {
-	switch cievidence.CompareRun(ciRunOfCopy(stored), ciRunOfCopy(incoming)) {
+	switch cievidence.CompareRun(stored.CheckRun, incoming.CheckRun) {
 	case cievidence.Newer:
 		return incoming, true
 	case cievidence.Equal:
@@ -516,27 +503,6 @@ func ciCheckByContract(stored, incoming CopiedCheck) (CopiedCheck, bool) {
 	}
 }
 
-// ciStatusByContract is the copy's decision of a status context by the contract's order
-// (cievidence.CompareStatus): a newer status is written, and every other leaves the stored one.
 func ciStatusByContract(stored, incoming CopiedStatus) (CopiedStatus, bool) {
-	return incoming, cievidence.CompareStatus(ciStatusOfCopy(stored), ciStatusOfCopy(incoming)) == cievidence.Newer
-}
-
-// ciRunOfCopy is check, a run as the copy holds it, as the contract's order reads a run.
-func ciRunOfCopy(check CopiedCheck) cievidence.CheckRun {
-	return cievidence.CheckRun{
-		ID: check.CheckRunID, AppID: check.AppID, AppSlug: check.AppSlug, Name: check.Name,
-		Status: cievidence.RunStatus(check.Status), Conclusion: cievidence.Conclusion(check.Conclusion),
-		StartedAt: check.StartedAt, CompletedAt: check.CompletedAt, URL: check.URL, CheckSuiteID: check.CheckSuiteID,
-		WorkflowEvent: check.WorkflowEvent, Output: cievidence.Output{Title: check.OutputTitle, Summary: check.OutputSummary},
-		Unresolved: check.Unresolved, Read: check.Read, Seq: check.Seq,
-	}
-}
-
-// ciStatusOfCopy is status, a commit status as the copy holds it, as the contract's order reads one.
-func ciStatusOfCopy(status CopiedStatus) cievidence.Status {
-	return cievidence.Status{
-		ID: status.StatusID, Context: status.Context, State: cievidence.StatusState(status.State), CreatedAt: status.CreatedAt,
-		TargetURL: status.TargetURL, Description: status.Description, CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID,
-	}
+	return incoming, cievidence.CompareStatus(stored.Status, incoming.Status) == cievidence.Newer
 }

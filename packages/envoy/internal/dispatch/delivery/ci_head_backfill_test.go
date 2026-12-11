@@ -18,344 +18,13 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ci_head_backfill_test.go holds the copy of intake's CI evidence to its backfill and its
-// retention (ci_head_backfill.go, ci_head_retention.go) and to the one sender of intake's read
-// request (ci_head_ask.go): each pass of the loop asks intake for at most 10 enrolled heads that
-// hold no revision, the head due longest first, none asked in the hour before and none of an
-// installation whose newest reading since its counter's last reset used more than 80% of its
-// limit, under a lease one process holds at a time, on the goroutine and the lease connection of
-// another loop's pass, and logs its counts in one line; each ask puts the contract's read request
-// in the CI store; the copy keeps the rows of every head the results read can read, at any age,
-// and deletes the rows of each other head CIHeadRetainedFor after its newest revision, in all
-// three tables together.
-
-// ciRetentionNow is the moment the retention tests run the retention at.
-var ciRetentionNow = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
-
-// The heads of the retention tests: the open and the merged head of an issue's pull requests, a
-// head no pull request has whose newest revision is 8 days old and one whose newest revision is 6
-// days old, and an enrolled head no revision has reached.
-const (
-	ciKeptOpenHead     = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-	ciKeptMergedHead   = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
-	ciEightDaysOldHead = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
-	ciSixDaysOldHead   = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
-	ciEnrolledHead     = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
-)
-
-// ciHeadRows is how many rows each table of the copy holds of one head.
-type ciHeadRows struct {
-	heads, checks, statuses int
-}
-
-// ciRowsOfARevision is what writeCIHeadRevision leaves of a head: its row, two check runs and two
-// commit statuses.
-var ciRowsOfARevision = ciHeadRows{heads: 1, checks: 2, statuses: 2}
-
-// newerCIObservation is the decision the retention tests apply revisions by: each of their heads
-// takes one revision whose observations name each key once, so no two observations are compared.
-func newerCIObservation[T any](_, incoming T) (T, bool) { return incoming, true }
-
-// writeCIHeadRevision applies revision 1 of head at revisionAt through ApplyCIHeadRevision, in a
-// transaction of its own, with two check runs and two commit statuses, so the head holds rows in
-// each table of the copy.
-func writeCIHeadRevision(t *testing.T, ctx context.Context, pool *store.Pool, head CIHead, revisionAt time.Time) {
-	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the revision of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rev := CIHeadRevision{
-		Head: head, Revision: 1, Settled: true, Complete: true, RevisionAt: revisionAt,
-		Checks: []CopiedCheck{
-			{AppID: 15368, CheckRunID: 1, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
-				Name: "go-checks", Status: "completed", Conclusion: "success", StartedAt: revisionAt.Add(-time.Minute),
-				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/1"},
-			{AppID: 15368, CheckRunID: 2, AppSlug: "github-actions", CheckSuiteID: 11, WorkflowEvent: "pull_request",
-				Name: "lint", Status: "completed", Conclusion: "failure", StartedAt: revisionAt.Add(-time.Minute),
-				CompletedAt: revisionAt, URL: "https://github.com/" + head.Repo + "/runs/2", OutputTitle: "lint failed"},
-		},
-		Statuses: []CopiedStatus{
-			{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, StatusID: 21, CreatorLogin: "octocat", CreatorID: 583231},
-			{Context: "docs/build", State: "pending", CreatedAt: revisionAt, StatusID: 22},
-		},
-	}
-	applied, err := ApplyCIHeadRevision(ctx, tx, rev, newerCIObservation[CopiedCheck], newerCIObservation[CopiedStatus])
-	if err != nil || !applied.Applied {
-		t.Fatalf("apply revision 1 of %s@%s = %+v, %v; want it applied", head.Repo, head.HeadSHA, applied, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the revision of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-}
-
-// readCIHeadRows is how many rows each table of the copy holds of head.
-func readCIHeadRows(t *testing.T, ctx context.Context, pool *store.Pool, head CIHead) ciHeadRows {
-	t.Helper()
-	var rows ciHeadRows
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from ci_heads where repo = $1 and head_sha = $2),
-			(select count(*) from ci_head_checks where repo = $1 and head_sha = $2),
-			(select count(*) from ci_head_statuses where repo = $1 and head_sha = $2)`,
-		head.Repo, head.HeadSHA).Scan(&rows.heads, &rows.checks, &rows.statuses); err != nil {
-		t.Fatalf("count the rows of %s@%s: %v", head.Repo, head.HeadSHA, err)
-	}
-	return rows
-}
-
-// wantCIHeadRows fails the test for each table of the copy that holds another number of rows of
-// head than want says, naming the table, so a retention that deletes a head from one table and
-// leaves it in another fails on the table it left.
-func wantCIHeadRows(t *testing.T, ctx context.Context, pool *store.Pool, head CIHead, want ciHeadRows, why string) {
-	t.Helper()
-	got := readCIHeadRows(t, ctx, pool, head)
-	for _, table := range []struct {
-		name      string
-		got, want int
-	}{
-		{"ci_heads", got.heads, want.heads},
-		{"ci_head_checks", got.checks, want.checks},
-		{"ci_head_statuses", got.statuses, want.statuses},
-	} {
-		if table.got != table.want {
-			t.Errorf("%s holds %d rows of %s@%s after the retention, want %d: %s", table.name, table.got, head.Repo, head.HeadSHA, table.want, why)
-		}
-	}
-}
-
-// TestAHeadTheResultsReadCanReadIsKeptAtAnyAge: R3. An issue holds an open pull request and a
-// merged one, and the newest revision of each head is 30 days old, with check runs and commit
-// statuses. The results read can read both heads, the open one as every read selects it and the
-// merged one at a read that names its commit (`?at=`), so the retention deletes nothing of either.
-func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 91)
-	mergedAt := ciRetentionNow.Add(-40 * 24 * time.Hour)
-	for _, row := range []PullRequestHead{
-		{Repo: "acme/widgets", Number: 91, HeadSHA: ciKeptOpenHead, HeadRef: "legion/" + issue, BaseRef: "main",
-			State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true},
-		{Repo: "acme/widgets", Number: 92, HeadSHA: ciKeptMergedHead, HeadRef: "legion/" + issue, BaseRef: "main",
-			State: "merged", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
-			EventAt: &mergedAt, MergedAt: &mergedAt},
-	} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
-			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
-		}
-	}
-	heads := []CIHead{CIHeadOf("acme/widgets", ciKeptOpenHead), CIHeadOf("acme/widgets", ciKeptMergedHead)}
-	for _, head := range heads {
-		writeCIHeadRevision(t, ctx, pool, head, ciRetentionNow.Add(-30*24*time.Hour))
-	}
-
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
-	if err != nil {
-		t.Fatalf("run the retention: %v", err)
-	}
-	if deleted != 0 {
-		t.Errorf("the retention deleted %d heads, want none: the results read can read both heads", deleted)
-	}
-	for _, head := range heads {
-		wantCIHeadRows(t, ctx, pool, head, ciRowsOfARevision, "the results read can read the head, so the copy keeps it at any age")
-	}
-}
-
-// TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision: R3. No pull request
-// has any head of the copy. The newest revision of one head is 8 days old, and the retention
-// deletes its rows in all three tables together; the newest revision of another is 6 days old, and
-// its rows stay. A head a results read enrolled 30 days ago, which no revision has reached, holds
-// no revision to age by, and stays for the backfill to ask intake for.
-func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	old, recent := CIHeadOf("acme/widgets", ciEightDaysOldHead), CIHeadOf("acme/widgets", ciSixDaysOldHead)
-	writeCIHeadRevision(t, ctx, pool, old, ciRetentionNow.Add(-8*24*time.Hour))
-	writeCIHeadRevision(t, ctx, pool, recent, ciRetentionNow.Add(-6*24*time.Hour))
-	enrolled := CIHeadOf("acme/widgets", ciEnrolledHead)
-	if err := EnrollCIHeads(ctx, pool, []CIHead{enrolled}, ciRetentionNow.Add(-30*24*time.Hour)); err != nil {
-		t.Fatalf("enroll %s@%s: %v", enrolled.Repo, enrolled.HeadSHA, err)
-	}
-
-	deleted, err := unrenamed().DeleteCIHeadsTheResultsReadCannotRead(ctx, pool, ciRetentionNow)
-	if err != nil {
-		t.Fatalf("run the retention: %v", err)
-	}
-	if deleted != 1 {
-		t.Errorf("the retention deleted %d heads, want 1: the head whose newest revision is 8 days old", deleted)
-	}
-	wantCIHeadRows(t, ctx, pool, old, ciHeadRows{}, "no read can read the head, and its newest revision is more than 7 days old")
-	wantCIHeadRows(t, ctx, pool, recent, ciRowsOfARevision, "its newest revision is less than 7 days old")
-	wantCIHeadRows(t, ctx, pool, enrolled, ciHeadRows{heads: 1}, "no revision of the head has arrived, so it has none to age by")
-}
-
-// ciBackfillStart is the moment each backfill test's loop starts at on its fake clock, and so the
-// moment of its first pass.
-var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
-
-// ciNumberedHeads is the n heads of repo whose commits are numbered first on (commitNumbered).
-func ciNumberedHeads(repo string, first, n int) []CIHead {
-	heads := make([]CIHead, n)
-	for i := range heads {
-		heads[i] = CIHeadOf(repo, commitNumbered(first+i))
-	}
-	return heads
-}
-
-// enrollCIHeads enrolls heads at enrolledAt, as a results read that found the copy holds no
-// revision of them does (EnrollCIHeads).
-func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolledAt time.Time, heads ...CIHead) {
-	t.Helper()
-	if err := EnrollCIHeads(ctx, pool, heads, enrolledAt); err != nil {
-		t.Fatalf("enroll %d heads: %v", len(heads), err)
-	}
-}
-
-// ciHeadAsks is the ask a test hands its backfill loop (CIHeadAsk). It keeps each head it is
-// handed, in order, and then answers what answer does, or that it asked where answer is nil.
-type ciHeadAsks struct {
-	mu     sync.Mutex
-	heads  []CIHead
-	answer CIHeadAsk
-}
-
-func (a *ciHeadAsks) ask(ctx context.Context, head CIHead, now time.Time) error {
-	a.mu.Lock()
-	a.heads = append(a.heads, head)
-	a.mu.Unlock()
-	if a.answer == nil {
-		return nil
-	}
-	return a.answer(ctx, head, now)
-}
-
-// handed is every head the ask has been handed so far, in order.
-func (a *ciHeadAsks) handed() []CIHead {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return slices.Clone(a.heads)
-}
-
-// ciBackfillRun is one process's backfill loop over a test's database: its Run on a lease
-// reservation of its own (storetest.Leases) and on a fake clock of its own, which stands at the
-// run's start as Run begins, so the first pass is at that moment and each later pass comes when
-// the test moves the fake past the loop's next tick. It keeps its log, one JSON object a line, and
-// the heads its ask was handed, of which seen were handed in the passes passAt has returned.
-type ciBackfillRun struct {
-	clock *clocktest.Fake
-	asks  *ciHeadAsks
-	logs  *logtest.Buffer
-	seen  int
-}
-
-// ciBackfillBesideLease is the lease of the pass a test's loop runs the backfill beside, and
-// ciBackfillBesideInterval its period: the registry prune's minute (processes.PruneInterval), the
-// pass the server runs the backfill beside.
-const (
-	ciBackfillBesideLease    = "ci-head-backfill-test-beside"
-	ciBackfillBesideInterval = time.Minute
-)
-
-// startCIBackfill starts the backfill loop of pool, of no rename pairs, asking through asks, at
-// start on a fake clock, beside a pass that does nothing, and stops it when the test ends.
-func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks) *ciBackfillRun {
-	t.Helper()
-	return startCIBackfillWith(t, pool, start, asks, CIHeadBudget{}, func(context.Context) {})
-}
-
-// startCIBackfillWith is startCIBackfill whose backfill holds back the heads of each installation
-// budget says is low on budget (CIHeadBackfill.HoldBackBy), and whose loop runs it beside beside,
-// the pass it runs every ciBackfillBesideInterval under ciBackfillBesideLease, on its goroutine
-// and lease connection.
-func startCIBackfillWith(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, budget CIHeadBudget, beside func(context.Context)) *ciBackfillRun {
-	t.Helper()
-	run := &ciBackfillRun{clock: clocktest.New(start), asks: asks, logs: &logtest.Buffer{}}
-	backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil))).
-		HoldBackBy(budget)
-	leases := storetest.Leases(t, pool)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		backfill.Run(ctx, leases, LeasedPass{Lease: ciBackfillBesideLease, Interval: ciBackfillBesideInterval, Pass: beside})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the backfill's Run to return once its context ended", done)
-	})
-	return run
-}
-
-// ciBackfillPass is what one pass did: the heads its ask was handed, in order, and its line
-// ci_head_backfill_pass, decoded.
-type ciBackfillPass struct {
-	handed []CIHead
-	line   map[string]any
-}
-
-// ciBackfillPassLine is line decoded (decodedLine), and whether it is the line a pass logs.
-func ciBackfillPassLine(line string) (map[string]any, bool) {
-	decoded, ok := decodedLine(line)
-	return decoded, ok && decoded["msg"] == ciHeadBackfillPassLine
-}
-
-// isCIBackfillPassLine is whether line is the line a pass logs.
-func isCIBackfillPassLine(line string) bool {
-	_, ok := ciBackfillPassLine(line)
-	return ok
-}
-
-// isCIBackfillSkipLine is whether line is the line duty.Exclusive logs of a tick of the backfill's
-// lease that ran no pass.
-func isCIBackfillSkipLine(line string) bool {
-	decoded, ok := decodedLine(line)
-	return ok && decoded["msg"] == "dispatch duty: leased pass skipped" && decoded["lease"] == ciHeadBackfillLease
-}
-
-// passAt moves the run's fake to at, where it does not stand there already, and waits for the one
-// pass that brings, at at: its line, which the pass logs last, so every ask it made has returned.
-// at is at least the loop's period after the pass before it, so the fake passes the loop's next
-// tick.
-func (run *ciBackfillRun) passAt(t *testing.T, at time.Time) ciBackfillPass {
-	t.Helper()
-	if !run.clock.Now().Equal(at) {
-		run.clock.Set(at)
-	}
-	logged := testwait.Next(t, "the backfill's pass at "+at.Format(time.RFC3339), run.logs.Stream(), isCIBackfillPassLine)
-	line, _ := ciBackfillPassLine(logged)
-	handed := run.asks.handed()
-	pass := ciBackfillPass{handed: handed[run.seen:], line: line}
-	run.seen = len(handed)
-	return pass
-}
-
-// ciBackfillFields are the fields of the line a pass logs, in the order it logs them.
-var ciBackfillFields = [...]string{"enrolled", "held", "held_back", "asked", "waiting", "deleted"}
-
-// wantCIBackfillLine fails the test for each field of want whose count the pass's line does not
-// hold, naming the field.
-func wantCIBackfillLine(t *testing.T, pass ciBackfillPass, want map[string]int) {
-	t.Helper()
-	for _, field := range ciBackfillFields {
-		count, ok := want[field]
-		if !ok {
-			continue
-		}
-		if got := pass.line[field]; got != float64(count) {
-			t.Errorf("the pass's line holds %s %v, want %d: %v", field, got, count, pass.line)
-		}
-	}
-}
-
-// TestTheBackfillAsksAtMost10HeadsAPass: R2. 15 enrolled heads hold no revision, none of them asked
+// TestTheBackfillAsksAtMost10HeadsAPass: 15 enrolled heads hold no revision, none of them asked
 // before. The first pass asks intake for 10 of them, the bound of a pass, and the pass a period
 // later asks for the other 5 and for none of the first 10, which were asked within the hour.
 func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
@@ -392,7 +61,7 @@ func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
 	}
 }
 
-// TestTheBackfillAsksTheHeadDueLongestFirst: R2. A pass asks for the heads in the order each
+// TestTheBackfillAsksTheHeadDueLongestFirst: A pass asks for the heads in the order each
 // became due, the oldest first: a head never asked is due from its enrollment, and a head asked
 // before is due an hour after its last ask. Each row runs on a database of its own.
 //
@@ -450,7 +119,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		first := ciNumberedHeads("acme/widgets", 1, 8)
 		b, a, c := ciKeyOf(ciTestHead(21)), ciKeyOf(ciTestHead(22)), ciKeyOf(ciTestHead(23))
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), append(slices.Clone(first), a)...)
-		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, ciBackfillStart.Add(-61*time.Minute)); err != nil {
+		if _, err := markCIHeadAsked(ctx, pool, a, ciBackfillStart.Add(-61*time.Minute)); err != nil {
 			t.Fatalf("record the ask of A, %s@%s: %v", a.Repo, a.HeadSHA, err)
 		}
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Minute), b)
@@ -468,7 +137,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		b, a, c := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
 		due := ciBackfillStart.Add(-30 * time.Minute)
 		enrollCIHeads(t, ctx, pool, due.Add(-3*time.Hour), a)
-		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, due.Add(-CIHeadAskAgainAfter)); err != nil {
+		if _, err := markCIHeadAsked(ctx, pool, a, due.Add(-CIHeadAskAgainAfter)); err != nil {
 			t.Fatalf("record the ask of A, %s@%s: %v", a.Repo, a.HeadSHA, err)
 		}
 		enrollCIHeads(t, ctx, pool, due, b, c)
@@ -527,7 +196,7 @@ func (r *ciCoreReadings) budget() CIHeadBudget {
 	}
 }
 
-// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: R2. Each row runs on a database of
+// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: Each row runs on a database of
 // its own. Each of the first four enrolls, all at one moment, heads of two installations that hold
 // no revision, none of them asked before: more heads of acme/widgets, on installation 1, than a
 // page of the backfill's list (ciHeadsToAskAPage), which come first in its order, as the heads
@@ -657,7 +326,7 @@ func TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget(t *testing.T) {
 	})
 }
 
-// TestAHeadAskedInTheLastHourIsNotAskedAgain: R2. An enrolled head that holds no revision is asked
+// TestAHeadAskedInTheLastHourIsNotAskedAgain: An enrolled head that holds no revision is asked
 // for at the first pass. The pass 59 minutes later leaves it out, as it was asked within the hour,
 // and the pass 61 minutes after the ask asks for it again, as the copy still holds no revision.
 func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
@@ -683,7 +352,7 @@ func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
 	}
 }
 
-// TestAHeadWithARevisionIsAskedNoMore: R2. An enrolled head is asked for at the first pass, and
+// TestAHeadWithARevisionIsAskedNoMore: An enrolled head is asked for at the first pass, and
 // then intake's revision of it is applied (ApplyCIHeadRevision). No later pass asks for it again,
 // neither the one 61 minutes after the ask nor the one a day after it.
 func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
@@ -705,7 +374,7 @@ func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
 	}
 }
 
-// TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass: R2. Of two enrolled heads, the ask of one
+// TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass: Of two enrolled heads, the ask of one
 // fails. The pass logs that head at WARN, counts the one ask it sent, and still logs its line; the
 // pass a period later asks for the head whose ask failed again, and not for the other, asked within
 // the hour.
@@ -764,7 +433,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 			head := ciKeyOf(ciTestHead(1))
 			enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), head)
 			if tc.previous != nil {
-				if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, *tc.previous); err != nil {
+				if _, err := markCIHeadAsked(ctx, pool, head, *tc.previous); err != nil {
 					t.Fatalf("record the previous ask: %v", err)
 				}
 			}
@@ -779,7 +448,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 					t.Fatalf("the send sees its ask recorded at %s, want this attempt's moment %s", recordedAt, now)
 				}
 				if tc.recordNewer {
-					if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, newer); err != nil {
+					if _, err := markCIHeadAsked(ctx, pool, head, newer); err != nil {
 						t.Fatalf("record a newer ask before the failed send returns: %v", err)
 					}
 				}
@@ -816,7 +485,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 	}
 }
 
-// TestTheBackfillRunsInOneProcessAtATime: R2, R3. The backfill makes one pass a period, in one
+// TestTheBackfillRunsInOneProcessAtATime: The backfill makes one pass a period, in one
 // process at a time, and a slow pass of the loop it runs beside puts its due pass off to that
 // pass's end and never out of the period it fell due in. Each row runs on a database of its own.
 //
@@ -935,7 +604,7 @@ func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 	})
 }
 
-// TestEachPassLogsItsHeadCounts: R7. The copy holds three enrolled heads with no revision, two of
+// TestEachPassLogsItsHeadCounts: The copy holds three enrolled heads with no revision, two of
 // them enrolled 2 hours before the pass (one never asked for, one asked for 30 minutes before) and
 // one enrolled 10 minutes before; a head enrolled 3 hours before that holds a revision of a day
 // before; a head whose newest revision is 6 days old; and a head no pull request has whose newest
@@ -949,7 +618,7 @@ func TestEachPassLogsItsHeadCounts(t *testing.T) {
 	neverAsked, askedRecently, justEnrolled := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
 	enrolledHeld, held, unreadable := ciKeyOf(ciTestHead(4)), ciKeyOf(ciTestHead(5)), ciKeyOf(ciTestHead(6))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), neverAsked, askedRecently)
-	if err := MarkCIHeadsAsked(ctx, pool, []CIHead{askedRecently}, ciBackfillStart.Add(-30*time.Minute)); err != nil {
+	if _, err := markCIHeadAsked(ctx, pool, askedRecently, ciBackfillStart.Add(-30*time.Minute)); err != nil {
 		t.Fatalf("record the ask of %s@%s: %v", askedRecently.Repo, askedRecently.HeadSHA, err)
 	}
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-10*time.Minute), justEnrolled)
@@ -987,7 +656,7 @@ const (
 	ciAskedMergedHead = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 )
 
-// TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: R2. Two heads hold no revision: an issue's open pull
+// TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: Two heads hold no revision: an issue's open pull
 // request head, enrolled at the pass, and the newest head of another issue, whose pull request
 // merged 30 days before the pass and which a results read enrolled at its merge. One pass of the
 // loop, asking through Dispatch's one sender of intake's read request (CIHeadReads) on a
@@ -1063,7 +732,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 	}
 }
 
-// TestAnAskThatRunsOutOfTimeEndsThePassesAsks: R2. Of three enrolled heads, the first ask runs out
+// TestAnAskThatRunsOutOfTimeEndsThePassesAsks: Of three enrolled heads, the first ask runs out
 // of its time, as an ask does where the CI store does not answer. The pass logs that head at WARN
 // and asks for no other head, so a store that answers nothing holds the goroutine the backfill
 // shares for one ask's bound and not for one per head; the pass a period later asks for all three.
@@ -1098,7 +767,7 @@ func TestAnAskThatRunsOutOfTimeEndsThePassesAsks(t *testing.T) {
 	}
 }
 
-// TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain: R2. The sender's first
+// TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain: The sender's first
 // ask finds no CI store, returns that failure and creates nothing. After intake makes its store,
 // the same sender opens it and puts a request; a second ask for that head keeps the waiting
 // request, answers false and is no error.

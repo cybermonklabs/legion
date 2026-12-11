@@ -331,7 +331,7 @@ func TestTheCIRecordsAnswerKeepsEachFieldFromTheCopy(t *testing.T) {
 		t.Errorf("CIRecords returned %d candidates, want both copied runs", len(state.Checks))
 	}
 	for _, run := range []cievidence.CheckRun{first, second} {
-		i := slices.IndexFunc(state.Checks, func(got CopiedCheck) bool { return got.CheckRunID == run.ID && got.AppID == run.AppID })
+		i := slices.IndexFunc(state.Checks, func(got CopiedCheck) bool { return got.ID == run.ID && got.AppID == run.AppID })
 		if i < 0 {
 			t.Errorf("CIRecords lost candidate run %d of %q from intake's copy", run.ID, run.Name)
 			continue

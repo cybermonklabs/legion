@@ -30,6 +30,27 @@ func (p *windowChecksQueryPID) TraceQueryStart(ctx context.Context, conn *pgx.Co
 	return p.QueryTracer.TraceQueryStart(ctx, conn, data)
 }
 
+// holdBeforeCommit holds the transaction a statement of which runs on its pool just before that
+// transaction's commit is sent, until release is closed, and closes held as it holds it: the
+// transaction's rows are written and not yet committed.
+type holdBeforeCommit struct {
+	once    sync.Once
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (h *holdBeforeCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "commit" {
+		h.once.Do(func() {
+			close(h.held)
+			<-h.release
+		})
+	}
+	return ctx
+}
+
+func (h *holdBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // H publishes its uncommitted head row first. C then writes a settled revision, finishes
 // its reads and waits just before commit, so its scan cannot have seen H. H may finish
 // only after C commits: otherwise both can miss the other's arrival. No later event or

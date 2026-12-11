@@ -1425,33 +1425,6 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 }
 
-// declaredCIRevisions is intake's CI evidence revisions stream (cievidence.RevisionsStream) and
-// Dispatch's durable on it (cievidence.DispatchDurable) as the topology table declares them: the
-// stream every head's subject, interest retention, file storage, DiscardNew, no age limit, a
-// two-minute duplicate window and a finite byte limit; the durable explicit acknowledgement on every
-// head's subject, a two-minute acknowledgement wait and no redelivery limit; one replica, all the
-// test's one server holds. It is a fixture of that declaration, the values
-// internal/dispatch/delivery's declaredCIRevisions holds too.
-func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
-	return natsgo.StreamConfig{
-		Name:       cievidence.RevisionsStream,
-		Subjects:   []string{cievidence.RevisionsSubjects},
-		Retention:  natsgo.InterestPolicy,
-		Storage:    natsgo.FileStorage,
-		Discard:    natsgo.DiscardNew,
-		MaxAge:     0,
-		Duplicates: 2 * time.Minute,
-		MaxBytes:   64 << 20,
-		Replicas:   1,
-	}, natsgo.ConsumerConfig{
-		Durable:       cievidence.DispatchDurable,
-		AckPolicy:     natsgo.AckExplicitPolicy,
-		DeliverPolicy: natsgo.DeliverAllPolicy,
-		FilterSubject: cievidence.RevisionsSubjects,
-		AckWait:       2 * time.Minute,
-	}
-}
-
 // grantOf is grant as a user of a test server holds it (testnats.StartGranted).
 func grantOf(grant natsgrant.Permissions) testnats.Grant {
 	return testnats.Grant{
@@ -1536,17 +1509,17 @@ func requireRefused(t *testing.T, errs <-chan error, subject string, request fun
 // (natsgrant.DispatchCIRevisionsInbox), which sits under the reply root so that the root's export
 // reaches its replies, and makes, changes and deletes no consumer of the stream and reads none of
 // its stored messages. On a server of its own whose admin makes the stream and the durable as the
-// topology table declares them (declaredCIRevisions), a client holding the grant binds the durable,
-// fetches a revision the admin published and acknowledges it, after which the durable holds nothing
-// pending and nothing awaiting acknowledgement; the server's refusal of any of those calls fails
-// the row at once, naming it. The same client is then refused, each as the server's permissions
-// violation naming the call's subject, a create of another durable on the stream, an update of its
-// own durable, which nats-server takes on the create's subject, the delete of its durable, and a
-// stored-message get and a direct get of the stream; after them the stream holds the one durable,
-// as the admin made it. No row has a client of the grant pull with nats.go's default _INBOX.
-// prefix: the grant subscribes _INBOX.> for the listener beside envoy-dispatch, so such a client
-// would pull as well, and the reader's own prefix, not the grant, keeps a pull's answer from the
-// other clients that subscribe _INBOX.>.
+// topology table declares them (testnats.CIRevisionsInterim), a client holding the grant binds the
+// durable, fetches a revision the admin published and acknowledges it, after which the durable
+// holds nothing pending and nothing awaiting acknowledgement; the server's refusal of any of those
+// calls fails the row at once, naming it. The same client is then refused, each as the server's
+// permissions violation naming the call's subject, a create of another durable on the stream, an
+// update of its own durable, which nats-server takes on the create's subject, the delete of its
+// durable, and a stored-message get and a direct get of the stream; after them the stream holds
+// the one durable, as the admin made it. No row has a client of the grant pull with nats.go's
+// default _INBOX. prefix: the grant subscribes _INBOX.> for the listener beside envoy-dispatch, so
+// such a client would pull as well, and the reader's own prefix, not the grant, keeps a pull's
+// answer from the other clients that subscribe _INBOX.>.
 func TestDispatchsGrantBindsTheCIRevisionsDurable(t *testing.T) {
 	require.True(t, natsserver.SubjectMatchesFilter(natsgrant.DispatchCIRevisionsInbox+".Fq3kZ.7", natsgrant.ReplyRoot+".>"),
 		"the reply root's export %s.> does not reach a reply under the reader's prefix %s", natsgrant.ReplyRoot, natsgrant.DispatchCIRevisionsInbox)
@@ -1556,7 +1529,7 @@ func TestDispatchsGrantBindsTheCIRevisionsDurable(t *testing.T) {
 	t.Cleanup(admin.Close)
 	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	stream, durable := declaredCIRevisions()
+	stream, durable := testnats.CIRevisionsInterim()
 	_, err = adminJS.AddStream(&stream)
 	require.NoError(t, err, "make the revisions stream")
 	_, err = adminJS.AddConsumer(cievidence.RevisionsStream, &durable)

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -3724,18 +3725,18 @@ const ciRunCompletedAt = "2026-11-12T10:00:00Z"
 // concluded conclusion at ciRunCompletedAt, at ciRunURL(id), with no output, as its own jobs carry.
 func completedRun(id int64, name, conclusion string) delivery.CopiedCheck {
 	completedAt, _ := time.Parse(time.RFC3339, ciRunCompletedAt)
-	return delivery.CopiedCheck{
-		AppID: ciActionsAppID, CheckRunID: id, AppSlug: "github-actions", Name: name,
-		Status: ciRunCompleted, Conclusion: conclusion, CompletedAt: completedAt, URL: ciRunURL(id),
-	}
+	return delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+		AppID: ciActionsAppID, ID: id, AppSlug: "github-actions", Name: name,
+		Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(conclusion), CompletedAt: completedAt, URL: ciRunURL(id),
+	}}
 }
 
 // pendingRun is run id named name as the copy holds one that has not concluded, at status: no
 // conclusion and no completion time.
 func pendingRun(id int64, name, status string) delivery.CopiedCheck {
-	return delivery.CopiedCheck{
-		AppID: ciActionsAppID, CheckRunID: id, AppSlug: "github-actions", Name: name, Status: status, URL: ciRunURL(id),
-	}
+	return delivery.CopiedCheck{CheckRun: cievidence.CheckRun{
+		AppID: ciActionsAppID, ID: id, AppSlug: "github-actions", Name: name, Status: cievidence.RunStatus(status), URL: ciRunURL(id),
+	}}
 }
 
 func ciRunURL(id int64) string {
@@ -4047,7 +4048,7 @@ func TestCIResultCutsTheRunsOutputToTwoThousandRunes(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	run := completedRun(61, ciCheckRun, "success")
 	summary := strings.Repeat("é", 2500)
-	run.OutputTitle, run.OutputSummary = "Tests", summary
+	run.Output.Title, run.Output.Summary = "Tests", summary
 	writeCIRecord(t, database, "acme/widgets", headCommit, run)
 
 	result := checkOf(t, readResults(t, handler, issue.Key), "c1").Results

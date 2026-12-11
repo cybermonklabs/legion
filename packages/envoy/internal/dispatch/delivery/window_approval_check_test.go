@@ -217,9 +217,9 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 		status = "in_progress"
 		rev.Settled = false
 	}
-	rev.Checks = append(rev.Checks, CopiedCheck{AppID: windowTestApprovalCheck.AppID,
-		CheckRunID: int64(run), Name: windowTestApprovalCheck.Name, Status: status, Conclusion: conclusion,
-		Seq: uint64(rev.Revision), Read: &cievidence.ReadPoint{Boundary: uint64(rev.Revision - 1), ReadAt: rev.RevisionAt}})
+	rev.Checks = append(rev.Checks, CopiedCheck{CheckRun: cievidence.CheckRun{AppID: windowTestApprovalCheck.AppID,
+		ID: int64(run), Name: windowTestApprovalCheck.Name, Status: cievidence.RunStatus(status), Conclusion: cievidence.Conclusion(conclusion),
+		Seq: uint64(rev.Revision), Read: &cievidence.ReadPoint{Boundary: uint64(rev.Revision - 1), ReadAt: rev.RevisionAt}}})
 	consumer := NewCIRevisions(nil, pool, refs.Renames{}, nil, clocktest.New(ciTestStart), nil).
 		WithMergeWindow([]string{"acme/widgets"}, windowTestApprovalCheck)
 	if _, err := consumer.Apply(ctx, rev); err != nil {

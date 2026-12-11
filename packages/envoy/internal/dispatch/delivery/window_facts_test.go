@@ -342,20 +342,20 @@ func nextWindowCopyRevision(t *testing.T, ctx context.Context, pool *store.Pool,
 	rev := CIHeadRevision{Head: CIHeadOf("acme/widgets", s.SHA), Revision: revision,
 		Settled: true, Complete: true, RevisionAt: ciTestStart.Add(time.Duration(revision) * time.Second)}
 	for _, run := range s.CheckRuns {
-		status := string(cievidence.RunCompleted)
+		status := cievidence.RunCompleted
 		if run.Conclusion == "" {
-			status = string(cievidence.RunInProgress)
+			status = cievidence.RunInProgress
 		}
-		rev.Checks = append(rev.Checks, CopiedCheck{AppID: 15368, CheckRunID: int64(run.ID),
-			Name: run.Name, Status: status, Conclusion: run.Conclusion, Seq: s.Generation})
+		rev.Checks = append(rev.Checks, CopiedCheck{CheckRun: cievidence.CheckRun{AppID: 15368, ID: int64(run.ID),
+			Name: run.Name, Status: status, Conclusion: cievidence.Conclusion(run.Conclusion), Seq: s.Generation}})
 	}
 	for i, status := range s.Statuses {
 		created, err := time.Parse(time.RFC3339Nano, status.CreatedAt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rev.Statuses = append(rev.Statuses, CopiedStatus{Context: status.Context, State: status.State,
-			CreatedAt: created, StatusID: int64(i + 1)})
+		rev.Statuses = append(rev.Statuses, CopiedStatus{Status: cievidence.Status{Context: status.Context,
+			State: cievidence.StatusState(status.State), CreatedAt: created, ID: int64(i + 1)}})
 	}
 	return rev
 }
