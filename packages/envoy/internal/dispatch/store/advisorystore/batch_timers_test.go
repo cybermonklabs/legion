@@ -432,3 +432,53 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 			cold, warm, delay)
 	}
 }
+
+type failingTakeScanner struct{ err error }
+
+func (s failingTakeScanner) ScanRow(pgx.Rows) error { return s.err }
+
+// A take's rows keep pgx's scan-error contract: a failed RowScanner closes the result, retains
+// its error and frees the connection for the next statement without an explicit Close.
+func TestAScalarTryRowScannerFailureEndsItsRows(t *testing.T) {
+	// Not parallel: each case installs the process's lock timers.
+	pool := testPool(t, false)
+	for _, throughTake := range []bool{false, true} {
+		name := "pgx control"
+		if throughTake {
+			name = "scalar take"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := instrumented(t, pool)
+			tx := r.tx()
+			take := TryBuildAnnounce()
+			var rows pgx.Rows
+			var err error
+			if throughTake {
+				rows, err = take.Query(r.ctx, tx)
+			} else {
+				sql, args := take.SQL()
+				rows, err = tx.Query(r.ctx, sql, args...)
+			}
+			must(t, err)
+			t.Cleanup(rows.Close)
+			if !rows.Next() {
+				t.Fatalf("the uncontended scalar try answered no row: %v", rows.Err())
+			}
+			scanErr := errors.New("the caller's row scanner refused the row")
+			if err := rows.Scan(failingTakeScanner{scanErr}); !errors.Is(err, scanErr) {
+				t.Fatalf("Scan returned %v, want the scanner's error %v", err, scanErr)
+			}
+			if err := rows.Err(); !errors.Is(err, scanErr) {
+				t.Errorf("Rows.Err returned %v after Scan failed, want %v", err, scanErr)
+			}
+			var answer int
+			if err := tx.QueryRow(r.ctx, `select 42`).Scan(&answer); err != nil || answer != 42 {
+				t.Errorf("the next statement answered %d, %v without explicit rows.Close; want 42, nil", answer, err)
+			}
+			rows.Close()
+			if err := rows.Err(); !errors.Is(err, scanErr) {
+				t.Errorf("Rows.Err returned %v after Close, want the retained scanner error %v", err, scanErr)
+			}
+		})
+	}
+}
