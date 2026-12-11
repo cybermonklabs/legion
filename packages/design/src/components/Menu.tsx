@@ -11,7 +11,7 @@ const MenuContext = createContext<{
 
 export type MenuProps<Payload = unknown> = BaseMenu.Root.Props<Payload> & {
   held?: boolean;
-  restoreFocusTo?: () => HTMLElement | null | undefined;
+  restoreFocusTo?: () => HTMLElement | false | null | undefined;
 };
 
 /** Base UI owns navigation and dismissal; a held menu rejects only requests to open. */

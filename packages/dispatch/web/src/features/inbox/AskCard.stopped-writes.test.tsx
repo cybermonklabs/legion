@@ -3,7 +3,6 @@ import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import {
   answerAskAnswers,
@@ -60,11 +59,15 @@ async function handOnTo(container: HTMLElement, person: string) {
 }
 
 /** The card's Ask back, from its split button's menu: the action then reads Ask back, and its
- *  press sends the text in the answer box. */
-async function askBack(user: UserEvent, container: HTMLElement) {
+ *  press sends the text in the answer box on the clock the case holds from there. The menu opens
+ *  on the real clock, as `handOnTo`'s does: it draws and focuses itself in frames after the press,
+ *  which a held clock's moves would run outside `act`. */
+async function askBack(container: HTMLElement) {
+  const user = userEvent.setup();
   await user.click(within(container).getByRole("button", { name: "More actions" }));
   await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
-  await user.click(within(container).getByRole("button", { name: "Ask back" }));
+  jest.useFakeTimers();
+  await userOnFakeClock().click(within(container).getByRole("button", { name: "Ask back" }));
 }
 
 // A hand-on is a `PUT` of whom the ask waits on. One the reader stopped may have been made, so
@@ -182,12 +185,11 @@ test("a clarification the reader stopped says Retry asks again under its key, no
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
+    const user = userEvent.setup();
     const field = card.getByLabelText("Your answer");
     await user.click(field);
     await user.paste("Ship what, exactly?");
-    await askBack(user, view.container);
+    await askBack(view.container);
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your clarification", "sent", {
@@ -384,11 +386,10 @@ test("a stopped question back's Retry after the card moves to another ask posts 
     <AskCard ask={open} initialThread={thread(open, [])} />
   );
   try {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
+    const user = userEvent.setup();
     await user.click(screen.getByLabelText("Your answer"));
     await user.paste("Ship what, exactly?");
-    await askBack(user, view.container);
+    await askBack(view.container);
     await stopTheLateWrite(queryClient);
     const stoppedKey = createComment.mock.calls[0]?.[2].key;
     const stopped = createComment.mock.calls.length;

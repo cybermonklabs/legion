@@ -94,14 +94,38 @@
     },
     { "component": "InboxCardRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
     { "component": "ShortRowFrame", "file": "features/inbox/Inbox.tsx", "classification": "row" },
-    { "component": "AskShortRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
-    { "component": "ThreadShortRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    {
+      "component": "AskShortRow",
+      "file": "features/inbox/Inbox.tsx",
+      "classification": "row",
+      "replacedBy": {
+        "component": "ShortRowFrame",
+        "file": "features/inbox/Inbox.tsx"
+      }
+    },
+    {
+      "component": "ThreadShortRow",
+      "file": "features/inbox/Inbox.tsx",
+      "classification": "row",
+      "replacedBy": {
+        "component": "ShortRowFrame",
+        "file": "features/inbox/Inbox.tsx"
+      }
+    },
     {
       "component": "ThreadTitle",
       "file": "features/inbox/ThreadTitle.tsx",
       "classification": "none"
     },
-    { "component": "ThreadCardRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
+    {
+      "component": "ThreadCardRow",
+      "file": "features/inbox/Inbox.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "ThreadRowCard",
+        "file": "features/inbox/ThreadRowCard.tsx"
+      }
+    },
     {
       "component": "ThreadRowCard",
       "file": "features/inbox/ThreadRowCard.tsx",

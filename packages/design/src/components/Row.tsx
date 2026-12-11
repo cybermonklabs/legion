@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { SIZES } from "../theme/tokens";
 import { Button } from "./Button";
 import {
@@ -12,7 +13,6 @@ import { Person } from "./forms/Person";
 import { Status } from "./forms/Status";
 import { Time } from "./forms/Time";
 import type { KindValue, PersonValue, StatusValue, TimeValue } from "./forms/types";
-import { ROW_MARKER } from "./row-marker";
 
 /** After six levels the indent stops growing. */
 export const ROW_MAX_DEPTH = 6;
@@ -49,7 +49,7 @@ export interface RowFold {
 }
 
 export interface RowProps {
-  readonly title: string;
+  readonly title?: string;
   readonly href?: string;
   readonly depth?: number;
   readonly mark?: RowMark;
@@ -62,6 +62,8 @@ export interface RowProps {
   readonly actions?: readonly CardHeaderAction[];
   readonly selected?: boolean;
   readonly className?: string;
+  /** Rich row content, below the typed heading when one is supplied. */
+  readonly children?: ReactNode;
 }
 
 const STATUS_WORDS: Readonly<Record<RowStatusState, string | undefined>> = {
@@ -108,7 +110,10 @@ function MarkView({ mark }: { mark: RowMark }) {
  * first line's right end, and the context lines under the words, on their left edge. Below a
  * 900 px frame (D11) the status and the attribution stand on their own reserved lines under the
  * words. Each level indents 28 px, up to six levels. The status place holds every state in the
- * same room, so a change of state moves no word.
+ * same room, so a change of state moves no word. Rich content uses `children`; a row with only
+ * rich content draws no empty heading above it. The frame is the row's composition, not the row:
+ * the host draws it inside the element that is the row to the page's focus hand-offs - a `<li>`,
+ * a `<tr>` or an element that spreads `ROW_MARKER` (`row-marker.ts`) - so the row is one row.
  */
 export function Row({
   title,
@@ -124,11 +129,21 @@ export function Row({
   actions,
   selected = false,
   className,
+  children,
 }: RowProps) {
   const word = status === undefined ? undefined : (status.word ?? STATUS_WORDS[status.state]);
+  const hasHeading =
+    title !== undefined ||
+    mark !== undefined ||
+    fold !== undefined ||
+    status !== undefined ||
+    kind !== undefined ||
+    author !== undefined ||
+    time !== undefined ||
+    (actions !== undefined && actions.length > 0) ||
+    (contextLines !== undefined && contextLines.length > 0);
   return (
     <div
-      {...ROW_MARKER}
       className={[
         "design-row-frame rounded-control",
         selected ? "bg-surface-hover" : undefined,
@@ -138,73 +153,76 @@ export function Row({
         .join(" ")}
       data-selected={selected || undefined}
     >
-      <div className="design-row" style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}>
-        <span
-          className={`design-row-fold ${LINE_CLASS} min-w-[var(--size-control-fine)] pointer-coarse:min-w-[var(--size-control-coarse)]`}
-          data-row-part="fold"
-        >
-          {fold !== undefined && (
-            <Button
-              variant="ghost"
-              iconOnly
-              aria-label={fold.label}
-              aria-expanded={fold.expanded}
-              onPress={fold.onToggle}
-            >
-              <svg
-                aria-hidden="true"
-                className="size-4 shrink-0"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+      {hasHeading && (
+        <div className="design-row" style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}>
+          <span
+            className={`design-row-fold ${LINE_CLASS} min-w-[var(--size-control-fine)] pointer-coarse:min-w-[var(--size-control-coarse)]`}
+            data-row-part="fold"
+          >
+            {fold !== undefined && (
+              <Button
+                variant="ghost"
+                iconOnly
+                aria-label={fold.label}
+                aria-expanded={fold.expanded}
+                onPress={fold.onToggle}
               >
-                <path d={fold.expanded ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4"} />
-              </svg>
-            </Button>
-          )}
-        </span>
-        <span className={`design-row-mark ${LINE_CLASS} justify-center`} data-row-part="mark">
-          {mark !== undefined && <MarkView mark={mark} />}
-        </span>
-        <div className={`design-row-words ${LINE_CLASS}`} data-row-part="words">
-          <span className="min-w-0 break-words type-prose text-text">
-            {href !== undefined ? <Link href={href}>{title}</Link> : title}
+                <svg
+                  aria-hidden="true"
+                  className="size-4 shrink-0"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d={fold.expanded ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4"} />
+                </svg>
+              </Button>
+            )}
           </span>
-        </div>
-        <div className={`design-row-status ${LINE_CLASS} flex-wrap gap-1`} data-row-part="status">
-          {status !== undefined && word !== undefined && (
-            <HeaderStatusMessage
-              message={{ word, tone: STATUS_TONES[status.state], detail: status.detail }}
-            />
+          <span className={`design-row-mark ${LINE_CLASS} justify-center`} data-row-part="mark">
+            {mark !== undefined && <MarkView mark={mark} />}
+          </span>
+          <div className={`design-row-words ${LINE_CLASS}`} data-row-part="words">
+            <span className="min-w-0 break-words type-prose text-text">
+              {href !== undefined ? <Link href={href}>{title}</Link> : title}
+            </span>
+          </div>
+          <div className={`design-row-status ${LINE_CLASS} flex-wrap gap-1`} data-row-part="status">
+            {status !== undefined && word !== undefined && (
+              <HeaderStatusMessage
+                message={{ word, tone: STATUS_TONES[status.state], detail: status.detail }}
+              />
+            )}
+          </div>
+          <div
+            className={`design-row-attribution ${LINE_CLASS} flex-wrap gap-2`}
+            data-row-part="attribution"
+          >
+            {kind !== undefined && <Kind value={kind} />}
+            {author !== undefined && <Person value={author} />}
+            {time !== undefined && <Time value={time} />}
+          </div>
+          {actions !== undefined && actions.length > 0 && (
+            <div className={`design-row-actions ${LINE_CLASS} gap-2`} data-row-part="actions">
+              <HeaderActions actions={actions} />
+            </div>
+          )}
+          {contextLines !== undefined && contextLines.length > 0 && (
+            <div className="design-row-context flex flex-col" data-row-part="context">
+              {contextLines.map((line) => (
+                <p key={line.id} className="type-meta text-text-muted" data-row-context={line.id}>
+                  {line.label !== undefined && <span>{line.label} </span>}
+                  {line.text}
+                </p>
+              ))}
+            </div>
           )}
         </div>
-        <div
-          className={`design-row-attribution ${LINE_CLASS} flex-wrap gap-2`}
-          data-row-part="attribution"
-        >
-          {kind !== undefined && <Kind value={kind} />}
-          {author !== undefined && <Person value={author} />}
-          {time !== undefined && <Time value={time} />}
-        </div>
-        {actions !== undefined && actions.length > 0 && (
-          <div className={`design-row-actions ${LINE_CLASS} gap-2`} data-row-part="actions">
-            <HeaderActions actions={actions} />
-          </div>
-        )}
-        {contextLines !== undefined && contextLines.length > 0 && (
-          <div className="design-row-context flex flex-col" data-row-part="context">
-            {contextLines.map((line) => (
-              <p key={line.id} className="type-meta text-text-muted" data-row-context={line.id}>
-                {line.label !== undefined && <span>{line.label} </span>}
-                {line.text}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
+      {children}
     </div>
   );
 }

@@ -112,6 +112,7 @@ export function declineRefusal(error: Error): string {
  * field's words and the server's are not the body's.
  */
 function DeclineDialog({
+  askId,
   error,
   initialNote,
   issueKey,
@@ -122,6 +123,7 @@ function DeclineDialog({
   project,
   saving,
 }: {
+  askId: string;
   /** What the server answered the last decline with, or null while none was refused. */
   error: Error | null;
   /** The note the dialog opens with: the refused decline's, so pressing Decline to answer again
@@ -163,6 +165,7 @@ function DeclineDialog({
       <DialogPopup
         aria-label={ASK_DECLINE_WORDS.decline}
         className={`w-full max-w-sm space-y-3 border p-4 ${tones.dialog}`}
+        data-decline-ask={askId}
         initialFocus={textareaRef}
         {...marks?.authorText}
       >
@@ -362,6 +365,7 @@ function DeclineView({
       )}
       {open ? (
         <DeclineDialog
+          askId={ask.id}
           error={write.isError ? write.error : null}
           initialNote={write.error === null ? "" : (write.variables?.input.note ?? "")}
           issueKey={ask.issue_key ?? undefined}

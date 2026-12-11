@@ -259,6 +259,15 @@ export function shortRow(askId: string): HTMLElement {
   return row;
 }
 
+/** The mark of the row `id` names, as the list draws it now: its one `role="checkbox"`, never
+ *  the hidden native input Base UI draws beside it, which a query counting hidden elements finds
+ *  too. */
+export function markOf(id: string): HTMLElement {
+  const mark = document.querySelector<HTMLElement>(`[data-inbox-row="${id}"] [data-inbox-mark]`);
+  if (mark === null) throw new Error(`${id} mark missing`);
+  return mark;
+}
+
 /** The ask ids of the rows marked selected: exactly one, or the test has found a second. */
 export function selectedIds(): string[] {
   return [...document.querySelectorAll('[data-inbox-selected="true"]')].map(

@@ -3,9 +3,10 @@ import {
   SplitButton as SharedSplitButton,
   type SplitButtonItem,
 } from "@legion/design/components/SplitButton";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 function SplitButton({
   actionRefusal = null,
@@ -165,6 +166,42 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
     expect(rewrite).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(chevron);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A host whose item, Ask back, turns the host to asking, and the asking host moves the focus
+ *  into its box from an effect of that commit, as the ask card's answer box takes it. */
+function AskingHost(): ReactNode {
+  const [asking, setAsking] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (asking) box.current?.focus();
+  }, [asking]);
+  return (
+    <div>
+      <SplitButton groups={[[item("ask-back", "Ask back", "b", () => setAsking(true))]]} />
+      <textarea aria-label="Question" ref={box} />
+    </div>
+  );
+}
+
+// The menu gives the focus back once its close has completed, frames after the item ran: an item
+// whose host moved the focus on, as Ask back moves it into the answer box, keeps that move.
+test("an item whose host moves the focus keeps it there once the menu's close completes", async () => {
+  const user = userEvent.setup();
+  const view = render(<AskingHost />);
+  try {
+    await user.click(screen.getByRole("textbox", { name: "Question" }));
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    // The menu takes the focus in a frame after the press, before the reader picks.
+    await afterFrameAndTasks();
+    await user.click(screen.getByRole("menuitem", { name: "Ask back" }));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Question" })).toHaveFocus();
   } finally {
     view.unmount();
   }

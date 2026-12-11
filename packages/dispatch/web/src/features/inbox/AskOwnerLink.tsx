@@ -98,30 +98,30 @@ export function AskOwnerLink({
     const { key, title } = issue;
     const link = (
       <Tooltip content={fitStrip ? `${key} ${title}` : undefined}>
-      <Link
-        className={`flex ${minWidth} items-baseline gap-2 type-body ${linkText} ${linkHoverText} ${className}`}
-        data-inbox-owner={marker}
-        to={buildIssuePath(
-          askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
-        )}
-        {...referenceTriggerProps({ key, kind: "issue" })}
-      >
-        {fitStrip ? (
-          <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
-            <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
-              {key}
+        <Link
+          className={`flex ${minWidth} items-baseline gap-2 type-body ${linkText} ${linkHoverText} ${className}`}
+          data-inbox-owner={marker}
+          to={buildIssuePath(
+            askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
+          )}
+          {...referenceTriggerProps({ key, kind: "issue" })}
+        >
+          {fitStrip ? (
+            <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
+              <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
+                {key}
+              </span>
+              {title === "" ? null : <StripText>{title}</StripText>}
             </span>
-            {title === "" ? null : <StripText>{title}</StripText>}
-          </span>
-        ) : (
-          <>
-            <span className="shrink-0 font-semibold" {...timing}>
-              {key}
-            </span>
-            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
-          </>
-        )}
-      </Link>
+          ) : (
+            <>
+              <span className="shrink-0 font-semibold" {...timing}>
+                {key}
+              </span>
+              <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
+            </>
+          )}
+        </Link>
       </Tooltip>
     );
     // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
@@ -136,20 +136,20 @@ export function AskOwnerLink({
   const label = `${project} · ${name}`;
   const link = (
     <Tooltip content={fitStrip ? label : undefined}>
-    <Link
-      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate type-body font-semibold ${linkText} ${linkHoverText} ${className}`}
-      data-inbox-owner={marker}
-      to={buildProjectPath({
-        item: askId === undefined ? undefined : { id: askId, kind: "ask" },
-        kind: "document",
-        project,
-        slug,
-      })}
-      {...referenceTriggerProps({ kind: "document", project, slug })}
-      {...timing}
-    >
-      <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
-    </Link>
+      <Link
+        className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate type-body font-semibold ${linkText} ${linkHoverText} ${className}`}
+        data-inbox-owner={marker}
+        to={buildProjectPath({
+          item: askId === undefined ? undefined : { id: askId, kind: "ask" },
+          kind: "document",
+          project,
+          slug,
+        })}
+        {...referenceTriggerProps({ kind: "document", project, slug })}
+        {...timing}
+      >
+        <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
+      </Link>
     </Tooltip>
   );
   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
@@ -193,7 +193,10 @@ export function InboxOwnerLink({
         </Tooltip>
       </StripTitle>
     ) : (
-      <p className={`truncate type-body ${textMutedOnCanvas}`} {...{ elementtiming: elementTiming }}>
+      <p
+        className={`truncate type-body ${textMutedOnCanvas}`}
+        {...{ elementtiming: elementTiming }}
+      >
         {label}
       </p>
     );

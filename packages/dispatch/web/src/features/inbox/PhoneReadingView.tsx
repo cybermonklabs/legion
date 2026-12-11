@@ -233,7 +233,8 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
-      <Button variant="ghost"
+      <Button
+        variant="ghost"
         aria-label="Previous item"
         className={phoneControl}
         data-inbox-previous=""
@@ -243,7 +244,8 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="previous" />
       </Button>
-      <Button variant="ghost"
+      <Button
+        variant="ghost"
         aria-label="Next item"
         className={phoneControl}
         data-inbox-next=""
@@ -253,7 +255,8 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="next" />
       </Button>
-      <Button variant="ghost"
+      <Button
+        variant="ghost"
         aria-controls={menuId}
         aria-expanded={menuOpen}
         aria-label="More"

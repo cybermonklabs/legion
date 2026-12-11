@@ -29,12 +29,12 @@ import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { buildAgentLivePath } from "../refs/page-routes";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildAgentLivePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -121,16 +121,20 @@ function AskReply({
       <div className="mt-1" data-reply-head="">
         <CardHeader
           who={{ author }}
-          time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: comment.created_at }}
+          time={{
+            relative: relativeTimeLabel(at, Date.now()) ?? comment.created_at,
+            full: at.toLocaleString(),
+            dateTime: comment.created_at,
+          }}
         />
         <div className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnSurfaceMuted}`}>
           <span>
             <ThreadOn owner={threadOn} />
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
-        {/* A reply is a node like any other, so it carries the one copy control for its own
+          {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
-        {reference === undefined ? null : <CopyRefButton route={reference} />}
+          {reference === undefined ? null : <CopyRefButton route={reference} />}
         </div>
       </div>
     </li>

@@ -47,7 +47,7 @@ const HALF = "min-h-[42px]";
  * The menu (`Menu`, Base UI's) groups its items (`groups`, each drawn under a rule from the one
  * before), is placed under the whole control, and is walked with the arrow keys; each item's own
  * key runs it from the open menu as well. Escape, Tab and a run item leave the focus on the
- * chevron.
+ * chevron, but for a run item that moved the focus on itself: Ask back puts it in the answer box.
  */
 export function SplitButton({
   action,
@@ -194,7 +194,18 @@ export function SplitButton({
         modal={false}
         open={menuOpen}
         onOpenChange={(next) => onMenuOpenChange(next)}
-        restoreFocusTo={() => chevronRef.current}
+        restoreFocusTo={() => {
+          // The menu gives the focus back once its close completes, after the run item has run, so
+          // a focus the item moved on outside the menu stays there; one the close left in the menu
+          // or on the page's body goes to the chevron.
+          const focused = document.activeElement;
+          const movedOn =
+            focused instanceof HTMLElement &&
+            focused !== document.body &&
+            focused.isConnected &&
+            focused.closest('[role="menu"]') === null;
+          return movedOn ? false : chevronRef.current;
+        }}
       >
         <MenuTrigger
           aria-label="More actions"

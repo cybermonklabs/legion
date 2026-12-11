@@ -10,8 +10,8 @@ import type {
   InboxRow,
   MyReplyRow,
 } from "../../api/types";
-import { askStatusValue } from "../../components/form-adapters";
 import { approvalPillClassName } from "../../components/approval-pill";
+import { askStatusValue } from "../../components/form-adapters";
 import { issueProject } from "../../lib/issue-key";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -21,8 +21,8 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
@@ -271,14 +271,32 @@ export function ReadingPaneHead({
       <CardHeader
         status={{ record: askStatusValue(ask.state) }}
         actions={[
-          ...(onSkipToAnswer === undefined ? [] : [{
-            kind: "button" as const, id: "skip-to-answer", label: "Skip to the answer",
-            onPress: () => { onSkipToAnswer(); slots?.closeMenu(); },
-          }]),
-          ...(onNextChange === undefined ? [] : [{
-            kind: "button" as const, id: "next-change", label: "Next change",
-            onPress: () => { onNextChange(); slots?.closeMenu(); },
-          }]),
+          ...(onSkipToAnswer === undefined
+            ? []
+            : [
+                {
+                  kind: "button" as const,
+                  id: "skip-to-answer",
+                  label: "Skip to the answer",
+                  onPress: () => {
+                    onSkipToAnswer();
+                    slots?.closeMenu();
+                  },
+                },
+              ]),
+          ...(onNextChange === undefined
+            ? []
+            : [
+                {
+                  kind: "button" as const,
+                  id: "next-change",
+                  label: "Next change",
+                  onPress: () => {
+                    onNextChange();
+                    slots?.closeMenu();
+                  },
+                },
+              ]),
         ]}
       />
       {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
@@ -316,7 +334,9 @@ export function ReadingPaneHead({
         />
       )}
       {reviewDocument === undefined ? leadChip : null}
-      <ApprovalLines gate={gate} reviewDocument={reviewDocument}>{leadChip}</ApprovalLines>
+      <ApprovalLines gate={gate} reviewDocument={reviewDocument}>
+        {leadChip}
+      </ApprovalLines>
       {lead !== undefined && approval !== undefined && allApproved ? (
         <EarlierApproval approval={approval} />
       ) : null}
@@ -372,7 +392,11 @@ export function ThreadPaneHead({
   return (
     <PaneHead>
       <CardHeader
-        time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: thread.reply.created_at }}
+        time={{
+          relative: relativeTimeLabel(at, Date.now()) ?? thread.reply.created_at,
+          full: at.toLocaleString(),
+          dateTime: thread.reply.created_at,
+        }}
       />
       {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine

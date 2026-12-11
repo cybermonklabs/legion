@@ -35,7 +35,9 @@ export function Person({ value, className }: PersonProps) {
         )}
       </span>
       {value.href !== undefined && !missing ? (
-        <Link {...value.dataAttributes} href={value.href}>{name}</Link>
+        <Link {...value.dataAttributes} href={value.href}>
+          {name}
+        </Link>
       ) : (
         <span {...value.dataAttributes}>{name}</span>
       )}

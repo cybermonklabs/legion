@@ -52,8 +52,12 @@ export function RewriteBadge({
   const hint = toggleKey === undefined ? "" : ` (${toggleKey})`;
   const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
   const tip = failed
-    ? onRetry === undefined ? reason : `${reason} Try again (r)`
-    : showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`;
+    ? onRetry === undefined
+      ? reason
+      : `${reason} Try again (r)`
+    : showingOriginal
+      ? `Show the rewrite${hint}`
+      : `Show the original wording${hint}`;
   return (
     <>
       <Tooltip content={tip}>
@@ -68,7 +72,11 @@ export function RewriteBadge({
           {failed ? FAILED : showingOriginal ? ORIGINAL : REWRITTEN}
         </Button>
       </Tooltip>
-      {!tooltips && <span className="sr-only" id={descriptionId}>{tip}</span>}
+      {!tooltips && (
+        <span className="sr-only" id={descriptionId}>
+          {tip}
+        </span>
+      )}
     </>
   );
 }
@@ -94,7 +102,7 @@ export function RewriteBadgeSizes({
       {[FAILED, REWRITTEN, ORIGINAL].map((words) => (
         <span className={box} key={words}>
           <Button variant="ghost" className={`${HIT} ${PILL}`} disabled tabIndex={-1}>
-            <StripMeasure text={words} />
+            <StripMeasure className="" text={words} />
           </Button>
         </span>
       ))}

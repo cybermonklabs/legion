@@ -139,14 +139,9 @@ export function ThreadTitle({
         // says the thread is unread among them, as it did when it drew the words itself.
         <ReferenceHostIs host="control">
           <Tooltip content={deletedWords}>
-          <a
-            className={text}
-            data-inbox-owner=""
-            href={href}
-            onClick={openInPlace}
-          >
-            {line}
-          </a>
+            <a className={text} data-inbox-owner="" href={href} onClick={openInPlace}>
+              {line}
+            </a>
           </Tooltip>
         </ReferenceHostIs>
       )}

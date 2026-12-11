@@ -207,7 +207,7 @@ test("a decline's label reads the question's plain-text projection", async () =>
     await user.click(
       await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
     );
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = within(document.body).getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     expect(await labelOut(client)).toBe(`Decline of “${PROJECTED}”`);
   } finally {

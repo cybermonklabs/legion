@@ -1,5 +1,5 @@
 import { Checkbox } from "@legion/design";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import type { MyReplyRow } from "../../api/types";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
@@ -19,6 +19,7 @@ export function MarkCheckbox({
   onMark: (id: string, range: boolean) => void;
   pressSquare?: boolean;
 }): ReactNode {
+  const shiftPressed = useRef(false);
   return (
     <Checkbox
       aria-label={`Select ${name}`}
@@ -28,12 +29,20 @@ export function MarkCheckbox({
       className={
         pressSquare ? "relative before:absolute before:-inset-x-3 before:-inset-y-4" : undefined
       }
-      onCheckedChange={(_checked, details) =>
-        onMark(id, details.event instanceof MouseEvent && details.event.shiftKey)
-      }
+      onClick={(event) => {
+        event.stopPropagation();
+        shiftPressed.current = event.shiftKey;
+      }}
+      onCheckedChange={(_checked, details) => {
+        const range =
+          shiftPressed.current || (details.event instanceof MouseEvent && details.event.shiftKey);
+        shiftPressed.current = false;
+        onMark(id, range);
+      }}
       // Safari and Firefox do not always focus pointer-pressed controls. A range press must
       // leave focus on this row for its keys and the selection bar's focus return.
       onPointerDown={(event) => {
+        shiftPressed.current = event.shiftKey;
         if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
       }}
     />

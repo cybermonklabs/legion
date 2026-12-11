@@ -1673,7 +1673,9 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(box).toHaveFocus();
 
     // A click on the backdrop asks too.
-    const backdrop = screen.getByTestId("compose-dialog").parentElement?.querySelector('[aria-hidden="true"].fixed.inset-0');
+    const backdrop = screen
+      .getByTestId("compose-dialog")
+      .parentElement?.querySelector('[aria-hidden="true"].fixed.inset-0');
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
     await user.click(backdrop);
     await user.click(
@@ -2056,7 +2058,9 @@ test.each([
       if (exit === "Cancel") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else if (exit === "backdrop") {
-        const backdrop = screen.getByTestId("compose-dialog").parentElement?.querySelector('[aria-hidden="true"].fixed.inset-0');
+        const backdrop = screen
+          .getByTestId("compose-dialog")
+          .parentElement?.querySelector('[aria-hidden="true"].fixed.inset-0');
         if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
         await user.click(backdrop);
       } else {

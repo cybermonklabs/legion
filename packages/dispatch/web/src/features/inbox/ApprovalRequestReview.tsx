@@ -142,13 +142,10 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
     <Tooltip content={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}>
-    <span
-      className={approvalPillClassName("awaiting", "compact")}
-      data-request-awaits=""
-    >
-      {label}
-      {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
-    </span>
+      <span className={approvalPillClassName("awaiting", "compact")} data-request-awaits="">
+        {label}
+        {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
+      </span>
     </Tooltip>
   );
 }
@@ -352,7 +349,8 @@ export function ApprovalRequestReview({
         ))}
       </ul>
       {awaitsReview(documents) ? (
-        <Button variant="primary"
+        <Button
+          variant="primary"
           // While the answer is out Approve is held (`heldPress`): `aria-disabled`, a press of it
           // doing nothing, so the button keeps the focus, where a `disabled` button drops it to
           // the page. A kept Approve of this request that is out holds it the same way.

@@ -114,6 +114,7 @@ import {
   headings,
   holdThreadsRead,
   inboxIssue,
+  markOf,
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
@@ -1291,7 +1292,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
     expect(within(moved).getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe(
       "Ship it after the audit"
     );
-    expect(within(moved).getByRole<HTMLInputElement>("radio", { name: "Ship" }).checked).toBe(true);
+    expect(within(moved).getByRole("radio", { name: "Ship" })).toBeChecked();
     expect(field).toHaveFocus();
     expect(moved).toBe(card);
     expect(headings()).toEqual(["Waiting on you (3)"]);
@@ -5582,7 +5583,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches("[data-inbox-row], [data-inbox-mark]")
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -5594,15 +5595,6 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
     rect.mockRestore();
     scrolled();
   };
-}
-
-/** The mark of the row `id` names, as the list draws it now. */
-function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(
-    `[data-inbox-row="${id}"] input[type="checkbox"]`
-  );
-  if (mark === null) throw new Error(`${id} mark missing`);
-  return mark;
 }
 
 /** Lists `count` comment threads in the Inbox, and `asks`, each card's issue, comments and thread
@@ -7961,6 +7953,7 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  const user = userEvent.setup();
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
@@ -7968,11 +7961,15 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
       "P0 (3)"
     );
     for (const id of ["child", "reply:child-thread"]) {
-      const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
+      const tag = within(shortRow(id)).getByRole("img", { name: "P0, from ACME-1" });
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);
       expect(tag, `Inbox ${id} priority tag accessible name`).toHaveAccessibleName(
         "P0, from ACME-1"
       );
+      await user.hover(tag);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("P0, from ACME-1");
+      await user.unhover(tag);
+      await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
     }
   } finally {
     unmount();
@@ -8873,7 +8870,7 @@ test("j and k move the selection down and up the list, the address following eac
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      const marked = rowIds().map((row) => markOf(row).getAttribute("aria-checked") === "true");
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -8881,7 +8878,9 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(rowIds().map((row) => markOf(row).getAttribute("aria-checked") === "true")).toEqual(
+          marked
+        );
       }
     }
   } finally {
@@ -8996,9 +8995,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeChecked();
     // The mark is the checkbox's whole doing: the column is still on the row it was showing.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
@@ -9898,11 +9895,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
 
     // `1` picks the first option of the selected question, inside the pane.
     await user.keyboard("1");
-    await waitFor(() =>
-      expect((within(pane).getByRole("radio", { name: "Ship" }) as HTMLInputElement).checked).toBe(
-        true
-      )
-    );
+    await waitFor(() => expect(within(pane).getByRole("radio", { name: "Ship" })).toBeChecked());
 
     // Enter moves the focus to the pane's answer box, and Escape brings it back to the row.
     await user.keyboard("{Enter}");
@@ -9923,9 +9916,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9972,9 +9963,7 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toEqual([]);
     // With no anchor, a shift-click marks its own row alone.
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
@@ -9983,8 +9972,7 @@ test("the Inbox's range keys", async () => {
     expect(markOf("ask-c")).toHaveFocus();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .getAllByRole("checkbox", { checked: true })
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -11217,13 +11205,9 @@ test("the answer keys act on the selected decision block, not the first one in t
     // `1` is the selected question's first option, not the first block's.
     await user.keyboard("1");
     await waitFor(() =>
-      expect(
-        (within(selectedCard).getByRole("radio", { name: "Rename" }) as HTMLInputElement).checked
-      ).toBe(true)
+      expect(within(selectedCard).getByRole("radio", { name: "Rename" })).toBeChecked()
     );
-    expect(
-      (within(firstCard).getByRole("radio", { name: "Ship" }) as HTMLInputElement).checked
-    ).toBe(false);
+    expect(within(firstCard).getByRole("radio", { name: "Ship" })).not.toBeChecked();
 
     // One Enter puts the caret in the selected card's own answer box, which stands in place -
     // not in the first block's, which stands in place too.
@@ -11827,7 +11811,7 @@ function layRowsInBox(
     this: Element
   ) {
     if (this === list) return new DOMRect(0, 0, 600, height);
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches("[data-inbox-row], [data-inbox-mark]")
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -12419,7 +12403,9 @@ test("a decline from the column's card keeps its row while it is out after the s
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "History back" }));
+    // A browser's Back is no part of the page the modal dialog hides, and moves no focus: the
+    // probe calls that same step.
+    act(() => screen.getByRole("button", { name: "History back", hidden: true }).click());
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     // Out, the row is where the reader saw it, though the decline took it out of the Inbox read
     // and the card that wrote has gone.
@@ -13605,7 +13591,9 @@ test("New message is the last control in the phone bar and returns focus on clos
 });
 
 /** The page's own box around the list and what stands above it: the elements the page draws
- *  in its flow from the top of the page to the list's first row, each by its tag and its marks. */
+ *  in its flow from the top of the page to the list's first row, each by its tag and its marks.
+ *  An element fixed out of the flow, as a popup's focus guard is, moves no row, and a popup's
+ *  open mark (`data-popup-open`) is a state of an element already counted, not another one. */
 function flowAboveList(): string[] {
   const first = document.querySelector("[data-inbox-row]");
   if (first === null) throw new Error("the list draws no row");
@@ -13613,8 +13601,13 @@ function flowAboveList(): string[] {
   for (const element of document.body.querySelectorAll("*")) {
     if (element === first) break;
     if (first.contains(element) || element.contains(first)) continue;
+    if (element instanceof HTMLElement && element.style.position === "fixed") continue;
     const marks = [...element.attributes]
-      .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
+      .filter(
+        (mark) =>
+          (mark.name.startsWith("data-") && mark.name !== "data-popup-open") ||
+          mark.name === "role"
+      )
       .map((mark) => `[${mark.name}=${mark.value}]`)
       .join("");
     drawn.push(`${element.tagName.toLowerCase()}${marks}`);
@@ -13638,7 +13631,8 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
     // Portalled to the body, after the page: no part of the page's flow above the first row.
-    expect(panel.parentElement).toBe(document.body);
+    const layer = [...document.body.children].find((child) => child.contains(panel));
+    expect(layer?.contains(shortRow("ask-a"))).toBe(false);
     expect(
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
@@ -13778,7 +13772,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches("[data-inbox-mark]")
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;
@@ -15460,7 +15454,7 @@ describe("the Dismissed window", () => {
       await user.keyboard("{Shift>}k{/Shift}");
       const range = [anchor, dismissedId(n - 1), endpoint];
       expect(shortRow(endpoint)).toHaveFocus();
-      expect(range.map((id) => (markOf(id) as HTMLInputElement).checked)).toEqual([
+      expect(range.map((id) => markOf(id).getAttribute("aria-checked") === "true")).toEqual([
         true,
         true,
         true,
@@ -15469,7 +15463,9 @@ describe("the Dismissed window", () => {
       await afterFrameAndTasks();
       expect(selectedIds()).toEqual([]);
       expect(shortRow(endpoint)).toHaveFocus();
-      expect(rowIds().filter((id) => (markOf(id) as HTMLInputElement).checked)).toEqual(range);
+      expect(rowIds().filter((id) => markOf(id).getAttribute("aria-checked") === "true")).toEqual(
+        range
+      );
       const rect = shortRow(endpoint).getBoundingClientRect();
       expect(rect.top).toBeGreaterThanOrEqual(0);
       expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);

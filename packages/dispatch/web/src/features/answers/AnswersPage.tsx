@@ -27,8 +27,8 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -135,7 +135,7 @@ function AnswerRow({
         title={ownerTitle}
         href={ownerHref}
         time={{
-          relative: relativeTimeLabel(at, Date.now()),
+          relative: relativeTimeLabel(at, Date.now()) ?? row.at,
           full: at.toLocaleString(),
           dateTime: row.at,
         }}

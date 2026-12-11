@@ -578,7 +578,9 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 
   const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
   expect(within(head).getByText("bob")).toBeTruthy();
-  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe("2026-10-12T01:00:00Z");
+  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe(
+    "2026-10-12T01:00:00Z"
+  );
   expect(head.textContent).toContain("on CORE-1");
   const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
   expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
@@ -605,7 +607,9 @@ test("the same ask card drawn without what its thread is on names no issue in it
 
   const head = await replyHead(view.container);
   expect(within(head).getByText("bob")).toBeTruthy();
-  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe("2026-10-12T01:00:00Z");
+  expect(head.querySelector('[data-place="time"] time')?.getAttribute("datetime")).toBe(
+    "2026-10-12T01:00:00Z"
+  );
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 

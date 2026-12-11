@@ -67,18 +67,19 @@ export function AskThreadDisclosure({
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <Tooltip content={message}>
-        <Button variant="ghost"
-          aria-expanded="false"
-          className={`mt-3 min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => {
-            retried();
-            void thread.refetch();
-          }}
-          ref={retry}
-          type="button"
-        >
-          Replies unavailable — retry
-        </Button>
+          <Button
+            variant="ghost"
+            aria-expanded="false"
+            className={`mt-3 min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}
+            onClick={() => {
+              retried();
+              void thread.refetch();
+            }}
+            ref={retry}
+            type="button"
+          >
+            Replies unavailable — retry
+          </Button>
         </Tooltip>
       </QuoteRecoveryPlace>
     );
@@ -119,7 +120,8 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
-      <Button variant="ghost"
+      <Button
+        variant="ghost"
         aria-controls={composerId}
         aria-expanded={composerOpen}
         className={`mt-3 min-h-11 type-body font-medium ${linkText} ${linkHoverText}`}

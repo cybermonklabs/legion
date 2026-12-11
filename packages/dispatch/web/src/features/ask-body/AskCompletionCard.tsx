@@ -24,12 +24,7 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
-import {
-  pageHairBorder,
-  pagePaneBg,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
+import { pageHairBorder, pagePaneBg, pagePaperBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
@@ -372,7 +367,9 @@ function AnsweredAsk({
           />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
-              <p className={`type-body font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
+              <p className={`type-body font-medium ${tones.answeredInk}`}>
+                {ASK_RECORD_WORDS.other}
+              </p>
               <div className="mt-1">
                 {renderText({
                   markdown: otherText,

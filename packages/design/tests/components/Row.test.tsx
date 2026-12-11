@@ -134,7 +134,6 @@ test("below 900 px the status and attribution stand under the words", () => {
     const { container } = view;
     const frame = container.firstElementChild;
     expect(frame).toHaveClass("design-row-frame");
-    expect(frame).toHaveAttribute("data-row-marker", "");
     expect(frame?.firstElementChild).toHaveClass("design-row");
     expect(partsOf(container).map((part) => part.dataset.rowPart)).toEqual(parts);
     for (const part of parts) expect(partOf(container, part)).toHaveClass(`design-row-${part}`);

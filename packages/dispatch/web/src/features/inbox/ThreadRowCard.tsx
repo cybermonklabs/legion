@@ -72,8 +72,16 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         <ThreadTitle className="min-w-0 grow truncate type-body" thread={thread} />
       </div>
       <CardHeader
-        urgency={priority.level === null ? undefined : priorityValue(priority.level, priority.from ?? undefined)}
-        time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: thread.reply.created_at }}
+        urgency={
+          priority.level === null
+            ? undefined
+            : priorityValue(priority.level, priority.from ?? undefined)
+        }
+        time={{
+          relative: relativeTimeLabel(at, Date.now()) ?? thread.reply.created_at,
+          full: at.toLocaleString(),
+          dateTime: thread.reply.created_at,
+        }}
       />
       <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
         <RowApprovalMark gate={rowApprovalGate(row)} />
@@ -90,7 +98,8 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         >
           Open
         </WorkspaceLink>
-        <Button variant="ghost"
+        <Button
+          variant="ghost"
           className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
           type="button"

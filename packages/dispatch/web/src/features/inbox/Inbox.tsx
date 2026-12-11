@@ -3,6 +3,7 @@ import {
   INBOX_DISMISSED_PAGE,
   INBOX_THREAD_KINDS,
 } from "@legion/contracts/dispatch-api-constants";
+import { Button, Row } from "@legion/design";
 import type { BarActionProps } from "@legion/design/components/BarAction";
 import { textGlyph } from "@legion/design/components/bar-look";
 import { ControlRow } from "@legion/design/components/ControlRow";
@@ -258,11 +259,11 @@ const BAR_SIZE: ControlSize = "comfortable";
 
 /** The chrome of the selection bar's actions - **Select all**, **Clear selection** and the
  *  thread's **Dismiss** - in the recipe of the size the bar is drawn at (`BAR_SIZE`). */
-const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadding[BAR_SIZE]} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+const BAR_CONTROL_CLASS = `shrink-0 rounded-control type-body font-medium ${controlPadding[BAR_SIZE]} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 /** The property the Inbox's selection bar publishes its band under (`SelectionBar`'s
  *  `roomProperty`), on the page and in the drawer alike, and the one the list reads for the room
- *  after its last row (the list section's `pb-[var(--inbox-selection-bar-top,0px)]`). It is the
+ *  after its last row (the list section's `pb-(--inbox-selection-bar-top)`). It is the
  *  Inbox's own rather than the bar's default, which the project List reads
  *  (`SELECTION_BAR_TOP_PROPERTY`): the drawer opened over the List covers the List's bar, so its
  *  list keeps no room for that bar, and the List keeps none for the drawer's. */
@@ -369,7 +370,11 @@ function focusedRow(): HTMLElement | null {
 }
 
 function rowAround(node: Element | null): HTMLElement | null {
-  return closestMatching(node, ROW_SELECTOR);
+  const direct = closestMatching(node, ROW_SELECTOR);
+  if (direct !== null) return direct;
+  const declineAsk = closestMatching(node, "[data-decline-ask]")?.getAttribute("data-decline-ask");
+  if (!declineAsk) return null;
+  return document.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(declineAsk)}"]`);
 }
 
 /** Everything inside a short row that answers a click itself: its links, its checkbox, and
@@ -378,7 +383,8 @@ function rowAround(node: Element | null): HTMLElement | null {
  *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
  *  Everywhere else in the row, its title and its time included, the click is the row's and
  *  selects it. */
-const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
+const ROW_CONTROL_SELECTOR =
+  'a, button, input, label, select, textarea, [role="checkbox"], [role="radio"], [role="switch"]';
 
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
 interface InboxRowProps {
@@ -431,7 +437,14 @@ function InboxRowShell({
     onRelease === undefined
       ? undefined
       : (event: FocusEvent<HTMLLIElement>) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
+          if (event.currentTarget.contains(event.relatedTarget)) return;
+          if (
+            event.relatedTarget instanceof Element &&
+            event.relatedTarget.closest(`[data-decline-ask="${CSS.escape(id)}"]`) !== null
+          ) {
+            return;
+          }
+          onRelease();
         };
   return (
     /* The keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows),
@@ -442,7 +455,7 @@ function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
+      className={`group rounded-card outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
@@ -498,7 +511,7 @@ interface ShortRowProps {
  *   any actions wrap together when the issue key and controls no longer fit next to the marks.
  *   The title can shorten; the key, marks and controls do not.
  *
- * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
+ * On a phone a third group follows, **Text**: what the row's writer wrote, on
  * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
  * text for a thread) and what it is about (the owner), the row says what it holds unopened. There
  * line one keeps its words' height (`[data-inbox-row-head]` in styles.css): the row is its
@@ -507,35 +520,41 @@ interface ShortRowProps {
  * `children` is drawn under those lines.
  */
 function ShortRowFrame({
-  age,
-  check,
   children,
   group: groupKey,
+  marked,
+  name = "",
+  onMark,
   onRelease,
   onSelect,
-  owner,
+  phone,
   row,
   section,
   selected,
-  text,
-  title,
-}: Omit<ShortRowProps, "phone"> & {
-  /** When the row was last written in, as its own kind reads a time. */
-  age: ReactNode;
-  /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
-  check: ReactNode;
-  children?: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** The row's owner and any controls that wrap with it. */
-  owner: ReactNode;
-  row: InboxListRow;
-  section: InboxSection;
-  /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
-  text?: ReactNode;
-  /** What line one names: the row's subject, or on a phone who wrote it. */
-  title: ReactNode;
-}): ReactNode {
+  titleOpensRow = false,
+}: Omit<InboxRowProps, "ordinal"> &
+  ShortRowProps & {
+    children?: ReactNode;
+    /** The ask's projected control name; a thread reads its own through ThreadMarkCheckbox. */
+    name?: string;
+    /** A plain title click opens the reading view; modified clicks still follow the link. */
+    titleOpensRow?: boolean;
+  }): ReactNode {
+  const activityAt = rowLastActivityAt(row);
+  const reference = row.kind === "thread" ? threadReferenceRoute(row.thread) : undefined;
+  // The same source-aware preview is the desktop title and the phone's two-line question.
+  const question =
+    row.kind === "ask" ? (
+      <MarkdownPreview
+        className={phone ? "" : "inline"}
+        fullTitle
+        lines={phone ? 2 : 1}
+        markdown={row.ask.question}
+        source={textSourceOf("ask", row.ask.id, row.ask.issue_key)}
+        surface="inbox-ask-row"
+        tree={row.ask.question_tree}
+      />
+    ) : undefined;
   return (
     <InboxRowShell
       group={groupKey}
@@ -545,17 +564,44 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
+      <Row className="flex flex-col gap-1 py-2" selected={selected}>
         <div className="flex items-center gap-2" data-inbox-row-head="">
-          {check}
+          {row.kind === "ask" ? (
+            <MarkCheckbox id={row.ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
+          ) : (
+            <ThreadMarkCheckbox
+              marked={marked}
+              onMark={onMark}
+              pressSquare
+              row={row}
+              thread={row.thread}
+            />
+          )}
           <RowKindIcon type={rowType(row)} />
-          {title}
+          {row.kind === "ask" ? (
+            phone ? (
+              <AgentName
+                actor={row.ask.author}
+                className="min-w-0 grow truncate type-body font-semibold"
+                kind="static"
+              />
+            ) : (
+              <span className="min-w-0 grow truncate type-body">{question}</span>
+            )
+          ) : (
+            <ThreadTitle
+              className="min-w-0 grow truncate type-body"
+              href={row.thread.ref}
+              onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
+              thread={row.thread}
+            />
+          )}
           <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
-            dateTime={rowLastActivityAt(row)}
+            className={`shrink-0 type-meta ${textMutedOnSurfaceMuted}`}
+            dateTime={activityAt}
             {...{ elementtiming: "inbox-content" }}
           >
-            {age}
+            {row.kind === "ask" ? formatAskAge(activityAt) : <Timestamp at={activityAt} />}
           </time>
         </div>
         <div
@@ -565,15 +611,42 @@ function ShortRowFrame({
           <RowApprovalMark gate={rowApprovalGate(row)} />
           <RowPriorityTag priority={rowPriority(row)} />
           <RowUrgencyMark urgency={rowUrgency(row)} />
-          <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
-        </div>
-        {text === undefined ? null : (
-          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
-            {text}
+          <div className="flex min-w-0 grow items-baseline gap-2">
+            {row.kind === "ask" ? (
+              <InboxOwnerLink ask={row.ask} rowOwner sizedByKey />
+            ) : (
+              <>
+                <ThreadOwnerLine
+                  className={`truncate type-body ${textMutedOnCanvas}`}
+                  sizedByKey
+                  thread={row.thread}
+                />
+                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
+                  {reference === undefined ? null : <CopyRefButton route={reference} />}
+                  <DismissControl shown={selected} thread={row.thread} />
+                </div>
+              </>
+            )}
           </div>
-        )}
+        </div>
+        {phone && (row.kind === "ask" || row.thread.kind !== "agent") ? (
+          <div className="min-w-0 pl-6 type-body" data-inbox-row-text="">
+            {row.kind === "ask" ? (
+              question
+            ) : (
+              <p className="truncate">
+                <AgentName
+                  actor={row.thread.reply.author}
+                  className="font-semibold"
+                  kind="static"
+                />{" "}
+                replied
+              </p>
+            )}
+          </div>
+        ) : null}
         {children}
-      </div>
+      </Row>
     </InboxRowShell>
   );
 }
@@ -601,7 +674,7 @@ function RowWriteNote({
       </div>
     );
   }
-  return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
+  return out === undefined ? null : <p className={`pl-6 type-meta ${textMutedOnCanvas}`}>{out}</p>;
 }
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
@@ -645,52 +718,20 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-  const question = (
-    <MarkdownPreview
-      className={phone ? "" : "inline"}
-      fullTitle
-      lines={phone ? 2 : 1}
-      markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key)}
-      surface="inbox-ask-row"
-      tree={ask.question_tree}
-    />
-  );
   return (
     <ShortRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
-      check={
-        <>
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
-        </>
-      }
       group={groupKey}
+      marked={marked}
+      name={name}
+      onMark={onMark}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={<InboxOwnerLink ask={ask} rowOwner sizedByKey />}
+      phone={phone}
       row={row}
       section={section}
       selected={selected}
-      text={phone ? question : undefined}
-      title={
-        phone ? (
-          <AgentName
-            actor={ask.author}
-            className="min-w-0 grow truncate text-sm font-semibold"
-            kind="static"
-          />
-        ) : (
-          // The title's span: the row's one element that shortens, in one line it cuts.
-          <span className="min-w-0 grow truncate text-sm">{question}</span>
-        )
-      }
     >
+      {reads}
       {/* The column's head draws the Snooze and the Assign to me of the question the column
           shows, and a short row draws neither of its own. A snooze or an Assign to me of this
           ask can be out or failed while the column shows another question: the reader moved the
@@ -781,7 +822,6 @@ function ThreadShortRow({
      *  else on the row does; a modified or middle click still follows the link. */
     titleOpensRow: boolean;
   }): ReactNode {
-  const reference = threadReferenceRoute(thread);
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -794,45 +834,16 @@ function ThreadShortRow({
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   return (
     <ShortRowFrame
-      age={<Timestamp at={rowLastActivityAt(row)} />}
-      check={
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
-      }
       group={groupKey}
+      marked={marked}
+      onMark={onMark}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={
-        <>
-          <ThreadOwnerLine
-            className={`truncate text-sm ${textMutedOnCanvas}`}
-            sizedByKey
-            thread={thread}
-          />
-          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-            {reference === undefined ? null : <CopyRefButton route={reference} />}
-            <DismissControl shown={selected} thread={thread} />
-          </div>
-        </>
-      }
+      phone={phone}
       row={row}
       section={section}
       selected={selected}
-      text={
-        phone && thread.kind !== "agent" ? (
-          <p className="truncate">
-            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
-            replied
-          </p>
-        ) : undefined
-      }
-      title={
-        <ThreadTitle
-          className="min-w-0 grow truncate text-sm"
-          href={thread.ref}
-          onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
-          thread={thread}
-        />
-      }
+      titleOpensRow={titleOpensRow}
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
@@ -889,7 +900,7 @@ function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex flex-col gap-1">
+      <Row className="mb-2 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
@@ -917,7 +928,7 @@ function InboxCardRow({
             snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
           />
         </div>
-      </div>
+      </Row>
       <AskCard
         ask={ask}
         initialThread={{ ask, ...ask.thread }}
@@ -949,7 +960,7 @@ function ThreadCardRow({
       selected={false}
     >
       {/* The mark sits where a question card's does, on a line of its own above the card. */}
-      <div className="mb-1.5 flex items-center gap-2">
+      <div className="mb-2 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
       </div>
       <ThreadRowCard thread={thread} />
@@ -1140,7 +1151,7 @@ function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
   return (
     <p
       {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}
-      className={`text-sm ${dangerText}${focusRing}`}
+      className={`type-body ${dangerText}${focusRing}`}
       role="alert"
       tabIndex={focus ? -1 : undefined}
     >
@@ -1447,12 +1458,12 @@ function InboxBody({
     phonePage ? null : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
         {header.kind === "page" ? (
-          <h1 className="flex shrink-0 items-center text-[22px] font-semibold tracking-tight">
+          <h1 className="flex shrink-0 items-center type-title font-semibold tracking-tight">
             Inbox
           </h1>
         ) : (
           <h2
-            className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
+            className={`flex shrink-0 items-center type-prose font-semibold ${textPrimaryOnSurface}`}
           >
             Inbox
           </h2>
@@ -1473,20 +1484,21 @@ function InboxBody({
         />
         {header.kind === "page" ? (
           <Link
-            className={`flex shrink-0 items-center text-sm whitespace-nowrap ${linkText} ${linkHoverText}`}
+            className={`flex shrink-0 items-center type-body whitespace-nowrap ${linkText} ${linkHoverText}`}
             to={ANSWERS_PATH}
           >
             Answered by you
           </Link>
         ) : (
-          <button
-            className={`min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
+          <Button
+            variant="ghost"
+            className={`min-h-11 shrink-0 rounded-control px-3 type-body font-medium ${textMutedOnSurface}`}
             onClick={header.onClose}
             ref={header.closeRef}
             type="button"
           >
             Close
-          </button>
+          </Button>
         )}
       </div>
     );
@@ -3355,10 +3367,15 @@ function InboxBody({
   // leaving, as it is told of the rows an ask write keeps.
   const replying = new Set<string>();
   let handHeld: PlacedRow | undefined;
+  const declineFocusAsk = closestMatching(
+    document.activeElement,
+    "[data-decline-ask]"
+  )?.getAttribute("data-decline-ask");
   for (const placed of presented.current) {
     const id = rowId(placed.row);
     const inHand =
       (seen !== undefined && rowId(seen.row) === id) ||
+      declineFocusAsk === id ||
       (paneSelection.id === id && focusInPane() && ownSend.hasNewerPress(id));
     const out = sameLayout && (snoozing.has(id) || bulkSnoozing.has(id));
     const written =
@@ -3673,11 +3690,11 @@ function InboxBody({
     : [];
   const markAllFailure =
     markAll.failure === "refused" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
+      <p className={`type-body ${dangerText}`} data-inbox-mark-all-refused="" role="alert">
         {MARK_ALL_REFUSED_TEXT}
       </p>
     ) : markAll.failure === "stopped" ? (
-      <p className={`text-sm ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
+      <p className={`type-body ${dangerText}`} data-inbox-mark-all-stopped="" role="alert">
         {MARK_ALL_STOPPED_TEXT}
       </p>
     ) : null;
@@ -3806,7 +3823,7 @@ function InboxBody({
       : {
           id: "dismiss",
           draw: (close?: () => void) => (
-            <button
+            <Button
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""
@@ -3823,7 +3840,7 @@ function InboxBody({
               type="button"
             >
               {dismissLabel}
-            </button>
+            </Button>
           ),
         };
   const selectionBar = (
@@ -3885,28 +3902,30 @@ function InboxBody({
       {phoneReading ? null : snoozeAction?.draw()}
       {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
-        <button
+        <Button
           className={BAR_CONTROL_CLASS}
           data-inbox-select-all=""
           onClick={selectAll}
           type="button"
         >
           Select all
-        </button>
+        </Button>
       )}
       {phonePage ? (
-        <button
+        <Button
+          variant="ghost"
+          iconOnly
           aria-label="Clear selection"
           className={phoneControl}
           onClick={clearSelection}
           type="button"
         >
           <PhoneShape shape="close" />
-        </button>
+        </Button>
       ) : (
-        <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
+        <Button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
           Clear selection
-        </button>
+        </Button>
       )}
     </SelectionBar>
   );
@@ -3967,7 +3986,7 @@ function InboxBody({
               label: "Inbox options",
               lead: (
                 <Link
-                  className={`inline-flex text-sm ${linkText} ${linkHoverText}`}
+                  className={`inline-flex type-body ${linkText} ${linkHoverText}`}
                   to={ANSWERS_PATH}
                 >
                   Answered by you
@@ -4010,7 +4029,7 @@ function InboxBody({
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
+        <p className={`type-body ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
         </p>
       )}
@@ -4020,7 +4039,7 @@ function InboxBody({
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}
       <p
-        className={`text-sm empty:sr-only ${textMutedOnCanvas}`}
+        className={`type-body empty:sr-only ${textMutedOnCanvas}`}
         data-inbox-row-left=""
         role="status"
       >
@@ -4375,7 +4394,7 @@ function InboxBody({
     // so the two columns move independently; the anchor is given that same box, so a refetch
     // keeps the reader's row where it was in it. Without the column the rows scroll in whatever
     // the host gives (the drawer's own `aside`), and in the window when it gives nothing. The
-    // scroller reaches 20 px left of the rows, into the page's own inset, so it does not clip
+    // scroller reaches 24 px left of the rows, into the page's own inset, so it does not clip
     // the press square of a row's checkbox (`MarkCheckbox`). The column is the list's own stop
     // for the selection bar's hand-off, so it is named.
     //
@@ -4403,10 +4422,10 @@ function InboxBody({
       aria-label="Inbox list"
       className={
         mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+          ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-(--inbox-selection-bar-top) pl-6"
           : phonePage
             ? undefined
-            : "pb-[var(--inbox-selection-bar-top,0px)]"
+            : "pb-(--inbox-selection-bar-top)"
       }
       {...{ [LIST_ATTRIBUTE]: "" }}
       data-testid="inbox-list"
@@ -4481,14 +4500,14 @@ function InboxBody({
             cursor the last page named, rather than rows this page is holding back, held while
             that page loads (`heldPress`). */}
         {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+          <Button
+            className={`min-h-11 rounded-control border px-3 py-2 type-body font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
             data-inbox-show-more="dismissed"
             {...heldPress(threads.showingMore, threads.showMore)}
             type="button"
           >
             {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
+          </Button>
         )}
       </ViewportAnchor>
     </section>

@@ -406,9 +406,12 @@ export function AskRecipients({
           {followers.map((follower) => (
             <li className={sessionChipClassName} key={follower.session_id}>
               <Tooltip content={follower.session_id}>
-                <span><AgentName sessionId={follower.session_id} storedTitle={undefined} /></span>
+                <span>
+                  <AgentName sessionId={follower.session_id} storedTitle={undefined} />
+                </span>
               </Tooltip>
-              <Button variant="ghost"
+              <Button
+                variant="ghost"
                 className={sessionRemoveButtonClassName}
                 {...heldPress(unfollowHeld, () =>
                   setConfirming({ kind: "follower", sessionId: follower.session_id })
@@ -427,10 +430,14 @@ export function AskRecipients({
             <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
               {row.reaches ? (
                 <Tooltip content={row.id}>
-                  <span><AgentName sessionId={row.id} storedTitle={undefined} /></span>
+                  <span>
+                    <AgentName sessionId={row.id} storedTitle={undefined} />
+                  </span>
                 </Tooltip>
               ) : (
-                <Tooltip content={row.id}><span>{row.id}</span></Tooltip>
+                <Tooltip content={row.id}>
+                  <span>{row.id}</span>
+                </Tooltip>
               )}
               <span className="type-meta italic">{row.via}</span>
               {row.reachUnknown ? (
@@ -459,10 +466,13 @@ export function AskRecipients({
             {subscribers.map((subscriber) => (
               <li className={sessionChipClassName} key={subscriber.session_id}>
                 <Tooltip content={subscriber.session_id}>
-                  <span><AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} /></span>
+                  <span>
+                    <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
+                  </span>
                 </Tooltip>
                 {subscriber.removable ? (
-                  <Button variant="ghost"
+                  <Button
+                    variant="ghost"
                     className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
                       setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
@@ -472,10 +482,10 @@ export function AskRecipients({
                     Unsubscribe
                   </Button>
                 ) : (
-                  <Tooltip content={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}>
-                  <span className="type-meta italic">
-                    via {subscriber.via}
-                  </span>
+                  <Tooltip
+                    content={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}
+                  >
+                    <span className="type-meta italic">via {subscriber.via}</span>
                   </Tooltip>
                 )}
               </li>

@@ -55,7 +55,7 @@ import { AskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import { ASK_CARD_WORDS, ASK_FORM_WORDS } from "./ask-body-words";
-import { type AskPalette, type AskTextRenderer, type TextMarks } from "./ask-text";
+import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
 import { useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";

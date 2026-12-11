@@ -88,7 +88,9 @@ function renderPopover({
 function placement(dialog: HTMLElement): string[] {
   const style = dialog.parentElement?.style;
   const translation = style?.transform.match(/translate(?:3d)?\(([-.\d]+)px,\s*([-.\d]+)px/);
-  return translation ? [`${translation[1]}px`, `${translation[2]}px`] : [style?.left ?? "", style?.top ?? ""];
+  return translation
+    ? [`${translation[1]}px`, `${translation[2]}px`]
+    : [style?.left ?? "", style?.top ?? ""];
 }
 
 test("an ask or read-view error names d as the key to try again", async () => {
@@ -373,8 +375,15 @@ test("an unanswered Define shows its timeout reason in the popover at 145 second
 });
 
 test("opening Define keeps the text selection and the focus where the reader left them", async () => {
-  restores.push(spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim.")));
-  const origin = render(<><button type="button">Selection origin</button><p>lease</p></>);
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim."))
+  );
+  const origin = render(
+    <>
+      <button type="button">Selection origin</button>
+      <p>lease</p>
+    </>
+  );
   const control = origin.getByRole("button", { name: "Selection origin" });
   const range = document.createRange();
   range.selectNodeContents(origin.getByText("lease"));
@@ -396,7 +405,9 @@ test("opening Define keeps the text selection and the focus where the reader lef
 
 for (const dismissal of ["Escape", "outside press"] as const) {
   test(`Define dismisses on ${dismissal} without taking focus`, async () => {
-    restores.push(spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim.")));
+    restores.push(
+      spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim."))
+    );
     const user = userEvent.setup();
     const outside = render(<button type="button">Outside Define</button>);
     const control = outside.getByRole("button", { name: "Outside Define" });

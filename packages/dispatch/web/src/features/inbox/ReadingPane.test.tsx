@@ -839,7 +839,11 @@ function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
-async function expectWaitingState(item: HTMLElement, label: string, readOut = label): Promise<HTMLElement> {
+async function expectWaitingState(
+  item: HTMLElement,
+  label: string,
+  readOut = label
+): Promise<HTMLElement> {
   const pill = within(item).getByText(label);
   expect(pill).toHaveAttribute("data-request-awaits");
   const user = userEvent.setup();

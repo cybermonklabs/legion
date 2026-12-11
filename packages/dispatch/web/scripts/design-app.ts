@@ -98,27 +98,6 @@ export const designApp: DesignApp = {
       writeStates
     ),
     header(
-      "AskShortRow",
-      "features/inbox/Inbox.tsx",
-      "row",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "ThreadShortRow",
-      "features/inbox/Inbox.tsx",
-      "row",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "ThreadCardRow",
-      "features/inbox/Inbox.tsx",
-      "row",
-      ["issue", "urgency", "kind", "time", "actions"],
-      writeStates
-    ),
-    header(
       "ThreadRowCard",
       "features/inbox/ThreadRowCard.tsx",
       "card",

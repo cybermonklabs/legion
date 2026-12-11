@@ -352,96 +352,98 @@ export function DefinePopover({
     <Popover
       open
       restoreFocusTo={() => false}
-      onOpenChange={(next) => { if (!next) onClose(); }}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
     >
-    <PopoverPopup
-      aria-label={`What “${words}” means`}
-      anchor={anchor}
-      align="start"
-      side="bottom"
-      sideOffset={0}
-      keepFocus
-      closeOnOutsidePointerDown
-      className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      data-define-popover=""
-      ref={panelRef}
-      style={{ width: Math.min(WIDTH, window.innerWidth - SPACE_SCALE[8]) }}
-    >
-      {definition === undefined ? (
-        failure !== undefined ? (
-          <p className={prose}>
-            Dispatch could not define these words. Press {retryKey} to try again.
-          </p>
+      <PopoverPopup
+        aria-label={`What “${words}” means`}
+        anchor={anchor}
+        align="start"
+        side="bottom"
+        sideOffset={0}
+        keepFocus
+        closeOnOutsidePointerDown
+        className={`rounded-card border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+        data-define-popover=""
+        ref={panelRef}
+        style={{ width: Math.min(WIDTH, window.innerWidth - SPACE_SCALE[8]) }}
+      >
+        {definition === undefined ? (
+          failure !== undefined ? (
+            <p className={prose}>
+              Dispatch could not define these words. Press {retryKey} to try again.
+            </p>
+          ) : (
+            <div aria-label={defining} className="space-y-2 py-1" role="status">
+              <p className={prose}>{defining}</p>
+              <div
+                className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+              <div
+                className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+            </div>
+          )
+        ) : meaning === undefined ? (
+          // The record's half gave no meaning (`failure` says why); the agent's may still come.
+          <p className={prose}>Dispatch could not define these words.</p>
         ) : (
-          <div aria-label={defining} className="space-y-2 py-1" role="status">
-            <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded-control ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-          </div>
-        )
-      ) : meaning === undefined ? (
-        // The record's half gave no meaning (`failure` says why); the agent's may still come.
-        <p className={prose}>Dispatch could not define these words.</p>
-      ) : (
-        <>
-          <p className={prose}>{meaning.meaning}</p>
-          {(meaning.links ?? []).map((href) => (
-            <DefinitionLink href={href} key={href} onFollow={onClose} />
-          ))}
-        </>
-      )}
-      {failure === undefined ? null : (
-        <p
-          className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        >
-          {failure}
-        </p>
-      )}
-      {!agentShown || agent?.session === undefined ? null : (
-        <div
-          className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
-          data-define-agent={agent.state}
-        >
-          {/* The agent's name is the one label: it tells its words from the record's. Inside
+          <>
+            <p className={prose}>{meaning.meaning}</p>
+            {(meaning.links ?? []).map((href) => (
+              <DefinitionLink href={href} key={href} onFollow={onClose} />
+            ))}
+          </>
+        )}
+        {failure === undefined ? null : (
+          <p
+            className={`mt-1 max-w-full type-meta [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          >
+            {failure}
+          </p>
+        )}
+        {!agentShown || agent?.session === undefined ? null : (
+          <div
+            className={`mt-3 border-t pt-3 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+            data-define-agent={agent.state}
+          >
+            {/* The agent's name is the one label: it tells its words from the record's. Inside
               `NoTooltips` it is the page's name of the session - An agent for one nothing names -
               and a value, which breaks anywhere beside its dot. */}
-          <p
-            className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-          >
-            <span
-              aria-hidden="true"
-              className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
-            />
-            {tooltips ? (
-              agentText.sessionShown(agent.session, undefined)
+            <p
+              className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
+              />
+              {tooltips ? (
+                agentText.sessionShown(agent.session, undefined)
+              ) : (
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {agentText.sessionShown(agent.session, undefined)}
+                </span>
+              )}
+            </p>
+            {agent.state === "answered" ? (
+              // The session's answer in its own words, as the characters it gave: the reading
+              // list's `define-agent-answer`.
+              <p className={`mt-1 ${prose}`}>{agent.answer}</p>
             ) : (
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                {agentText.sessionShown(agent.session, undefined)}
+              <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
+                {[0, 200, 400].map((delay) => (
+                  <span
+                    className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+                    key={delay}
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
               </span>
             )}
-          </p>
-          {agent.state === "answered" ? (
-            // The session's answer in its own words, as the characters it gave: the reading
-            // list's `define-agent-answer`.
-            <p className={`mt-1 ${prose}`}>{agent.answer}</p>
-          ) : (
-            <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
-              {[0, 200, 400].map((delay) => (
-                <span
-                  className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-                  key={delay}
-                  style={{ animationDelay: `${delay}ms` }}
-                />
-              ))}
-            </span>
-          )}
-        </div>
-      )}
-    </PopoverPopup>
+          </div>
+        )}
+      </PopoverPopup>
     </Popover>
   );
 }

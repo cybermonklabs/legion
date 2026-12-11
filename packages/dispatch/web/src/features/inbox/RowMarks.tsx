@@ -61,13 +61,13 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <Tooltip content={words}>
-    <span
-      className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-priority={`P${level}`}
-      {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
-    >
-      P{level}
-    </span>
+      <span
+        className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+        data-inbox-priority={`P${level}`}
+        {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
+      >
+        P{level}
+      </span>
     </Tooltip>
   );
 }

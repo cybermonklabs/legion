@@ -1,9 +1,4 @@
-import {
-  CardHeader,
-  type CardHeaderStatusMessage,
-  type PersonValue,
-  Time,
-} from "@legion/design";
+import { CardHeader, type CardHeaderStatusMessage, type PersonValue, Time } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking, surfaceBg } from "@legion/design/theme/shell-classes";
@@ -15,9 +10,9 @@ import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
+import { useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { relativeTimeLabel } from "../refs/relative-time";
 import {
@@ -157,7 +152,9 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
 }
 
 /** Actionable wording states occupy the foundation's fixed wording subplace. */
-function rewriteMessage(badge: AskHeaderProps["rewriteBadge"]): CardHeaderStatusMessage | undefined {
+function rewriteMessage(
+  badge: AskHeaderProps["rewriteBadge"]
+): CardHeaderStatusMessage | undefined {
   if (badge === undefined) return undefined;
   if (badge.running || badge.rewrite?.state === "rewriting") {
     return { word: "Rewriting…", dataAttributes: { "data-ask-rewrite": "rewriting" } };
@@ -227,7 +224,10 @@ function DrawnAskHeader({
   const urgent = urgency === "blocking" || urgency === "high";
   const showUrgency = !block?.malformed && (block !== undefined || (kindWords && urgent));
   const header = (
-    <div data-quote-skip="">
+    <div
+      data-dispatch-ask-pill={place === "block" && showUrgency ? urgency : undefined}
+      data-quote-skip=""
+    >
       <CardHeader
         issue={
           place === "block"
@@ -238,15 +238,13 @@ function DrawnAskHeader({
         }
         urgency={showUrgency ? priorityValue(null, undefined, urgency) : undefined}
         kind={
-          place === "card" && !inBlock
-            ? { kind: "question", word: ASK_LINE_WORDS.kind }
-            : undefined
+          place === "card" && !inBlock ? { kind: "question", word: ASK_LINE_WORDS.kind } : undefined
         }
         who={asker === undefined ? undefined : { author: asker }}
         time={
           provenance && ask !== undefined && at !== undefined
             ? {
-                relative: relativeTimeLabel(at, Date.now()),
+                relative: relativeTimeLabel(at, Date.now()) ?? ask.created_at,
                 compact: place === "card" ? relativeTimeLabel(at, Date.now(), "short") : undefined,
                 full: at.toLocaleString(),
                 dateTime: ask.created_at,
@@ -293,13 +291,13 @@ function DrawnAskHeader({
       )}
       {recordLine === undefined ? null : (
         <p className="type-meta text-text-muted" data-dispatch-ask-answered="">
-          {recordLine.text}
+          <span>{recordLine.text}</span>
           {recordLine.at === undefined ? null : (
             <>
               {" · "}
               <Time
                 value={{
-                  relative: relativeTimeLabel(new Date(recordLine.at), Date.now()),
+                  relative: relativeTimeLabel(new Date(recordLine.at), Date.now()) ?? recordLine.at,
                   full: new Date(recordLine.at).toLocaleString(),
                   dateTime: recordLine.at,
                 }}
@@ -336,4 +334,3 @@ function DrawnAskHeader({
     </div>
   );
 }
-

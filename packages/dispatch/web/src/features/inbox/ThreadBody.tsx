@@ -68,8 +68,8 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { useRelativeTimeTick } from "../refs/Timestamp";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -161,7 +161,11 @@ function ThreadTurnView({
     >
       <CardHeader
         who={{ author }}
-        time={{ relative: relativeTimeLabel(at, Date.now()), full: at.toLocaleString(), dateTime: turn.created_at }}
+        time={{
+          relative: relativeTimeLabel(at, Date.now()) ?? turn.created_at,
+          full: at.toLocaleString(),
+          dateTime: turn.created_at,
+        }}
         status={unread ? { record: { word: "New" } } : undefined}
       />
       <div className={`mb-1 type-meta ${textMutedOnSurfaceMuted}`}>

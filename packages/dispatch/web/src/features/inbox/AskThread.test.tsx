@@ -215,12 +215,18 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
     const correctedHead = corrected.lastElementChild as HTMLElement;
     expect(within(correctedHead).getByText("alice")).toBeTruthy();
-    expect(correctedHead.querySelector('[data-place="time"] time')).toHaveAttribute("datetime", reply.created_at);
+    expect(correctedHead.querySelector('[data-place="time"] time')).toHaveAttribute(
+      "datetime",
+      reply.created_at
+    );
     expect(correctedHead.textContent).toMatch(/ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
     const keptHead = kept.lastElementChild as HTMLElement;
     expect(within(keptHead).getByText("alice")).toBeTruthy();
-    expect(keptHead.querySelector('[data-place="time"] time')).toHaveAttribute("datetime", standing.created_at);
+    expect(keptHead.querySelector('[data-place="time"] time')).toHaveAttribute(
+      "datetime",
+      standing.created_at
+    );
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();

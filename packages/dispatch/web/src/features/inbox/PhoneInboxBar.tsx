@@ -57,8 +57,11 @@ export function PhoneInboxBar({
       <ShellNavigationButton className={`-ml-2 ${phoneControl}`} />
       {searching ? (
         <>
-          <div className="flex min-w-0 flex-1"><SearchBox {...searchProps} inBar /></div>
-          <Button variant="ghost"
+          <div className="flex min-w-0 flex-1">
+            <SearchBox {...searchProps} inBar />
+          </div>
+          <Button
+            variant="ghost"
             aria-label="Close search"
             className={phoneControl}
             onClick={() => {
@@ -80,7 +83,8 @@ export function PhoneInboxBar({
             {count === 0 ? null : " "}
             <InboxCountBadge count={count} />
           </h1>
-          <Button variant="ghost"
+          <Button
+            variant="ghost"
             aria-label="Inbox search"
             className={phoneControl}
             onClick={onOpenSearch}
@@ -91,7 +95,8 @@ export function PhoneInboxBar({
           </Button>
         </>
       )}
-      <Button variant="ghost"
+      <Button
+        variant="ghost"
         {...options}
         aria-label="Inbox options"
         aria-description={

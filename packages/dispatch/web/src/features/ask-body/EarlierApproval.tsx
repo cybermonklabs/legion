@@ -135,6 +135,7 @@ export function EarlierApproval({
         {authored(marks, approved.version)}
         {` ${ASK_APPROVAL_WORDS.approved.on}`}{" "}
         <Tooltip content={approved.at}>
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users focus the time element to read its exact timestamp tooltip. */}
           <time dateTime={approved.at} tabIndex={0} {...marks?.authorText}>
             {approved.at.slice(0, 10)}
           </time>

@@ -111,14 +111,14 @@ function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <PaneFrame>
       <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
+        artifact={undefined}
+        ask={ask}
+        key={ask.id}
+        onAnswered={onAnswered}
+        onNextChange={undefined}
+        onSkipToAnswer={undefined}
+        sectionBlockId={undefined}
+        viewer={viewer}
       />
       <QuestionCard ask={ask} onAnswered={onAnswered} />
     </PaneFrame>
@@ -530,19 +530,16 @@ function ApprovalBody({
   };
 
   return (
-    <PaneFrame
-      content={content}
-      scroller={scroller}
-    >
+    <PaneFrame content={content} scroller={scroller}>
       <ReadingPaneHead
-          artifact={artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={marked ? nextChange : undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
+        artifact={artifact}
+        ask={ask}
+        key={ask.id}
+        onAnswered={onAnswered}
+        onNextChange={marked ? nextChange : undefined}
+        onSkipToAnswer={undefined}
+        sectionBlockId={undefined}
+        viewer={viewer}
       />
       {body()}
     </PaneFrame>

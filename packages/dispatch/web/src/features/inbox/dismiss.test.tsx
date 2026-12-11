@@ -14,7 +14,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -336,7 +336,9 @@ test("a short row's cut texts retain their whole text: the ask's question and th
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
   const owner = within(
-    document.querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-context]') as HTMLElement
+    document.querySelector<HTMLElement>(
+      '[data-inbox-row="agent:message-1"] [data-inbox-row-context]'
+    ) as HTMLElement
   ).getByText(agent.session.name);
   expect(owner.textContent).toBe(agent.session.name);
   const user = userEvent.setup();
@@ -652,9 +654,9 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = screen.getAllByRole("checkbox").find(
-    (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
-  );
+  const asksMark = screen
+    .getAllByRole("checkbox")
+    .find((box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true);
   await user.click(asksMark as HTMLElement);
   await screen.findByText("2 selected");
   expect(screen.getByLabelText("Snooze selected asks")).toBeTruthy();
@@ -765,7 +767,12 @@ test.each([
           "Deleted by alice"
         )
       );
-      expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
+      const user = userEvent.setup();
+      const deletedTitle = deleted.querySelector("[data-base-ui-tooltip-trigger]");
+      expect(deletedTitle).not.toBeNull();
+      if (deletedTitle) await user.hover(deletedTitle);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("Deleted by alice");
+      if (deletedTitle) await user.unhover(deletedTitle);
       expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
       expect(deleted.querySelector('[aria-label="Dismiss: Deleted by alice"]')).not.toBeNull();
       expect(deleted.textContent).not.toContain("edited");

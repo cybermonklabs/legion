@@ -35,7 +35,6 @@ async function expectTooltip(user: UserEvent, trigger: HTMLElement, words: strin
   await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
 }
 
-
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);

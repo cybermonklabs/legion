@@ -352,6 +352,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {
+      lastClosingRef.current = "pick";
       onOpenChange(false, "pick");
       triggerRef.current?.focus();
       props.onPick(value);
@@ -374,6 +375,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       setQuery("");
       awaiting.current = { query: "" };
     } else if (props.onCreate?.(value) === true) {
+      lastClosingRef.current = "pick";
       onOpenChange(false, "pick");
       triggerRef.current?.focus();
     }
@@ -748,7 +750,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     <Popover
       open={open}
       restoreFocusTo={() => {
-        if (lastClosingRef.current === "press") return false;
+        if (lastClosingRef.current === "press" || lastClosingRef.current === "pick") return false;
         const focused = document.activeElement;
         if (focused instanceof HTMLElement && focused !== document.body && focused.isConnected) {
           return focused;

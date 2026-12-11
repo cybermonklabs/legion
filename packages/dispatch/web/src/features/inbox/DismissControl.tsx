@@ -80,7 +80,8 @@ export function DismissControl({
   return (
     <ThreadLine thread={thread}>
       {(line) => (
-        <Button variant="ghost"
+        <Button
+          variant="ghost"
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
           className={`min-h-11 shrink-0 type-body font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
