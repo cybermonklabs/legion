@@ -1038,7 +1038,7 @@ const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
 
 // CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
 // issue's results changed are not all published within its wait: nothing is recorded. The keyed
-// layer stores it under the request's Idempotency-Key, the one 5xx it stores, so a repeat under
+// layer stores it under the request's Idempotency-Key, so a repeat under
 // that key is answered it again and never writes the handoff after a later settle. Generated from
 // CHECK_STATES_UNSETTLED in packages/contracts so the server's code and the clients' reading of it
 // cannot drift apart.
@@ -1601,9 +1601,8 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 
 // CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
 // issue's results changed are not all published within its wait: nothing is recorded. The keyed
-// layer stores it under the request's key, the one 5xx it stores, so it is Dispatch's verdict on
-// the request and no answer to retry under its key. Generated from CHECK_STATES_UNSETTLED in
-// packages/contracts.
+// layer stores it under the request's key, so it is Dispatch's verdict on the request and no
+// answer to retry under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 `;
 }

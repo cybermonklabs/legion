@@ -353,9 +353,9 @@ func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 // that answer: once the mark has settled, the same write under the same key is answered the stored
 // refusal, replayed, and records nothing, so a client that sends it again after its attempt fell
 // silent never writes the handoff after a later settle. A second write under a new key records the
-// one handoff, carrying the settled serial. Behind the keyed layer, a 503 of any other code is
-// still released and run again. It fails at main, where no handoff waits and every 503 releases
-// its key.
+// one handoff, carrying the settled serial. For a handler that has not called keepKeyedFailure,
+// a 503 of any other code is still released and run again. It fails at main, where no handoff
+// waits and an unflagged 503 releases its key.
 func TestKeyedTestHandoffStores503CheckStatesUnsettledAndNeverReRunsOnRetry(t *testing.T) {
 	t.Parallel()
 	t.Run("a test handoff whose wait ran out", func(t *testing.T) {
