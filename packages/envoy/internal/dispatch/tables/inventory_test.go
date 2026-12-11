@@ -81,6 +81,7 @@ var sharedFiles = []string{
 	"internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
 	"internal/contracts/webhook_github.go", "internal/contracts/webhook_slack.go",
+	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
