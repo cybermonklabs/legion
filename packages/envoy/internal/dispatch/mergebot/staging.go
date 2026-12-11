@@ -96,10 +96,10 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			return
 		}
 		if ok {
-			if ended, found, err := b.Stagings.LastEndedStaging(ctx, repo); err != nil {
+			if ended, found, err := b.Stagings.Staging(ctx, repo, s.ID); err != nil {
 				b.log().Warn("dispatch: merge bot: read ended staging", "repo", repo, "error", err)
 				return
-			} else if found && ended.ID == s.ID {
+			} else if found && !ended.EndedAt.IsZero() {
 				if err := b.finishStagings(ctx, repo); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 				}
@@ -329,6 +329,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			}
 			return true, nil
 		}
+		if completionErr == nil && dbNow.Sub(push.SentAt) > StagingRunGrace &&
+			!slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref }) {
+			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+		}
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
@@ -525,11 +529,9 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 	ended, err := b.Stagings.StagingRefsToDelete(ctx, repo, StagingRefsKeep)
 	pending = errors.Join(pending, err)
 	for _, s := range ended {
-		var refs []string
+		refs := make([]string, 0, len(s.Pushes))
 		for _, push := range s.Pushes {
-			if !push.SentAt.IsZero() {
-				refs = append(refs, push.Ref)
-			}
+			refs = append(refs, push.Ref)
 		}
 		if len(refs) > 0 {
 			token, err := b.Tokens.ContentsWriteToken(ctx, repo)

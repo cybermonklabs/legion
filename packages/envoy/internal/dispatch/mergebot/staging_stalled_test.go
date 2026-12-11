@@ -176,9 +176,12 @@ func stagingForTimeout(t *testing.T, r *stagingRig) mergebot.Staging {
 	if ok {
 		return s
 	}
-	s, ok, err = r.s.LastEndedStaging(t.Context(), stagingRepo)
+	if err := r.p.QueryRow(t.Context(), `select id from merge_bot_stagings where repo=$1 and ended_at is not null order by ended_at desc,id desc limit 1`, stagingRepo).Scan(&s.ID); err != nil {
+		t.Fatalf("no ended timeout fixture was observed: %v", err)
+	}
+	s, ok, err = r.s.Staging(t.Context(), stagingRepo, s.ID)
 	if err != nil || !ok {
-		t.Fatalf("no active or ended staging was observed: %v %v", ok, err)
+		t.Fatalf("read ended timeout fixture: %v %v", ok, err)
 	}
 	return s
 }

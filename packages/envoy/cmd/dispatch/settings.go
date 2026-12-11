@@ -289,7 +289,7 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
-// mergeBotGroupSizes requires a fixed N for each repository in print mode.
+// mergeBotGroupSizes requires a fixed N for each repository whose bot records.
 func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
 	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
 	if err != nil {
