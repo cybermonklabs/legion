@@ -3,28 +3,17 @@ import {
   BADGE_BLOCKING_TEXT,
   BADGE_PRIMARY_TEXT,
   CANVAS,
-  CHANGED_SINCE_READ_BG,
   type ColorPair,
   calloutInfoBg,
-  DECISION_UNSURE_BORDER,
-  DECISION_UNSURE_TEXT,
-  DIFF_REMOVED_BG,
-  PROGRESS_FILL,
-  PROGRESS_TRACK,
   pair,
   registerText,
-  SEARCH_HIT_BG,
-  STALE_BLOCK_BORDER,
-  SUGGESTION_ADDED_BG,
-  SUGGESTION_ADDED_TEXT,
-  SUGGESTION_REMOVED_BG,
-  SUGGESTION_REMOVED_TEXT,
+  SUCCESS_TEXT,
   SURFACE,
+  SURFACE_MUTED_STRONG,
   surfaceRecessedBg,
   TEXT_PRIMARY,
   TEXT_SECONDARY,
   THEME_COLORS,
-  TRUST_WARNING_BORDER,
 } from "@legion/design/theme/classes";
 import * as P from "@legion/design/theme/palette";
 import {
@@ -145,18 +134,33 @@ for (const [status, [, background, foreground]] of Object.entries(ISSUE_STATUS_S
 export const askQuestionProse =
   "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
 
+/** A component's fill bar (`done/total`): the gray track is `SURFACE_MUTED_STRONG` on the row's
+ * `SURFACE` card; the fill inside it is `SUCCESS_TEXT`'s shades, a UI boundary against the track
+ * (3:1, like the focus ring). */
+export const PROGRESS_TRACK = SURFACE_MUTED_STRONG;
+export const PROGRESS_FILL = SUCCESS_TEXT;
 /** A component whose work is all done — and whose non-external descendants all have work —
  * renders the whole bar `progressFillDone`, a boundary against the card itself. */
 export const PROGRESS_FILL_DONE = FEATURE_COLORS["success-strong"];
 export const progressTrack = "bg-surface-muted-strong";
 export const progressFill = "bg-success";
 export const progressFillDone = "bg-success-strong";
+/** The hatched (dashed) outline every row wears while the model is not to be trusted — the last
+ * import failed or the source has not been checked for two ticker intervals — paired with
+ * `border-dashed`; a boundary against the row's card. */
+export const TRUST_WARNING_BORDER = THEME_COLORS["warning-line"];
 export const trustWarningBorder = "border-warning-line";
 
 registerText("progress fill on its track", PROGRESS_FILL, PROGRESS_TRACK, 3);
 registerText("finished progress bar on surface", PROGRESS_FILL_DONE, SURFACE, 3);
 registerText("trust warning outline on surface", TRUST_WARNING_BORDER, SURFACE, 3);
 registerText("trust warning outline on canvas", TRUST_WARNING_BORDER, CANVAS, 3);
+/** A decision its maker was unsure of: amber text and an amber rule on the leading edge, on the
+ * Decisions tab's `Unsure:` paragraph and on the margin card beside a spec block it shaped, so a
+ * reader sees which of the agent's choices it was not sure of. The text is a 4.5:1 pair on the
+ * panel's surface and the rule a 3:1 boundary against it. */
+export const DECISION_UNSURE_TEXT = THEME_COLORS["warning-ink"];
+export const DECISION_UNSURE_BORDER = THEME_COLORS["warning-line"];
 export const decisionUnsureText = "text-warning-ink";
 export const decisionUnsureBorder = "border-l-warning-line";
 export const decisionUnsureAccent = `${decisionUnsureBorder} ${decisionUnsureText}`;
@@ -164,12 +168,17 @@ export const decisionUnsureAccent = `${decisionUnsureBorder} ${decisionUnsureTex
 registerText("decision unsure text on surface", DECISION_UNSURE_TEXT, SURFACE);
 registerText("decision unsure rule on surface", DECISION_UNSURE_BORDER, SURFACE, 3);
 
+export const SUGGESTION_ADDED_BG = THEME_COLORS["callout-success"];
+export const SUGGESTION_ADDED_TEXT = THEME_COLORS["callout-success-body"];
+export const SUGGESTION_REMOVED_BG = THEME_COLORS["callout-danger"];
+export const SUGGESTION_REMOVED_TEXT = THEME_COLORS["badge-danger-ink"];
 export const suggestionAddedBg = "bg-callout-success";
 export const suggestionAddedText = "text-callout-success-body";
 export const suggestionRemovedBg = "bg-callout-danger";
 export const suggestionRemovedText = "text-badge-danger-ink";
 export const DIFF_ADDED_BG = FEATURE_COLORS["diff-added"];
 export const DIFF_ADDED_TEXT = FEATURE_COLORS["diff-added-ink"];
+export const DIFF_REMOVED_BG = THEME_COLORS["badge-danger-raised"];
 export const DIFF_REMOVED_TEXT = FEATURE_COLORS["diff-removed-ink"];
 export const diffAddedBg = "bg-diff-added";
 export const diffAddedText = "text-diff-added-ink";
@@ -180,6 +189,7 @@ registerText("suggestion-added text", SUGGESTION_ADDED_TEXT, SUGGESTION_ADDED_BG
 registerText("suggestion-removed text", SUGGESTION_REMOVED_TEXT, SUGGESTION_REMOVED_BG);
 registerText("diff-added text", DIFF_ADDED_TEXT, DIFF_ADDED_BG);
 registerText("diff-removed text", DIFF_REMOVED_TEXT, DIFF_REMOVED_BG);
+export const SEARCH_HIT_BG = THEME_COLORS["badge-warning"];
 export const SEARCH_HIT_TEXT = FEATURE_COLORS["search-hit-ink"];
 export const searchHitBg = "bg-badge-warning";
 export const searchHitText = "text-search-hit-ink";
@@ -704,9 +714,22 @@ export const chartBar = {
   empty: "fill-chart-empty",
   targetLine: "stroke-chart-target",
 } as const;
+
+// ---------------------------------------------------------------------------------------------
+// Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written
+// into the editor's DOM
+// ---------------------------------------------------------------------------------------------
+
+/** A spec block a decision shaped that the decision has changed since: a dashed amber rule down
+ *  its leading edge. The rule identifies the state, so it is registered as a UI boundary against
+ *  the document's surface and canvas; the block's `title` says what it means. */
+export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
 export const staleBlockMark = "border-l-2 border-dashed border-l-warning-line pl-2";
 registerText("stale block rule on surface", STALE_BLOCK_BORDER, SURFACE, 3);
 registerText("stale block rule on canvas", STALE_BLOCK_BORDER, CANVAS, 3);
+/** A spec block that changed since the version the person last read: a faint accent fill behind
+ *  the document's own text. */
+export const CHANGED_SINCE_READ_BG = THEME_COLORS["callout-info"];
 export const changedSinceReadMark = "bg-callout-info";
 registerText("primary text on a changed-since-read block", TEXT_PRIMARY, CHANGED_SINCE_READ_BG);
 registerText("secondary text on a changed-since-read block", TEXT_SECONDARY, CHANGED_SINCE_READ_BG);

@@ -325,7 +325,7 @@ export const calloutSuccessBorder = "border-callout-success-line";
 export const calloutSuccessBg = "bg-callout-success";
 export const calloutSuccessText = "text-success-hover";
 /** The answered ask's quoted anchor and "who answered" timestamp inside the success callout —
- * `SUGGESTION_ADDED_TEXT`'s exact shades, reused here under their own name because this is a
+ * the shades of a suggestion's added text, reused here under their own name because this is a
  * different semantic role (callout body text, not a suggestion diff) even though the values
  * happen to coincide. */
 export const CALLOUT_SUCCESS_BODY_TEXT = THEME_COLORS["callout-success-body"];
@@ -408,39 +408,6 @@ registerText(
   TEXT_OPTION_DESCRIPTION,
   SURFACE_RECESSED
 );
-
-// ---------------------------------------------------------------------------------------------
-// Architecture tree: component fill bars and the trust outline
-// ---------------------------------------------------------------------------------------------
-
-/** A component's fill bar (`done/total`): the gray track is `SURFACE_MUTED_STRONG` on the row's
- * `SURFACE` card; the fill inside it is `SUCCESS_TEXT`'s shades, a UI boundary against the track
- * (3:1, like the focus ring). */
-export const PROGRESS_TRACK = SURFACE_MUTED_STRONG;
-export const PROGRESS_FILL = SUCCESS_TEXT;
-/** The hatched (dashed) outline every row wears while the model is not to be trusted — the last
- * import failed or the source has not been checked for two ticker intervals — paired with
- * `border-dashed`; a boundary against the row's card. */
-export const TRUST_WARNING_BORDER = THEME_COLORS["warning-line"];
-
-/** A decision its maker was unsure of: amber text and an amber rule on the leading edge, on the
- * Decisions tab's `Unsure:` paragraph and on the margin card beside a spec block it shaped, so a
- * reader sees which of the agent's choices it was not sure of. The text is a 4.5:1 pair on the
- * panel's surface and the rule a 3:1 boundary against it. */
-export const DECISION_UNSURE_TEXT = THEME_COLORS["warning-ink"];
-export const DECISION_UNSURE_BORDER = THEME_COLORS["warning-line"];
-
-// ---------------------------------------------------------------------------------------------
-// Suggestion and version diffs
-// ---------------------------------------------------------------------------------------------
-
-export const SUGGESTION_ADDED_BG = THEME_COLORS["callout-success"];
-export const SUGGESTION_ADDED_TEXT = THEME_COLORS["callout-success-body"];
-export const SUGGESTION_REMOVED_BG = THEME_COLORS["callout-danger"];
-export const SUGGESTION_REMOVED_TEXT = THEME_COLORS["badge-danger-ink"];
-export const DIFF_REMOVED_BG = THEME_COLORS["badge-danger-raised"];
-
-export const SEARCH_HIT_BG = THEME_COLORS["badge-warning"];
 
 // ---------------------------------------------------------------------------------------------
 // Badges (urgency, primary-artifact, connection status)
@@ -698,17 +665,3 @@ export const highlightRing = "ring-2 ring-quote-accent";
  */
 export const scrollFadeTrailing =
   "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
-
-// ---------------------------------------------------------------------------------------------
-// Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written
-// into the editor's DOM
-// ---------------------------------------------------------------------------------------------
-
-/** A spec block a decision shaped that the decision has changed since: a dashed amber rule down
- *  its leading edge. The rule identifies the state, so it is registered as a UI boundary against
- *  the document's surface and canvas; the block's `title` says what it means. */
-export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
-
-/** A spec block that changed since the version the person last read: a faint accent fill behind
- *  the document's own text. */
-export const CHANGED_SINCE_READ_BG = THEME_COLORS["callout-info"];
