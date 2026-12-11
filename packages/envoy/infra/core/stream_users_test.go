@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -197,19 +196,19 @@ const (
 // element for element: every set built on natsgrant's listener grant gained the listener state and
 // last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest
 // bucket's purge and the known-session bucket's purge just after it, the listener's two sets
-// (taskReads) end with the Legion task bucket's reads (natsgrant.KVRead of legiontasks.Bucket) and
-// then the session consumers' selection bucket's leader read and key writes, which main added after
-// them (selectionBucketPublish, spelled out, so a narrowing of natsgrant.KVRecordStore fails here),
-// and Dispatch's publish set (dispatch) gained the Legion state intake's durable,
-// legion-state-events, after delivery-jobs' acknowledgement, then dispatch.rooms.> at its end.
-func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, dispatch bool) []string {
+// (selection) end with the session consumers' selection bucket's leader read and key writes, which
+// main added after them (selectionBucketPublish, spelled out, so a narrowing of
+// natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch) gained the Legion state
+// intake's durable, legion-state-events, after delivery-jobs' acknowledgement, then dispatch.rooms.>
+// at its end.
+func sinceRecord(t *testing.T, recorded []string, machineID string, selection, dispatch bool) []string {
 	t.Helper()
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
 		recorded[at:at+1], []string{knownSessionPurge}, recorded[at+1:])
-	if taskReads {
-		publish = slices.Concat(publish, natsgrant.KVRead(legiontasks.Bucket), selectionBucketPublish)
+	if selection {
+		publish = slices.Concat(publish, selectionBucketPublish)
 	}
 	if !dispatch {
 		return publish
@@ -247,7 +246,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 		for name, pair := range map[string]struct {
 			got       core.Permissions
 			want      recordedSet
-			taskReads bool
+			selection bool
 			dispatch  bool
 		}{
 			"ListenerPermissions":     {core.ListenerPermissions(id), base.Listener[id], true, false},
@@ -256,7 +255,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false, false},
 		} {
 			require.NotEmpty(t, pair.want.Publish, "%s(%s): the record holds no set", name, id)
-			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.taskReads, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
+			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.selection, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
 			subscribe := pair.want.Subscribe
 			if pair.dispatch {
 				subscribe = slices.Concat(subscribe, []string{"dispatch.rooms.>"})
