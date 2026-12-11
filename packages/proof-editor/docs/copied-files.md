@@ -254,16 +254,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 74. `src/lib.ts` and `src/lib-headless.ts` import `markdownWriterOptions` from `./markdown-writer-options`, with a comment naming the module, in place of their own handler and join lists and the imports those lists used.
     `src/lib.ts` gives it to `ctx.update(remarkStringifyOptionsCtx, …)`; `src/lib-headless.ts` gives its answer to remark-stringify in `serializeProcessor`.
-    It preserves the writer's other options and handlers, adds `proofMark` and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for space-only marks, and wraps GFM's delete handler for that shape alone.
+    It preserves the writer's other options and handlers, adds `proofMark` and `dispatchMark`, `hardBreakHandlers` (`root`, `break`, `html`) and `nonInterruptingSublistJoin` (68), uses the standard strong and emphasis handlers for marks of spaces or tabs alone, and wraps GFM's delete handler for that shape alone.
     They write the final run of hard breaks of a paragraph or a heading, every break after its last other inline node, as nothing: in a paragraph the `break` handler, and in a heading the `root` handler's pass, which takes that run off each heading before any block is written, so that it reads back as a heading at its level with no backslash.
     Both writers build the tree for each writing, so the pass may change a heading's `children` without changing the document.
     No writer option supplies a `heading` handler, so the directive-like-line escape's remark extension keeps that handler; among the other option keys only `delete` overlaps an extension's handler, and its wrapper delegates to GFM's own handler.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
-    Its shared `text` handler writes a text of U+0020 spaces alone through remark's default, except that inside a strong, emphasis or delete mark each space is a character reference, so no mark is left empty and a hard break's line ending is not encoded by the standard attention handlers.
+    Its shared `text` handler writes a text of U+0020 spaces or U+0009 tabs alone through remark's default, except that inside a strong, emphasis or delete mark each space or tab is a character reference, so no mark is left empty and a hard break's line ending is not encoded by the standard attention handlers.
     Every other text keeps its previous handler, Milkdown's in the live editor.
-    For space-only marks the standard strong and emphasis handlers, and the delete wrapper, encode neighbouring letters where a delimiter beside a character reference would otherwise read as text.
+    For marks of spaces or tabs alone the standard strong and emphasis handlers, and the delete wrapper, encode neighbouring letters where a delimiter beside a character reference would otherwise read as text.
     Other strong and emphasis marks keep the writer's previous handlers and bytes.
     The module is the one text-handler place a later inline-writer repair reuses.
 

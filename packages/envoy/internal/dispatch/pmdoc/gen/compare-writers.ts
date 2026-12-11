@@ -30,23 +30,24 @@
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
 //   end-break                a paragraph's or a heading's final run of hard breaks;
-//   space-only-text          a text of U+0020 spaces alone, under any mark too, anywhere;
+//   space-only-text          a text of U+0020 spaces or U+0009 tabs alone, under any mark too,
+//                            anywhere;
 //   block-after-empty-item   a list item that holds a list whose last item holds only an empty
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block.
-// A document's neutralized copy has the shapes taken out everywhere in it: each space-only text
-// is replaced by the word `neutral`, keeping its marks; then each final run of hard breaks and
-// each quote line's whitespace, line feed included, is taken off (its text dropped where nothing
-// is left); then each empty first paragraph is given `neutral`, a task's among them; then each
-// empty item that ends a list before another block is given that word too; then each item that
-// holds a block after a container is made spread, and its list, so every writer writes a blank
-// line between its blocks at base and head alike. A document holds the shapes these passes find
-// in the tree the earlier passes left: a first paragraph of hard breaks alone becomes an empty
-// first paragraph, and a list whose empty last item is given words ends in a paragraph holding
-// something, so the block after it is a block after a container. A
-// block whose writing differs between base and head is, for each writer:
+// A document's neutralized copy has the shapes taken out everywhere in it: each text of spaces or
+// tabs alone is replaced by the word `neutral`, keeping its marks; then each final run of hard
+// breaks and each quote line's whitespace, line feed included, is taken off (its text dropped
+// where nothing is left); then each empty first paragraph is given `neutral`, a task's among
+// them; then each empty item that ends a list before another block is given that word too; then
+// each item that holds a block after a container is made spread, and its list, so every writer
+// writes a blank line between its blocks at base and head alike. A document holds the shapes
+// these passes find in the tree the earlier passes left: a first paragraph of hard breaks alone
+// becomes an empty first paragraph, and a list whose empty last item is given words ends in a
+// paragraph holding something, so the block after it is a block after a container. A block whose
+// writing differs between base and head is, for each writer:
 //   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
 //             and head: the names of the shapes it holds, joined with "+" in the order above;
 //   other     when it holds none, or its neutralized copy differs too, which is what the
@@ -352,10 +353,10 @@ const trailingLineFeed = /\n\s*$/u;
  */
 function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
-  // Space-only text is a shape in its own right, not an end break: tabs and line feeds do not
-  // qualify, and a break followed by a space remains inside its textblock when neutralized.
+  // A text of spaces or tabs alone is a shape in its own right, not an end break: line feeds do
+  // not qualify, and a break followed by such a text remains inside its textblock when neutralized.
   let neutral = rewriteTree(doc, (node) => {
-    if (node.type !== "text" || !/^ +$/.test(node.text ?? "")) return node;
+    if (node.type !== "text" || !/^[ \t]+$/.test(node.text ?? "")) return node;
     held.add("space-only-text");
     return { ...node, text: "neutral" };
   });

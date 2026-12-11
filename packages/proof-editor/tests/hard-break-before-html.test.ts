@@ -53,9 +53,9 @@
  * which each writer must write as `#`, `##` or `###` and `Zed`, the breaks as nothing, and the
  * headless engine must read back as that heading holding `Zed` alone; and such a heading of hard
  * breaks alone, which each writer must write as the empty heading. And a paragraph of the text
- * `Zed`, a hard break and a space, at the top level, in a bullet list item and in a quote, which
- * the live editor must write as the headless engine does, the space as `&#x20;`, and the engine
- * must read back as the tree.
+ * `Zed`, a hard break and a space or a tab, at the top level, in a bullet list item and in a
+ * quote, which the live editor must write as the headless engine does, the space as `&#x20;` and
+ * the tab as `&#x9;`, and the engine must read back as the tree.
  *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
@@ -729,33 +729,40 @@ for (const level of [1, 2, 3]) {
   }
 }
 
-// The shared writer options encode a text of U+0020 spaces alone as remark's default does
-// (src/markdown-writer-options.ts), so a space on a hard break's line keeps that line nonblank.
-// Both writers keep the break and the space; any hard breaks after the space are their paragraph's
-// final run and are written as nothing.
-for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
-  test(`both writers keep a hard break that only a space follows ${where}`, async () => {
-    const engine = await createHeadlessProof();
-    const held = rowTree(engine, where, [textNode("Zed"), breakNode, textNode(" ")]);
-    const wanted = withoutBlockIds(documentFromJSON(engine.schema, held).toJSON() as DocumentJSON);
-    for (const count of [0, 1, 2]) {
-      const tree = withParagraph(held, (content) => [
-        ...content,
-        ...Array.from({ length: count }, () => breakNode),
-      ]);
-      const [headless, live] = await bothWritings(engine, tree);
-      expect(headless).toBe(writtenIn(where, "Zed\\\n&#x20;\n"));
-      expect(live).toBe(headless);
-      for (const markdown of [headless, live ?? ""]) {
-        expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
-          wanted
-        );
+// The shared writer options encode a text of U+0020 spaces or U+0009 tabs alone as remark's
+// default does (src/markdown-writer-options.ts), so a space or a tab on a hard break's line keeps
+// that line nonblank. Both writers keep the break and the space or the tab; any hard breaks after
+// it are their paragraph's final run and are written as nothing.
+for (const [what, text, reference] of [
+  ["a space", " ", "&#x20;"],
+  ["a tab", "\t", "&#x9;"],
+] as const) {
+  for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+    test(`both writers keep a hard break that only ${what} follows ${where}`, async () => {
+      const engine = await createHeadlessProof();
+      const held = rowTree(engine, where, [textNode("Zed"), breakNode, textNode(text)]);
+      const wanted = withoutBlockIds(
+        documentFromJSON(engine.schema, held).toJSON() as DocumentJSON
+      );
+      for (const count of [0, 1, 2]) {
+        const tree = withParagraph(held, (content) => [
+          ...content,
+          ...Array.from({ length: count }, () => breakNode),
+        ]);
+        const [headless, live] = await bothWritings(engine, tree);
+        expect(headless).toBe(writtenIn(where, `Zed\\\n${reference}\n`));
+        expect(live).toBe(headless);
+        for (const markdown of [headless, live ?? ""]) {
+          expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+            wanted
+          );
+        }
       }
-    }
-  });
+    });
+  }
 }
 
-// A mark on spaces must survive the tree-to-mdast step, then write references inside its
+// A mark on spaces or tabs must survive the tree-to-mdast step, then write references inside its
 // delimiters. The default strong/emphasis handlers also encode neighbouring letters when needed.
 for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
   test(`both writers keep a bold space after a hard break ${where}`, async () => {
@@ -779,6 +786,16 @@ for (const [name, content, written] of [
     "a bold space between Zed and More",
     [textNode("Zed"), textNode(" ", { type: "strong" }), textNode("More")],
     "Ze&#x64;**&#x20;**&#x4D;ore\n",
+  ],
+  [
+    "a bold tab between Zed and More",
+    [textNode("Zed"), textNode("\t", { type: "strong" }), textNode("More")],
+    "Ze&#x64;**&#x9;**&#x4D;ore\n",
+  ],
+  [
+    "a bold space and tab between Zed and More",
+    [textNode("Zed"), textNode(" \t", { type: "strong" }), textNode("More")],
+    "Ze&#x64;**&#x20;&#x9;**&#x4D;ore\n",
   ],
   [
     "an italic space after Zed",
@@ -810,34 +827,42 @@ for (const [name, content, written] of [
   });
 }
 
-for (const [name, suffix, writtenSuffix] of [
+const taskRows = [
   ["alone", "", ""],
   ["before a code block", "  ```\n  c\n  ```\n", "  ```\n  c\n  ```\n"],
   ["before a sublist", "  - k\n", "  * k\n"],
+] as const;
+for (const [what, text, reference, tasks] of [
+  ["a space", " ", "&#x20;", taskRows],
+  ["a tab", "\t", "&#x9;", taskRows.slice(0, 2)],
 ] as const) {
-  test(`both writers keep a task whose words are replaced by a space ${name}`, async () => {
-    const engine = await createHeadlessProof();
-    await withMarksEditor(
-      `- [ ] foo\n${suffix}`,
-      ({ handle, view }) => {
-        let at = -1;
-        view.state.doc.descendants((node, pos) => {
-          if (node.isText && node.text === "foo") at = pos;
-        });
-        expect(at).toBeGreaterThanOrEqual(0);
-        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 3)));
-        typeText(view, " ");
-        const tree = view.state.doc.toJSON() as DocumentJSON;
-        const written = `* [ ] &#x20;\n${writtenSuffix}`;
-        expect(handle.getMarkdown()).toBe(written);
-        expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
-        expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
-          withoutBlockIds(tree)
-        );
-      },
-      { proofMarks: false }
-    );
-  });
+  for (const [name, suffix, writtenSuffix] of tasks) {
+    test(`both writers keep a task whose words are replaced by ${what} ${name}`, async () => {
+      const engine = await createHeadlessProof();
+      await withMarksEditor(
+        `- [ ] foo\n${suffix}`,
+        ({ handle, view }) => {
+          let at = -1;
+          view.state.doc.descendants((node, pos) => {
+            if (node.isText && node.text === "foo") at = pos;
+          });
+          expect(at).toBeGreaterThanOrEqual(0);
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 3))
+          );
+          typeText(view, text);
+          const tree = view.state.doc.toJSON() as DocumentJSON;
+          const written = `* [ ] ${reference}\n${writtenSuffix}`;
+          expect(handle.getMarkdown()).toBe(written);
+          expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
+          expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+            withoutBlockIds(tree)
+          );
+        },
+        { proofMarks: false }
+      );
+    });
+  }
 }
 
 /** Inline nodes of the grid, as Go's test writes them. */

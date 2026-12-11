@@ -20,13 +20,13 @@ import (
 // task whose words are deleted before a block, which reads back as a plain item holding that block;
 // a line feed typed at the end of a paragraph in a quote, whose empty line must keep the quote's
 // marker so that the quote does not end there; Shift+Enter at the end of a paragraph, a hard break
-// no Markdown can end a block with, which is written as nothing, and a space typed after it, which
-// both writers keep; a paragraph's final run of one to three hard breaks put in as nodes, after
-// words or alone in the paragraph, in each container and alone in an item's first paragraph over
-// another block of the item, the whole run written as nothing; a heading's final run of hard
-// breaks, by Shift+Enter or as nodes, written as nothing, so that the heading stays one at its
-// level; a block after a quote, a sublist ending in words or a table in a tight item, which must
-// stay a block of the item rather than read as part of the block before it; a block after a
+// no Markdown can end a block with, which is written as nothing, and a space or a tab typed after
+// it, which both writers keep; a paragraph's final run of one to three hard breaks put in as
+// nodes, after words or alone in the paragraph, in each container and alone in an item's first
+// paragraph over another block of the item, the whole run written as nothing; a heading's final
+// run of hard breaks, by Shift+Enter or as nodes, written as nothing, so that the heading stays one
+// at its level; a block after a quote, a sublist ending in words or a table in a tight item, which
+// must stay a block of the item rather than read as part of the block before it; a block after a
 // sublist that ends in an empty item, in a spread item, which must stay a block of that item after
 // the sublist, the empty item last in it, rather than read as outside the item; and the grid of
 // block pairs in an item: a table, a quote, a sublist and a code block, each followed by each kind
@@ -248,12 +248,12 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // either writer's Markdown. CommonMark has no form for a hard break at the end of a block, and takes
 // the whitespace off a paragraph's end, so each paragraph and each heading loses its trailing hard
 // breaks, and each paragraph then the whitespace at the end of its last text (a line feed typed as
-// text), and that text where nothing is left of it, but for a text of U+0020 spaces alone, which
-// the writers keep as character references. An empty paragraph is written as nothing, so it reads
-// back only where both readers fill one in: as a list item's first child, where an item opens with
-// another block than a paragraph or with nothing, and as the only block of a container that must
-// hold one. A task item whose first paragraph is empty reads back as a plain item. doc is left as it
-// is: each node above a change is a copy.
+// text), and that text where nothing is left of it, but for a text of U+0020 spaces or U+0009 tabs
+// alone, which the writers keep as character references. An empty paragraph is written as
+// nothing, so it reads back only where both readers fill one in: as a list item's first child,
+// where an item opens with another block than a paragraph or with nothing, and as the only block of
+// a container that must hold one. A task item whose first paragraph is empty reads back as a plain
+// item. doc is left as it is: each node above a change is a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
 	if len(doc.Children) == 0 {
 		return doc
@@ -271,13 +271,13 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 		}
 	}
 	if doc.Type == "paragraph" {
-		// A text of spaces alone is written with character references, keeping its spaces and any
-		// mark on them, after a hard break and in a task's first paragraph too. Tabs and line feeds
-		// do not qualify; CommonMark still takes those off the paragraph's end.
+		// A text of spaces or tabs alone is written with character references, keeping its spaces,
+		// its tabs and any mark on them, after a hard break and in a task's first paragraph too. Line
+		// feeds do not qualify; CommonMark still takes those off the paragraph's end.
 		last := len(children) - 1
-		onlySpaces := last >= 0 && children[last].Type == "text" &&
-			children[last].Text != "" && strings.Trim(children[last].Text, " ") == ""
-		if last >= 0 && children[last].Type == "text" && !onlySpaces {
+		onlySpacesOrTabs := last >= 0 && children[last].Type == "text" &&
+			children[last].Text != "" && strings.Trim(children[last].Text, " \t") == ""
+		if last >= 0 && children[last].Type == "text" && !onlySpacesOrTabs {
 			trimmed := *children[last]
 			trimmed.Text = strings.TrimRightFunc(trimmed.Text, unicode.IsSpace)
 			if trimmed.Text == "" {
@@ -604,13 +604,18 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		add(writerTreeRow{name: "X deleted (Backspace) from " + task.name}, task.seed, deleting("X"))
 	}
 
-	// Selecting a task's words and typing a space keeps its checkbox and every block under it.
-	for _, task := range []struct{ name, seed string }{
+	// Selecting a task's words and typing a space or a tab keeps its checkbox and every block under
+	// it.
+	spaceTasks := []struct{ name, seed string }{
 		{"a task alone", "- [ ] foo\n"},
 		{"a task before a code block", "- [ ] foo\n  ```\n  c\n  ```\n"},
 		{"a task before a sublist", "- [ ] foo\n  - k\n"},
-	} {
+	}
+	for _, task := range spaceTasks {
 		add(writerTreeRow{name: "foo replaced by a space: " + task.name}, task.seed, replacingText("foo", " ", ""))
+	}
+	for _, task := range spaceTasks[:2] {
+		add(writerTreeRow{name: "foo replaced by a tab: " + task.name}, task.seed, replacingText("foo", "\t", ""))
 	}
 
 	for _, opening := range []struct{ name, seed string }{
@@ -704,19 +709,23 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", deleting("X"))
 	add(writerTreeRow{name: "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)"}, "Zed More\n", deleting(" "), breaking("Zed", 1))
 
-	// A space typed after Shift+Enter at the end of Zed: a hard break followed only by U+0020
-	// spaces, which all writers keep as character references, with any bold mark on them.
+	// A space or a tab typed after Shift+Enter at the end of Zed: a hard break followed only by
+	// U+0020 spaces or U+0009 tabs, which all writers keep as character references, with any bold
+	// mark on them.
 	for _, container := range []struct{ name, seed string }{
 		{"a top-level paragraph", "Zed\n"},
 		{"a list item's paragraph", "- Zed\n"},
 		{"a quote's paragraph", "> Zed\n"},
 	} {
 		add(writerTreeRow{name: "Zed, Shift+Enter and a space: " + container.name}, container.seed, breakingThenTyping("Zed", " "))
+		add(writerTreeRow{name: "Zed, Shift+Enter and a tab: " + container.name}, container.seed, breakingThenTyping("Zed", "\t"))
 		add(writerTreeRow{name: "Zed, Shift+Enter and a bold space: " + container.name},
 			container.seed, breakingThenTyping("Zed", "X"), replacingText("X", " ", "strong"))
 	}
 	add(writerTreeRow{name: "a bold space alone"}, "X\n", replacingText("X", " ", "strong"))
 	add(writerTreeRow{name: "a bold space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strong"))
+	add(writerTreeRow{name: "a bold tab between Zed and More"}, "ZedXMore\n", replacingText("X", "\t", "strong"))
+	add(writerTreeRow{name: "a bold space and tab between Zed and More"}, "ZedXMore\n", replacingText("X", " \t", "strong"))
 	add(writerTreeRow{name: "an italic space after Zed"}, "ZedX\n", replacingText("X", " ", "emphasis"))
 	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
 
@@ -920,10 +929,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 
 	// The exact Markdown each writer writes for a few rows: the markers of an empty item each on a
 	// line of their own, the quote's marker on the line a line feed opens, the blank line after a
-	// table, an emptied task's block inside its plain item, the space after a hard break as a
-	// character reference, and a heading ATX without its final hard breaks. Parse reads a seed's
-	// `| - |` as a column with no alignment, whose delimiter row Go's Render writes as `| --- |` and
-	// the Proof editor as `| - |`.
+	// table, an emptied task's block inside its plain item, a text of spaces or tabs alone after a
+	// hard break, under a mark and as a task's words as character references, and a heading ATX
+	// without its final hard breaks. Parse reads a seed's `| - |` as a column with no alignment,
+	// whose delimiter row Go's Render writes as `| --- |` and the Proof editor as `| - |`.
 	written := map[string]struct{ goWrites, proofWrites string }{
 		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
 		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},
@@ -935,15 +944,22 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"2 hard breaks as nodes in a paragraph of breaks alone: a list item's paragraph":                              {"- \n", "*\n"},
 		"X deleted (Backspace) from a task before a code block, tight":                                                {"- ```\n  c\n  ```\n", "*\n  ```\n  c\n  ```\n"},
 		"Zed, Shift+Enter and a space: a quote's paragraph":                                                           {"> Zed\\\n> &#32;\n", "> Zed\\\n> &#x20;\n"},
+		"Zed, Shift+Enter and a tab: a top-level paragraph":                                                           {"Zed\\\n&#9;\n", "Zed\\\n&#x9;\n"},
+		"Zed, Shift+Enter and a tab: a list item's paragraph":                                                         {"- Zed\\\n  &#9;\n", "* Zed\\\n  &#x9;\n"},
+		"Zed, Shift+Enter and a tab: a quote's paragraph":                                                             {"> Zed\\\n> &#9;\n", "> Zed\\\n> &#x9;\n"},
 		"Shift+Enter at the end of Zed: a level-1 heading":                                                            {"# Zed\n", "# Zed\n"},
 		"2 hard breaks as nodes after Zed: a level-2 heading":                                                         {"## Zed\n", "## Zed\n"},
 		"foo replaced by a space: a task alone":                                                                       {"- [ ] &#32;\n", "* [ ] &#x20;\n"},
 		"foo replaced by a space: a task before a code block":                                                         {"- [ ] &#32;\n  ```\n  c\n  ```\n", "* [ ] &#x20;\n  ```\n  c\n  ```\n"},
 		"foo replaced by a space: a task before a sublist":                                                            {"- [ ] &#32;\n  - k\n", "* [ ] &#x20;\n  * k\n"},
+		"foo replaced by a tab: a task alone":                                                                         {"- [ ] &#9;\n", "* [ ] &#x9;\n"},
+		"foo replaced by a tab: a task before a code block":                                                           {"- [ ] &#9;\n  ```\n  c\n  ```\n", "* [ ] &#x9;\n  ```\n  c\n  ```\n"},
 		"Zed, Shift+Enter and a bold space: a top-level paragraph":                                                    {"Zed\\\n**&#32;**\n", "Zed\\\n**&#x20;**\n"},
 		"Zed, Shift+Enter and a bold space: a list item's paragraph":                                                  {"- Zed\\\n  **&#32;**\n", "* Zed\\\n  **&#x20;**\n"},
 		"Zed, Shift+Enter and a bold space: a quote's paragraph":                                                      {"> Zed\\\n> **&#32;**\n", "> Zed\\\n> **&#x20;**\n"},
 		"a bold space between Zed and More":                                                                           {"Ze&#100;**&#32;**&#77;ore\n", "Ze&#x64;**&#x20;**&#x4D;ore\n"},
+		"a bold tab between Zed and More":                                                                             {"Ze&#100;**&#9;**&#77;ore\n", "Ze&#x64;**&#x9;**&#x4D;ore\n"},
+		"a bold space and tab between Zed and More":                                                                   {"Ze&#100;**&#32;&#9;**&#77;ore\n", "Ze&#x64;**&#x20;&#x9;**&#x4D;ore\n"},
 		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
 		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
 		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},

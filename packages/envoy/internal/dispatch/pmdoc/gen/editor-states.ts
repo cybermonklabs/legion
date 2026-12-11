@@ -6,8 +6,9 @@
 // trailing line feed, a paragraph's or a heading's trailing hard break, an item's empty first
 // paragraph before another block, a task's among them, and the spread an edit leaves on a list.
 // Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
-// a text of spaces alone and the marks on it among them, in the places that decide how it is
-// written: a task, a quote, a list's first line, the line right after a table, a heading's level.
+// a text of spaces or tabs alone and the marks on it among them, in the places that decide how it
+// is written: a task, a quote, a list's first line, the line right after a table, a heading's
+// level.
 //
 // compare-writers.ts reads each seed with the head's headless engine into a Y.Doc, opens the
 // head's live editor over it, makes the edit with `makeEdit` and takes the editor's document JSON
@@ -196,13 +197,16 @@ for (const [name, seed] of [
 ] as const)
   add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
 
-// Selecting a task's words and typing a space keeps its box and every block under it.
-for (const [name, seed] of [
+// Selecting a task's words and typing a space or a tab keeps its box and every block under it.
+const spaceTasks = [
   ["a task alone", "- [ ] foo\n"],
   ["a task before a code block", "- [ ] foo\n  ```\n  c\n  ```\n"],
   ["a task before a sublist", "- [ ] foo\n  - k\n"],
-] as const)
+] as const;
+for (const [name, seed] of spaceTasks)
   add(`foo replaced by a space: ${name}`, seed, { kind: "replace", word: "foo", text: " " });
+for (const [name, seed] of spaceTasks.slice(0, 2))
+  add(`foo replaced by a tab: ${name}`, seed, { kind: "replace", word: "foo", text: "\t" });
 
 // An item whose empty first paragraph a table or a code block follows, and then a list, as read
 // (spread) and made tight, at the top level and in a quote.
@@ -325,8 +329,9 @@ add(
   breaks("Zed", 1, 1)
 );
 
-// Shift+Enter at the end of Zed and then a space typed, plain or bold: a hard break followed only
-// by U+0020 spaces, in a top-level paragraph, a list item and a quote.
+// Shift+Enter at the end of Zed and then a space or a tab typed, the space plain or bold: a hard
+// break followed only by U+0020 spaces or U+0009 tabs, in a top-level paragraph, a list item and a
+// quote.
 for (const [container, seed] of [
   ["a top-level paragraph", "Zed\n"],
   ["a list item's paragraph", "- Zed\n"],
@@ -336,6 +341,11 @@ for (const [container, seed] of [
     kind: "break-then-type",
     word: "Zed",
     text: " ",
+  });
+  add(`Zed, Shift+Enter and a tab: ${container}`, seed, {
+    kind: "break-then-type",
+    word: "Zed",
+    text: "\t",
   });
   add(`Zed, Shift+Enter and a bold space: ${container}`, seed, {
     kind: "break-then-type",
@@ -349,6 +359,18 @@ add("a bold space between Zed and More", "ZedMore\n", {
   kind: "type-after",
   word: "Zed",
   text: " ",
+  mark: "strong",
+});
+add("a bold tab between Zed and More", "ZedMore\n", {
+  kind: "type-after",
+  word: "Zed",
+  text: "\t",
+  mark: "strong",
+});
+add("a bold space and tab between Zed and More", "ZedMore\n", {
+  kind: "type-after",
+  word: "Zed",
+  text: " \t",
   mark: "strong",
 });
 add("an italic space after Zed", "Zed\n", {
