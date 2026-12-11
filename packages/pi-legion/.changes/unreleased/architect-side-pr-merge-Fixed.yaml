@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The architect side-PR procedure now merges ready pull requests on non-queue
-  bases with an explicit-owner `mergePullRequest` squash mutation at the
-  approved head, using a key-free title and empty body without depending on
-  `autoMergeAllowed`, while waiting on wakes for pending checks and avoiding
-  `gh pr merge` and auto-merge arming. Permission refusals record the call,
-  response, and retained working directory and establish routing and required
-  capability before diagnosing a missing auth-shim grant.
