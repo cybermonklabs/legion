@@ -1433,7 +1433,7 @@ took at most 5 s, inside the 2 minutes its loop carries, the resolve at most 1 s
 at most 3 s. The build took 0 or 1 s on the 11 runs whose restore hit, and 77 s and 84 s on the
 two that missed (jobs 144851068039 and 144852503953). A miss counts at 140 s, the build of one
 release (legion-envoy-v35.108.1) in a two-CPU pod on 2026-12-04, which is above both misses and
-above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-dispatch-builds).
+above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-earlier-dispatch-builds).
 Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
 that figure as well, and the rule in this file's head takes the measured maximum, so the 140 s
 stays while no run measures a miss above it.
@@ -1493,7 +1493,7 @@ alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-tw
 Restored only, under the key and the path the dispatch-two-builds job restores, written the same:
 .github/workflows/ci-caches.yaml's dispatch-builds job fills that entry in main's scope on each
 push to main and again once a release is tagged, and every pull request and merge group reads it
-(.github/ci-notes/ci-caches.md#the-two-dispatch-builds). check_cache_round_trip in
+(.github/ci-notes/ci-caches.md#the-earlier-dispatch-builds). check_cache_round_trip in
 .github/scripts/ci_workflow_rules.py holds this restore to that save as it holds that job's. A save
 here would land in the run's own ref, which no later run reads. The build step after it leaves a
 complete restored build as it is, and builds the release on a miss, a release tagged since the
