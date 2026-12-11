@@ -61,8 +61,8 @@ harness_test(
 # Graph replay: inventory diagnostics inspect package files across the declared source tree.
 graph_audit_test(
     name = "test_inventory",
-    data = ["//:tree"],
     timeout = "moderate",
+    data = ["//:tree"],
 )
 
 # Preparation gates and native recording/replay, with isolated Git and Bazel stand-ins.
