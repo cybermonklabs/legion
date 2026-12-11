@@ -2006,6 +2006,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
+        why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
+        refused: [
+          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
+        ],
+      },
+      {
         why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
         refused: [
           ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
@@ -2235,10 +2241,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:456); none of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
         refused: [
           "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
-          "scripts/e2e/lib/process-tree.sh:456: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
@@ -2365,40 +2371,94 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "procs_naming's grep patterns are NAME=run-directory (:447). Reading substitution output as command words propagates them into pids, stat fields and start times; ps -o FIELD= names a ps field. Each site carries process metadata, not a credential.",
+        why: "procs_naming builds NAME=run-directory grep patterns (process-tree.sh:893); the reader carries those command words through naming and naming_files (:907-909) into /proc/PID paths and pids (:961-967). The shared p also labels the glob-listed /proc/PID/environ path and its /proc/PID prefix (:873-881), not their contents. The anchored regex at :920-924 captures only a numeric PID from grep's Permission denied complaint; unread_pids merges that capture into the same local pid at :1023. The reader's fixed point carries both origins through proc_start (:67-80, :969), exec_state (:717-735, :980, :997) and names_dir (:317-324, :996). Their stat reads carry PID-derived state, start time and numeric memory bounds, not environment values; exec_state's printf -v writes at :733 and :735 carry those bounds. naming_may_carry (:1078-1082, called at :1012 and :1024) passes the PID through run_descendant (:649) or unread_may_carry (:615) to parents_may_carry (:670-693), whose stat fields supply parent PIDs, start times and ancestry comparisons. The reader merges function argument positions, so it also labels names_dir's run-directory test (:320), proc_stat_field's ps field name (:48-57), exec_state's empty-or-1 SHOWN flag (:728, from bounds_shown at :743-752), and parents_may_carry's fixed older-parent helper name (:615, :649, :671, :687). These are process-metadata arguments, not secret-named settings or caller-supplied programs; ps -o FIELD= names a stat field. No refused value here is environment content or arbitrary diagnostic text.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:315: "$dir": an array whose words come at run time, from "$name=$dir"',
-          ...[319, 468, 469, 471, 472].map(
+          'scripts/e2e/lib/process-tree.sh:320: "$dir": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[324, 693, 968, 969, 974, 980, 996, 997, 1012, 1024].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$pid": an array whose words come at run time, from "$name=$dir"'
+              ': "$pid": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:456: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:457: "$naming": an array whose words come at run time, from "$name=$dir"',
-          ...[470, 472].map(
+          'scripts/e2e/lib/process-tree.sh:908: "${naming_patterns[@]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:909: "$naming": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:879: "$p": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:881: "${p%/environ}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:922: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          ...[970, 980, 997].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$before": an array whose words come at run time, from "$name=$dir"'
+              ': "$before": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:472: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir"',
-          ...[53, 76].map(
+          'scripts/e2e/lib/process-tree.sh:693: "$(proc_start \\"$pid\\")": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[53, 76, 677, 721].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$stat": an array whose words come at run time, from "$name=$dir"'
+              ': "$stat": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          ...[57, 71, 72].map(
+          ...[57, 71, 72, 615, 649, 1080, 1082].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
-              ': "$1": an array whose words come at run time, from "$name=$dir"'
+              ': "$1": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
           ),
-          'scripts/e2e/lib/process-tree.sh:57: "$3": an array whose words come at run time, from "$name=$dir"',
+          ...[615, 649, 726].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$2": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:57: "$3": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:728: "$4": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:687: "$@": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:615: "${@:3}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[684, 686, 687].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$at": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:687: "$older": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[684, 687, 690].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$parent": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          ...[683, 684, 686].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$shell": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          ...[681, 683, 693].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "$start": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
           'scripts/e2e/lib/process-tree.sh:57: ps "$3=": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir"',
-          'scripts/e2e/lib/process-tree.sh:78: "${fields[0]}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[78, 679, 726].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
+          ),
+          'scripts/e2e/lib/process-tree.sh:726: "${fields[19]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:690: "${fields[1]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:730: "${fields[23]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:730: "${fields[47]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:732: "${fields[47]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:732: "${fields[48]:-}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          ...[733, 735].map(
+            (line) =>
+              "scripts/e2e/lib/process-tree.sh:" +
+              line +
+              ': printf -v "$3": a write whose target name this reader cannot read, of a tainted value'
+          ),
         ],
       },
       {
