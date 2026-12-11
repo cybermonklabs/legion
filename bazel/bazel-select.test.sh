@@ -1291,6 +1291,84 @@ check "a unit that names no job of ci.yaml: exit 1" "$(is "$units_status" 1)"
 check "  naming the unit and why" \
   "$(contains "$units_err" "::error::bazel-select units: the units cannot be read: .github/workflows/ci-job-daemon-go.yaml job no-such-job BAZEL_UNIT names no-such-job, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-daemon-go.yaml")"
 
+echo "case: the units verb reads each bazel-test step's mode: a start runs the unit, a collection does not"
+# A unit run beside a job's other steps, as .github/actions/bazel-test's modes run one: a start step
+# that carries the unit's flags and queues its run in the job's harness pool, the pool's wait, and
+# a collect step that keeps that run's evidence and runs nothing. A second unit of the sub-job runs
+# in the foreground after a list-only step, its mode written as the default, and a third has a
+# collect step alone.
+root=$(repo unit-modes)
+cat > "$root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  daemon-go-legs:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/daemon/...
+        -//packages/daemon/internal/daemon:all
+        -//packages/daemon/cmd/legion:all
+      BAZEL_UNIT_2: daemon-go/daemon
+      BAZEL_TARGETS_2: //packages/daemon/internal/daemon:all //packages/daemon/cmd/legion:all
+      BAZEL_UNIT_3: daemon-go/collected
+      BAZEL_TARGETS_3: //packages/daemon/internal/lookpath/...
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          mode: start
+          flags: --config=race --test_timeout=1800
+          startup-flags: --batch --output_base=${{ runner.temp }}/legs-base
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: daemon
+          list-only: 'true'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: daemon
+          mode: run
+          flags: --test_timeout=600
+      - run: .github/scripts/harness-pool.sh wait
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          mode: collect
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: collected
+          mode: collect
+YAML
+units_status=0
+units_out=$(cd "$root" && "$select_script" units 2>"$work/unit-modes.err") || units_status=$?
+check "it exits 0" "$(is "$units_status" 0)"
+check "the started unit has exactly one run, the start's, with its command and its flags" \
+  "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=1800"]}]')"
+check "  and its legs and patterns as the workflow writes them" \
+  "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/daemon:all","-//packages/daemon/cmd/legion:all"]]')"
+check "a unit with a collect step alone has no run of it" \
+  "$(is "$(jq -c '.["daemon-go"].collected.runs | map(.steps)' <<<"$units_out")" '[[]]')"
+check "a mode written as run, after a list-only step, is one run, as a step with no mode is" \
+  "$(is "$(jq -c '.["daemon-go"].daemon.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--test_timeout=600"]}]')"
+check "every unit keeps the sub-job's one setup-bazel call" \
+  "$(is "$(jq -c '[.["daemon-go"][].runs[0].setup_bazel_calls]' <<<"$units_out")" '[[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":true}],[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":true}],[{"job":"daemon-go","restore_cache":true,"restore_disk_cache":true}]]')"
+# The action compares the mode as written: GitHub's == ignores case, so Collect skips the action's
+# run step, and bazel-test.sh then refuses it.
+sed -i 's/          mode: collect/          mode: Collect/' "$root/.github/workflows/ci-job-daemon-go.yaml"
+units_status=0
+units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?
+check "a mode that is none of run, start and collect: exit 1" "$(is "$units_status" 1)"
+check "  naming the workflow, the job and the mode" \
+  "$(contains "$units_err" "^::error::bazel-select units: .github/workflows/ci-job-daemon-go.yaml job daemon-go-legs: its .github/actions/bazel-test step of daemon-go/legs has mode 'Collect', which is none of run, start, collect")"
+
 echo "case: finite runner matrices retain irrelevant runtime-selected leg axes and every setup call"
 matrix_root=$(repo unit-matrices)
 cat > "$matrix_root/.github/workflows/ci.yaml" <<'YAML'
@@ -1428,13 +1506,13 @@ action_root=$(repo action-step)
 for pins in ci-images ci-tools; do
   [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
 done
-# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
+# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [<mode>]]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
-# list-only 'false' and the download step's outcome success unless given; sets action_status,
-# action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
-# wrote, empty if none).
+# list-only 'false', the download step's outcome success and the action's default mode unless
+# given; sets action_status, action_out (its output), ran (the targets bazel test was handed) and
+# labels (the labels output it wrote, empty if none).
 run_action_step() {
-  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
+  local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success} mode=${6:-}
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1444,7 +1522,7 @@ run_action_step() {
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
-      GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
+      GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" MODE="$mode" HARNESS_POOL_POLL=0.05 \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
@@ -1537,5 +1615,76 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: a started unit's step chooses the targets a run of its leg takes, and its pool's Bazel runs them"
+# The legs unit as a job runs it beside its other steps: a start step that carries the unit's
+# flags, the pool's wait, and a collect step. The action's run step in the mode start reads the
+# leg's targets as a run reads them, the unit whole through the units verb when changes failed,
+# prints them, and queues the Bazel that runs them in the job's pool, whose wait runs it.
+cat > "$action_root/.github/workflows/ci-job-daemon-go.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  daemon-go-legs:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/daemon/...
+        -//packages/daemon/internal/daemon:all
+        -//packages/daemon/cmd/legion:all
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          mode: start
+          flags: --config=race --test_timeout=1800
+          startup-flags: --batch --output_base=${{ runner.temp }}/legs-base
+      - run: .github/scripts/harness-pool.sh wait
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: daemon-go
+          unit: legs
+          mode: collect
+  daemon-go-daemon:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: daemon-go/daemon
+      BAZEL_TARGETS: //packages/daemon/internal/daemon:all //packages/daemon/cmd/legion:all
+    steps:
+      - run: "true"
+YAML
+pool="$script_dir/../.github/scripts/harness-pool.sh"
+# wait_started <run dir>: the pool's wait for the leg's queued Bazel; sets pool_status.
+wait_started() {
+  pool_status=0
+  HARNESS_POOL_DIR="$1/harness-pool" HARNESS_POOL_POLL=0.05 "$pool" wait > "$1/wait.out" 2>&1 || pool_status=$?
+}
+for leg in 1 2 3; do
+  run="$work/action-start-$leg"
+  mkdir -p "$run"
+  run_action_step "$run" "$FAILED" "$leg" false failure start
+  share=$(whole_share "$leg")
+  check "mode start, changes failed, leg $leg of 3: exits 0" "$(is "$action_status" 0)"
+  check "  chose the leg's share of the unit whole, as a run of the leg takes it" \
+    "$(is "$(cat "$run/bazel-test/daemon-go-legs-$leg/targets.txt")" "$share")"
+  check "  and printed them under the leg's line" \
+    "$(contains "$action_out" "^bazel-test: daemon-go/legs leg $leg of 3 runs $(wc -l <<<"$share") target(s):$")"
+  check "  queued as the pool's entry 'bazel daemon-go/legs leg $leg'" \
+    "$(is "$(cat "$run/harness-pool/000.name")" "bazel daemon-go/legs leg $leg")"
+  wait_started "$run"
+  check "  whose wait passes once its bazel test has run once, on those targets" \
+    "$(is "$pool_status/$(grep -c '^test --config=ci ' "$run/ran.log" || true)/$(cat "$run/ran.txt")" "0/1/$share")"
+done
+run="$work/action-start-file"
+mkdir -p "$run/bazel-reached/daemon-go"
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1 false success start
+wait_started "$run"
+check "mode start, changes succeeded: its pool's Bazel runs the leg file's one test" \
+  "$(is "$action_status/$pool_status/$(cat "$run/ran.txt")" "0/0///packages/daemon/internal/lookpath:lookpath_test")"
 
 summary "bazel/bazel-select.sh"

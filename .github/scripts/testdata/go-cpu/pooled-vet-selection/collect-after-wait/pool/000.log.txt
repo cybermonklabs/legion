@@ -1,0 +1,13 @@
+OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify were deprecated in JDK 13 and will likely be removed in a future release.
+INFO: Analyzed target //:pass (4 packages loaded, 16 targets configured).
+INFO: Found 1 test target...
+Target //:pass up-to-date:
+  bazel-bin/pass.sh
+INFO: Elapsed time: 2.283s, Critical Path: 0.15s
+INFO: 2 processes: 5 action cache hit, 2 local.
+INFO: Build completed successfully, 2 total actions
+//:pass                                                                  PASSED in 0.1s
+
+Executed 1 out of 1 test: 1 test passes.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.

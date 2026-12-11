@@ -113,9 +113,13 @@
 #       `{"<job>": {"<unit>": {"legs": n, "patterns": [...], "runs": [...]}}}`, where each run is
 #       a sub-job that writes the unit, with its workflow, its job id, its `runs-on`, whether it
 #       sets Bazel up (.github/actions/setup-bazel), and each .github/actions/bazel-test step of
-#       it that runs the unit, with its command and its flags as words (a step with `list-only`
-#       only reads the leg's targets, and is not one). It is the one reader of
-#       the units for the other readers too, each of which runs this verb:
+#       it that runs the unit, with its command and its flags as words. A step's `mode` says
+#       whether it does: `run` (the default) runs the unit and `start` queues that same run in the
+#       job's harness pool, so each is one; `collect` only keeps the evidence of the run a start
+#       queued, and a step with `list-only` only reads the leg's targets, so neither is one. A
+#       mode that is none of the three fails the verb, naming the workflow, the job and the mode:
+#       the action refuses it, so no reader can say whether the step runs its unit. It is the one
+#       reader of the units for the other readers too, each of which runs this verb:
 #       .github/scripts/ci-bazel-jobs.test.sh holds the jobs to them,
 #       .github/scripts/go_name_lists.py holds the race units' packages to a plain run of their
 #       plain-only tests, bazel/coverage-list.py --from-graph reads the tag sets and race flag
@@ -227,8 +231,12 @@ STEPS_PREFIX = "//.github/ci/jobs:"
 STEPS_SUFFIX = "_steps"
 RUN_SHAPE_FIELDS = {
     "setup-bazel": {"job": "", "restore-cache": "true", "restore-disk-cache": "true"},
-    "bazel-test": {"job": None, "unit": "", "list-only": "false", "command": "test", "flags": ""},
+    "bazel-test": {"job": None, "unit": "", "list-only": "false", "mode": "run", "command": "test", "flags": ""},
 }
+# The modes of a .github/actions/bazel-test step: a run and a start each run the unit, with their
+# own command and flags; a collection runs nothing.
+BAZEL_TEST_MODES = ("run", "start", "collect")
+BAZEL_TEST_RUNS = ("run", "start")
 BARE_FLAG_EXPRESSION = re.compile(r"(?<!\S)\$\{\{")
 
 
@@ -452,9 +460,16 @@ def run_of(path, sub_id, sub, unit, owner, context, unresolved):
         if not str(step.get("uses", "")).endswith("/actions/bazel-test"):
             continue
         given = fields_of(step, "bazel-test")
-        if (value(given["unit"]) == unit
-                and value(given["job"]) == owner
-                and value(given["list-only"]).strip().lower() != "true"):
+        if value(given["unit"]) != unit or value(given["job"]) != owner:
+            continue
+        # An empty mode is the action's default, as bazel-test.sh reads it; the action compares
+        # the mode as written, so any other text is refused there and here.
+        mode = value("" if given["mode"] is None else given["mode"]) or RUN_SHAPE_FIELDS["bazel-test"]["mode"]
+        if mode not in BAZEL_TEST_MODES:
+            raise Failed(f"{path} job {sub_id}: its .github/actions/bazel-test step of {owner}/{unit} has mode "
+                         f"{mode!r}, which is none of {', '.join(BAZEL_TEST_MODES)}: the action refuses it, so "
+                         "the step's run of the unit cannot be read")
+        if mode in BAZEL_TEST_RUNS and value(given["list-only"]).strip().lower() != "true":
             flags = str(given["flags"] or "")
             # Runtime test filters do not change cache-fill's build configuration. A dynamic
             # configuration, matrix value or whole flags token can, and must resolve.

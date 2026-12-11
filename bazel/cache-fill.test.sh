@@ -2,7 +2,8 @@
 # Harness for bazel/cache-fill.sh: matrix, platforms, repository and build verbs over fixture
 # units and a stand-in Bazel. Verifies that the fill emits one shared repository cache per OS and
 # architecture (no job in the platform list) and per-job disk caches (excluding changes and jobs
-# with restore-cache: false).
+# with restore-cache: false), and, over workflows the real bazel/bazel-select.sh reads, that a
+# unit a job starts beside its other steps and collects later is built once, as its start runs it.
 #
 # Run from anywhere: bash bazel/cache-fill.test.sh
 set -euo pipefail
@@ -223,5 +224,71 @@ status=0
 err=$(cd "$bad_root" && bazel/cache-fill.sh platforms 2>&1) || status=$?
 check "platforms rejects macos-15" "$(is "$([ "$status" -ne 0 ] && echo yes || echo no)" yes)"
 check "platforms names the runner" "$(contains "$err" 'macos-15')"
+
+echo "case: background-unit-warms: a started and collected unit is built under its own configuration, once"
+# A unit the job runs beside its other steps: a start step that carries the unit's flags and
+# queues its run in the job's harness pool, the pool's wait, and a collect step that keeps that
+# run's evidence and runs nothing. The fill reads the units through the real bazel/bazel-select.sh
+# over the fixture's workflows, as ci-caches.yaml's fill does, in place of make_fixture's stand-in.
+bg=$(make_fixture background-unit-warms '{}')
+cat >> "$bg/.github/workflows/ci.yaml" <<'YAML'
+  envoy-go-build:
+    needs: changes
+    uses: ./.github/workflows/ci-job-envoy-go-build.yaml
+YAML
+cat > "$bg/.github/workflows/ci-job-envoy-go-build.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  envoy-go-build:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: envoy-go-build/envoy-go-build
+      BAZEL_TARGETS: //packages/envoy/cmd/spec-check:spec-check_test
+      BAZEL_UNIT_2: envoy-go-build/vet-darwin
+      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: vet-darwin
+          mode: start
+          flags: --config=race --test_timeout=1800
+          startup-flags: --batch --output_base=${{ runner.temp }}/vet-darwin-base
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: envoy-go-build
+          flags: --test_timeout=600
+      - run: .github/scripts/harness-pool.sh wait
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: vet-darwin
+          mode: collect
+YAML
+printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$script_dir/bazel-select.sh" > "$bg/bazel/bazel-select.sh"
+log="$work/build-background.log"
+: > "$log"
+status=0
+out=$(cd "$bg" && env -u REPOSITORY_CACHE BAZEL="$bg/stub-bazel" STUB_LOG="$log" DISK_CACHE="$work/disk-background" \
+  bazel/cache-fill.sh build envoy-go-build ubuntu-24.04 2>&1) || status=$?
+# Each build's arguments and its targets, one build a line, the two apart by a tab.
+builds=$(paste - - < "$log")
+tab=$'\t'
+check "build exits 0" "$(is "$status" 0)"
+check "the started unit is built under its start's --config=race, on its own target" \
+  "$(contains "$builds" "^ARGS: build --config=ci --keep_going --config=race --target_pattern_file=[^ ]*${tab}PATTERNS: //packages/envoy:go_vet_darwin$")"
+check "  and analysed by no --nobuild entry, as a unit no step runs would be" "$(is "$(contains "$builds" '--nobuild')" false)"
+check "the collect step adds no entry: one build holds the started unit's target" \
+  "$(is "$(grep -c 'go_vet_darwin' <<<"$builds")" 1)"
+check "the foreground unit is built under the default configuration, on its own target alone" \
+  "$(contains "$builds" "^ARGS: build --config=ci --keep_going --target_pattern_file=[^ ]*${tab}PATTERNS: //packages/envoy/cmd/spec-check:spec-check_test$")"
+check "two builds in all" "$(is "$(wc -l <<<"$builds")" 2)"
 
 summary "bazel/cache-fill.sh"
