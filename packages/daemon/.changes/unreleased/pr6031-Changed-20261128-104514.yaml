@@ -1,5 +1,5 @@
 kind: Changed
-body: The architect prompts tell an architect to give the production check subject="production" and its program where `dispatch deploys` lists that program, and neither where it lists none or Dispatch refuses either attribute. The production check's task and the tester's prompts record a pass of a check with subject production or graph at the commit of its program's deploy, which must hold the merge, and a fail there where that deploy holds the merge. Where production does not carry the merge, or Dispatch names no deploy of the program, they record the fail at the merge commit, which leaves the check not known, and the report carries the fail.
+body: Production-check tasks tell the checking agent to record a production or graph check's result at the deploy commit that `dispatch results` names for its program, which must hold the merge. Where production does not carry the merge, or Dispatch names no deploy of the program, the task directs a failing result to the merge commit. Dispatch then reads the check as not known, while the report carries the fail.
 time: 2026-11-28T10:45:14.786409831Z
 custom:
     Issue: pr6031
