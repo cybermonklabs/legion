@@ -1088,11 +1088,11 @@ func TestAnOwnAttesterBeforeImplementationRefusesAnUnprovedHead(t *testing.T) {
 // ordered rerun walk, in their own sessions. A failure in that walk counts once.
 //
 // One-site controls:
-//   - engine.transition's unreturned predicate set to false: "the critic's first failure left a ...";
+//   - transition's call to continueUnreturned replaced by stopUnreturned: "the critic's first failure left a ...";
 //   - staleStepPass's own-failure branch removed: "after the last step passed at implemented-a ...";
-//   - engine.transition's `counts.Pass++` removed:
+//   - continueUnreturned's call to countPass replaced by an unchanged ReturnCounts read:
 //     "the critic's failure in its run again left a ...";
-//   - endOfTransition without its backward-target guard: "the critic's first end ...".
+//   - continueUnreturned's no-target nameMoveEnd omitted: "the critic's first end ...".
 func TestOwnAttestersBeforeImplementationGoOnWithFailuresAndRunAgainInOrder(t *testing.T) {
 	t.Parallel()
 	f := beforeImplementation(t)
@@ -1161,7 +1161,7 @@ func TestOwnAttestersBeforeImplementationGoOnWithFailuresAndRunAgainInOrder(t *t
 // An own no-target failure does not cancel an external failure held at that
 // head: the external report's implementation target wins. Both reports go in
 // one return, counted once, and the own run ends failed rather than fenced.
-// Control: skip transition's returnHeldReports call; the task goes to step 2
+// Control: skip continueUnreturned's returnHeldReports call; the task goes to step 2
 // instead and fails "the combined failure left a ...".
 func TestAnOwnNoTargetRerunFailureSharesTheHeldExternalReturn(t *testing.T) {
 	t.Parallel()
@@ -1226,7 +1226,7 @@ func TestBranchPreparationReadsAHeadBeforeAnyPreImplementationAttester(t *testin
 
 // R24's exception does not turn an ordinary step's no-target failure into a
 // continuation, even on a run that selects task attestation.
-// Control: remove transition's BeforeImplementation condition from unreturned.
+// Control: remove transition's BeforeImplementation condition before continueUnreturned.
 func TestAnOrdinaryFailureBeforeImplementationStillStopsItsTask(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t, planTask{id: "a", steps: []string{"audit", "implementer"},

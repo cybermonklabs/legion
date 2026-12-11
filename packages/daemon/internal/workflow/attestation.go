@@ -979,6 +979,69 @@ func (e *Engine) returnHeldReports(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return true, nil
 }
 
+// continueUnreturned continues the no-target failure of an own attester before its task's first
+// implementation step (transition). The pass row, read with the pre-move snapshot, chooses only the
+// next step: the run ends failed with its report and commit, returning nowhere and keeping no pass.
+// A stale rerun first attempts the held external return, which carries both reports and counts
+// once (returnHeldReports). With no such return, only that rerun counts a pass, without a backward
+// pair, review round or hook. An initial failure counts nothing.
+func (e *Engine) continueUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind,
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, snapshot Snapshot) error {
+	issue, w, at := s.issue, s.walk, s.at()
+	if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
+		returned, err := e.returnHeldReports(ctx, tx, s, handoff)
+		if err != nil || returned {
+			return err
+		}
+		counts, err := e.countPass(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task, counts); err != nil {
+			return err
+		}
+	}
+	row, found := w.row(at, passTrigger(w), record.TaskPlace{}, snapshot)
+	if !found {
+		return fmt.Errorf("continue task %s of %s after step %d failed: its line has no next step", w.Task, issue.Key, w.Place.Position)
+	}
+	why := fmt.Sprintf("Step %d of task %s failed with no implementation step before it: the task returns nothing and goes on with the report. "+
+		"The failed step keeps no pass and runs again once the task's last step passed.", w.Place.Position, w.Task)
+	if reason != "" {
+		reason += " "
+	}
+	reason += why
+	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
+		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+	}
+	open, err := e.childrenHolding(ctx, tx, issue, s.plan, at, row.To, pr)
+	if err != nil {
+		return err
+	}
+	ended, stood := w.endingRole(at), s
+	var from phase.Phase
+	if len(open) > 0 {
+		err = e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended)
+	} else {
+		from, _, err = e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
+	}
+	if err != nil {
+		return err
+	}
+	// Replace the move's end on the scope it left, as returnInput does for a reported own
+	// failure. A child hold names the move first too; no start may settle its end before this.
+	if err := e.nameMoveEnd(ctx, stood, trigger, stepSite{}, handoff); err != nil {
+		return err
+	}
+	if len(open) > 0 {
+		return nil
+	}
+	return e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: s.walk.endingRole(row.To),
+		start: record.WaitedStart{StartReport: startReport(s.issue, handoff), StartReason: reason,
+			StepWaitFrom: from, StartMovedBack: false},
+		notice: noticeFor(trigger, s.issue, from, row.To, handoff, reason, ended)})
+}
+
 // heldAtStop is what the start of the first step of task, a task of stored that starts again after
 // a stop (startAtFirstStep, startReady), carries of the failures of it that a run again of its step
 // held when the stop ended that run (heldFailures; R16): a stop withdraws no finding, which R17

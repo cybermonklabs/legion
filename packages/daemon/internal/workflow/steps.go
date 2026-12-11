@@ -775,8 +775,6 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // stops), and the handoff record handoff names when its role is the role of from's phase. Its
 // callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
 // it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
-// A failed own attester can move forward without returning work, so on a stored walk only a
-// backward move, or a move to a place before w's, is ReturnedTo.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
@@ -788,8 +786,7 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, ok := placeOnWalk(w, to); returns && ok && (trigger == TriggerBackward || !w.Stored ||
-		into.place.TaskPlace().Rank() < w.Place.Rank()) {
+	if into, ok := placeOnWalk(w, to); returns && ok {
 		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == w.endingRole(from) {

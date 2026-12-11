@@ -4104,43 +4104,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
-	unreturned := stops && w.TaskAttestations && s.plan.BeforeImplementation(w.Task, w.Place.Position)
 	if stops {
-		if !unreturned {
-			return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		if w.TaskAttestations && s.plan.BeforeImplementation(w.Task, w.Place.Position) {
+			return e.continueUnreturned(ctx, tx, s, trigger, handoff, pr, reason, snapshot)
 		}
-		task, _ := s.plan.TaskOf(w.Task)
-		if task.RerunsStale {
-			// An external failure this run held still has an implementation
-			// target. Its one return carries both reports; do not count twice.
-			returned, err := e.returnHeldReports(ctx, tx, s, handoff)
-			if err != nil || returned {
-				return err
-			}
-			// This failure counts one return, though no backward move or review
-			// round took place. Use the same task counter as recordPass.
-			counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task)
-			if err != nil {
-				return err
-			}
-			counts.Pass++
-			if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task, counts); err != nil {
-				return err
-			}
-		}
-		// This attester has no implementation step before it, but one after it.
-		// Take the next step's row without turning this failure into a pass.
-		var found bool
-		row, found = w.row(at, passTrigger(w), record.TaskPlace{}, snapshot)
-		if !found {
-			return fmt.Errorf("continue task %s of %s after step %d failed: its line has no next step", w.Task, issue.Key, w.Place.Position)
-		}
-		why := fmt.Sprintf("Step %d of task %s failed with no implementation step before it: the task returns nothing and goes on with the report. "+
-			"The failed step keeps no pass and runs again once the task's last step passed.", w.Place.Position, w.Task)
-		if reason != "" {
-			reason += " "
-		}
-		reason += why
+		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
@@ -4156,7 +4124,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// whose pass still stands (rerunPassed). The last step's own run passes as that step does, and
 	// the move past it ends the mark. A move back is no pass: a failure's return, which goes back to
 	// an earlier step (returnOf), and a worker's backward move go back as they would from any run.
-	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack && !returnsWork(trigger) {
+	// A no-target own failure continues separately above (continueUnreturned).
+	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack {
 		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
 			return e.rerunPassed(ctx, tx, s, trigger, handoff, pr)
 		}
@@ -4320,7 +4289,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			}
 		}
 	}
-	if trigger == TriggerReviewRejected && !unreturned {
+	if trigger == TriggerReviewRejected {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
