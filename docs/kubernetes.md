@@ -9297,7 +9297,10 @@ The wakes are these:
   Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`).
   The first is one that holds a task of the issue's run and phase that no turn has confirmed, of that entry, of an earlier one or of no entry, while it is behind its entry or still serves an earlier run of the issue, unless its completion is recorded, a merge forward holds its role or its merged pull request is finishing its merge (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
   A send can fail before any turn and then waits for the claim to come back.
-  A relaunch of a failed or retired worker keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
+  A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
+  An untaken delivery of another plan task of the run gives way to a higher entry's start.
+  `StartedBy` stores it under the claim lock (`Delivery.SupersededByPlanTask`) before a fast ready.
+  Given work, an in-flight send, an outstanding prompt and another run's task keep their delivery.
   A task of no entry is a resume task (`Engine.ResumeTask`) or a task of news alone (`NewsOnly`), which names the issue's run and phase too but is no task of the phase, so the first kind does not count it (`Delivery.StillWorked`) and the second does.
   The daemon sends the resume task with no entry to a ready worker that holds its issue's phase with no work pending (`HoldsWork`, `internal/supervise/relaunch.go`; `readyWorkerTask`, `internal/workflow/catch_up.go`), to a silent phase worker (`repairSilence`, `internal/workflow/silence.go`) and to a suspended owner that the boot resumes (`startSuspendedOwner`, `internal/workflow/resume.go`).
   Each of these three functions sends the resume task only to a claim level with the entry its phases row names.
