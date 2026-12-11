@@ -296,10 +296,10 @@ export interface StepCopy {
 
 const FOR_STEP = "the working copy of this session's step cannot be found";
 
-/** Find the task of the delivered claim, not an undelivered step waiting for the same agent. */
+/** Find the completion's task beside its merge, else the delivered claim's current task. */
 export function stepCopy(
   env: NodeJS.ProcessEnv,
-  record: Pick<LegionIssue, "phase" | "tasks" | "pullRequest">,
+  record: Pick<LegionIssue, "phase" | "completionStep" | "tasks" | "pullRequest">,
   token: string
 ): StepCopy {
   const own = issueBranch(env, FOR_STEP);
@@ -307,14 +307,17 @@ export function stepCopy(
   const workspace = env["LEGION_WORKSPACE"] ?? "";
   const project = token.split("-", 2)[1] ?? "";
   const claim = parseRoleToken(project, token);
+  const completionStep = record.completionStep;
   const task =
-    claim && "issue" in claim && claim.issue === own.issue
-      ? record.tasks?.find(
-          (task) =>
-            task.agent === claim.role &&
-            (task.state === "held" || (task.state === "running" && task.wait === undefined))
-        )
-      : undefined;
+    completionStep !== undefined
+      ? record.tasks?.find((task) => task.id === completionStep.task)
+      : claim && "issue" in claim && claim.issue === own.issue
+        ? record.tasks?.find(
+            (task) =>
+              task.agent === claim.role &&
+              (task.state === "held" || (task.state === "running" && task.wait === undefined))
+          )
+        : undefined;
   if (task === undefined) {
     return {
       workspace,
@@ -325,7 +328,8 @@ export function stepCopy(
   }
   const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
   const phase =
-    task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
+    completionStep?.phase ??
+    (task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase));
   if (phase === undefined) {
     throw new Error(
       `the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`

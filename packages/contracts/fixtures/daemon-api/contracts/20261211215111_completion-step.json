@@ -1,0 +1,58 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "completionStep",
+        "completionStep.phase",
+        "completionStep.position",
+        "completionStep.task"
+      ],
+      "addValues": {
+        "completionStep.phase": [
+          "reviewing",
+          "step",
+          "testing"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.completionStep",
+        "issues.*.completionStep.phase",
+        "issues.*.completionStep.position",
+        "issues.*.completionStep.task"
+      ],
+      "addValues": {
+        "issues.*.completionStep.phase": [
+          "reviewing",
+          "step",
+          "testing"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.completionStep.phase",
+      "values": [
+        "reviewing",
+        "step",
+        "testing"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "completionStep.phase",
+      "values": [
+        "reviewing",
+        "step",
+        "testing"
+      ]
+    }
+  ]
+}

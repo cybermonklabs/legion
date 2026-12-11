@@ -1206,6 +1206,18 @@ const legionIssue = z.object({
    * whose record says true is posted as that retro's report
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
+  /** The stored claim's step running again beside its task's merge (entry 20261211215111).
+   * The task still stands at its merge. The shared handoff client reads this task's branch and
+   * working copy at the step's phase. Global/unclaimed records and claims running no such run
+   * omit it; callers below the entry receive no object. This grants no completion authority.
+   * The phase words are frozen here, including deployment-defined attesting roles at step. */
+  completionStep: z
+    .object({
+      task: nonEmptyString,
+      position: z.number().int().positive().optional(),
+      phase: z.enum(["testing", "reviewing", "step"]),
+    })
+    .optional(),
   /** The role of the deployment that works the issue's running step, where the issue stands at
    * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
    * names such a role, so the phase alone does not say who works the issue. Absent at every other
@@ -3776,9 +3788,13 @@ const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
   "completionRetroReport",
+  "completionStep",
+  "completionStep.task",
+  "completionStep.phase",
   // The same wait view is read by id in the owed and declare_wait answers.
   "waits[].id",
   "tasks",
+  "tasks[].id",
   "tasks[].agent",
   "tasks[].state",
   "tasks[].wait",

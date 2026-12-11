@@ -204,6 +204,108 @@ test("a resumed agent reads its delivered step and skips another task that waits
   ).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
 });
 
+/** The task still stands at its merge; the claim's separate run is task a's testing step. */
+const MERGE_RERUN_RECORD = LegionIssueRecordResponse.parse({
+  phase: "merging",
+  completionPhase: "testing",
+  completionStep: { task: "a", position: 2, phase: "testing" },
+  tasks: [
+    {
+      id: "other",
+      agent: "merger",
+      state: "running",
+      phase: "merging",
+      branch: `legion/${ISSUE}.other`,
+    },
+    {
+      id: "a",
+      agent: "merger",
+      state: "running",
+      phase: "merging",
+      branch: `legion/${ISSUE}.a`,
+    },
+  ],
+});
+const MERGE_RERUN_PANE = {
+  LEGION_ISSUE: ISSUE,
+  LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+};
+const MERGE_RERUN_CLAIM = "legion-legion-legion-208-tester";
+
+// Fault: the tester's run again beside the merge reads the pane's copy and treats testing as a
+// phase it left. Controls in stepCopy:
+// - old: completionStep !== undefined ; new: false
+//   fails at "completionStep must select task a's working copy".
+// - old: the line `completionStep?.phase ??` ; new: delete that line
+//   fails at "completionStep must name the phase the tester works".
+// Removing the completionStep schema from legion-api.ts also fails the first assertion, because
+// the parsed record then drops the descriptor. A valid record alone does not prove works: the
+// missing-record check must refuse instead of taking the left-phase fallback.
+test("a tester rerunning beside the merge reads its task's copy and requires its own test record", async () => {
+  const step = stepCopy(MERGE_RERUN_PANE, MERGE_RERUN_RECORD, MERGE_RERUN_CLAIM);
+  expect(step.workspace, "completionStep must select task a's working copy").toBe(
+    `${MERGE_RERUN_PANE.LEGION_WORKSPACE}.a`
+  );
+  expect(step.bookmark, "completionStep must select task a's branch").toBe(`legion/${ISSUE}.a`);
+  expect(step.phase, "completionStep must name the phase the tester works").toBe("testing");
+  const { jj, calls } = fakeJj();
+  const { latestHandoff, reads } = recordingDispatch();
+  const input = {
+    phase: MERGE_RERUN_RECORD.phase,
+    completionPhase: MERGE_RERUN_RECORD.completionPhase,
+    role: "tester" as const,
+    env: MERGE_RERUN_PANE,
+    step,
+    jj,
+    latestHandoff,
+  };
+  await expect(findHandoffReport(input)).resolves.toEqual({
+    commit: HEAD,
+    handoffId: RECORD.id,
+    handoffVersion: RECORD.version,
+  });
+  expect(reads).toEqual([`${ISSUE} test`]);
+  const missing = fakeLatestHandoff(async () => undefined);
+  await expect(
+    findHandoffReport({ ...input, latestHandoff: missing.latestHandoff })
+  ).rejects.toThrow(`${ISSUE} has no test handoff in Dispatch that this session wrote`);
+  expect(missing.reads).toEqual([`${ISSUE} test`]);
+  expect(calls).toEqual([]);
+});
+
+// Fault: the new lookup changes an old daemon's record, which has no completionStep.
+// Control in stepCopy's no-task fallback:
+// old: phase: record.phase, ; new: phase: "testing",
+// fails at "a record without completionStep must keep today's phase".
+test("without completionStep the same merging task keeps the pane's copy and left-phase behavior", async () => {
+  const record = LegionIssueRecordResponse.omit({ completionStep: true }).parse(MERGE_RERUN_RECORD);
+  const step = stepCopy(MERGE_RERUN_PANE, record, MERGE_RERUN_CLAIM);
+  expect(step.workspace).toBe(MERGE_RERUN_PANE.LEGION_WORKSPACE);
+  expect(step.bookmark).toBe(`legion/${ISSUE}`);
+  expect(step.phase, "a record without completionStep must keep today's phase").toBe("merging");
+  const { latestHandoff, reads } = fakeLatestHandoff(async () => undefined);
+  const calls: string[][] = [];
+  const jj: JjRunner = async (args, cwd) => {
+    expect(cwd).toBe(MERGE_RERUN_PANE.LEGION_WORKSPACE);
+    calls.push([...args]);
+    expect(args).toEqual(READ_STANDING);
+    return STANDING;
+  };
+  await expect(
+    findHandoffReport({
+      phase: record.phase,
+      completionPhase: record.completionPhase,
+      role: "tester",
+      env: MERGE_RERUN_PANE,
+      step,
+      jj,
+      latestHandoff,
+    })
+  ).resolves.toEqual({ commit: STANDING });
+  expect(reads).toEqual([`${ISSUE} test`]);
+  expect(calls).toEqual([READ_STANDING]);
+});
+
 test("every file-backed role reports the head its phase's record names", async () => {
   for (const [phase, role, word] of [
     ["planning", "planner", "plan"],

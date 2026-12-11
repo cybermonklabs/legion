@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Daemon API contract entry `20261211215111_completion-step` adds optional `completionStep`
+  (`task`, `position`, `phase`) to a claimed issue record while its stored run runs a step again
+  beside its task's merge. Clients can read that task's branch and working copy at the step's
+  phase without changing the issue's or task's merging standing. Global state, unclaimed records,
+  claims running no such run and callers below the entry receive no field. The frozen phase
+  values are `testing`, `reviewing` and `step`, including deployment-defined attesting roles.
+time: 2026-12-11T21:51:11Z
+custom:
+  Issue: INFRA-6539

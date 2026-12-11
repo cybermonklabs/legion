@@ -1038,6 +1038,11 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // reads the record before it mints the grant of its completion, and a claim's token is no secret,
 // which the whole-project body names for every claim.
 //
+// completionStep names the stored run's task, position and phase only while it runs a step again
+// beside that task's merge (completionPosition.besideMerge). The shared client uses it to read
+// that task's working copy at the run's phase, while the task's own view still names its merger.
+// Global state, unclaimed records and callers below completionStepContract receive none.
+//
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
@@ -1090,6 +1095,9 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	retroReport := run > 0
 	issue.CompletionRetroReport = &retroReport
 	issue.CompletionPhase = of
+	if position.besideMerge {
+		issue.CompletionStep = &CompletionStep{Task: position.task, Position: position.at.Position, Phase: position.phase}
+	}
 	return nil
 }
 

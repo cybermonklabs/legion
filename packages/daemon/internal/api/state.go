@@ -1150,6 +1150,12 @@ type Issue struct {
 	// `legion` tool's handoff_complete reads it before it asks for a phase
 	// (packages/pi-shared/src/legion-phase-ops.ts, completeHandoff).
 	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
+	// CompletionStep names the step the claimed record's completion is of when its stored run
+	// runs again beside its task's merge (completionPosition.besideMerge). The task's own view
+	// stays at its merge. Only describeCompletion writes it, in CompletionPhase's snapshot;
+	// global state and unclaimed records omit it. Older callers receive no object
+	// (completionStepContract, withoutCompletionStep).
+	CompletionStep *CompletionStep `json:"completionStep,omitempty"`
 	// Waits are the standing declarations, each naming its exact stored run and claim.
 	Waits []*WaitView `json:"waits,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
@@ -1179,6 +1185,13 @@ type Issue struct {
 	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
 	// withoutPodReleaseRecords).
 	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+}
+
+// CompletionStep identifies the run's step beside its task's merge, not the task's standing.
+type CompletionStep struct {
+	Task     string      `json:"task"`
+	Position int         `json:"position"`
+	Phase    phase.Phase `json:"phase"`
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and

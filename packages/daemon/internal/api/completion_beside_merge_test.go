@@ -30,6 +30,37 @@ import (
 func TestARunBesideTheMergeCompletesAtItsStepAndAnOldClaimStandsInMerging(t *testing.T) {
 	const key = "LEGION-208"
 	h := newHarness(t)
+	rerunning, old := seedRunBesideMerge(t, h, key)
+	records := record.NewStore()
+	s := &server{pool: h.store.Pool(), records: records, project: testProject}
+	rerun, err := s.handoffPosition(h.ctx, key, claim.RoleTester, rerunning, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rerun.phase != phase.Testing || rerun.at != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || !rerun.besideMerge ||
+		rerun.taskState != record.TaskRunning || rerun.hold != nil {
+		t.Fatalf("the position of the tester's run again beside the merge is %s at %+v (beside the merge %t, task %s): want testing at step 2, running there",
+			rerun.phase, rerun.at, rerun.besideMerge, rerun.taskState)
+	}
+	if row := rerun.roleRow(claim.RoleTester); row.StepTask != "a" || row.StepPlace != 2 {
+		t.Fatalf("the run again's completion reads the tester's row %+v, want the row of task a's step 2", row)
+	}
+	stale, err := s.handoffPosition(h.ctx, key, claim.RoleTester, old, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.phase != phase.Merging || stale.besideMerge {
+		t.Fatalf("the position of the other tester's claim, whose run ended, is %s (beside the merge %t): want merging, as today", stale.phase, stale.besideMerge)
+	}
+	if owed := owedBy(supervise.Claim{Token: old, Project: testProject, Issue: key, Role: claim.RoleTester}, stale, ""); owed.Owes {
+		t.Fatalf("the other tester's claim at a task in merging owes %+v, want nothing", owed)
+	}
+}
+
+// seedRunBesideMerge gives task a an ended testing run and an open testing run again beside its
+// merge. Both completion-position and claimed-record tests read these same stored inputs.
+func seedRunBesideMerge(t *testing.T, h *harness, key string) (claim.Token, claim.Token) {
+	t.Helper()
 	seedIssueAt(t, h, key, phase.Merging)
 	ctx, records := context.Background(), record.NewStore()
 	rerunning, err := claim.NewToken(testProject, key, claim.RoleTester)
@@ -79,27 +110,5 @@ func TestARunBesideTheMergeCompletesAtItsStepAndAnOldClaimStandsInMerging(t *tes
 	}); err != nil {
 		t.Fatalf("start the tester's run again beside the merge: %v", err)
 	}
-	s := &server{pool: h.store.Pool(), records: records, project: testProject}
-	rerun, err := s.handoffPosition(h.ctx, key, claim.RoleTester, rerunning, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rerun.phase != phase.Testing || rerun.at != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || !rerun.besideMerge ||
-		rerun.taskState != record.TaskRunning || rerun.hold != nil {
-		t.Fatalf("the position of the tester's run again beside the merge is %s at %+v (beside the merge %t, task %s): want testing at step 2, running there",
-			rerun.phase, rerun.at, rerun.besideMerge, rerun.taskState)
-	}
-	if row := rerun.roleRow(claim.RoleTester); row.StepTask != "a" || row.StepPlace != 2 {
-		t.Fatalf("the run again's completion reads the tester's row %+v, want the row of task a's step 2", row)
-	}
-	stale, err := s.handoffPosition(h.ctx, key, claim.RoleTester, old, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stale.phase != phase.Merging || stale.besideMerge {
-		t.Fatalf("the position of the other tester's claim, whose run ended, is %s (beside the merge %t): want merging, as today", stale.phase, stale.besideMerge)
-	}
-	if owed := owedBy(supervise.Claim{Token: old, Project: testProject, Issue: key, Role: claim.RoleTester}, stale, ""); owed.Owes {
-		t.Fatalf("the other tester's claim at a task in merging owes %+v, want nothing", owed)
-	}
+	return rerunning, old
 }
