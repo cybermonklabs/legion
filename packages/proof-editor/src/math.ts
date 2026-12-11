@@ -2024,14 +2024,17 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
       dispatchMathDigit: Object.assign((node: Literal) => `&#${node.value.charCodeAt(0)};`, {
         peek: () => "&",
       }),
+      // Each reader reads U+0000 as U+FFFD (CommonMark §2.3), so both formula writers write a
+      // source's U+0000 as U+FFFD, as pmdoc's nulsWrittenTree does after the canonical form.
       math_inline: (node, _parent, state) => {
         // The canonical source reads back as itself; the live editor keeps the source as typed.
         const cell = state.stack.includes("tableCell");
         const value = canonicalInlineSource((node as MathLiteral).value ?? "", cell);
-        return value === "" ? "" : `$${cell ? escapeCellPipes(value) : value}$`;
+        const written = (cell ? escapeCellPipes(value) : value).replaceAll("\u0000", "\uFFFD");
+        return value === "" ? "" : `$${written}$`;
       },
       math_block: (node) => {
-        const value = (node as MathLiteral).value ?? "";
+        const value = ((node as MathLiteral).value ?? "").replaceAll("\u0000", "\uFFFD");
         let width = 2;
         for (const run of value.matchAll(/\$+/g)) width = Math.max(width, run[0].length + 1);
         const fence = "$".repeat(width);
