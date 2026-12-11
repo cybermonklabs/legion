@@ -1342,8 +1342,8 @@ printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_B
 # from that one App. The broker, its proxy and the stands are stand-ins here, so this holds the
 # driver to the files it writes and the settings it hands them and to nothing they do: that the
 # pod's two tokens are taken at their own audiences alone, that a call to the proxied GitHub
-# reaches the stand, and that a redelivery is refused before any upstream request are proved on
-# the built stack.
+# reaches the stand, and that a redelivery POST uses the webhook-deliveries operation set are
+# proved on the built stack.
 for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ:TWO_DELIVERIES"; do
   IFS=: read -r app_id app_slug read_profile app_profile <<<"$app"
   DEV_BROKER_INTAKE=1 DEV_BROKER_GITHUB_APP_ID="$app_id" DEV_BROKER_GITHUB_APP_SLUG="$app_slug" \
@@ -1359,7 +1359,8 @@ for app in "654321:proof-one:ONE_READ:ONE_DELIVERIES" "765432:proof-two:TWO_READ
     [.profiles[] | select(.name == $read or .name == $app)] as $p
     | ($p | length) == 2 and all($p[]; .source == "INTAKE_GITHUB_APP" and .requesters == ["envoy-intake-processor"])
       and any($p[]; .name == $read and .github.value == "token")
-      and any($p[]; .name == $app and .github.value == "app")
+      and any($p[]; .name == $app and .github.value == "app" and .github.operations == "webhook-deliveries")
+      and ([.kinds[] | select(.name == "github") | .allow[] | select(.method == "POST" and .pathPrefix == "/app/hook/deliveries/")] | length == 1)
     ' "$intake_dir/profiles.json" >/dev/null ||
     ! jq -e --arg id "$app_id" '
       [.secrets[] | select(.name | endswith("/intake-github-app"))] as $s

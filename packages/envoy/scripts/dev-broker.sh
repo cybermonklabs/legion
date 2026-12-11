@@ -57,8 +57,8 @@
 # broker refuses its own name (github-app-by-name). The profiles file (profiles.json in WORK_DIR,
 # BROKER_PROFILES_FILE) names six profiles, declares the namespace demo and declares one kind,
 # github: the one host api.github.test (api.github.com under DEV_BROKER_INTAKE, below), GET and
-# HEAD alone, the token in Authorization, and the way mint, which is how a github-app secret's
-# credential goes into a call (policy.WayOf).
+# HEAD, the token in Authorization, and the way mint (policy.WayOf). Intake also admits the
+# webhook-delivery POST path below; the ordinary demo keeps GET and HEAD alone.
 # DEMO_GITHUB_APP is a profile of its own name whose release is the JSON of installations
 # (value: installations). DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and
 # DEMO_GITHUB_ADMIN_READ, each the one account's bare token (value: token) behind the github kind,
@@ -132,10 +132,11 @@
 # configured owner's legion, and one failed delivery it constructs, dated when the stack starts,
 # from the delivery page built from GitHub's REST reference page, which is no capture.
 # The GitHub calls URL records only methods, paths, outcomes and App/installation identities.
-# This checkout's App entry uses today's value: app form. The real broker refuses a redelivery
-# POST with APP_TOKEN_REFUSED before any upstream request: GET/HEAD under /app alone carry an App
-# JWT. No profile allow row lifts that rule. A merged webhook-delivery operation-set implementation
-# must be integrated using its actual syntax before the success branch of the proof can run.
+# Intake's App entry selects github.operations webhook-deliveries. Its kind also permits POST
+# under /app/hook/deliveries/, so the proxy admits the exact bodyless redelivery operation.
+# Removing that selector in profiles.json and restarting the broker restores the default App-token
+# scope: a held grant ends with 407 and a newly requested grant refuses the POST with 403
+# APP_TOKEN_REFUSED before any upstream request. The ordinary demo's App entry is unchanged.
 # Intake is a memory-stack option; the normal demo and the real-store mode remain unchanged, and
 # the banner prints intake's exports only for a stack that has it.
 #
@@ -727,8 +728,8 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
 fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 
-# --- The profiles file (the header): the github kind, the github-tls stand's name for GET and
-# HEAD alone, so a request of any other method carries no token; the namespace demo, which the
+# --- The profiles file (the header): the github kind and the github-tls stand's name for GET and
+# HEAD, plus intake's webhook-delivery POST path when enabled; the namespace demo, which the
 # service-owned github.demo needs; each uppercase github-app secret but the tagged copy a profile
 # of its own name; the two proxied profiles, whose source is that copy, and github.demo.app,
 # whose source is github.demo, which are behind the kind their source's proxy tag names. The rows
@@ -772,11 +773,13 @@ else
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
        ]}
      | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end
-     | if $intake == "1" then .profiles += [
+     | if $intake == "1" then
+       .kinds[0].allow += [{method:"POST", pathPrefix:"/app/hook/deliveries/"}]
+       | .profiles += [
          {name:$intakeRead, source:"INTAKE_GITHUB_APP", requesters:[$intakeService],
           github:{accounts:[$intakeOwner], permissions:$reads, value:"token"}},
          {name:$intakeApp, source:"INTAKE_GITHUB_APP", requesters:[$intakeService],
-          github:{accounts:[$intakeOwner], permissions:{"metadata":"read"}, value:"app"}}
+          github:{accounts:[$intakeOwner], permissions:{"metadata":"read"}, value:"app", operations:"webhook-deliveries"}}
        ] else . end' \
     >"$PROFILES_FILE"
 fi

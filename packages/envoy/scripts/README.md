@@ -247,7 +247,8 @@ A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if a
 
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 It checks the files the script writes and the settings it gives each process.
-It does not check what the broker, its proxy or the stands do with them: the stack built from the checkout proves that, intake's two tokens, its proxied GitHub calls and its refused redelivery included.
+It does not check what the broker, its proxy or the stands do with them: the stack built from the checkout proves that, including intake's two tokens, its proxied GitHub calls and its App-scoped redelivery.
+Removing the intake App profile's `github.operations: webhook-deliveries` selector in `profiles.json` and restarting the broker is the refusal control: any previously held grant ends with `407`, and a newly requested grant answers `403 APP_TOKEN_REFUSED` before any upstream POST.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
 ## dev-airlock.sh

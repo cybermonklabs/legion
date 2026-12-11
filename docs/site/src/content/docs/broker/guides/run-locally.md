@@ -275,11 +275,13 @@ this installation's id, a `503` failure and the time the stack starts, which is 
 sweep's three-day window. The redelivery's `202` is built from the reference page too.
 The files under `packages/envoy/internal/intake/github/testdata` and
 `packages/envoy/internal/intake/sweep/testdata` stay unchanged, each beside a note of its source.
-The App delivery profile at this checkout permits the list read and admin page.
-The broker refuses `POST /app/hook/deliveries/<id>/attempts` with `403 APP_TOKEN_REFUSED` before
-any upstream request. A profile's `allow` cannot lift this App-token rule. Do not count that
-refusal as a successful redelivery. A build with a merged webhook-delivery operation set must
-use that implementation's actual profile syntax before running the successful-POST proof.
+The App delivery profile sets `github.value: app` and `github.operations: webhook-deliveries`.
+Its kind permits `POST` under `/app/hook/deliveries/` as well as its existing reads.
+The proxy admits only `GET /app/hook/deliveries` with `per_page`, `cursor` and `status` query keys, and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` with no query.
+The same App's list read, admin page and redelivery must reach the stand through the broker.
+As a refusal control, remove `operations` from the intake App profile in `$DEV_BROKER_DIR/profiles.json` and restart the broker (Cipher reads the profiles file once at startup and logs `profiles applied` with the new `file_digest`).
+Any already-held App grant ends with `407`, and a newly requested grant gets `403 APP_TOKEN_REFUSED` before any upstream POST under the default App-token rule.
+The ordinary demo's `github.demo.app` profile keeps that default rule.
 
 Read `$DEV_BROKER_GITHUB_CALLS_URL` for methods, paths, statuses, verified App JWT issuers and
 installation identities. That route contains no credentials. The older raw recording routes
