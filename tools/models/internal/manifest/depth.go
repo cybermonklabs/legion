@@ -378,8 +378,9 @@ func (v validator) depthSettings(d object, name, field string) error {
 		if limit <= 0 {
 			return v.error(field+".limit", "expected a positive Go duration")
 		}
-		if name == "ci" && limit > 5*time.Minute {
-			return v.error(field+".limit", "must be at most 5 minutes")
+		// DIAGNOSTIC (INFRA-8376, never merged): the fault-only run measures ci-fold under a 30-minute ci limit.
+		if name == "ci" && limit > 30*time.Minute {
+			return v.error(field+".limit", "must be at most 30 minutes")
 		}
 	}
 	if d.has("seeds") {

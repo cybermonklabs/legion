@@ -108,9 +108,10 @@ jobs:
       matrix:
         model: ${{ fromJSON(needs.formal-models.outputs.models) }}
     # why: .github/ci-notes/ci.md#what-formal-models-runs
-    timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 25 }}
+    # DIAGNOSTIC (INFRA-8376, never merged): room for the 30-minute limit of the fault-only run.
+    timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 45 }}
     env:
-      JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 25 }}
+      JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 45 }}
     # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
       group: ${{ inputs.depth == 'deep' && format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) || format('formal-models-ci-{0}:{1}', github.run_id, matrix.model.id) }}
@@ -192,7 +193,10 @@ jobs:
           DISPATCH_TEST_DATABASE_URL: ${{ matrix.model.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/go-test-events"
-          "$RUNNER_TEMP/models" run "$MODEL" ${MODEL_LEG:+--leg "$MODEL_LEG"} --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+          # DIAGNOSTIC (INFRA-8376, never merged): only the exhaustive stage, whose holds this branch
+          # leaves out, and the Go replay, with the properties the ten planted faults violate, so
+          # the run is the ten fault searches and the replay the Go faults wait for.
+          "$RUNNER_TEMP/models" run "$MODEL" ${MODEL_LEG:+--leg "$MODEL_LEG"} --depth "$MODELS_DEPTH" --enforce-limit --stage exhaustive --stage go-tests --property neverBackward --property sourceNeverAhead --property settlementGroupsSafe --property foldAgrees --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
       - name: Save the Go fuzz corpus
         if: always() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && steps.fuzz-restore.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -130,7 +130,7 @@
       ],
       "depths": {
         "ci": {
-          "limit": "5m",
+          "limit": "30m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
           "exhaustive": { "main": "ci_fold.qnt", "module": "ci_fold_finite", "workers": 2, "heap": "4G" }
         },
