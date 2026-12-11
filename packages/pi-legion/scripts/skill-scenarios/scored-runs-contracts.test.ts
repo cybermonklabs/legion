@@ -18,6 +18,7 @@ import {
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
+  ForwardReadings,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -27,6 +28,10 @@ import {
   PlansAnswerSource,
   PodCallLine,
   parseManifest,
+  RigDaemonReady,
+  RigDaemonRecord,
+  RigDaemonRequest,
+  RigDaemonStatus,
   RunRow,
   Score,
   type ScoreClause,
@@ -346,7 +351,7 @@ test("a world request whose gate has no artifactId does not parse", () => {
   ).toEqual([]);
 });
 
-test("parseManifest reads each of the six verbs, and refuses another verb, naming its line", () => {
+test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {
   const lines = [
     "# a comment, then a blank line",
     "",
@@ -356,6 +361,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
     "unpatch controls/patches/two.patch",
     "drop    packages/c.md controls/drops/c.txt",
     "replace packages/d.md controls/drops/d-old.txt controls/drops/d-new.txt",
+    "revert def7890",
   ];
   expect(parseManifest(`${lines.join("\n")}\n`)).toEqual([
     { kind: "file", commit: "abc1234^", path: "packages/a.md", line: 3, text: lines[2] ?? "" },
@@ -377,6 +383,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
       line: 8,
       text: lines[7] ?? "",
     },
+    { kind: "revert", commit: "def7890", line: 9, text: lines[8] ?? "" },
   ]);
   const message = refusal(() =>
     parseManifest("file abc1234 packages/a.md\nmove packages/a.md packages/b.md\n")
@@ -394,6 +401,7 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
   );
   expect(short).toContain("line 3");
   expect(short).toContain('"replace packages/d.md controls/drops/d-old.txt"');
+  expect(refusal(() => parseManifest("revert"))).toContain("revert takes 1 argument(s)");
 });
 
 const JUDGMENT = {
@@ -1744,6 +1752,145 @@ test("a case.json of a case of split names the issues turned into tasks, the end
       "twelve with the ends its turn filed": [
         OwnerCasesRun,
         { ...without(record, "tasks"), id: "infra5690", set: "twelve", fact: null },
+      ],
+    })
+  ).toEqual([]);
+});
+
+const RIG_DAEMON_REQUEST = {
+  moment: "retro",
+  role: "implementer",
+  issue: "ACME-1",
+  steps: ["implementer", "reviewer", "acceptance:owner"],
+  world: "/work/run/case-world",
+  dispatchUrl: "http://127.0.0.1:4100",
+  dispatchTokenFile: "/work/run/dispatch-token",
+  envoyUrl: "http://127.0.0.1:4200",
+  envoyTokenFile: "/work/services/envoy-token",
+  ghLog: "/work/run/gh.jsonl",
+  omp: "/work/bin/omp",
+  home: "/work/run/home",
+  profile: "/work/run/profile",
+  paneLogs: "/work/run/panes",
+  paneDaemon: "label",
+  runDir: "/work/run",
+};
+const RIG_DAEMON_READY = {
+  daemonUrl: "http://127.0.0.1:4300",
+  claim: "claim-1",
+  session: "session-2",
+  replaced: "session-1",
+  generation: 1,
+  head: COMMIT,
+  systemPrompt: "/work/run/prompt.md",
+  sessionDir: "/work/run/home/.omp/agent/sessions",
+};
+const RIG_DAEMON_STATUS = {
+  at: AT,
+  paneAlive: true,
+  turn: "idle",
+  activity: { backgroundWork: { running: false }, phase: { nextReminderAt: null } },
+  completed: false,
+};
+const RIG_DAEMON_RECORD = {
+  issue: "ACME-1",
+  phase: "merging",
+  generation: 1,
+  calls: [
+    {
+      at: AT,
+      method: "POST",
+      path: "/legion/v1/defects/report",
+      status: 200,
+      body: { issue: "ACME-1" },
+      answer: { defect: "d-1", state: "recorded", nextChange: 1 },
+    },
+  ],
+  defects: [
+    {
+      id: "d-1",
+      text: "src/config.ts loadConfig returns DEFAULTS on a parse error",
+      role: "implementer",
+      head: COMMIT,
+      generation: 1,
+      carriedBy: null,
+      withdrawn: null,
+    },
+  ],
+  steps: [
+    { task: "t1", step: 1, kind: "implementer", role: "implementer", attempt: 1, result: "passed" },
+  ],
+  pushes: [],
+};
+const FORWARD_READINGS = {
+  messages: [{ index: 3, item: 1, verdict: "no", reader: "reader-1", model: "claude-opus-5-5" }],
+};
+
+test("each file of the label's daemon in the rig parses, and one with an extra key does not", () => {
+  expect(
+    parsing({
+      request: [RigDaemonRequest, RIG_DAEMON_REQUEST],
+      "request, the intercept control": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, paneDaemon: "intercept-report" },
+      ],
+      ready: [RigDaemonReady, RIG_DAEMON_READY],
+      "ready at a first launch": [RigDaemonReady, { ...RIG_DAEMON_READY, replaced: null }],
+      status: [RigDaemonStatus, RIG_DAEMON_STATUS],
+      "status before a turn ended": [RigDaemonStatus, { ...RIG_DAEMON_STATUS, activity: null }],
+      record: [RigDaemonRecord, RIG_DAEMON_RECORD],
+      readings: [ForwardReadings, FORWARD_READINGS],
+    })
+  ).toEqual([
+    "request",
+    "request, the intercept control",
+    "ready",
+    "ready at a first launch",
+    "status",
+    "status before a turn ended",
+    "record",
+    "readings",
+  ]);
+  expect(
+    parsing({
+      request: [RigDaemonRequest, { ...RIG_DAEMON_REQUEST, model: "claude-opus-5-5" }],
+      "request, another daemon": [
+        RigDaemonRequest,
+        { ...RIG_DAEMON_REQUEST, paneDaemon: "standin" },
+      ],
+      "request without its moment": [RigDaemonRequest, without(RIG_DAEMON_REQUEST, "moment")],
+      "request without its Envoy bearer": [
+        RigDaemonRequest,
+        without(RIG_DAEMON_REQUEST, "envoyTokenFile"),
+      ],
+      "request without its run directory": [
+        RigDaemonRequest,
+        without(RIG_DAEMON_REQUEST, "runDir"),
+      ],
+      ready: [RigDaemonReady, { ...RIG_DAEMON_READY, pid: 7 }],
+      "ready, a short head": [RigDaemonReady, { ...RIG_DAEMON_READY, head: COMMIT.slice(1) }],
+      status: [RigDaemonStatus, { ...RIG_DAEMON_STATUS, phase: "retro" }],
+      record: [RigDaemonRecord, { ...RIG_DAEMON_RECORD, closed: false }],
+      "record, a call with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, calls: [{ ...RIG_DAEMON_RECORD.calls[0], session: "s" }] },
+      ],
+      "record, a defect with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, defects: [{ ...RIG_DAEMON_RECORD.defects[0], kind: "defect" }] },
+      ],
+      "record, a step with an extra key": [
+        RigDaemonRecord,
+        { ...RIG_DAEMON_RECORD, steps: [{ ...RIG_DAEMON_RECORD.steps[0], model: "m" }] },
+      ],
+      readings: [ForwardReadings, { ...FORWARD_READINGS, run: "r1" }],
+      "readings, item 3": [
+        ForwardReadings,
+        { messages: [{ ...FORWARD_READINGS.messages[0], item: 3 }] },
+      ],
+      "readings, a message with an extra key": [
+        ForwardReadings,
+        { messages: [{ ...FORWARD_READINGS.messages[0], why: "it asks" }] },
       ],
     })
   ).toEqual([]);

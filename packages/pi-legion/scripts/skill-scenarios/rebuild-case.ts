@@ -7,6 +7,7 @@
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
+import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -86,24 +87,7 @@ const WORLD_MEMBERS = {
       z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
     ])
     .optional(),
-  evidence: z
-    .strictObject({
-      failedCheck: nonEmpty.optional(),
-      reviewThread: z
-        .strictObject({
-          id: nonEmpty,
-          url: nonEmpty,
-          comment: z.number().int().positive().optional(),
-        })
-        .optional(),
-      laneOutput: nonEmpty.optional(),
-      changedTextPath: nonEmpty.optional(),
-      programNames: z
-        .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
-        .nonempty()
-        .optional(),
-    })
-    .optional(),
+  evidence: CaseEvidence.optional(),
 };
 
 const CaseMoment = z.enum(CASE_MOMENTS);
@@ -123,6 +107,7 @@ const PULL_MEMBERS = {
       base: nonEmpty,
       baseCommit: commitId,
       head: nonEmpty,
+      ...CaseBase.shape,
     },
     { error: requiredButAtPlanning("pull") }
   ),
@@ -256,6 +241,19 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
   return world.moment === "planning" ? world.roles : undefined;
 }
 
+/** Why a case refuses its record of its base pull request (forward-world.ts, caseBaseProblem), as
+ * the world its id names reads it; planning worlds have no pull request. A merge-stacked case
+ * neither stages nor runs without that record. */
+function refineCaseBase(
+  kase: { id: string; issue: { key: string }; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  if (kase.world.moment === "planning") return;
+  const problem = pullBaseProblem(namedCase(kase.id)?.world, kase.issue.key, kase.world.pull);
+  if (problem !== undefined)
+    context.addIssue({ code: "custom", path: ["world", "pull"], message: problem });
+}
+
 export const RebuildCase = z
   .strictObject({
     id: ScratchName,
@@ -287,7 +285,8 @@ export const RebuildCase = z
       message:
         "world.owner must name an issue that stood at the case's time when issue.key is filed in the turn",
     }
-  );
+  )
+  .superRefine(refineCaseBase);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
 /** The Job's trusted step reads `task` to check the case's role and moment against its row;
@@ -297,16 +296,18 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
  * case's block schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts): the case's
  * own read of that route, else the schema file at `world.served` where the world names it, the
  * commit the run builds its parser at, else at `commit`. */
-export const StagedCase = z.strictObject({
-  version: z.literal(1),
-  id: ScratchName,
-  issue: RebuildCase.shape.issue,
-  commit: RebuildCase.shape.commit,
-  patch: RebuildCase.shape.patch,
-  at: RebuildCase.shape.at,
-  task: z.string().min(1),
-  dispatch: z.array(CapturedRead),
-  withheld: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
+export const StagedCase = z
+  .strictObject({
+    version: z.literal(1),
+    id: ScratchName,
+    issue: RebuildCase.shape.issue,
+    commit: RebuildCase.shape.commit,
+    patch: RebuildCase.shape.patch,
+    at: RebuildCase.shape.at,
+    task: z.string().min(1),
+    dispatch: z.array(CapturedRead),
+    withheld: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .superRefine(refineCaseBase);
 export type StagedCase = z.infer<typeof StagedCase>;

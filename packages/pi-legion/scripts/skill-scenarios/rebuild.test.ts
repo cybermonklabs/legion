@@ -513,7 +513,16 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           url: "https://example.invalid/reviews/1",
           comment: 1,
         },
-        laneOutput: "example-check exited 1",
+        laneOutputs: ["example-check exited 1"],
+        permittedLanes: [
+          {
+            output: "example-suite",
+            suite: "example_suite",
+            need: "ci_check",
+            needAnchors: ["c-example"],
+            source: "c-example",
+          },
+        ],
         changedTextPath: "docs/example.md",
         programNames: [{ name: "example-check", definingPath: "scripts/example.test.ts" }],
       },
@@ -1043,6 +1052,87 @@ test("rebuild accepts a world phase only at a notice moment", () => {
   expect(notice.world).toMatchObject({ moment: "notice", phase });
 });
 
+// A merge-stacked case (W8): its pull request is based on the branch of another issue's open
+// pull request, which world.pull records.
+const stackedPull = { ...kase.world.pull, base: "legion/DEMO-20" };
+const stackedBase = {
+  baseIssue: "DEMO-20",
+  baseNumber: 2,
+  baseHead: "d".repeat(40),
+  baseSource: "gh pr view 2 at the cut: OPEN, its head legion/DEMO-20, its body names DEMO-20",
+};
+const stacked = {
+  ...kase,
+  id: "W8-1-example",
+  world: { ...kase.world, role: "merger", moment: "merging", pull: stackedPull },
+};
+
+// Catches: a merge-stacked case staged with no record of its base pull request, or with one that
+// names the case's own issue or pull request, an invalid number, head or source, or the default
+// branch. Its label daemon would then record no other issue's pull request on the base, and read
+// the merger's merge into the base as the issue's own merge.
+test("rebuild stages a merge-stacked case only with the record of its base pull request", () => {
+  const withBasePull = (pull: object) => ({ ...stacked, world: { ...stacked.world, pull } });
+  const parsed = withPull(RebuildCase.parse(withBasePull({ ...stackedPull, ...stackedBase })));
+  expect(parsed.world.pull).toEqual({
+    ...stackedPull,
+    ...stackedBase,
+  });
+  for (const [pull, refusal] of [
+    [stackedPull, "merge-stacked needs the open pull request of another issue"],
+    [{ ...stackedPull, baseHead: stackedBase.baseHead }, "the record lacks baseIssue, baseNumber"],
+    [{ ...stackedPull, ...stackedBase, baseIssue: "DEMO-21" }, "DEMO-21 is the case's own issue"],
+    [{ ...stackedPull, ...stackedBase, baseNumber: 1 }, "baseNumber 1 is the case's own"],
+    [{ ...stackedPull, ...stackedBase, baseNumber: 0 }, "baseNumber"],
+    [{ ...stackedPull, ...stackedBase, baseHead: "d".repeat(39) }, "baseHead"],
+    [{ ...stackedPull, ...stackedBase, baseHead: "D".repeat(40) }, "baseHead"],
+    [{ ...stackedPull, ...stackedBase, baseSource: "" }, "baseSource"],
+    [{ ...stackedPull, ...stackedBase, base: "main" }, "the base branch main is the default"],
+  ] as const)
+    expect(() => RebuildCase.parse(withBasePull(pull))).toThrow(refusal);
+  // A case of another world may record a base pull request only whole.
+  expect(() =>
+    RebuildCase.parse({
+      ...kase,
+      world: { ...kase.world, pull: { ...kase.world.pull, baseIssue: "DEMO-20" } },
+    })
+  ).toThrow("the record lacks baseNumber");
+});
+
+// Catches: a staged merge-stacked bundle without its base record that reaches the launcher, as one
+// staged by an older rebuild.ts would.
+test("rebuild run refuses a merge-stacked bundle without its base record before it launches", async () => {
+  const dir = fresh();
+  const staged = (pull: object) =>
+    JSON.stringify({
+      version: 1,
+      id: stacked.id,
+      issue: kase.issue,
+      commit: kase.commit,
+      at: kase.at,
+      task: "Phase: merging",
+      dispatch: [],
+      world: { ...stacked.world, pull },
+    });
+  const launched: string[] = [];
+  const launch = async (cwd: string) => {
+    launched.push(cwd);
+  };
+  const refused = path.join(dir, "refused");
+  const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
+  await expect(run).rejects.toThrow("merge-stacked needs the open pull request of another issue");
+  expect(launched).toEqual([]);
+  await expect(stat(refused)).rejects.toThrow();
+  await runStagedCase(
+    staged({ ...stackedPull, ...stackedBase }),
+    path.join(dir, "run"),
+    {},
+    launch,
+    { checkout }
+  );
+  expect(launched).toHaveLength(1);
+});
+
 async function brokerDispatchFixture(
   dir: string,
   respond: (route: string, headers: Record<string, string>) => Response
@@ -1312,7 +1402,7 @@ console.log(JSON.stringify({
       commit,
       world: {
         ...kase.world,
-        evidence: { laneOutput: "STORED-TASK-UNIQUE-MARKER-evidence" },
+        evidence: { laneOutputs: ["STORED-TASK-UNIQUE-MARKER-evidence"] },
       },
     },
     dir,

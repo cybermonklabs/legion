@@ -16,17 +16,19 @@ interface ScoredFacts {
   /** The variable that names a run's case to `rig.sh run`. */
   readonly caseVariable: string;
   /** The tool beside this module whose `cases` command prints each case with the scored runs it
-   * takes, `<case> <count>` a line. */
-  readonly casesTool: string;
+   * takes, `<case> <count>` a line, or null for forward scenarios, whose Job takes staged bundles. */
+  readonly casesTool: string | null;
   /** The rig.sh function (owner-cases.sh's among them, which rig.sh sources) that prints the case
    * caseVariable names, and fails, naming its cases, when it names none of them or when a run of
    * it lacks what it takes from outside the rig (`rig.sh run`, `rig.sh batch-scored`). */
   readonly caseReader: string;
   /** The rig.sh function (owner-cases.sh's among them) that runs one run of it in the run's
-   * directory, given the run's name, the case caseReader printed and its label (`rig.sh run`). */
+   * directory, given the run's name, the case caseReader printed and its label (`rig.sh run`);
+   * run_forward also takes the scenario after the name. */
   readonly run: string;
-  /** The rig.sh function that prints the line of one case's cell (`rig.sh cell`). */
-  readonly cell: string;
+  /** The rig.sh function that prints one case's cell (`rig.sh cell`), or null for forward
+   * scenarios, whose cells are read with `rig.sh forward-cell`. */
+  readonly cell: string | null;
   /** How the rig counts the runs of a cell that fill its count, which `rig.sh batch-scored`
    * launches until it reaches and `rig.sh check-stored` finds no case beyond (rig.sh scored_count,
    * cmd_check_stored): `scored`, each run whose row.json outcome is scored; `eligible`, the runs
@@ -63,12 +65,12 @@ interface ScoredFacts {
    * run's own places is a rig error (score.ts unscored), or null for none. */
   readonly labelSkill: string | null;
   /** The prefix of its steps in scored-job.sh, `<job>_groups` and the rest (its "Each scored
-   * scenario's steps"). */
-  readonly job: string;
+   * scenario's steps"), or null for forward scenarios, which run `forward_job`. */
+  readonly job: string | null;
 }
 /** The scored scenarios (`rig.sh batch-scored`), each with its facts: score.ts scores each run of
  * one alone (`score.ts runs <runs dir> --run <name>`), through its scorer of score.ts's
- * SCORED_SCORERS, a table keyed as this one is. */
+ * SCORED_SCORERS, or through scoreForwardRun for the forward scenarios. */
 export const SCORED = {
   "owner-walk": {
     caseVariable: "SKILL_SCENARIOS_OWNER_WALK_CASE",
@@ -137,6 +139,40 @@ export const SCORED = {
     timedCalls: true,
     labelSkill: "legion-controller",
     job: "controller_p0",
+  },
+  "forward-only": {
+    caseVariable: "SKILL_SCENARIOS_FORWARD_WORLD",
+    casesTool: null,
+    caseReader: "forward_world_name",
+    run: "run_forward",
+    cell: null,
+    quota: "scored",
+    group: null,
+    arms: false,
+    gateway429: false,
+    labelFeatures: false,
+    panels: false,
+    replay: false,
+    timedCalls: false,
+    labelSkill: null,
+    job: null,
+  },
+  "forward-owner": {
+    caseVariable: "SKILL_SCENARIOS_FORWARD_WORLD",
+    casesTool: null,
+    caseReader: "forward_world_name",
+    run: "run_forward",
+    cell: null,
+    quota: "scored",
+    group: null,
+    arms: false,
+    gateway429: false,
+    labelFeatures: false,
+    panels: false,
+    replay: false,
+    timedCalls: false,
+    labelSkill: null,
+    job: null,
   },
 } as const satisfies Record<string, ScoredFacts>;
 export type ScoredScenario = keyof typeof SCORED;

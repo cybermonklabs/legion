@@ -188,6 +188,37 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+`e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
+It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
+On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
+Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
+Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
+The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
+Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
+From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
+The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
+The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
+The timestamp's long and short forms still switch at 32rem.
+Where who asked at its least width, the time and the widest state of the badge do not fit on one line, the time and the badge take the next line together in every state, before Rewrite too.
+Outside `NoTooltips`, the time and badge do not wrap or shrink.
+There the name and a session's attribution truncate when the line has insufficient room.
+Then only the name's width and the time's horizontal position change.
+When the line has enough room, the name and time stay fixed.
+Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
+The header sweeps check these ordered groups geometrically at every sampled width (`readHeader`, `e2e/ask-header-reader.ts`).
+All requested widths are sampled in one browser call, which sizes the header to each width, reads it there and then restores its original style.
+A range sweep reads the host width separately to set its upper bound.
+Only card headers wait two native browser rendering frames, in the page, after each width and after the restoration, so their resize observers can choose the lines.
+With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame`, not the clock's callbacks.
+Decision-block and record headers use CSS layout and need no frame wait.
+Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
+The spec measures room before Rewrite and does not use displacement.
+It includes the state/copy group and its reserved float.
+When the failed badge is hidden, every box returns to its position before Rewrite.
+When the badge is shown again, every box returns to its failed-state position.
+`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
+Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
+`e2e:ask-card:run` does not name them, so they run on the full lane.
 
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
@@ -416,6 +447,13 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
+The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
+`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
+`e2e/__tests__/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
+Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
+`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
+A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
+
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
 While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
 A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
@@ -455,7 +493,7 @@ bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+last three projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -472,7 +510,7 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -1233,13 +1271,15 @@ would be invisible to it.
 Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-`testIgnore: []` because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project
-that names neither selector from picking these rows up; a project's `testIgnore` replaces this
-one's, so the empty array is what lets these rows reach the project that exists for them.
+Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
+`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
+project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
+rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
+`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on both, for two reasons of this layer's own. On replay a stubbed row reaches
+`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -1252,8 +1292,8 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub
-row as `chromium` runs every row of the suite, and this one greps the `@phone` tag as
+The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
+`stub-layout`'s apart, as `chromium` runs every row of the suite, and this one greps `@phone` as
 `iphone` does. `stub` does **not** invert the tag, which it did until a review read the
 three rows that cost: a `@phone` row that `chromium` ran at the desktop width lost that
 case in the move, and a moved row has to assert what it asserted before. A row that is a
@@ -1262,10 +1302,28 @@ phone row alone carries ` @phone-only` beside its `@phone`, which this project g
 invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
 `testInfo.project.name`, so `stub` scheduled a row it was never going to run.
 
+`stub-layout`:
+The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
+names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
+`stub` ignores that file and this project selects no other, so its rows run here alone; none
+of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
+whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
+6 s for each reading it takes, and never less than 60 s.
+Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
+read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
+four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
+15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
+its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
+of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
+project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
+and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
+recording's directory is named for its project (e2e/stub/recordings.ts).
+
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
-here so that a project which names neither selector never picks a stubbed row up: the `stub`
-project names `testIgnore: []`, which is what lets those rows reach it.
+here so that a project which names neither selector never picks a stubbed row up: each stub
+project names a `testIgnore` of its own that leaves `stubSpecs` out, which is what lets those
+rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
@@ -1285,7 +1343,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
 stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
 paragraph gives.
 

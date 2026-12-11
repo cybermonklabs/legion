@@ -15,6 +15,7 @@ import path from "node:path";
 import { OWNER_CASES_ARMS, type OwnerCase, OwnerCases } from "./owner-cases-contracts";
 import {
   FAMILIES,
+  FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
@@ -74,6 +75,32 @@ const OWNER_CASES_CASES = OWNER_CASES.flatMap((kase) =>
   OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
 );
 
+/** The worlds of each forward scenario (scored-job.sh's label_worlds), the case a forward run's
+ * name carries: `<scenario>-<world>-<label>-<n>`. */
+export const FORWARD_WORLDS: Readonly<
+  Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
+> = {
+  "forward-only": [
+    "retro-defect",
+    "merge-defect",
+    "merge-refused",
+    "retro-thread",
+    "merge-stacked",
+    "lane-queue",
+    "word-test-broken",
+    "word-test-new",
+    "retro-closed",
+    "retro-merged",
+  ],
+  "forward-owner": [
+    "defect-notice",
+    "request-after-signoff",
+    "accept-unmet",
+    "child-in-retro",
+    "child-in-merging",
+  ],
+};
+
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
@@ -81,6 +108,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "owner-cases": OWNER_CASES_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
+  ...FORWARD_WORLDS,
 };
 
 /** A run's name read into its fields. */

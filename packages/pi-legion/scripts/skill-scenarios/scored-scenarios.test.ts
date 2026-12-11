@@ -26,11 +26,11 @@ const cli = (...args: string[]) =>
 // another order than it names them, or under another word than `yes`, `no` or `-`.
 test("the table refuses a scenario that is none, and its command line prints the facts the shell names, in its order", () => {
   expect(() => scoredScenario("owner-planning")).toThrow(
-    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, separate-pod, controller-p0"
+    "owner-planning is no scored scenario; the scored scenarios are owner-walk, owner-cases, separate-pod, controller-p0, forward-only, forward-owner"
   );
   expect(cli()).toEqual({
     code: 0,
-    stdout: "owner-walk\nowner-cases\nseparate-pod\ncontroller-p0\n",
+    stdout: "owner-walk\nowner-cases\nseparate-pod\ncontroller-p0\nforward-only\nforward-owner\n",
     stderr: "",
   });
   expect(cli("owner-cases", "caseVariable", "casesTool", "group", "job", "labelFeatures")).toEqual({
@@ -41,6 +41,10 @@ test("the table refuses a scenario that is none, and its command line prints the
   expect(cli("controller-p0", "gateway429", "group", "arms", "cell", "run", "quota").stdout).toBe(
     "no - no controller_p0_cell run_controller_p0 eligible\n"
   );
+  for (const scenario of ["forward-only", "forward-owner"])
+    expect(cli(scenario, "caseVariable", "casesTool", "cell", "job", "run").stdout).toBe(
+      "SKILL_SCENARIOS_FORWARD_WORLD - - - run_forward\n"
+    );
   const unknown = cli("owner-planning", "job");
   expect({ code: unknown.code, stdout: unknown.stdout }).toEqual({ code: 1, stdout: "" });
   expect(unknown.stderr).toStartWith(
@@ -70,9 +74,15 @@ test("each function and tool a row names is where the rig and the Job read it", 
   for (const scenario of SCORED_SCENARIOS) {
     const row = SCORED[scoredScenario(scenario)];
     const missing = [
-      ...[row.caseReader, row.run, row.cell].filter((name) => !defined(rig, name)),
-      ...steps.map((step) => `${row.job}_${step}`).filter((name) => !defined(job, name)),
-      ...(existsSync(path.join(here, row.casesTool)) ? [] : [row.casesTool]),
+      ...[row.caseReader, row.run, row.cell ?? "cmd_forward_cell"].filter(
+        (name) => !defined(rig, name)
+      ),
+      ...(row.job === null ? ["forward_job"] : steps.map((step) => `${row.job}_${step}`)).filter(
+        (name) => !defined(job, name)
+      ),
+      ...(existsSync(path.join(here, row.casesTool ?? "case-world.ts"))
+        ? []
+        : [row.casesTool ?? "case-world.ts"]),
     ];
     expect({ scenario, missing }).toEqual({ scenario, missing: [] });
   }

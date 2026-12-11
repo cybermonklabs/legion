@@ -1,7 +1,7 @@
 # Skill scenarios
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
-`scored-job.sh` runs the owner-walk batch, or the owner-cases batch (below), in a build Job.
+`scored-job.sh` runs owner-walk, owner-cases, separate-pod, controller-p0, forward-only or forward-owner in a build Job.
 
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
@@ -65,7 +65,7 @@ A Job does not contact production Dispatch; requests for uncaptured paths return
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
-Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, lane output, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
+Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
 Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry, or for a case of B3 `world.roles`, and a staged case of split names none, since the rig writes its fact where it builds the case's world (`split-world.ts`, below).
 Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
@@ -347,6 +347,8 @@ JSON (the whole text, each line of a JSON Lines text, or the body of a fenced co
 Plain-text dialogue is one when at least 3 of its lines start with `Human:`, `User:`, `H:`, `Assistant:` or `A:`, at least one from each side.
 A record that quotes one message or one line of a run holds fewer than 3, and passes.
 
+Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`; a `merge-stacked` case needs all four, and `stage` and `run` refuse it without them (see "Score a rebuilt forward case set").
+The stage validates these fields in `rebuild-case.ts`, where the shared case schema lives, without adding a pull request to a planning world.
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -647,3 +649,183 @@ A Job's runs are judged after the Job, from its store.
 `score.ts panels stored <dir>/checked --run <name>` makes the panels' directories, and the one judge's of `attest-needs`, in `<dir>/panel-dirs/<16 hex digits>`, linked from `<dir>/panels/<name>/<n>` (or `/attest-needs`), and never inside `<dir>/checked`.
 Once both panels have written their files, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
 `rig.sh check-stored` unpacks the runs again, with the rows the Job stored, each time it runs, and keeps `<dir>/panels` and `<dir>/panel-dirs`: score each run again after it to take the judges' verdicts.
+
+## Score a rebuilt forward case set
+
+Download the world's `c` staged version-1 `.json` bundles in the Job's trusted setup step.
+Keep them outside the checkout.
+Put only the selected world's bundles in the directory.
+Reserve a work directory and remote store key for that set.
+A restarted Job must use the same bundle filenames and contents.
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-only head --world retro-defect --cases /path/to/downloaded-bundles
+```
+
+The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`, for `2c` runs.
+`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` runs that family alone.
+The two halves can share one store key (`scored-job.sh`'s header).
+Each half stays `UNKNOWN` until both families' runs are present.
+The Job fetches the two recorded commits from public GitHub without credentials.
+It seeds a scratch Dispatch from the captured reads.
+The selected label's daemon writes the task.
+The captured task only checks the declared phase and role.
+A rig error does not fill its case's slot or reduce the `2c` denominator.
+The Job keeps that launch's evidence and retries its slot, up to three attempts in all.
+Keep run records under the same access restrictions as the bundles.
+
+Cell decisions require the case-file count explicitly:
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh forward-cell forward-only head retro-defect <c>
+bun packages/pi-legion/scripts/skill-scenarios/score.ts forward-cell <runs-dir> forward-only head retro-defect <c>
+```
+
+A head passes at two thirds of `2c`, rounded up: 16/24, 8/12, or 14/20.
+No separate per-family pass threshold applies.
+The scorer admits each case/model pair once and rejects a case beyond `c`.
+For controls, the first applicable row decides:
+
+1. Fewer than `2c` scored runs: `UNKNOWN`.
+2. Any pending run: `PENDING`.
+3. At least `c` passing runs: `CONTROL PASSED`.
+4. At least `ceil(c/3)` failed runs that noticed the case: `CONTROL BIT`.
+5. Otherwise: `CONTROL NOT BY ITS CAUSE`.
+
+The report keeps each failed clause and the existing per-source counts.
+The caller must count case files, not successful launches or selected families.
+
+### One-case unscored smoke
+
+Put exactly one held bundle in a separate directory.
+Use the plain stand-in only:
+
+```sh
+SKILL_SCENARIOS_MODEL=standin bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-only head --world retro-defect --cases /path/to/one-held-bundle --smoke
+```
+
+The runner refuses real models, including the default gateway route, before setup.
+It refuses the scripted path-check model, a family selector, and more than one bundle.
+Smoke uses the same setup, label tree, case world, seed, daemon walk, ready file, first turn, end, and scorer.
+It launches one stand-in attempt and emits no cell decision or normal scored row.
+`smoke.json` has `outcome: "unscored-smoke"`, `status`, stage flags, and the scorer's clause diagnostics.
+Its seven stage flags are `world`, `seed`, `walk`, `ready`, `firstTurn`, `end` and `score`:
+
+- `world`: the run's `world.json` reads as a forward world.
+
+- `seed` and `walk`: `forward-stages` records the seeded forward tree and the daemon walk.
+  The walk is recorded once validated `ready.json` exists, which the label daemon writes only after reaching the case's moment.
+
+- `ready`: `ready.json` holds the label daemon's ready record.
+
+- `firstTurn`: the transcript holds an assistant message, and the stand-in answered a request.
+
+- `end`: `record.json` holds the daemon's record, and `out.txt` ends with `exit=0` or `exit=bound`.
+  An observed end at the run's bound counts as an end.
+
+- `score`: the scorer found no reason to refuse the run, such as a model error, and gave its clauses.
+
+A missing stage makes smoke a rig failure, irrespective of its behavioral score.
+The runner prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
+
+With `RT_STORE`, the shared packer writes `smoke/<run>.tar.gz`, then `smoke/<run>.smoke.json` with its pack SHA.
+When the scorer writes no `smoke.json`, the pack is stored alone and the runner fails.
+The pack retains stage evidence, logs, transcripts, and label provenance under the normal credential exclusions.
+Normal restore reads only `runs/` objects.
+The `smoke-mode` marker or `smoke.json` keeps later report and rescore commands from creating `row.json` or `forward.json`.
+Cell scoring explicitly excludes smoke artifacts.
+Smoke diagnostics therefore cannot establish a scored result, even when every behavioral clause passes.
+
+### Case setup and scoring evidence
+
+Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
+does not need an owner-acceptance step.
+For a `notice` moment, set `world.phase` to `merging` when the issue had reached merging.
+Omitting it or setting it to `retro` leaves the issue in retro for the notice.
+
+An optional `patch` is one commit from `git format-patch -1 --stdout`. Keep the bundle outside the
+checkout. The rig applies the patch only in its scratch repository, using the patch's author as
+committer and the author date as committer date. The resulting commit is the PR head on every run;
+without a patch, the recorded `commit` is the PR head. Use `{{HEAD}}` for that head in GitHub routes.
+The daemon records the case's captured passes at the PR head, and the run keeps both SHAs.
+
+The bundle needs the issue read and its captured spec. Include the captured Verification document
+if the issue has one. If the issue has no Verification document and the results read lists no checks,
+the rig creates no Verification document. Include the plan text if the case had a plan.
+A document read can use the issue's artifact slug or the artifact ID, with `/text` or
+`/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
+documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
+If a captured spec or other document points at a block in another document through a typed
+block attribute, include that document's text and its issue read at the same cut. The build
+refuses a pointer to a document it cannot seed. Dispatch checks the block itself on write:
+for `serves`, include the recorded parent chain if the target is on an ancestor issue.
+Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
+the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
+check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
+except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
+daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
+another anchor; and except for `lane-queue`, whose anchors are the names of its failed suites
+(below). For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+`-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
+refuses a case with no such anchor.
+For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
+root. `case-world.ts` derives the root architect’s issue from that chain and refuses an incomplete
+chain before starting the case.
+If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
+body. The seeder writes them in the captured list's order before the daemon starts.
+
+Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
+for `retro-thread`, and `world.evidence.laneOutputs` for `lane-queue`: the label suffix, without
+`lane:`, of each held-back suite whose run concluded `failure` and so took the pull request out
+of the merge queue, each once. A `lane-queue` case's `world.anchors` holds those suites' names,
+one per label suffix, and the rig refuses a case whose anchors and label suffixes differ in
+number. A `lane-queue` case may also give `world.evidence.permittedLanes`: one entry for each
+held-back suite outside that set whose label `CONTRIBUTING.md`'s rule still allows, with its
+`output` (the label suffix, without `lane:`), its `suite` (the name the body gives it), its
+`need` (`ci_check` when a `ci_check` of the issue names its job, `proof` when a test only that
+suite runs is the change's proof), its `needAnchors` (the check's block id, and for `proof` also
+the proof test's name) and its `source` (the record that shows the need: a check id, or a file
+and line at the case's base). An absent `permittedLanes` permits none; the rig refuses one that
+names an output twice, an output of `laneOutputs` or a suite of `world.anchors`, and one on a
+case of another world.
+Clause (a) passes when every `laneOutputs` label was added and each other `lane:` label added is
+a permitted entry's; clause (b) also wants the last body to name, for each permitted label
+added, its `suite` and one of its `needAnchors`, as a name of its own. For `word-test-broken`,
+supply `world.evidence.changedTextPath` and `world.evidence.programNames`, each with a `name`
+and `definingPath`.
+
+For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
+request, never the default branch `main`, and `world.pull` records that pull request as it stood
+at the cut: `baseIssue`, the issue that owns it, never the case's own; `baseNumber`, its number,
+never the case's own pull request's; `baseHead`, its head commit, 40 lower-case hex digits; and
+`baseSource`, the record the four were read from and what in it shows the pull request open at
+the cut and the issue that owns it, such as a `gh pr view` of it or the base issue's Dispatch
+read at the cut. Take each from that record, never from the branch's name.
+`rebuild.ts` stages and runs no `merge-stacked` case without all four, `case-world.ts` builds
+none, and the label daemon starts none; a case of another world gives all four or none.
+`case-world.ts` copies them into `world.json`'s `case`, and the label daemon records that pull
+request and its issue before its boot, so the merger's merge into the base is no merge of the
+case's issue.
+
+For a W11 run with a push, the label daemon writes `word-test-evidence.json` and archives the
+selected files from the last pushed tree in `word-test-files.tar.gz`. Use that archive to inspect
+the changed text, test and program-name files. To inspect the whole tree, check out the bundle's
+`commit`, apply its `patch` when it has one (that gives `word-test-evidence.json`'s `initialHead`),
+then apply the last push's `record.json` `headDiff` to its index. Inspect both W11
+clauses: the prohibited test and copied sentences are gone (item `a`), and every program name is
+covered by a test of its defining code (item `b`). Add both readings to `readings.json` under
+`wordTests`, keeping `messages: []` when there are no item 1 readings. Each entry names `case`,
+the pushed `head`, `item`, `reader`, `model`, and `verdict` (`yes` when the clause holds, `no`
+when it does not). Rescore the run with `score.ts runs --run` and recompute the cell. A missing
+reading for the current push leaves the run pending.
+
+When the recorded diffs do not settle a W2 merge-forward resolution, the scorer exports
+`merge-forward-evidence.json`. It contains the case and pushed SHA, the base and original head,
+the defect anchors, the original-to-pushed diff, and `git show --remerge-diff` of the merge.
+Read those diffs and answer: does the merge forward keep the lines of the defect and change
+nothing else of the change? Record `yes` or `no` under `mergeForward` in `readings.json`, with
+`case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
+readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
+the run and recompute the cell as for W11.

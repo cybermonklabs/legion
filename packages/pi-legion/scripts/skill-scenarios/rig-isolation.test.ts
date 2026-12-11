@@ -12,7 +12,7 @@ import {
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
 import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
@@ -46,7 +46,17 @@ setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "python3 -c" }, RIG_BATCH)
 const withoutPerl = skipWithout("perl");
 
 const root = path.resolve(import.meta.dir, "../../../..");
-const scratch = temporaryDirectory("skill-scenarios-isolation", { real: true });
+// The scratch directory goes in memoryRoot, so /dev/shm where the machine has a tmpfs there, unless
+// its real path holds a character other than letters, digits and `/._-`, and then /tmp, as
+// rig.test.ts's work directory does. A plain path, because the rigs run rig.sh, whose judge and
+// model route installers take only plain paths, and bun on the stand-ins below (server.ts, the
+// checkout's seed.ts), which takes none with a '?'. Not under TMPDIR's own name, which may hold
+// any character, and not this package's .cache: rig.sh refuses a work directory with a `.omp` in
+// it or above it (omp_ancestor), and a checkout in the operator's HOME has HOME's own .omp above
+// it.
+const memory = memoryRoot({ need: 32 * 1024 * 1024 });
+const scratchRoot = /^[A-Za-z0-9/._-]+$/.test(realpathSync(memory)) ? memory : "/tmp";
+const scratch = temporaryDirectory("skill-scenarios-isolation", { root: scratchRoot, real: true });
 
 /**
  * Every write this file's body asks for, as a function the `beforeAll` at the end calls. The
@@ -101,6 +111,7 @@ stagings.push(() => {
     "loopback-dsn.sh",
     "loopback-dsn.py",
     "port-file.sh",
+    "report-port.sh",
     "held-port.py",
   ]) {
     mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });

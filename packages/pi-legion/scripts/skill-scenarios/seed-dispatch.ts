@@ -1,9 +1,9 @@
-// What seed.ts and the scenario seeds (owner-walk-seed.ts, separate-pod-seed.ts) share of a run's
-// scratch Dispatch: the person who files a run's issues and answers its asks, Dispatch's approval
-// answer, the session of the implementer some of seed.ts's requests are made as, the person's
-// approval of a spec, the filing of a world issue, the requests made as the agent bearer, and every
-// handoff record of an issue. e2e/api.ts, which this module imports, reads its port
-// (DISPATCH_E2E_PORT) when it loads.
+// What seed.ts and the scenario seeds (owner-walk-seed.ts, separate-pod-seed.ts, forward-seed.ts)
+// share of a run's scratch Dispatch: the person who files a run's issues and answers its asks,
+// Dispatch's approval answer, the session of the implementer some of seed.ts's requests are made
+// as, the person's approval of a spec, the filing of a world issue, the requests made as the agent
+// bearer, and every handoff record of an issue. e2e/api.ts, which this module imports, reads its
+// port (DISPATCH_E2E_PORT) when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
 import {
   answerAsk,
@@ -14,6 +14,8 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "@legion/dispatch-e2e/api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
 export const PERSON = "alice";
@@ -79,14 +81,15 @@ export async function fileWorldIssue<Part extends string>(
   };
 }
 
-/** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
-export async function agentGet<T>(route: string): Promise<T> {
-  const response = await fetch(new URL(route, baseUrl), {
-    headers: { Authorization: `Bearer ${e2eAgentToken}` },
-  });
-  if (!response.ok)
-    throw new Error(`GET ${route} failed: ${response.status} ${await response.text()}`);
-  return (await response.json()) as T;
+/** `GET route` on the run's scratch Dispatch as the agent bearer, its JSON answer; a refusal
+ * names the route and Dispatch's answer. */
+export function agentGet<T>(route: string): Promise<T> {
+  const dispatch = new ProductionDispatch(
+    { url: baseUrl, credential: bearerCredential(e2eAgentToken) },
+    fetch,
+    Bun.sleep
+  );
+  return dispatch.get(route);
 }
 
 /** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
@@ -99,6 +102,7 @@ export async function agentPost(route: string, input: unknown): Promise<void> {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(input),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok)
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
