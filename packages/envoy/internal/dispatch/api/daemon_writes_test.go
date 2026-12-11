@@ -37,9 +37,9 @@ import (
 // On /api/v2, whose handlers read the issue before the writer, a write to that path whose actor
 // does not resolve is answered the actor's own refusal before the gate reads the issue: the
 // broker token acting for its person, whose body names another session as its actor, is answered
-// 403 ACTOR_SESSION_MISMATCH naming the session the token proves, and the same token naming its
-// own session is answered the gate's 404, so the 403 refuses the actor and not the path. The
-// stand-in runs for neither.
+// 403 ACTOR_SESSION_MISMATCH, whose text names no session and points at GET /api/v1/whoami, which
+// names the session the token proves; the same token naming its own session is answered the
+// gate's 404, so the 403 refuses the actor and not the path. The stand-in runs for neither.
 // That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
 // naming its session or with its own broker token, and on, where it writes with its own broker
 // token, which holds legion-status and proves its session.
@@ -183,34 +183,42 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 					// A path naming no issue, or no project, holds no record the gate keeps: the gate
 					// answers it 404 itself, as the handler would, and the handler does not run, so no
 					// object made after the gate's read takes a write the gate refused. missing sends
-					// person's request to that path and wants it refused with status and the code
-					// want, its text naming session where session is set, and the handler not run.
-					missing := func(person credential, status int, want, session string) {
+					// person's request to that path, wants it refused with status and the code want and
+					// the handler not run, and answers the refusal's text, with false where it was not
+					// that refusal.
+					missing := func(person credential, status int, want string) (string, bool) {
 						before := ran
 						response := serve(person.send(t, route.Method, nowhere))
 						if response.Code != status || ran != before {
 							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want %d %s and no run",
 								person.name, nowhere, response.Code, response.Body.String(), ran-before, status, want)
-							return
+							return "", false
 						}
-						if code, text := refusalOf(t, response); code != want {
+						code, text := refusalOf(t, response)
+						if code != want {
 							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, want)
-						} else if !strings.Contains(text, session) {
-							t.Errorf("%s at %s: the refusal %q does not name the session %s, which the token proves", person.name, nowhere, text, session)
+							return "", false
 						}
+						return text, true
 					}
 					for _, person := range persons {
-						missing(person, http.StatusNotFound, notFound.Name(), "")
+						missing(person, http.StatusNotFound, notFound.Name())
 					}
 					if route.Version != apiV2 {
 						return
 					}
 					// An actor that does not resolve is refused before the gate reads the issue: the
 					// token that proves one session, naming another as its actor, is 403
-					// ACTOR_SESSION_MISMATCH at the path that names nothing. The same token naming its
-					// own session is the gate's 404 there, so the 403 answers the actor it names.
-					missing(namingAnother, http.StatusForbidden, apicode.ActorSessionMismatch.Name(), brokerTestSession)
-					missing(namingItsOwn, http.StatusNotFound, notFound.Name(), "")
+					// ACTOR_SESSION_MISMATCH at the path that names nothing. Its text names no session:
+					// it points at GET /api/v1/whoami, which names the credential's session. The same
+					// token naming its own session is the gate's 404 there, so the 403 answers the
+					// actor it names.
+					if text, ok := missing(namingAnother, http.StatusForbidden, apicode.ActorSessionMismatch.Name()); ok &&
+						(!strings.Contains(text, "GET /api/v1/whoami") || strings.Contains(text, brokerTestSession)) {
+						t.Errorf("%s at %s: the refusal %q, want a pointer to GET /api/v1/whoami without naming %s, the session the token proves",
+							namingAnother.name, nowhere, text, brokerTestSession)
+					}
+					missing(namingItsOwn, http.StatusNotFound, notFound.Name())
 				})
 			}
 			for _, version := range []apiVersion{apiV1, apiV2} {
