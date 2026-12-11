@@ -132,7 +132,7 @@ func TestRuntimeExclusion(t *testing.T) {
 				if !ok {
 					t.Fatalf("missing runtime case %q", name)
 				}
-				cfg := driverConfig{caseName: name, natsBin: server, natsVersion: deployment.version,
+				cfg := driverConfig{natsBin: server, natsVersion: deployment.version,
 					brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: 4 * time.Minute}
 				report := caseReport{Case: name, Version: deployment.version, Status: statusUnknown,
 					DriverPath: driverPath, DriverSHA256: driverDigest, DriverRevision: revision, Evidence: map[string]any{}}

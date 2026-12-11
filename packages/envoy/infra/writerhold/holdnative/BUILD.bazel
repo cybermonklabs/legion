@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "holdnative",
+    testonly = True,
     srcs = [
         "broker_linux.go",
         "host_linux.go",
@@ -9,7 +10,7 @@ go_library(
         "process_linux.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative",
-    visibility = ["//visibility:public"],
+    visibility = ["//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__"],
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/seed",
