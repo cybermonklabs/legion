@@ -401,6 +401,7 @@ go_test(
         "fence_drop_test.go",
         "first_message_fence_test.go",
         "first_message_identity_live_test.go",
+        "first_message_lifecycle_live_test.go",
         "first_message_live_test.go",
         "first_message_phase_live_test.go",
         "first_message_pod_kind_live_test.go",
