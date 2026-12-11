@@ -1,9 +1,14 @@
 name: Resolve image proof values
 description: Validate the audit request and declare commit-derived image build values.
+outputs:
+  audit:
+    description: The validated audit request as one line of JSON, `{"mode":"none","values":{}}` when none was given.
+    value: ${{ steps.read.outputs.audit }}
 runs:
   using: composite
   steps:
     - name: Read the audit request and image values
+      id: read
       shell: bash
       env:
         AUDIT: ${{ github.event.inputs.audit }}
@@ -48,6 +53,7 @@ runs:
           printf 'SOURCE_DATE_EPOCH=%s\n' "$epoch"
           printf 'DISPATCH_BUILD=%s\n' "$build"
         } >> "$GITHUB_ENV"
+        printf 'audit=%s\n' "$audit" >> "$GITHUB_OUTPUT"
         values=$(jq --argjson keys "$keys" --arg epoch "$epoch" --arg build "$build" '
           . as $audit
           | reduce $keys[] as $key

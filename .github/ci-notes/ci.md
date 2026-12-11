@@ -708,6 +708,7 @@ A called workflow's `github` context is its caller's, so each job that reads the
 `.github/actions/proof-values` refuses the job when the input is not one JSON object, holds a key but `mode` and `values`, names another mode, or names a value outside the nine image proof values its step lists.
 It exports `SOURCE_DATE_EPOCH` and `DISPATCH_BUILD`: the request's value, else the checked-out commit's timestamp and full id.
 Each of the other seven is set by the env line of the step or job that reads it today, which reads the request's value first and keeps the run's own where the request names none.
+worker-image.yaml reads the request from the action's `audit` output, the validated request as one JSON line, rather than from `github.event.inputs.audit`: that file has a `workflow_dispatch` trigger of its own, whose inputs actionlint types `github.event.inputs` by, and they name no `audit`.
 
 A mode other than `none` starts the worker-image job on that dispatch, of any branch: its Bazel steps build the image target, and the call publishes no image and no attestation (.github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing).
 That job's own proof-values step runs before its Bazel steps, so a mode the action does not know fails the run rather than running it as an ordinary dispatch.
